@@ -23,12 +23,12 @@
         {% elif active_tab == 'mfa' %}
             <div class="p-5 xl:p-6">{% include "settings/account/partials/_mfa.html" %}</div>
         {% else %}
-            <div class="grid gap-6 p-5 xl:grid-cols-12 xl:items-start xl:p-6"
+            <div class="grid gap-6 p-5 xl:grid-cols-12 xl:gap-y-0 xl:p-6"
                  data-credential-workspace-layout="natural-columns">
-                <main class="min-w-0 xl:col-span-7">
+                <main class="min-w-0 xl:col-span-7 xl:row-span-2 xl:grid xl:grid-rows-subgrid">
                     {% include "settings/account/partials/_change_password.html" %}
                 </main>
-                <aside class="min-w-0 xl:col-span-5">
+                <aside class="min-w-0 xl:col-span-5 xl:row-span-2 xl:grid xl:grid-rows-subgrid">
                     {% include "settings/account/partials/_credential_information.html" %}
                 </aside>
             </div>
