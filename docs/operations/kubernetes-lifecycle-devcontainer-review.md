@@ -350,3 +350,7 @@ connection, the Hero opens the exact Ansible registry using the shared
 the Overview/Connections setup state owns registration; the Hero explains the
 prerequisite. Check both states, keyboard focus, light/dark and phone layout
 in DevContainer before protected admission.
+
+### Independent activation acknowledgement (#5468)
+
+The internal acknowledgement service binds an independent checker to the exact current activation request, rechecks both actors' explicit permissions and request currentness, and persists a separate audit event. It never enables runtime or grants execution/mutation authority. External admission and executable validation remain pending.

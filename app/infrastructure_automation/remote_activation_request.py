@@ -211,3 +211,77 @@ def review_current_activation_request(
         return dict(expected)
     except RemoteActivationRequestDenied:
         return None
+
+
+_ACK_TARGET = 'automation_remote_activation_acknowledgement'
+_ACK_ACTION = 'automation.remote.activation_acknowledged'
+
+
+def acknowledge_remote_activation_request(
+    *, connection_id: int, maker_id: int, checker_id: int, request_fingerprint: str
+) -> dict[str, Any]:
+    """Record independent review only; never enable runtime or authorize execution."""
+    committed = False
+    try:
+        if (
+            not review_enabled()
+            or not all(_actor(value) for value in (connection_id, maker_id, checker_id))
+            or maker_id == checker_id
+            or not isinstance(request_fingerprint, str)
+            or _HEX.fullmatch(request_fingerprint) is None
+        ):
+            raise _deny()
+        begin_security_review_transaction()
+        for actor_id in sorted((maker_id, checker_id)):
+            if not lock_explicit_permissions(actor_id, _PERMISSIONS):
+                raise _deny()
+        now = datetime.now(UTC)
+        request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
+        if request is None or request.get('request_fingerprint') != request_fingerprint:
+            raise _deny()
+        previous = (
+            AuditEvent.query.filter_by(target_type=_ACK_TARGET, target_id=str(connection_id))
+            .order_by(AuditEvent.id.desc())
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+        if previous is not None:
+            metadata = previous.metadata_json
+            if (
+                previous.action != _ACK_ACTION
+                or not isinstance(metadata, dict)
+                or metadata.get('request_fingerprint') == request_fingerprint
+            ):
+                raise _deny()
+        fresh_now = datetime.now(UTC)
+        fresh = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=fresh_now)
+        if fresh is None or payload_fingerprint(fresh) != payload_fingerprint(request):
+            raise _deny()
+        record = {
+            'schema_version': 1,
+            'status': 'acknowledged_pending_external_admission',
+            'connection_id': connection_id,
+            'request_fingerprint': request_fingerprint,
+            'requested_by': maker_id,
+            'acknowledged_by': checker_id,
+            'acknowledged_at': fresh_now.isoformat(),
+            'expires_at': fresh['expires_at'],
+            'runtime_activation_authorized': False,
+            'execution_authorized': False,
+            'mutation_authorized': False,
+        }
+        db.session.add(AuditEvent(
+            actor_user_id=checker_id,
+            target_type=_ACK_TARGET,
+            target_id=str(connection_id),
+            action=_ACK_ACTION,
+            summary='Independent activation request acknowledgement; external admission pending.',
+            metadata_json=record,
+        ))
+        db.session.commit()
+        committed = True
+        return record
+    finally:
+        if not committed:
+            db.session.rollback()

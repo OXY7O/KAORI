@@ -121,3 +121,35 @@ def test_audit_commit_error_rolls_back(store, monkeypatch):
     with pytest.raises(RuntimeError, match='fixture database failure'):
         _request()
     assert store.events == ['begin', 'add', 'rollback']
+
+
+@pytest.mark.parametrize('checker', [7, 0, True])
+def test_activation_acknowledgement_rejects_invalid_checker(store, checker):
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        service.acknowledge_remote_activation_request(
+            connection_id=31, maker_id=7, checker_id=checker, request_fingerprint='a' * 64,
+        )
+    assert store.events == ['rollback']
+
+
+def test_activation_acknowledgement_is_not_runtime_authority(store, monkeypatch):
+    request = _request()
+    query = SimpleNamespace()
+    query.filter_by = lambda **kwargs: query
+    query.order_by = lambda *args: query
+    query.populate_existing = lambda: query
+    query.with_for_update = lambda: query
+    query.first = lambda: None
+    monkeypatch.setattr(service, 'AuditEvent', type('AuditFixture', (), {
+        'query': query, 'id': SimpleNamespace(desc=lambda: None),
+        '__init__': lambda self, **kwargs: self.__dict__.update(kwargs),
+    }))
+    record = service.acknowledge_remote_activation_request(
+        connection_id=31, maker_id=7, checker_id=9,
+        request_fingerprint=request['request_fingerprint'],
+    )
+    assert record['acknowledged_by'] == 9
+    assert record['runtime_activation_authorized'] is False
+    assert record['execution_authorized'] is False
+    assert record['mutation_authorized'] is False
+    assert store.events[-3:] == ['begin', 'add', 'commit']
