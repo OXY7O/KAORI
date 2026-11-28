@@ -7,6 +7,7 @@ from typing import Any, cast
 from flask import (
     Blueprint,
     current_app,
+    g,
     jsonify,
     make_response,
     redirect,
@@ -67,6 +68,7 @@ from app.settings.account.queries import (
     account_mfa_factor,
     authentication_activity_summary,
     authentication_event_kind,
+    build_current_session_posture,
     personal_security_event_label,
     read_personal_security_posture,
     recent_authentication_events,
@@ -447,6 +449,10 @@ def account():
 
     identity_context = build_user_identity_context(user)
     personal_security_posture = read_personal_security_posture(user) if active_tab == 'profile' else None
+    current_session_posture = (
+        build_current_session_posture(user, session.get('_user_id'), getattr(g, 'kaori_session_deadlines', None))
+        if active_tab == 'profile' else None
+    )
     recent_login_events = recent_authentication_events(user.id) if active_tab == 'activity' else []
     activity_summary = authentication_activity_summary(recent_login_events)
 
@@ -467,6 +473,7 @@ def account():
         'authentication_event_kind': authentication_event_kind,
         'personal_security_event_label': personal_security_event_label,
         'personal_security_posture': personal_security_posture,
+        'current_session_posture': current_session_posture,
         'page_title': 'Account & Authentication',
     }
     template_name = 'settings/account/partials/_page_content.html' if is_htmx else 'settings/account/index.html'
