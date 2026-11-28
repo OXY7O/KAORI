@@ -333,6 +333,19 @@ typed objects and hashes are not attestation or access authority. No
 caller is enabled, no actual evidence is inserted, and no status,
 reservation, binding or infrastructure is changed.
 
+### Partial verification candidate currentness (#5496)
+
+The internal candidate reader uses the same locked Run, inventory and
+canonical target qualification as staging. It requalifies the original
+independent observer, the exact bounded v5 readback schema, the two-minute
+freshness window and canonical record fingerprint. Exactly one matching
+canonical AuditEvent must mirror the full record and actor. Duplicate,
+tampered, stale, canceled or recovery-held evidence is denied. This is
+database consistency/currentness review, not live attestation or a
+completion permit. No provider request, status write, commit or target
+release is performed; caller still owns authenticated locked selection
+and transaction cleanup.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

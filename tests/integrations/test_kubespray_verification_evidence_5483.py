@@ -185,3 +185,85 @@ def test_flush_failure_is_propagated_to_transaction_owner(staging, monkeypatch):
     assert staging.run.status == 'running'
     # The owner must roll back staged changes; this primitive never commits.
     assert len(staging.audits) == 1
+
+
+def _review(staging):
+    kwargs = {key: value for key, value in staging.kwargs.items() if key != 'readback'}
+    return service.review_current_partial_verification_evidence(**kwargs)
+
+
+def test_candidate_readback_matches_exact_audit_without_writes(staging, monkeypatch):
+    evidence = service.stage_partial_verification_evidence(**staging.kwargs)
+    monkeypatch.setattr(service, '_candidate_audits', lambda *args: staging.audits)
+    before = vars(staging.run).copy()
+    assert _review(staging) == evidence
+    assert vars(staging.run) == before
+    assert staging.events == ['flush']
+    assert len(staging.audits) == 1
+
+
+@pytest.mark.parametrize('failure', [
+    'missing', 'duplicate', 'audit_actor', 'audit_drift', 'record_extra', 'schema_bool',
+    'nested_extra', 'authority', 'record_future', 'record_before_observation',
+    'missing_readback', 'stale', 'permission', 'recovery_hold', 'target', 'canceled',
+])
+def test_current_candidate_denies_unqualified_record_or_context(staging, monkeypatch, failure):
+    import copy
+
+    evidence = service.stage_partial_verification_evidence(**staging.kwargs)
+    rows = list(staging.audits)
+    monkeypatch.setattr(service, '_candidate_audits', lambda *args: rows)
+    candidate = copy.deepcopy(evidence)
+    if failure == 'missing':
+        rows.clear()
+    elif failure == 'duplicate':
+        rows.append(rows[0])
+    elif failure == 'audit_actor':
+        rows[0].actor_user_id = 10
+    elif failure == 'audit_drift':
+        rows[0].metadata_json = {**candidate, 'status': 'other'}
+    elif failure == 'record_extra':
+        candidate['extra'] = 'fixture'
+    elif failure == 'schema_bool':
+        candidate['schema_version'] = True
+    elif failure == 'nested_extra':
+        candidate['readback']['extra'] = 'fixture'
+    elif failure == 'authority':
+        candidate['provisioning_verified'] = True
+    elif failure == 'record_future':
+        candidate['recorded_at'] = (datetime.now(UTC) + timedelta(minutes=1)).isoformat()
+    elif failure == 'record_before_observation':
+        candidate['recorded_at'] = (staging.kwargs['readback'].observed_at - timedelta(seconds=1)).isoformat()
+    elif failure == 'missing_readback':
+        del candidate['readback']
+    elif failure == 'stale':
+        class FutureClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(minutes=3)
+
+        monkeypatch.setattr(service, 'datetime', FutureClock)
+        # Use real datetime type for parsing/awareness checks in this clock test.
+        monkeypatch.setattr(service, '_aware', lambda value: isinstance(value, datetime) and value.utcoffset() is not None)
+    elif failure == 'permission':
+        monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: False)
+    elif failure == 'target':
+        monkeypatch.setattr(service, 'canonical_pilot_target', lambda *args, **kwargs: (41, 42, 99))
+    elif failure == 'canceled':
+        staging.run.cancel_requested_at = datetime.now(UTC)
+    # Even recomputed fingerprints and matching audit mirrors cannot extend the schema.
+    if failure in (
+        'record_extra', 'schema_bool', 'nested_extra', 'authority',
+        'record_future', 'record_before_observation', 'missing_readback',
+    ):
+        material = {key: value for key, value in candidate.items() if key != 'evidence_fingerprint'}
+        candidate['evidence_fingerprint'] = service.payload_fingerprint(material)
+        rows[0].metadata_json = copy.deepcopy(candidate)
+        staging.run.result_summary_json = {service._SLOT: candidate}
+    if failure == 'recovery_hold':
+        staging.run.result_summary_json = {service._SLOT: candidate, 'recovery_hold': {}}
+    before = vars(staging.run).copy()
+    with pytest.raises(service.VerificationEvidenceDenied):
+        _review(staging)
+    assert vars(staging.run) == before
+    assert staging.events == ['flush']
