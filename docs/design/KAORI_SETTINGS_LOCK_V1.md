@@ -227,3 +227,7 @@ The shared Account Hero has an MFA-specific context using the existing factor st
 
 ## 2026-11-29 — Personal authentication evidence classification (#5490)
 Keep the current five-event committed preview in this increment. Recognized personal security actions are counted separately from unclassified evidence and from sign-in totals; an error outcome on a recognized security event is Failed, a warning is Review, and success is Success. Preserve exact-user scoping, safe label allowlist, recorded-IP caveat and permission-gated Activity Audit. Filtering and paginated history are a separate implementation increment; no full-history claim or policy change. Runtime evidence pending.
+
+
+## 2026-11-29 — Local password copy and error association (#5491)
+The password form and credential context describe the actual current-password reuse restriction, not a password-history check. Server-rendered field errors use per-field aria-invalid and aria-describedby with alert regions while preserving the existing form, autocomplete and security semantics. Shared reveal/confirmation interaction remains a separate qualification increment; no client-side policy authority. Exact-candidate UAT pending.
