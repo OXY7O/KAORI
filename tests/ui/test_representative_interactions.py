@@ -831,17 +831,24 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                     filters = workspace.locator('[data-personal-activity-filters="true"]')
                     expect(filters).to_be_visible()
                     expect(workspace.get_by_role('navigation', name='Personal authentication history pagination')).to_be_visible()
+                    expect(filters.get_by_role('button', name='Apply Filters')).to_have_count(0)
+                    expect(filters.get_by_role('link', name='Reset')).to_have_count(0)
                     filters.locator('select[name="status"]').select_option('error')
-                    filters.locator('select[name="time_range"]').select_option('7d')
-                    filters.get_by_role('button', name='Apply Filters').click()
-                    expect(page).to_have_url(re.compile(r'/settings/account\?.*status=error'))
+                    expect(page).to_have_url(re.compile(r'/settings/account\?.*status=error(?:&|$)'))
+                    expect(page).to_have_url(re.compile(r'[?&]page=1(?:&|$)'))
                     expect(workspace.get_by_role('heading', name='No Matching Authentication Events')).to_be_visible()
+                    expect(filters.locator('select[name="status"]')).to_have_value('error')
+                    expect(filters.get_by_role('link', name='Reset')).to_be_visible()
+                    filters.locator('select[name="time_range"]').select_option('7d')
+                    expect(page).to_have_url(re.compile(r'[?&]time_range=7d(?:&|$)'))
                     expect(filters.locator('select[name="status"]')).to_have_value('error')
                     expect(filters.locator('select[name="time_range"]')).to_have_value('7d')
                     filters.get_by_role('link', name='Reset').click()
                     expect(page).to_have_url(re.compile(r'/settings/account\?tab=activity$'))
                     expect(workspace.get_by_role('heading', name='No Authentication Activity Recorded')).to_be_visible()
                     expect(filters.locator('select[name="status"]')).to_have_value('all')
+                    expect(filters.locator('select[name="time_range"]')).to_have_value('all')
+                    expect(filters.get_by_role('link', name='Reset')).to_have_count(0)
                 elif tab == 'credentials':
                     expect(page.locator('input[name="current_password"]')).to_have_count(1)
                     expect(page.locator('input[name="new_password"]')).to_have_count(1)
@@ -1015,6 +1022,44 @@ def test_settings_general_keyboard_tab_and_enter_navigation(
         page.locator('[data-kaori-tab-variant="query-backed-htmx"] a[href*="tab=regional-format"]')
     ).to_have_attribute('aria-selected', 'true')
     expect(page.get_by_role('heading', name='Regional Format')).to_be_visible()
+
+
+def test_settings_personal_activity_without_javascript_uses_get_fallback(
+    configured_page: Page,
+    kaori_authenticated_base_url: str,
+) -> None:
+    """Preserve native GET filtering when JavaScript is unavailable."""
+    page = configured_page
+    _login(page, kaori_authenticated_base_url)
+    browser = page.context.browser
+    assert browser is not None
+    context = browser.new_context(
+        java_script_enabled=False,
+        storage_state=page.context.storage_state(),
+        viewport={'width': 1280, 'height': 800},
+    )
+    try:
+        no_js_page = context.new_page()
+        response = no_js_page.goto(
+            f'{kaori_authenticated_base_url}/settings/account?tab=activity', wait_until='domcontentloaded'
+        )
+        assert response is not None and response.ok
+        filters = no_js_page.locator('[data-personal-activity-filters="true"]')
+        expect(filters.get_by_role('button', name='Apply Filters')).to_be_visible()
+        expect(filters.get_by_role('link', name='Reset')).to_have_count(0)
+        filters.locator('select[name="status"]').select_option('error')
+        filters.locator('select[name="time_range"]').select_option('7d')
+        filters.get_by_role('button', name='Apply Filters').click()
+        expect(no_js_page).to_have_url(re.compile(r'[?&]status=error(?:&|$)'))
+        expect(no_js_page).to_have_url(re.compile(r'[?&]time_range=7d(?:&|$)'))
+        expect(no_js_page).to_have_url(re.compile(r'[?&]page=1(?:&|$)'))
+        expect(filters.locator('select[name="status"]')).to_have_value('error')
+        expect(filters.locator('select[name="time_range"]')).to_have_value('7d')
+        filters.get_by_role('link', name='Reset').click()
+        expect(no_js_page).to_have_url(re.compile(r'/settings/account\?tab=activity$'))
+        expect(filters.get_by_role('link', name='Reset')).to_have_count(0)
+    finally:
+        context.close()
 
 
 def test_settings_compatibility_registry_without_javascript_uses_get_fallback(
