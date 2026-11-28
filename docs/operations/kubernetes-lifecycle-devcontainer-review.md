@@ -233,6 +233,20 @@ may set the connection enabled flag. The upstream remote source remains
 disabled and an accepted source revision, signed measured EE, explicit
 target operation authority and current worker checks remain mandatory.
 
+The independent acknowledgement service (#5468) requires a different
+checker with current explicit permissions, binds the immutable request
+fingerprint and persists a separate canonical audit record. Its currentness
+reader rechecks both actors and the exact latest request and acknowledgement,
+including expiry, drift and the acknowledgement fingerprint. The reader
+requires caller-owned transaction locks and returns review evidence only.
+Either maker or checker with current explicit permissions may revoke the
+exact acknowledgement fingerprint, even if access or source evidence is
+stale. Revocation is append-only; readback and replay of that request are
+denied. A different request may be acknowledged only after the original
+request expires and its historical record is structurally qualified.
+Neither record authorizes enabling the connection, retrieving credentials,
+SSH, dispatch or mutation. No authenticated operator route exists yet.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
@@ -350,3 +364,7 @@ connection, the Hero opens the exact Ansible registry using the shared
 the Overview/Connections setup state owns registration; the Hero explains the
 prerequisite. Check both states, keyboard focus, light/dark and phone layout
 in DevContainer before protected admission.
+
+### Independent activation acknowledgement (#5468)
+
+The internal acknowledgement service binds an independent checker to the exact current activation request, rechecks both actors' explicit permissions and request currentness, and persists a separate audit event. It never enables runtime or grants execution/mutation authority. External admission and executable validation remain pending.
