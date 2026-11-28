@@ -1,12 +1,13 @@
 """Read-only effective Account posture and bounded personal evidence (#5323)."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from app.access.authentication.session_lifecycle import SessionPolicy
+from app.access.authentication.session_lifecycle import SessionDeadlines, SessionPolicy
 from app.models import Notification
 from app.settings.account import queries
 
@@ -129,3 +130,26 @@ def test_profile_posture_groups_and_general_settings_navigation() -> None:
     assert "{{ action_button.classes('primary') }}" in profile
     assert "url_for('settings.general', tab='time-locale')" in profile
     assert profile.count('Open General Settings') == 1
+
+
+def test_current_session_posture_fences_exact_generation_and_request_deadlines() -> None:
+    issued = datetime(2026, 11, 29, tzinfo=UTC)
+    user = SimpleNamespace(id=42, auth_session_version=7, auth_session_issued_at=issued)
+    deadlines = SessionDeadlines(idle=issued + timedelta(hours=5), absolute=issued + timedelta(hours=4))
+    result = queries.build_current_session_posture(user, '42:7', deadlines)
+    assert result is not None
+    assert result.issued_at == issued
+    assert result.idle_deadline == result.absolute_deadline
+    for identifier in ('42:6', '43:7', '42', 'invalid'):
+        assert queries.build_current_session_posture(user, identifier, deadlines) is None
+    assert queries.build_current_session_posture(user, '42:7', None) is None
+
+
+def test_profile_navigation_and_session_snapshot_stay_read_only() -> None:
+    root = Path(__file__).resolve().parents[3]
+    profile = (root / 'app/templates/settings/account/partials/_profile_cards.html').read_text(encoding='utf-8')
+    assert profile.index('id="identity-profile-title"') < profile.index('id="account-posture-title"')
+    assert 'data-account-current-session="request-snapshot"' in profile
+    assert "url_for('settings.account', tab='mfa')" in profile
+    assert "url_for('settings.account', tab='activity')" in profile
+    assert '<form' not in profile
