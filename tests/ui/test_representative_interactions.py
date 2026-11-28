@@ -846,6 +846,31 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                     expect(page.locator('input[name="current_password"]')).to_have_count(1)
                     expect(page.locator('input[name="new_password"]')).to_have_count(1)
                     # Do not submit or modify real credentials from a visual suite.
+                    form = workspace.locator('form[data-local-password-action="true"]')
+                    expect(form).to_have_attribute('hx-history', 'false')
+                    expect(form.locator('[data-password-toggle]')).to_have_count(3)
+                    current = form.locator('input[name="current_password"]')
+                    new = form.locator('input[name="new_password"]')
+                    confirmation = form.locator('input[name="confirm_password"]')
+                    for field in (current, new, confirmation):
+                        expect(field).to_have_attribute('type', 'password')
+                    new.fill('browser-visibility-fixture')
+                    confirmation.fill('different-fixture')
+                    hint = form.locator('[data-password-confirmation-feedback]')
+                    expect(hint).to_have_text('Passwords do not match.')
+                    confirmation.fill('browser-visibility-fixture')
+                    expect(hint).to_have_text('Passwords match.')
+                    form.get_by_role('button', name='Show new password', exact=True).press('Enter')
+                    expect(new).to_have_attribute('type', 'text')
+                    expect(current).to_have_attribute('type', 'password')
+                    expect(confirmation).to_have_attribute('type', 'password')
+                    form.get_by_role('button', name='Hide new password', exact=True).press('Space')
+                    expect(new).to_have_attribute('type', 'password')
+                    expect(new).to_have_value('browser-visibility-fixture')
+                    new.fill('')
+                    confirmation.fill('')
+                    expect(hint).to_have_text('Repeat the new password exactly.')
+
                     credential_geometry = workspace.evaluate("""element => {
                         const action = element.querySelector('[data-credential-action-panel]');
                         const security = element.querySelector('[data-credential-security-panel]');
