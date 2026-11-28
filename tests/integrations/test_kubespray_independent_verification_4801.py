@@ -148,7 +148,8 @@ def test_independent_readback_remains_partial_not_run_acceptance(provider):
     assert summary['dns_deployment_ready'] is True
     assert summary['node_kubelet_minor_verified'] is True
     assert summary['node_runtime_reported'] is True
-    assert summary['schema_version'] == 4
+    assert summary['schema_version'] == 5
+    assert summary['intent_fingerprint'] == service.verification_intent_fingerprint(_INTENT)
     assert summary['canonical_target_binding_verified'] is True
     assert summary['dns_service_endpoints_ready'] is True
     assert summary['dns_target_pods_verified'] is True

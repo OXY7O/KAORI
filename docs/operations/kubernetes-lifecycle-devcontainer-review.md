@@ -60,6 +60,7 @@ python -m pytest -q \
   tests/integrations/test_kubespray_reservation_retention_4801.py \
   tests/integrations/test_kubespray_independent_verification_4801.py \
   tests/integrations/test_kubespray_verification_target_5479.py \
+  tests/integrations/test_kubespray_verification_evidence_5483.py \
   tests/integrations/test_ansible_cluster_binding_read_model.py
 ```
 
@@ -314,6 +315,23 @@ recovery hold reader requalify the same exact envelope. A malformed historical
 record requires separate reconciliation; claims are not released. This is a
 review-only contract, not an executable Run envelope. A future admitted native
 Run must use its separately reviewed domain schema and authorization.
+
+### Partial verification candidate staging (#5483)
+
+Observer summary v5 binds the full verification intent with a redacted
+digest of the Plan, cluster, independently pinned namespace and host
+identity/role mapping. The internal caller-owned writer requires local
+review authority, a distinct permitted actor, locked adopted Run and
+retained claims, exact registry/Plan fingerprint, canonical Kubernetes
+identity and a fresh observation after the single Run start. It stages a
+partial observation candidate in JobExecution and a matching AuditEvent,
+without committing. Duplicate, recovery-held, unstarted, canceled,
+terminal, stale or mismatched records deny. Caller must roll back on any
+exception. Authenticated locked selection, independent namespace pin and
+actual observer provenance remain future admitted caller obligations;
+typed objects and hashes are not attestation or access authority. No
+caller is enabled, no actual evidence is inserted, and no status,
+reservation, binding or infrastructure is changed.
 
 ## 4. End-to-end acceptance boundary
 
