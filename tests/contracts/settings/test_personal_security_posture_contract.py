@@ -80,6 +80,11 @@ def test_personal_history_label_allowlist(event_type: str, metadata: dict[str, o
     event.status = 'success'
     assert queries.personal_security_event_label(event) == label
     assert queries.authentication_event_kind(event) == 'unknown'
+    summary = queries.authentication_activity_summary([event])
+    assert summary['security'] == int(label is not None)
+    assert summary['unknown'] == int(label is None)
+    assert summary['total'] == 1
+    assert summary['success'] == summary['failed'] == 0
 
 
 def test_personal_query_fences_user_and_limit(monkeypatch: pytest.MonkeyPatch) -> None:
