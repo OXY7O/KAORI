@@ -130,3 +130,40 @@ def test_historical_claim_group_requires_exact_seven_active_resources(failure):
     else:
         with pytest.raises(service.RunRecoveryDenied):
             service._require_claims(rows, adoption, 'a' * 64, 31)
+
+
+@pytest.mark.parametrize('drift', [None, 'extra', 'fingerprint', 'resource', 'workload'])
+def test_recovery_requires_exact_stage_only_run_envelope(drift):
+    reservation_id = str(uuid4())
+    plan = SimpleNamespace(id=1, public_id=str(uuid4()), integration_instance_id=31)
+    adoption = SimpleNamespace(reservation_id=reservation_id, run_job_id=2, adopted_by_user_id=7)
+    fingerprint = 'a' * 64
+    payload = {
+        'reservation_id': reservation_id,
+        'plan_job_public_id': plan.public_id,
+        'plan_fingerprint': fingerprint,
+    }
+    run = SimpleNamespace(
+        id=2, parent_job_id=1, operation=service.RUN_OPERATION,
+        job_type='infrastructure_automation', queue_name='automation',
+        workload_class='validation', resource_group=None,
+        integration_type='configuration_automation', integration_instance_id=31,
+        scope_type='ansible_source_connection', scope_key='31', requested_by_user_id=7,
+        max_attempts=1, active_deduplication_key='fixture', completed_at=None,
+        celery_task_id='fixture-task', payload_json=payload,
+        parameter_fingerprint=service.payload_fingerprint(payload),
+    )
+    if drift == 'extra':
+        run.payload_json = payload | {'execution_authorized': True}
+        run.parameter_fingerprint = service.payload_fingerprint(run.payload_json)
+    elif drift == 'fingerprint':
+        run.parameter_fingerprint = 'b' * 64
+    elif drift == 'resource':
+        run.resource_group = 'foreign'
+    elif drift == 'workload':
+        run.workload_class = 'standard'
+    if drift is None:
+        service._require_run(run, plan, adoption, fingerprint)
+    else:
+        with pytest.raises(service.RunRecoveryDenied):
+            service._require_run(run, plan, adoption, fingerprint)
