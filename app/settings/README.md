@@ -147,3 +147,7 @@ Profile projects current MFA policy and verified-factor enrollment flag, effecti
 ### Personal authentication history (#5490)
 
 Existing authenticated Account GET, exact current-user scope, committed evidence only. Recorded Status and rolling 7/30-day or all-retained-time filters precede pagination; default five rows. Latest 1,000 matching retained records are available per filter, with an explicit cap indicator; count probe is limited to 1,001 matches and offset to 995. Stable newest-first timestamp/ID ordering, canonical pagination window, ordinary GET and shared numeric HTMX pagination. Offset pages are not a frozen evidence snapshot: concurrent events may shift boundaries. Summary and Hero count the displayed page, not all matching records. No arbitrary metadata search, global audit permission or provider request. Query performance and isolation require PostgreSQL qualification.
+
+### Shared local password interaction (#5491)
+
+Login and Local Database Account use the shared form-field password toggle and delegated controller. Each field is independently masked by default; confirmation feedback compares in-memory input values only and never replaces WTForms validation. Existing error associations, autocomplete, CSRF, credential ownership, session rotation and audit semantics remain authoritative. Local form opts out of HTMX history caching; no new persistence or external requests. Exact-candidate login/HTMX, no-JS and provider UAT remain pending.

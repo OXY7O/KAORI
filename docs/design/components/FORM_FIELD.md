@@ -57,3 +57,10 @@ Do not:
 - solve alignment with page-local `mt-*` offsets;
 - mix arbitrary input heights in one peer row;
 - duplicate the canonical select/input utility bundle in newly reviewed form fields.
+
+
+## Password Visibility (Login and Local Account)
+
+Use the existing field geometry with a relative input wrapper and `form_field.password_toggle(field.id, label)`. The native password control retains its original ID, name, autocomplete, validation, and server error references. Reserve right padding for the existing eye-button geometry; use independent accessible Show/Hide labels and aria-controls for each field.
+
+The shared `password_fields.js` controller uses delegated interaction and supports HTMX swaps. Buttons are hidden until initialization; plain HTML password forms continue to work without JavaScript. Reveal changes only input type; remask on normal submit and browser history restore. Never copy values into persistent storage, logs, requests or generated markup. Local Account disables HTMX history caching of its password form. Confirmation feedback is text-only, advisory and announced politely; no client-side policy or submit gate. Do not render these controls for provider-owned credential guidance.
