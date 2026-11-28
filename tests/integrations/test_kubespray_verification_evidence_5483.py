@@ -1,11 +1,14 @@
 """Partial observation candidate and caller-owned staging contract."""
 
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as Obj
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import Column, Integer, MetaData, Table, create_engine, insert
+from sqlalchemy.orm import Session
 
 from app.infrastructure_automation.kubernetes import verification_evidence as service
 from app.infrastructure_automation.kubernetes.inventory_document import digest
@@ -15,6 +18,7 @@ from app.infrastructure_automation.kubernetes.verification import (
     PilotVerificationIntent,
     verification_intent_fingerprint,
 )
+from app.models.audit import AuditEvent
 
 _CLUSTER = '00000000-0000-4000-8000-000000000001'
 _NAMESPACE = '00000000-0000-4000-8000-000000000002'
@@ -95,6 +99,7 @@ def staging(monkeypatch, readback):
         inventory_fingerprint='e' * 64, host_count=3,
     ))
     monkeypatch.setattr(service, '_reservation_rows', lambda *args: claims)
+    monkeypatch.setattr(service, '_candidate_audits', lambda *args: audits)
     monkeypatch.setattr(service, 'canonical_pilot_target', lambda *args, **kwargs: _TARGET)
     monkeypatch.setattr(service, 'db', Obj(session=Obj(add=audits.append, flush=lambda: events.append('flush'))))
     kwargs = dict(
@@ -185,3 +190,127 @@ def test_flush_failure_is_propagated_to_transaction_owner(staging, monkeypatch):
     assert staging.run.status == 'running'
     # The owner must roll back staged changes; this primitive never commits.
     assert len(staging.audits) == 1
+
+
+def _review(staging):
+    kwargs = {key: value for key, value in staging.kwargs.items() if key != 'readback'}
+    return service.review_current_partial_verification_evidence(**kwargs)
+
+
+def test_candidate_readback_matches_exact_audit_without_writes(staging, monkeypatch):
+    evidence = service.stage_partial_verification_evidence(**staging.kwargs)
+    monkeypatch.setattr(service, '_candidate_audits', lambda *args: staging.audits)
+    before = vars(staging.run).copy()
+    assert _review(staging) == evidence
+    assert vars(staging.run) == before
+    assert staging.events == ['flush']
+    assert len(staging.audits) == 1
+
+
+@pytest.mark.parametrize('failure', [
+    'missing', 'duplicate', 'audit_actor', 'audit_drift', 'record_extra', 'schema_bool',
+    'nested_extra', 'authority', 'record_future', 'record_before_observation',
+    'missing_readback', 'stale', 'permission', 'recovery_hold', 'target', 'canceled',
+])
+def test_current_candidate_denies_unqualified_record_or_context(staging, monkeypatch, failure):
+    evidence = service.stage_partial_verification_evidence(**staging.kwargs)
+    rows = list(staging.audits)
+    monkeypatch.setattr(service, '_candidate_audits', lambda *args: rows)
+    candidate = deepcopy(evidence)
+    if failure == 'missing':
+        rows.clear()
+    elif failure == 'duplicate':
+        rows.append(rows[0])
+    elif failure == 'audit_actor':
+        rows[0].actor_user_id = 10
+    elif failure == 'audit_drift':
+        rows[0].metadata_json = {**candidate, 'status': 'other'}
+    elif failure == 'record_extra':
+        candidate['extra'] = 'fixture'
+    elif failure == 'schema_bool':
+        candidate['schema_version'] = True
+    elif failure == 'nested_extra':
+        candidate['readback']['extra'] = 'fixture'
+    elif failure == 'authority':
+        candidate['provisioning_verified'] = True
+    elif failure == 'record_future':
+        candidate['recorded_at'] = (datetime.now(UTC) + timedelta(minutes=1)).isoformat()
+    elif failure == 'record_before_observation':
+        candidate['recorded_at'] = (staging.kwargs['readback'].observed_at - timedelta(seconds=1)).isoformat()
+    elif failure == 'missing_readback':
+        del candidate['readback']
+    elif failure == 'stale':
+        class FutureClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(minutes=3)
+
+        monkeypatch.setattr(service, 'datetime', FutureClock)
+        # Use real datetime type for parsing/awareness checks in this clock test.
+        monkeypatch.setattr(service, '_aware', lambda value: isinstance(value, datetime) and value.utcoffset() is not None)
+    elif failure == 'permission':
+        monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: False)
+    elif failure == 'target':
+        monkeypatch.setattr(service, 'canonical_pilot_target', lambda *args, **kwargs: (41, 42, 99))
+    elif failure == 'canceled':
+        staging.run.cancel_requested_at = datetime.now(UTC)
+    # Even recomputed fingerprints and matching audit mirrors cannot extend the schema.
+    if failure in (
+        'record_extra', 'schema_bool', 'nested_extra', 'authority',
+        'record_future', 'record_before_observation', 'missing_readback',
+    ):
+        material = {key: value for key, value in candidate.items() if key != 'evidence_fingerprint'}
+        candidate['evidence_fingerprint'] = service.payload_fingerprint(material)
+        rows[0].metadata_json = deepcopy(candidate)
+        staging.run.result_summary_json = {service._SLOT: candidate}
+    if failure == 'recovery_hold':
+        staging.run.result_summary_json = {service._SLOT: candidate, 'recovery_hold': {}}
+    before = vars(staging.run).copy()
+    with pytest.raises(service.VerificationEvidenceDenied):
+        _review(staging)
+    assert vars(staging.run) == before
+    assert staging.events == ['flush']
+
+
+def test_orphaned_audit_prevents_second_candidate(staging):
+    service.stage_partial_verification_evidence(**staging.kwargs)
+    staging.run.result_summary_json = None
+    with pytest.raises(service.VerificationEvidenceDenied):
+        service.stage_partial_verification_evidence(**staging.kwargs)
+    assert staging.run.result_summary_json is None
+    assert len(staging.audits) == 1
+    assert staging.events == ['flush']
+
+
+def test_candidate_audit_lookup_is_scoped_and_bounded(monkeypatch):
+    metadata = MetaData()
+    Table('users', metadata, Column('id', Integer, primary_key=True))
+    table = AuditEvent.__table__.to_metadata(metadata)
+    engine = create_engine('sqlite://')
+    try:
+        run = str(uuid4())
+        with engine.begin() as connection:
+            metadata.create_all(connection)
+            connection.execute(insert(table), [
+                {
+                    'id': index,
+                    'target_type': target_type,
+                    'target_id': target_id,
+                    'action': action,
+                    'summary': 'fixture',
+                }
+                for index, (target_type, target_id, action) in enumerate((
+                    ('other', run, service._ACTION),
+                    ('job_execution', run, service._ACTION),
+                    ('job_execution', str(uuid4()), service._ACTION),
+                    ('job_execution', run, 'other'),
+                    ('job_execution', run, service._ACTION),
+                    ('job_execution', run, service._ACTION),
+                ), start=1)
+            ])
+        with Session(engine) as session:
+            monkeypatch.setattr(service, 'AuditEvent', Obj(id=AuditEvent.id, query=session.query(AuditEvent)))
+            assert [row.id for row in service._candidate_audits(run)] == [2, 5]
+            assert service._candidate_audits(str(uuid4())) == []
+    finally:
+        engine.dispose()

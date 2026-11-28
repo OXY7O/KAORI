@@ -15,6 +15,7 @@ from app.infrastructure_automation.kubernetes.run_reservation import _reservatio
 from app.infrastructure_automation.kubernetes.verification import (
     ExpectedPilotNode,
     PilotReadback,
+    PilotVerificationDenied,
     PilotVerificationIntent,
     verification_intent_fingerprint,
 )
@@ -24,6 +25,7 @@ from app.infrastructure_automation.target_claims import connection_resource, end
 from app.models.audit import AuditEvent
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
+from app.models.job import JobExecution
 from app.models.kubernetes import KubernetesConnection
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
@@ -59,6 +61,7 @@ def _qualify_observation(
         or type(intent) is not PilotVerificationIntent
         or not _aware(started_at)
         or not _aware(readback.observed_at)
+        or readback.observed_at.utcoffset() != timedelta(0)
         or not _aware(now)
         or not started_at <= readback.observed_at <= now
         or now - readback.observed_at > timedelta(minutes=2)
@@ -88,7 +91,7 @@ def _qualify_observation(
     return readback.committed_summary()
 
 
-def stage_partial_verification_evidence(
+def _lock_verification_context(
     *,
     reservation_id: str,
     actor_id: int,
@@ -96,15 +99,8 @@ def stage_partial_verification_evidence(
     assignments: list[AutomationInventoryAssignment],
     kubernetes: KubernetesConnection,
     intent: PilotVerificationIntent,
-    readback: PilotReadback,
-) -> dict[str, Any]:
-    """Stage a candidate in the existing local security review transaction.
-
-    An independently admitted internal caller must own authenticated locked
-    canonical selections, independent namespace pin and direct observer
-    provenance. Typed objects and hashes are not access authority. Caller
-    must roll back on any failure. No public or worker caller exists.
-    """
+) -> tuple[JobExecution, JobExecution, str, tuple[int, int, int]]:
+    """Shared context for staging and review; canonical selection is caller-owned."""
     if (
         not local_security_review_enabled()
         or not _uuid(reservation_id)
@@ -121,7 +117,7 @@ def stage_partial_verification_evidence(
         or run.started_at is None
         or not _aware(run.started_at)
         or (previous is not None and (
-            not isinstance(previous, dict) or _SLOT in previous or 'recovery_hold' in previous
+            not isinstance(previous, dict) or 'recovery_hold' in previous
         ))
         or type(intent) is not PilotVerificationIntent
         or fingerprint != intent.plan_fingerprint
@@ -164,8 +160,13 @@ def stage_partial_verification_evidence(
         or not kubernetes.server.startswith('https://')
     ):
         raise _deny()
-    now = datetime.now(UTC)
-    summary = _qualify_observation(readback, intent, started_at=run.started_at, now=now, target=target)
+    return plan, run, fingerprint, target
+
+
+def _candidate_record(
+    *, reservation_id: str, actor_id: int, plan: JobExecution, run: JobExecution,
+    fingerprint: str, summary: dict[str, Any], recorded_at: datetime,
+) -> dict[str, Any]:
     evidence = {
         'schema_version': 1,
         'status': 'partial_observation_candidate',
@@ -174,7 +175,7 @@ def stage_partial_verification_evidence(
         'run_job_public_id': run.public_id,
         'plan_fingerprint': fingerprint,
         'observer_user_id': actor_id,
-        'recorded_at': now.isoformat(),
+        'recorded_at': recorded_at.isoformat(),
         'readback': summary,
         'worker_stopped_verified': False,
         'provisioning_verified': False,
@@ -182,7 +183,39 @@ def stage_partial_verification_evidence(
         'execution_authorized': False,
         'mutation_authorized': False,
     }
-    record = {**evidence, 'evidence_fingerprint': payload_fingerprint(evidence)}
+    return {**evidence, 'evidence_fingerprint': payload_fingerprint(evidence)}
+
+
+def stage_partial_verification_evidence(
+    *,
+    reservation_id: str,
+    actor_id: int,
+    ansible: IntegrationInstance,
+    assignments: list[AutomationInventoryAssignment],
+    kubernetes: KubernetesConnection,
+    intent: PilotVerificationIntent,
+    readback: PilotReadback,
+) -> dict[str, Any]:
+    """Stage only in caller-owned local review transaction; rollback on any failure.
+
+    Authenticated locked selections, independent namespace pin and direct
+    observer provenance remain separate obligations. No enabled caller exists.
+    """
+    plan, run, fingerprint, target = _lock_verification_context(
+        reservation_id=reservation_id, actor_id=actor_id, ansible=ansible, assignments=assignments,
+        kubernetes=kubernetes, intent=intent,
+    )
+    previous = run.result_summary_json
+    if (previous is not None and _SLOT in previous) or _candidate_audits(run.public_id):
+        raise _deny()
+    if run.started_at is None:
+        raise _deny()
+    now = datetime.now(UTC)
+    summary = _qualify_observation(readback, intent, started_at=run.started_at, now=now, target=target)
+    record = _candidate_record(
+        reservation_id=reservation_id, actor_id=actor_id, plan=plan, run=run,
+        fingerprint=fingerprint, summary=summary, recorded_at=now,
+    )
     run.result_summary_json = {**(previous or {}), _SLOT: record}
     db.session.add(AuditEvent(
         actor_user_id=actor_id,
@@ -194,3 +227,98 @@ def stage_partial_verification_evidence(
     ))
     db.session.flush()
     return record
+
+
+def _utc_time(value: object) -> datetime:
+    if type(value) is not str or len(value) > 40:
+        raise _deny()
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise _deny() from None
+    if parsed.utcoffset() != timedelta(0) or parsed.isoformat() != value:
+        raise _deny()
+    return parsed
+
+
+def _restore_readback(summary: object) -> PilotReadback:
+    if type(summary) is not dict:
+        raise _deny()
+    try:
+        return PilotReadback(
+            cluster_identity_fingerprint=summary['cluster_identity_fingerprint'],
+            node_identity_fingerprint=summary['node_identity_fingerprint'],
+            plan_fingerprint=summary['plan_fingerprint'],
+            observed_at=_utc_time(summary['observed_at']),
+            node_runtime_fingerprint=summary['node_runtime_fingerprint'],
+            dns_endpoint_fingerprint=summary['dns_endpoint_fingerprint'],
+            intent_fingerprint=summary['intent_fingerprint'],
+            node_count=summary['node_count'],
+            control_plane_count=summary['control_plane_count'],
+            worker_count=summary['worker_count'],
+            api_ready=summary['api_ready'],
+            api_etcd_ready=summary['api_etcd_ready'],
+            core_components_ready=summary['core_components_ready'],
+            dns_deployment_ready=summary['dns_deployment_ready'],
+            provisioning_verified=summary['provisioning_verified'],
+            mutation_authorized=summary['mutation_authorized'],
+        )
+    except KeyError:
+        raise _deny() from None
+
+
+def _candidate_audits(run_public_id: str) -> list[AuditEvent]:
+    return list(AuditEvent.query.filter_by(
+        target_type='job_execution', target_id=run_public_id, action=_ACTION,
+    ).order_by(AuditEvent.id).limit(2).populate_existing().all())
+
+
+def review_current_partial_verification_evidence(
+    *,
+    reservation_id: str,
+    actor_id: int,
+    ansible: IntegrationInstance,
+    assignments: list[AutomationInventoryAssignment],
+    kubernetes: KubernetesConnection,
+    intent: PilotVerificationIntent,
+) -> dict[str, Any]:
+    """Requalify a candidate and its exact audit mirror; never a completion permit.
+
+    The original independent observer must still be permitted. Caller owns
+    the transaction and authenticated, locked canonical selection. This
+    checks consistency, not a cryptographic attestation or live API state.
+    No database writes, provider access, commit or reservation release.
+    """
+    plan, run, fingerprint, target = _lock_verification_context(
+        reservation_id=reservation_id, actor_id=actor_id, ansible=ansible, assignments=assignments,
+        kubernetes=kubernetes, intent=intent,
+    )
+    previous = run.result_summary_json
+    record = previous.get(_SLOT) if isinstance(previous, dict) else None
+    if type(record) is not dict or run.started_at is None:
+        raise _deny()
+    now = datetime.now(UTC)
+    recorded_at = _utc_time(record.get('recorded_at'))
+    readback = _restore_readback(record.get('readback'))
+    if not readback.observed_at <= recorded_at <= now:
+        raise _deny()
+    try:
+        summary = _qualify_observation(readback, intent, started_at=run.started_at, now=now, target=target)
+    except PilotVerificationDenied:
+        raise _deny() from None
+    expected = _candidate_record(
+        reservation_id=reservation_id, actor_id=actor_id, plan=plan, run=run,
+        fingerprint=fingerprint, summary=summary, recorded_at=recorded_at,
+    )
+    # Compare canonical JSON fingerprints rather than Python equality (True == 1).
+    if payload_fingerprint(record) != payload_fingerprint(expected):
+        raise _deny()
+    rows = _candidate_audits(run.public_id)
+    if (
+        len(rows) != 1
+        or rows[0].actor_user_id != actor_id
+        or not isinstance(rows[0].metadata_json, dict)
+        or payload_fingerprint(rows[0].metadata_json) != payload_fingerprint(expected)
+    ):
+        raise _deny()
+    return expected
