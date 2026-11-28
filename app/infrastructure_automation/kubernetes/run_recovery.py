@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION, PLAN_RESULT_TYPE
+from app.infrastructure_automation.kubernetes.run_envelope import matches_review_run_envelope
 from app.infrastructure_automation.kubernetes.run_reservation import RUN_OPERATION, _reservation_rows
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.infrastructure_automation.target_claims import connection_resource
@@ -147,9 +148,10 @@ def _require_run(
         or run.completed_at is not None
         or not run.celery_task_id
         or not isinstance(payload, dict)
-        or payload.get('reservation_id') != adoption.reservation_id
-        or payload.get('plan_job_public_id') != plan.public_id
-        or payload.get('plan_fingerprint') != fingerprint
+        or not matches_review_run_envelope(
+            payload, reservation_id=adoption.reservation_id,
+            plan_job_public_id=plan.public_id, plan_fingerprint=fingerprint,
+        )
         or payload_fingerprint(payload) != run.parameter_fingerprint
     ):
         raise _deny()

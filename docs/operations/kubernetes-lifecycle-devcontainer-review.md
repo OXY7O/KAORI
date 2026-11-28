@@ -88,6 +88,7 @@ python -m pytest -q \
   tests/integrations/test_vault_credential_version_proof_5184.py \
   tests/integrations/test_ephemeral_ssh_material_5204.py \
   tests/integrations/test_kubespray_run_adoption_4801.py \
+  tests/integrations/test_kubespray_run_envelope_5481.py \
   tests/platform_operations/jobs/test_job_transactional_persistence.py \
   tests/contracts/platform_operations/test_infrastructure_automation_workspace_5157_contract.py
 ```
@@ -301,6 +302,18 @@ the in-memory predicate is not an independent database refresh or access
 approval. No binding is created or enabled. Readback schema v4 correlates
 connection, instance and primary binding IDs in the v2 cluster identity
 fingerprint alongside the independently pinned namespace UID.
+
+### Exact stage-only Run envelope (#5481)
+
+The internal reservation adoption boundary now accepts only the three
+canonical redacted correlation fields: reservation UUID, Plan public UUID,
+and lowercase SHA-256 Plan fingerprint. Extra parameters or payload fields,
+caller-provided priority/deduplication/resource overrides and a non-validation
+workload are rejected before staging. The staged child and historical
+recovery hold reader requalify the same exact envelope. A malformed historical
+record requires separate reconciliation; claims are not released. This is a
+review-only contract, not an executable Run envelope. A future admitted native
+Run must use its separately reviewed domain schema and authorization.
 
 ## 4. End-to-end acceptance boundary
 

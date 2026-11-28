@@ -19,6 +19,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.plan_approval import review_current_plan_acknowledgement
 from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION
+from app.infrastructure_automation.kubernetes.run_envelope import matches_review_run_envelope
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.infrastructure_automation.target_claims import connection_resource, endpoint_resource, host_resource
 from app.models.audit import AuditEvent
@@ -250,6 +251,8 @@ def _require_staged_child(
         or child.operation != RUN_OPERATION
         or child.job_type != 'infrastructure_automation'
         or child.queue_name != 'automation'
+        or child.workload_class != 'validation'
+        or child.resource_group is not None
         or child.integration_type != 'configuration_automation'
         or child.integration_instance_id != plan.integration_instance_id
         or child.scope_type != 'ansible_source_connection'
@@ -268,9 +271,10 @@ def _require_staged_child(
     payload = child.payload_json
     if (
         not isinstance(payload, dict)
-        or payload.get('reservation_id') != reservation_id
-        or payload.get('plan_job_public_id') != plan.public_id
-        or payload.get('plan_fingerprint') != plan_fingerprint
+        or not matches_review_run_envelope(
+            payload, reservation_id=reservation_id,
+            plan_job_public_id=plan.public_id, plan_fingerprint=plan_fingerprint,
+        )
         or payload_fingerprint(payload) != child.parameter_fingerprint
     ):
         raise _deny()
@@ -285,6 +289,10 @@ def _require_run_spec(
         or spec.operation != RUN_OPERATION
         or spec.job_type != 'infrastructure_automation'
         or spec.queue_name != 'automation'
+        or spec.workload_class != 'validation'
+        or spec.resource_group is not None
+        or spec.deduplication_key is not None
+        or spec.priority is not None
         or spec.integration_type != 'configuration_automation'
         or spec.integration_instance_id != plan.integration_instance_id
         or spec.scope_type != 'ansible_source_connection'
@@ -293,11 +301,14 @@ def _require_run_spec(
         or type(spec.max_attempts) is not int
         or spec.max_attempts != 1
         or spec.celery_task_id is not None
-        or not isinstance(spec.parameters, dict)
-        or spec.parameters.get('reservation_id') != reservation_id
-        or spec.parameters.get('plan_job_public_id') != plan.public_id
-        or spec.parameters.get('plan_fingerprint') != plan_fingerprint
-        or (spec.payload is not None and payload_fingerprint(spec.payload) != payload_fingerprint(spec.parameters))
+        or not matches_review_run_envelope(
+            spec.parameters, reservation_id=reservation_id,
+            plan_job_public_id=plan.public_id, plan_fingerprint=plan_fingerprint,
+        )
+        or (spec.payload is not None and not matches_review_run_envelope(
+            spec.payload, reservation_id=reservation_id,
+            plan_job_public_id=plan.public_id, plan_fingerprint=plan_fingerprint,
+        ))
     ):
         raise _deny()
 
