@@ -8,10 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from app.infrastructure_automation.source import AutomationPilotDenied, _git, _source_file
+from app.infrastructure_automation.source import AutomationPilotDenied, _git
 
 REMOTE_CANDIDATE_SHA = '9e2ca3e636a0d088eddc195fefe8733f5eee979a'
 REMOTE_OPERATION = 'linux.remote_preflight.v1'
@@ -58,8 +63,35 @@ class RemoteSourceReview:
     execution_authorized: bool = False
 
 
-def review_remote_source_candidate(source_path: str) -> RemoteSourceReview:
-    """Check exact candidate Git identity and reviewed blobs; never run Ansible."""
+def _raw_blob(content: bytes) -> str:
+    # Git SHA-1 blob identity, not an independent signature or trust authority.
+    return hashlib.sha1(
+        f'blob {len(content)}\0'.encode('ascii') + content, usedforsecurity=False
+    ).hexdigest()
+
+
+def _read_pinned_blob(root: Path, filename: str, expected: str) -> bytes:
+    """Read bounded regular-file bytes with no Git checkout filters."""
+    path = root / filename
+    if path.resolve(strict=True) != path:
+        raise AutomationPilotDenied('Remote review source file is unqualified')
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+            raise AutomationPilotDenied('Remote review source file is unqualified')
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            content = stream.read(65537)
+        if len(content) != info.st_size or _raw_blob(content) != expected:
+            raise AutomationPilotDenied('Remote review source blob is unqualified')
+        return content
+    finally:
+        os.close(fd)
+
+
+def _review_source_bytes(source_path: str) -> tuple[RemoteSourceReview, dict[str, bytes]]:
+    """Check exact Git identity and actual reviewed bytes; no Ansible invocation."""
     try:
         root = Path(source_path).resolve(strict=True)
         if not root.is_dir() or _git(root, 'rev-parse', '--show-toplevel') != str(root):
@@ -70,17 +102,15 @@ def review_remote_source_candidate(source_path: str) -> RemoteSourceReview:
             raise AutomationPilotDenied('Remote review source revision is unqualified')
         if _git(root, 'status', '--porcelain', '--untracked-files=all'):
             raise AutomationPilotDenied('Remote review source contains uncommitted changes')
-        for filename, expected_blob in _EXPECTED_BLOBS.items():
-            path = _source_file(root, filename)
-            if (root / filename).is_symlink() or path.stat().st_size > 65536:
-                raise AutomationPilotDenied('Remote review source file is unqualified')
-            if _git(root, 'hash-object', filename) != expected_blob:
-                raise AutomationPilotDenied('Remote review source blob is unqualified')
-        manifest = json.loads(_source_file(root, REMOTE_MANIFEST).read_text(encoding='utf-8'))
+        contents = {
+            filename: _read_pinned_blob(root, filename, expected_blob)
+            for filename, expected_blob in _EXPECTED_BLOBS.items()
+        }
+        manifest = json.loads(contents[REMOTE_MANIFEST].decode('utf-8'))
         # Compare canonical wire shape, not Python equality (True == 1).
         if json.dumps(manifest, sort_keys=True) != json.dumps(_EXPECTED_MANIFEST, sort_keys=True):
             raise AutomationPilotDenied('Remote review operation is unqualified')
-    except (OSError, TypeError, ValueError) as exc:
+    except (OSError, TypeError, ValueError, RuntimeError) as exc:
         raise AutomationPilotDenied('Remote preflight source review is unavailable') from exc
     material = {
         'schema': 'kaori.automation.remote_source_review.v1',
@@ -88,4 +118,43 @@ def review_remote_source_candidate(source_path: str) -> RemoteSourceReview:
         'blobs': _EXPECTED_BLOBS,
     }
     digest = hashlib.sha256(json.dumps(material, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    return RemoteSourceReview(REMOTE_CANDIDATE_SHA, digest)
+    return RemoteSourceReview(REMOTE_CANDIDATE_SHA, digest), contents
+
+
+def review_remote_source_candidate(source_path: str) -> RemoteSourceReview:
+    """Review exact raw source bytes, not checkout filters or a runtime permit."""
+    review, _ = _review_source_bytes(source_path)
+    return review
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RemoteSourceSnapshot:
+    root: Path
+    review: RemoteSourceReview
+    execution_authorized: bool = False
+
+
+@contextmanager
+def prepare_remote_source_candidate(source_path: str) -> Iterator[RemoteSourceSnapshot]:
+    """Stage only verified allowlisted source bytes, with ordinary-exit cleanup.
+
+    Nonsecret review material only. No inventory, plugins, Git metadata,
+    credential files, environment or Runner invocation. The future worker
+    must separately admit source/runtime/target and isolate Runner.
+    """
+    review, contents = _review_source_bytes(source_path)
+    with TemporaryDirectory(prefix='kaori-remote-source-') as directory:
+        root = Path(directory)
+        try:
+            root.chmod(0o700)
+            for filename, content in contents.items():
+                path = root / filename
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(content)
+                if _read_pinned_blob(root, filename, _EXPECTED_BLOBS[filename]) != content:
+                    raise AutomationPilotDenied('Remote review source snapshot is unqualified')
+        except (OSError, ValueError, TypeError, RuntimeError):
+            raise AutomationPilotDenied('Remote review source snapshot is unavailable') from None
+        yield RemoteSourceSnapshot(root, review)
