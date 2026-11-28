@@ -130,3 +130,30 @@ def test_permission_and_original_requester_denied(store, monkeypatch):
     assert _review(store, actor=7) is None
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: False)
     assert _review(store) is None
+
+
+@pytest.mark.parametrize('failure', [None, 'before_hold', 'missing_claim', 'hold_drift', 'claim_drift'])
+def test_held_run_claim_requires_current_hold_and_post_hold_observation(store, monkeypatch, failure):
+    recorded = store.now - timedelta(seconds=6)
+    if failure == 'before_hold':
+        recorded = store.now - timedelta(seconds=4)
+    hold = {'recorded_at': recorded.isoformat(), 'status': 'recovery_required'}
+    final_hold = {**hold, 'status': 'foreign'} if failure == 'hold_drift' else hold
+    holds = iter((hold, final_hold))
+    monkeypatch.setattr(service, 'review_current_recovery_hold', lambda **kwargs: next(holds))
+    claim = _review(store)
+    assert claim is not None
+    final_claim = None if failure == 'claim_drift' else claim
+    claims = iter((None if failure == 'missing_claim' else claim, final_claim))
+    monkeypatch.setattr(service, 'review_run_cessation_claim', lambda **kwargs: next(claims))
+    result = service.review_held_run_cessation_claim(reservation_id=store.reservation, owner_id=9)
+    if failure is not None:
+        assert result is None
+        return
+    assert result is not None
+    assert result.hold_fingerprint == service.payload_fingerprint(hold)
+    assert result.claim_fingerprint == claim.fingerprint
+    assert result.worker_stopped_verified is False
+    assert result.reservation_released is False
+    assert result.execution_authorized is False
+    assert result.mutation_authorized is False

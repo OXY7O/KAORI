@@ -13,13 +13,18 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.access.scope_policy import lock_explicit_permissions
-from app.infrastructure_automation.kubernetes.run_recovery import _lock_adopted_run, _uuid
+from app.infrastructure_automation.kubernetes.run_recovery import (
+    _lock_adopted_run,
+    _uuid,
+    review_current_recovery_hold,
+)
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
     canonical_statement,
     verify_statement,
 )
 from app.models.job import JobExecution
+from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.security.authority_files import read_authority_file
 
 _AUTHORITY_DIR = Path('/run/kaori/automation-worker-authority')
@@ -195,3 +200,39 @@ def review_run_cessation_claim(*, reservation_id: str, actor_id: int) -> RunCess
         return None
     final = _verify_claim(selector, now=datetime.now(UTC))
     return claim if final == claim else None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class HeldRunCessationReview:
+    hold_fingerprint: str
+    claim_fingerprint: str
+    observed_at: datetime
+    expires_at: datetime
+    worker_stopped_verified: bool = False
+    provisioning_verified: bool = False
+    reservation_released: bool = False
+    execution_authorized: bool = False
+    mutation_authorized: bool = False
+
+
+def review_held_run_cessation_claim(*, reservation_id: str, owner_id: int) -> HeldRunCessationReview | None:
+    """Correlate a fresh signed assertion to a current canonical recovery hold.
+
+    Caller owns authenticated selection and transaction cleanup. Neither
+    record proves actual worker or remote descendant cessation.
+    """
+    hold = review_current_recovery_hold(reservation_id=reservation_id, owner_id=owner_id)
+    recorded_at = _time(hold.get('recorded_at'))
+    if recorded_at is None:
+        return None
+    claim = review_run_cessation_claim(reservation_id=reservation_id, actor_id=owner_id)
+    if claim is None or claim.observed_at < recorded_at:
+        return None
+    final_hold = review_current_recovery_hold(reservation_id=reservation_id, owner_id=owner_id)
+    fingerprint = payload_fingerprint(hold)
+    if payload_fingerprint(final_hold) != fingerprint:
+        return None
+    final_claim = review_run_cessation_claim(reservation_id=reservation_id, actor_id=owner_id)
+    if final_claim != claim or datetime.now(UTC) >= claim.expires_at:
+        return None
+    return HeldRunCessationReview(fingerprint, claim.fingerprint, claim.observed_at, claim.expires_at)

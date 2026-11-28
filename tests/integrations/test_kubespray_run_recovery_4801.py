@@ -1,5 +1,6 @@
 """Recovery hold tests: no worker, provider operation or claim release."""
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -66,6 +67,7 @@ def test_hold_commits_audit_without_changing_execution_or_claims(monkeypatch, fa
         return plan, run, 'a' * 64
 
     monkeypatch.setattr(service, '_lock_adopted_run', lock)
+    monkeypatch.setattr(service, '_recovery_audits', lambda *args: audits)
     monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
         add=audits.append, commit=lambda: events.append('commit'), rollback=lambda: events.append('rollback'),
     )))
@@ -167,3 +169,86 @@ def test_recovery_requires_exact_stage_only_run_envelope(drift):
     else:
         with pytest.raises(service.RunRecoveryDenied):
             service._require_run(run, plan, adoption, fingerprint)
+
+
+@pytest.fixture
+def held(monkeypatch):
+    run = _run()
+    plan = SimpleNamespace(public_id=str(uuid4()))
+    run.public_id = str(uuid4())
+    reservation = str(uuid4())
+    audits, events = [], []
+    monkeypatch.setattr(service, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(service, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: True)
+    monkeypatch.setattr(service, '_lock_adopted_run', lambda *args: (plan, run, 'a' * 64))
+    monkeypatch.setattr(service, '_recovery_audits', lambda *args: audits)
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
+        add=audits.append, commit=lambda: events.append('commit'), rollback=lambda: events.append('rollback'),
+    )))
+    with Flask(__name__).app_context():
+        record = service.record_run_recovery_hold(reservation_id=reservation, owner_id=9)
+        yield SimpleNamespace(run=run, reservation=reservation, audits=audits, events=events, record=record)
+
+
+def test_exact_recovery_hold_readback_is_read_only(held):
+    before = vars(held.run).copy()
+    assert service.review_current_recovery_hold(reservation_id=held.reservation, owner_id=9) == held.record
+    assert vars(held.run) == before
+    assert held.events == ['commit']
+
+
+@pytest.mark.parametrize('failure', [
+    'missing_audit', 'duplicate_audit', 'wrong_actor', 'audit_drift', 'summary_missing',
+    'extra', 'schema_bool', 'authority', 'foreign_plan', 'future', 'before_queue',
+    'heartbeat', 'status', 'permission', 'disabled',
+])
+def test_recovery_hold_currentness_denies(held, monkeypatch, failure):
+    record = deepcopy(held.record)
+    if failure == 'missing_audit':
+        held.audits.clear()
+    elif failure == 'duplicate_audit':
+        held.audits.append(held.audits[0])
+    elif failure == 'wrong_actor':
+        held.audits[0].actor_user_id = 10
+    elif failure == 'audit_drift':
+        held.audits[0].metadata_json = {**record, 'reason_code': 'foreign'}
+    elif failure == 'summary_missing':
+        held.run.result_summary_json = None
+    elif failure == 'heartbeat':
+        held.run.heartbeat_at = datetime.now(UTC)
+    elif failure == 'status':
+        held.run.status = 'cancel_requested'
+    elif failure == 'permission':
+        monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: False)
+    elif failure == 'disabled':
+        monkeypatch.setattr(service, 'local_security_review_enabled', lambda: False)
+    else:
+        if failure == 'extra':
+            record['extra'] = 'fixture'
+        elif failure == 'schema_bool':
+            record['schema_version'] = True
+        elif failure == 'authority':
+            record['worker_stopped_verified'] = True
+        elif failure == 'foreign_plan':
+            record['plan_fingerprint'] = 'b' * 64
+        elif failure == 'future':
+            record['recorded_at'] = (datetime.now(UTC) + timedelta(minutes=1)).isoformat()
+        else:
+            record['recorded_at'] = (held.run.queued_at - timedelta(seconds=1)).isoformat()
+        held.run.result_summary_json = {'recovery_hold': record}
+        held.audits[0].metadata_json = deepcopy(record)
+    before = vars(held.run).copy()
+    with pytest.raises(service.RunRecoveryDenied):
+        service.review_current_recovery_hold(reservation_id=held.reservation, owner_id=9)
+    assert vars(held.run) == before
+    assert held.events == ['commit']
+
+
+def test_orphaned_recovery_audit_denies_replay(held):
+    held.run.result_summary_json = None
+    with pytest.raises(service.RunRecoveryDenied):
+        service.record_run_recovery_hold(reservation_id=held.reservation, owner_id=9)
+    assert held.run.result_summary_json is None
+    assert len(held.audits) == 1
+    assert held.events == ['commit', 'rollback']
