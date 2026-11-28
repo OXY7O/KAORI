@@ -51,7 +51,7 @@ class PersonalActivityPage:
     status: str
     time_range: str
     capped: bool
-    per_page: int = DEFAULT_PER_PAGE
+    per_page: int = PERSONAL_ACTIVITY_PAGE_SIZE
 
     @property
     def pagination(self) -> PaginationWindow:
@@ -63,7 +63,7 @@ class PersonalActivityPage:
 
 
 def personal_authentication_history(
-    user_id: int, *, page: int = 1, per_page: int = DEFAULT_PER_PAGE, status: str = 'all', time_range: str = 'all',
+    user_id: int, *, page: int = 1, per_page: int = PERSONAL_ACTIVITY_PAGE_SIZE, status: str = 'all', time_range: str = 'all',
     now: datetime | None = None,
 ) -> PersonalActivityPage:
     """Bound personal history before materializing rows; never accept a user selector."""
