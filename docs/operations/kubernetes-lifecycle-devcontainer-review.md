@@ -363,6 +363,20 @@ ceased, or independent dispatch provenance was resolved. All authority
 flags remain false. No caller, signing service, mount, actual receipt,
 terminal transition, retry or release is enabled by this change.
 
+### Recovery hold and signed cessation correlation (#5503)
+
+The existing recovery hold can be read back under the adopted Run locks
+only by its original currently permitted independent owner. The exact
+canonical historical record is reconstructed against current Run state,
+the stale policy and the original timestamp, and must match exactly one
+canonical AuditEvent. An orphaned audit prevents another hold. Changed
+status/heartbeat, policy or ledger denies currentness without clearing the
+hold or releasing claims. The internal held-Run cessation reader then
+requires a current signed claim observed after that hold, and rechecks
+both records before returning non-authorizing correlation fingerprints.
+No actual runtime cessation, trusted dispatch linkage, remote descendant
+termination, terminal transition, retry, binding or release is inferred.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

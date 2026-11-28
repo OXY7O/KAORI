@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from flask import current_app
@@ -18,7 +19,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION, PLAN_RESULT_TYPE
 from app.infrastructure_automation.kubernetes.run_envelope import matches_review_run_envelope
 from app.infrastructure_automation.kubernetes.run_reservation import RUN_OPERATION, _reservation_rows
-from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.security_review import begin_security_review_transaction, local_security_review_enabled
 from app.infrastructure_automation.target_claims import connection_resource
 from app.models.audit import AuditEvent
 from app.models.automation import AutomationRunReservationAdoption, AutomationRunTargetClaim
@@ -190,6 +191,85 @@ def _lock_adopted_run(reservation_id: str, owner_id: int) -> tuple[JobExecution,
     return plan, run, fingerprint
 
 
+def _hold_record(
+    *, reservation_id: str, owner_id: int, plan: JobExecution, run: JobExecution,
+    fingerprint: str, reason: str, recorded_at: datetime,
+) -> dict[str, Any]:
+    return {
+        'schema_version': 1,
+        'status': 'recovery_required',
+        'reason_code': reason,
+        'reservation_id': reservation_id,
+        'plan_job_public_id': plan.public_id,
+        'run_job_public_id': run.public_id,
+        'plan_fingerprint': fingerprint,
+        'recovery_owner_user_id': owner_id,
+        'recorded_at': recorded_at.isoformat(),
+        'observed_job_status': run.status,
+        'worker_stopped_verified': False,
+        'provisioning_verified': False,
+        'reservation_released': False,
+        'execution_authorized': False,
+    }
+
+
+def _recovery_audits(run_public_id: str) -> list[AuditEvent]:
+    return list(AuditEvent.query.filter_by(
+        target_type='job_execution', target_id=run_public_id, action=_ACTION,
+    ).order_by(AuditEvent.id).limit(2).populate_existing().all())
+
+
+def _recorded_at(value: object) -> datetime:
+    if type(value) is not str or len(value) > 40:
+        raise _deny()
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise _deny() from None
+    if parsed.utcoffset() != timedelta(0) or parsed.isoformat() != value:
+        raise _deny()
+    return parsed
+
+
+def review_current_recovery_hold(*, reservation_id: str, owner_id: int) -> dict[str, Any]:
+    """Review exact historical hold under caller-owned locks, never cessation proof.
+
+    A changed status, newer heartbeat or changed stale policy may invalidate
+    currentness but never remove the hold or release any resource claim.
+    """
+    if (
+        not local_security_review_enabled()
+        or not _uuid(reservation_id)
+        or type(owner_id) is not int or owner_id <= 0
+        or not lock_explicit_permissions(owner_id, _PERMISSIONS)
+    ):
+        raise _deny()
+    plan, run, fingerprint = _lock_adopted_run(reservation_id, owner_id)
+    previous = run.result_summary_json
+    record = previous.get('recovery_hold') if isinstance(previous, dict) else None
+    if type(record) is not dict or not _aware(run.queued_at):
+        raise _deny()
+    recorded_at = _recorded_at(record.get('recorded_at'))
+    if not run.queued_at <= recorded_at <= datetime.now(UTC):
+        raise _deny()
+    reason = _stale_reason(run, recorded_at)
+    expected = _hold_record(
+        reservation_id=reservation_id, owner_id=owner_id, plan=plan, run=run,
+        fingerprint=fingerprint, reason=reason, recorded_at=recorded_at,
+    )
+    if payload_fingerprint(record) != payload_fingerprint(expected):
+        raise _deny()
+    rows = _recovery_audits(run.public_id)
+    if (
+        len(rows) != 1
+        or rows[0].actor_user_id != owner_id
+        or not isinstance(rows[0].metadata_json, dict)
+        or payload_fingerprint(rows[0].metadata_json) != payload_fingerprint(expected)
+    ):
+        raise _deny()
+    return expected
+
+
 def record_run_recovery_hold(*, reservation_id: str, owner_id: int) -> dict:
     """Commit a local independent operator hold and audit, not a Run permit.
 
@@ -213,22 +293,12 @@ def record_run_recovery_hold(*, reservation_id: str, owner_id: int) -> dict:
         previous = run.result_summary_json
         if previous is not None and (not isinstance(previous, dict) or 'recovery_hold' in previous):
             raise _deny()
-        evidence = {
-            'schema_version': 1,
-            'status': 'recovery_required',
-            'reason_code': reason,
-            'reservation_id': reservation_id,
-            'plan_job_public_id': plan.public_id,
-            'run_job_public_id': run.public_id,
-            'plan_fingerprint': fingerprint,
-            'recovery_owner_user_id': owner_id,
-            'recorded_at': now.isoformat(),
-            'observed_job_status': run.status,
-            'worker_stopped_verified': False,
-            'provisioning_verified': False,
-            'reservation_released': False,
-            'execution_authorized': False,
-        }
+        if _recovery_audits(run.public_id):
+            raise _deny()
+        evidence = _hold_record(
+            reservation_id=reservation_id, owner_id=owner_id, plan=plan, run=run,
+            fingerprint=fingerprint, reason=reason, recorded_at=now,
+        )
         run.result_summary_json = {**(previous or {}), 'recovery_hold': evidence}
         run.progress_message = 'Recovery required; worker outcome unverified; targets retained'
         db.session.add(AuditEvent(
