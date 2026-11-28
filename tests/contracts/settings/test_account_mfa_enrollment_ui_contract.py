@@ -92,7 +92,7 @@ def test_mfa_recovery_regeneration_has_symmetric_cards_and_inline_form() -> None
     assert 'class="mt-5 grid gap-3 lg:grid-cols-12 lg:items-end"' in recovery
     assert 'min-w-0 lg:col-span-4' in recovery
     assert "'lg:col-span-4' if can_change_password else 'lg:col-span-8'" in recovery
-    assert 'min-h-11 w-full items-center justify-center' in recovery
+    assert "action_button.classes('primary', full=true)" in recovery
     assert 'data-account-mfa-recovery-steps="compact"' in recovery
     assert 'mt-auto pt-5' in recovery
     assert 'sm:grid-cols-3' in recovery
@@ -113,6 +113,7 @@ def test_mfa_recovery_regeneration_has_symmetric_cards_and_inline_form() -> None
 def test_mfa_sensitive_mutations_keep_original_server_contracts() -> None:
     html = source()
     assert html.count('name="csrf_token"') == 4
+    assert 'data-mfa-confirm-unavailable="true"' in html
     assert html.count("url_for('settings.account', tab='mfa')") == 4
     for action in ('begin', 'confirm', 'regenerate', 'cancel'):
         assert f'name="mfa_action" value="{action}"' in html
@@ -278,3 +279,16 @@ def test_mfa_backend_queues_full_page_feedback_and_protects_one_time_response() 
     assert 'activity_audit_saved=True' in routes
     assert 'notification_deck_visible=False' in routes
     assert 'mfa_feedback' not in routes
+
+
+def test_mfa_verification_is_conditioned_on_owned_pending_state() -> None:
+    html = source()
+    confirm = html.split('id="account-mfa-step-two"', 1)[1].split('data-account-mfa-recovery-layout', 1)[0]
+    assert confirm.index('{% if mfa_state.enrollment_pending %}') < confirm.index('value="confirm"')
+    assert confirm.index('value="confirm"') < confirm.index('data-mfa-confirm-unavailable="true"')
+    assert "action_button.classes('primary')" in html
+    assert "action_button.classes('secondary')" in html
+    assert 'mfa_state.enrolled and mfa_state.recovery_count == 0' in html
+    hero = (ROOT / 'app/templates/settings/account/partials/_hero.html').read_text(encoding='utf-8')
+    assert "active_tab == 'mfa'" in hero
+    assert "context_header('Authentication Security'" in hero
