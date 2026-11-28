@@ -55,7 +55,8 @@ def test_profile_workspace_is_full_width_without_right_information_column() -> N
     assert 'Assigned Role' in profile
     assert 'Account Lifecycle' in profile
     assert 'Administrative Tier' in profile
-    assert 'md:grid-cols-3' in profile
+    assert 'data-account-posture-layout="grouped"' in profile
+    assert profile.count('xl:row-span-4 xl:grid xl:grid-rows-subgrid') == 2
     assert 'xl:grid-cols-4' not in profile
 
     assert 'Identity Profile' in profile
@@ -260,13 +261,14 @@ def test_provider_credential_guidance_reuses_local_visual_grammar_without_a_writ
     assert "'Record Audit Event'" not in provider_flow.split('{% endif %}', 1)[0]
 
 
-def test_credential_workspace_uses_natural_top_aligned_columns() -> None:
+def test_credential_workspace_uses_shared_natural_row_tracks() -> None:
     page = read('app/templates/settings/account/partials/_page_content.html')
     credentials = read('app/templates/settings/account/partials/_change_password.html')
     context = read('app/templates/settings/account/partials/_credential_information.html')
 
     assert 'data-credential-workspace-layout="natural-columns"' in page
-    assert 'xl:items-start' in page
+    assert 'xl:items-start' not in page
+    assert page.count('xl:row-span-2 xl:grid xl:grid-rows-subgrid') == 2
     assert 'xl:items-stretch' not in page
     assert 'xl:col-span-7 xl:h-full' not in page
     assert 'xl:col-span-5 xl:h-full' not in page
@@ -274,7 +276,8 @@ def test_credential_workspace_uses_natural_top_aligned_columns() -> None:
     assert 'flex h-full flex-col overflow-hidden' not in credentials
     assert 'data-credential-security-panel="single-context-box"' in context
     assert 'flex h-full flex-col' not in context
-    assert 'mt-auto' not in credentials
+    assert 'mt-auto' in credentials
+    assert 'mt-auto' in context
 
 
 def test_credential_context_is_one_clean_security_panel_without_duplicate_status_blocks() -> None:
