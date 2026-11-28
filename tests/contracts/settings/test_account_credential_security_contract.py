@@ -100,3 +100,23 @@ def test_administrative_reset_now_revokes_target_sessions_and_no_longer_claims_t
     assert 'Remain Active' not in reset_template
     assert 'does not yet invalidate existing authenticated sessions' not in reset_template
     assert 'User.auth_session_version' in readme
+
+
+def test_credential_workspace_aligns_natural_header_and_footer_tracks() -> None:
+    page = read('app/templates/settings/account/partials/_page_content.html')
+    action = read('app/templates/settings/account/partials/_change_password.html')
+    security = read('app/templates/settings/account/partials/_credential_information.html')
+
+    assert 'xl:col-span-7 xl:row-span-2 xl:grid xl:grid-rows-subgrid' in page
+    assert 'xl:col-span-5 xl:row-span-2 xl:grid xl:grid-rows-subgrid' in page
+    assert 'xl:items-start' not in page
+    header = 'flex flex-col gap-4 border-b border-outline-default px-5 py-4 sm:flex-row sm:items-start sm:justify-between'
+    for panel in (action, security):
+        assert 'xl:row-span-2 xl:grid xl:grid-rows-subgrid' in panel
+        assert header in panel
+    assert action.count('data-credential-panel-footer="action"') == 2
+    assert 'data-credential-panel-footer="evidence"' in security
+    assert 'class="mt-auto pt-5"' in action
+    assert 'class="mt-auto border-t border-outline-subtle pt-4"' in security
+    assert 'data-local-password-action="true"' in action
+    assert 'data-provider-credential-guidance="true"' in action
