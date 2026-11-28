@@ -1038,3 +1038,7 @@ For the integrated holding candidate, rebuild frontend CSS using the existing np
 
 ### Personal history automatic filtering (#5490)
 Operator visual UAT identified redundant filter actions. Verify independent status and time-range dropdown changes refresh automatically, reset to page one, retain the other selection, update Hero/summary and history count, and preserve push-url/back navigation. Default filters show no Reset or Apply Filters in JavaScript-enabled mode; active filters show Reset. Verify ordinary GET with JavaScript disabled via `test_settings_personal_activity_without_javascript_uses_get_fallback`, then the existing four-tab browser matrix. Five rows and the 1,000 matching-record cap are unchanged. No new runtime PASS claimed.
+
+
+### Canonical Personal Event History table adoption (#5490)
+Supersedes fixed five-row and custom Reset visual expectations. Verify standard shared table header/result count, filter layout, Clear Filters only when active, empty state, Showing start–end of total, Rows 5/10/25/50 (default 5), Previous/numeric/Next, filter/Rows page reset and preservation, cap disclosure and summary/Hero page agreement. Execute existing Account matrix and native no-JS fallback including Apply Rows; confirm exact-user isolation and bounded queries. No new executable or human PASS claimed.
