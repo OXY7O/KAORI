@@ -832,6 +832,35 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                     expect(page.locator('input[name="current_password"]')).to_have_count(1)
                     expect(page.locator('input[name="new_password"]')).to_have_count(1)
                     # Do not submit or modify real credentials from a visual suite.
+                    credential_geometry = workspace.evaluate("""element => {
+                        const action = element.querySelector('[data-credential-action-panel]');
+                        const security = element.querySelector('[data-credential-security-panel]');
+                        const rect = node => {
+                            const r = node.getBoundingClientRect();
+                            return {x: r.x, y: r.y, bottom: r.bottom};
+                        };
+                        const footer = panel => panel.querySelector('[data-credential-panel-footer]');
+                        return {
+                            wide: matchMedia('(min-width: 80rem)').matches,
+                            panels: [action, security].map(rect),
+                            headers: [action, security].map(panel => rect(panel.querySelector('header'))),
+                            footers: [action, security].map(panel => rect(footer(panel))),
+                            overflow: [action, security].some(panel => panel.scrollWidth > panel.clientWidth + 1)
+                        };
+                    }""")
+                    assert not credential_geometry['overflow'], credential_geometry
+                    left, right = credential_geometry['panels']
+                    if credential_geometry['wide']:
+                        assert right['x'] > left['x'], credential_geometry
+                        assert abs(left['y'] - right['y']) <= 1, credential_geometry
+                        assert abs(left['bottom'] - right['bottom']) <= 1, credential_geometry
+                        left_header, right_header = credential_geometry['headers']
+                        assert abs(left_header['bottom'] - right_header['bottom']) <= 1, credential_geometry
+                        left_footer, right_footer = credential_geometry['footers']
+                        assert abs(left_footer['bottom'] - right_footer['bottom']) <= 1, credential_geometry
+                    else:
+                        assert right['y'] >= left['bottom'], credential_geometry
+
                 elif tab == 'mfa':
                     expect(page.get_by_role('heading', name='Multi-Factor Authentication')).to_be_visible()
                     expect(page.locator('[data-account-mfa-posture="cards"]')).to_be_visible()
