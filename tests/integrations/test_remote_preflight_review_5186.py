@@ -300,14 +300,16 @@ def test_snapshot_contains_only_pinned_files_and_cleans_up(source_store):
         root = snapshot.root
         assert snapshot.execution_authorized is False
         assert snapshot.review == module.review_remote_source_candidate(str(path))
-        assert {str(item.relative_to(root)) for item in root.rglob('*') if item.is_file()} == set(module._EXPECTED_BLOBS)
+        actual_files = {str(item.relative_to(root)) for item in root.rglob('*') if item.is_file()}
+        assert actual_files == set(module._EXPECTED_BLOBS)
         assert root.stat().st_mode & 0o777 == 0o700
         for filename, pin in module._EXPECTED_BLOBS.items():
             item = root / filename
             assert module._raw_blob(item.read_bytes()) == pin
             assert item.stat().st_mode & 0o777 == 0o600
         (path / module.REMOTE_PLAYBOOK).write_bytes(b'changed after snapshot')
-        assert module._raw_blob((root / module.REMOTE_PLAYBOOK).read_bytes()) == module._EXPECTED_BLOBS[module.REMOTE_PLAYBOOK]
+        playbook = (root / module.REMOTE_PLAYBOOK).read_bytes()
+        assert module._raw_blob(playbook) == module._EXPECTED_BLOBS[module.REMOTE_PLAYBOOK]
     assert not root.exists()
 
 
