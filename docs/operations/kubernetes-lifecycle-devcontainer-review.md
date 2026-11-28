@@ -239,6 +239,11 @@ fingerprint and persists a separate canonical audit record. Its currentness
 reader rechecks both actors and the exact latest request and acknowledgement,
 including expiry, drift and the acknowledgement fingerprint. The reader
 requires caller-owned transaction locks and returns review evidence only.
+Either maker or checker with current explicit permissions may revoke the
+exact acknowledgement fingerprint, even if access or source evidence is
+stale. Revocation is append-only; readback and replay of that request are
+denied. A different request may be acknowledged only after the original
+request expires and its historical record is structurally qualified.
 Neither record authorizes enabling the connection, retrieving credentials,
 SSH, dispatch or mutation. No authenticated operator route exists yet.
 

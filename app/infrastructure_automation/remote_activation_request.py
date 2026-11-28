@@ -216,6 +216,12 @@ def review_current_activation_request(
 _ACK_TARGET = 'automation_remote_activation_acknowledgement'
 _ACK_ACTION = 'automation.remote.activation_acknowledged'
 _ACK_STATUS = 'acknowledged_pending_external_admission'
+_ACK_REVOKE = 'automation.remote.activation_acknowledgement_revoked'
+_ACK_FIELDS = frozenset({
+    'schema_version', 'status', 'connection_id', 'request_fingerprint', 'requested_by',
+    'acknowledged_by', 'acknowledged_at', 'expires_at', 'runtime_activation_authorized',
+    'execution_authorized', 'mutation_authorized', 'acknowledgement_fingerprint',
+})
 
 
 def _latest_ack(connection_id: int) -> AuditEvent | None:
@@ -267,6 +273,83 @@ def _ack_record(
     return {**record, 'acknowledgement_fingerprint': payload_fingerprint(record)}
 
 
+def _historical_ack(
+    record: object, *, connection_id: int
+) -> dict[str, Any] | None:
+    """Validate the immutable redacted historical shape without granting currentness."""
+    if not isinstance(record, dict) or set(record) != _ACK_FIELDS:
+        return None
+    maker, checker = record.get('requested_by'), record.get('acknowledged_by')
+    issued, expiry = (_time(record.get(key)) for key in ('acknowledged_at', 'expires_at'))
+    if (
+        type(record.get('schema_version')) is not int
+        or record['schema_version'] != 1
+        or record.get('status') != _ACK_STATUS
+        or not _actor(record.get('connection_id'))
+        or record['connection_id'] != connection_id
+        or not _actor(maker)
+        or not _actor(checker)
+        or maker == checker
+        or issued is None
+        or expiry is None
+        or not timedelta(0) < expiry - issued <= _MAX_VALIDITY
+        or any(
+            not isinstance(record.get(key), str) or _HEX.fullmatch(record[key]) is None
+            for key in ('request_fingerprint', 'acknowledgement_fingerprint')
+        )
+        or any(record.get(key) is not False for key in (
+            'runtime_activation_authorized', 'execution_authorized', 'mutation_authorized',
+        ))
+        or record['acknowledgement_fingerprint'] != payload_fingerprint({
+            key: value for key, value in record.items() if key != 'acknowledgement_fingerprint'
+        })
+    ):
+        return None
+    return dict(record)
+
+
+def _revocation_record(
+    record: dict[str, Any], *, actor_id: int, now: datetime
+) -> dict[str, Any]:
+    revoked = {
+        'schema_version': 1,
+        'status': 'revoked',
+        'acknowledgement': record,
+        'revoked_by': actor_id,
+        'revoked_at': now.astimezone(UTC).isoformat(),
+        'runtime_activation_authorized': False,
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    return {**revoked, 'revocation_fingerprint': payload_fingerprint(revoked)}
+
+
+def _previous_ack(row: AuditEvent, *, connection_id: int) -> dict[str, Any] | None:
+    """Validate latest acknowledgement or exact append-only revocation."""
+    if row.action == _ACK_ACTION:
+        record = _historical_ack(row.metadata_json, connection_id=connection_id)
+        return record if record is not None and row.actor_user_id == record['acknowledged_by'] else None
+    if row.action != _ACK_REVOKE or not isinstance(row.metadata_json, dict):
+        return None
+    revoked = row.metadata_json
+    record = _historical_ack(revoked.get('acknowledgement'), connection_id=connection_id)
+    actor_id = revoked.get('revoked_by')
+    revoked_at = _time(revoked.get('revoked_at'))
+    if (
+        record is None
+        or not _actor(actor_id)
+        or actor_id not in (record['requested_by'], record['acknowledged_by'])
+        or row.actor_user_id != actor_id
+        or revoked_at is None
+    ):
+        return None
+    acknowledged_at = _time(record['acknowledged_at'])
+    if acknowledged_at is None or revoked_at < acknowledged_at:
+        return None
+    expected = _revocation_record(record, actor_id=actor_id, now=revoked_at)
+    return record if payload_fingerprint(revoked) == payload_fingerprint(expected) else None
+
+
 def acknowledge_remote_activation_request(
     *, connection_id: int, maker_id: int, checker_id: int, request_fingerprint: str
 ) -> dict[str, Any]:
@@ -291,21 +374,11 @@ def acknowledge_remote_activation_request(
             raise _deny()
         previous = _latest_ack(connection_id)
         if previous is not None:
-            metadata = previous.metadata_json
-            if (
-                previous.action != _ACK_ACTION
-                or not isinstance(metadata, dict)
-                or metadata.get('request_fingerprint') == request_fingerprint
-                or metadata.get('status') != _ACK_STATUS
-                or metadata.get('connection_id') != connection_id
-                or metadata.get('acknowledged_by') != previous.actor_user_id
-                or metadata.get('runtime_activation_authorized') is not False
-                or metadata.get('execution_authorized') is not False
-                or metadata.get('mutation_authorized') is not False
-                or metadata.get('acknowledgement_fingerprint') != payload_fingerprint({
-                    key: value for key, value in metadata.items() if key != 'acknowledgement_fingerprint'
-                })
-            ):
+            metadata = _previous_ack(previous, connection_id=connection_id)
+            if metadata is None or metadata['request_fingerprint'] == request_fingerprint:
+                raise _deny()
+            previous_expiry = _time(metadata['expires_at'])
+            if previous_expiry is None or now < previous_expiry:
                 raise _deny()
         fresh_now = datetime.now(UTC)
         fresh = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=fresh_now)
@@ -367,3 +440,55 @@ def review_current_activation_acknowledgement(
         return dict(expected)
     except RemoteActivationRequestDenied:
         return None
+
+
+def revoke_remote_activation_acknowledgement(
+    *, connection_id: int, actor_id: int, acknowledgement_fingerprint: str
+) -> dict[str, Any]:
+    """Append exact revocation even when source, request or access becomes stale.
+
+    A revoked request cannot be re-acknowledged. This does not mutate the
+    connection, invalidate unrelated approvals or authorize infrastructure use.
+    """
+    committed = False
+    try:
+        if (
+            not review_enabled()
+            or not _actor(connection_id)
+            or not _actor(actor_id)
+            or not isinstance(acknowledgement_fingerprint, str)
+            or _HEX.fullmatch(acknowledgement_fingerprint) is None
+        ):
+            raise _deny()
+        begin_security_review_transaction()
+        if not lock_explicit_permissions(actor_id, _PERMISSIONS):
+            raise _deny()
+        row = _latest_ack(connection_id)
+        if row is None or row.action != _ACK_ACTION:
+            raise _deny()
+        record = _previous_ack(row, connection_id=connection_id)
+        if (
+            record is None
+            or acknowledgement_fingerprint != record['acknowledgement_fingerprint']
+            or actor_id not in (record['requested_by'], record['acknowledged_by'])
+        ):
+            raise _deny()
+        now = datetime.now(UTC)
+        acknowledged_at = _time(record['acknowledged_at'])
+        if acknowledged_at is None or now < acknowledged_at:
+            raise _deny()
+        revoked = _revocation_record(record, actor_id=actor_id, now=now)
+        db.session.add(AuditEvent(
+            actor_user_id=actor_id,
+            target_type=_ACK_TARGET,
+            target_id=str(connection_id),
+            action=_ACK_REVOKE,
+            summary='Independent activation request acknowledgement revoked.',
+            metadata_json=revoked,
+        ))
+        db.session.commit()
+        committed = True
+        return revoked
+    finally:
+        if not committed:
+            db.session.rollback()

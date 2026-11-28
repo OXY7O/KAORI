@@ -228,3 +228,59 @@ def test_acknowledgement_commit_error_rolls_back(store, ack_store, monkeypatch):
     with pytest.raises(RuntimeError, match='fixture database failure'):
         _ack(ack_store)
     assert store.events[-3:] == ['begin', 'add', 'rollback']
+
+
+@pytest.mark.parametrize('actor_id', [7, 9])
+def test_participant_revokes_even_after_access_drift(store, ack_store, actor_id):
+    record = _ack(ack_store)
+    original = store.intent
+    store.intent = replace(original, access_fingerprint='9' * 64)
+    revoked = service.revoke_remote_activation_acknowledgement(
+        connection_id=31, actor_id=actor_id,
+        acknowledgement_fingerprint=record['acknowledgement_fingerprint'],
+    )
+    assert revoked['status'] == 'revoked'
+    assert revoked['acknowledgement'] == record
+    assert revoked['revoked_by'] == actor_id
+    assert revoked['execution_authorized'] is False
+    assert ack_store.row.action == service._ACK_REVOKE
+    assert store.events[-3:] == ['begin', 'add', 'commit']
+    store.intent = original
+    assert _ack_review(ack_store) is None
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        _ack(ack_store)
+
+
+@pytest.mark.parametrize('failure', ['foreign_actor', 'wrong_fingerprint', 'permission', 'tamper'])
+def test_unqualified_revocation_does_not_write(store, ack_store, failure):
+    record = _ack(ack_store)
+    row = ack_store.row
+    actor, fingerprint = 7, record['acknowledgement_fingerprint']
+    if failure == 'foreign_actor':
+        actor = 12
+    elif failure == 'wrong_fingerprint':
+        fingerprint = '0' * 64
+    elif failure == 'permission':
+        store.permitted = False
+    else:
+        row.metadata_json = {**record, 'mutation_authorized': True}
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        service.revoke_remote_activation_acknowledgement(
+            connection_id=31, actor_id=actor, acknowledgement_fingerprint=fingerprint,
+        )
+    assert ack_store.row is row
+    assert store.events[-2:] == ['begin', 'rollback']
+
+
+def test_revoked_history_is_exact_and_cannot_be_replayed(store, ack_store):
+    record = _ack(ack_store)
+    revoked = service.revoke_remote_activation_acknowledgement(
+        connection_id=31, actor_id=9, acknowledgement_fingerprint=record['acknowledgement_fingerprint'],
+    )
+    assert service._previous_ack(ack_store.row, connection_id=31) == record
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        service.revoke_remote_activation_acknowledgement(
+            connection_id=31, actor_id=9, acknowledgement_fingerprint=record['acknowledgement_fingerprint'],
+        )
+    ack_store.row.metadata_json = {**revoked, 'revoked_by': 7}
+    assert service._previous_ack(ack_store.row, connection_id=31) is None
