@@ -372,19 +372,40 @@ def _process_account_mfa_action(
     return mfa_setup_secret, mfa_setup_qr_src, mfa_recovery_codes, mfa_toast
 
 
+def _account_tab() -> str:
+    active_tab = (request.args.get('tab') or 'profile').strip().lower()
+    return active_tab if active_tab in {'profile', 'activity', 'credentials', 'mfa'} else 'profile'
+
+
+def _account_proof_budget_exempt() -> bool:
+    return _account_tab() == 'mfa' and request.form.get('mfa_action') in {'cancel', 'replace_cancel'}
+
+
+def _account_proof_budget_key() -> str:
+    # Flask-Limiter may evaluate the key before the view's login guard.
+    # Use only the authenticated, server-resolved account identity.
+    if current_user.is_authenticated:
+        return f'account-proof:{current_user.get_id().split(":", 1)[0]}'
+    return f'account-proof:anonymous:{request.remote_addr or "unknown"}'
+
+
 @bp.route('/account', methods=['GET', 'POST'])
 @login_required
 @limiter.limit(
     lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
     methods=['POST'],
-    exempt_when=lambda: request.args.get('tab') != 'mfa' or request.form.get('mfa_action') != 'replace_begin',
+    exempt_when=lambda: _account_tab() != 'mfa' or request.form.get('mfa_action') != 'replace_begin',
+)
+@limiter.limit(
+    lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
+    methods=['POST'],
+    key_func=_account_proof_budget_key,
+    exempt_when=_account_proof_budget_exempt,
 )
 def account():
     user = cast(User, current_user._get_current_object())
     is_htmx = bool(request.headers.get('HX-Request'))
-    active_tab = (request.args.get('tab') or 'profile').strip().lower()
-    if active_tab not in {'profile', 'activity', 'credentials', 'mfa'}:
-        active_tab = 'profile'
+    active_tab = _account_tab()
 
     password_form = ChangePasswordForm()
     auth_source = getattr(user, 'auth_source', 'database') or 'database'
