@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import load_only
 
 from app.access.authentication.mfa.policy import MfaGate, MfaPolicyMode, evaluate_mfa_policy
-from app.access.authentication.session_lifecycle import SessionPolicy, read_session_policy
+from app.access.authentication.session import parse_authenticated_user_identifier
+from app.access.authentication.session_lifecycle import SessionDeadlines, SessionPolicy, read_session_policy
 from app.extensions.db import db
 from app.models import Notification, User
 from app.models.authentication_security import AuthenticationMfaFactor, AuthenticationSecurityPolicy
@@ -182,4 +184,32 @@ def read_personal_security_posture(user: User) -> PersonalSecurityPosture:
         enrolled=enrolled is True,
         privileged=bool(user.is_admin_level),
         session_policy=read_session_policy(),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentSessionPosture:
+    issued_at: datetime
+    idle_deadline: datetime
+    absolute_deadline: datetime
+
+
+def build_current_session_posture(
+    user: User, identifier: object, deadlines: object
+) -> CurrentSessionPosture | None:
+    """Project only the server-admitted request snapshot, never another generation."""
+    if not isinstance(deadlines, SessionDeadlines):
+        return None
+    try:
+        user_id, generation = parse_authenticated_user_identifier(identifier)
+    except (TypeError, ValueError):
+        return None
+    if user_id != user.id or generation is None or generation != user.auth_session_version:
+        return None
+    if user.auth_session_issued_at is None:
+        return None
+    return CurrentSessionPosture(
+        issued_at=user.auth_session_issued_at,
+        idle_deadline=min(deadlines.idle, deadlines.absolute),
+        absolute_deadline=deadlines.absolute,
     )
