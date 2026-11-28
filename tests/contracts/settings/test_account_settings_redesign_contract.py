@@ -142,7 +142,7 @@ def test_authentication_activity_is_full_width_with_inline_evidence_boundary() -
     assert 'Scroll horizontally to see all event details.' in activity
     assert 'aria-label="Recent authentication events, newest first"' in activity
     assert 'Counts from' not in activity
-    assert 'Showing ' in activity
+    assert "activity_page.total ~ ('+' if activity_page.capped else '') ~ ' matching records'" in activity
     assert 'max 5' in activity
     assert "table_label.status_indicator_label('Failed', 'critical')" in activity
     assert "category='access', search=current_user.username" in activity
@@ -324,6 +324,13 @@ def test_personal_activity_uses_shared_get_filter_and_pagination() -> None:
     hero = read('app/templates/settings/account/partials/_hero.html')
     assert 'data-personal-activity-filters="true"' in activity
     assert 'method="get"' in activity
+    assert 'hx-trigger="change from:select, submit"' in activity
+    assert 'hx-sync="#account-authentication-page:replace"' in activity
+    filters = activity.split('data-personal-activity-filters="true"', 1)[1].split('</form>', 1)[0]
+    assert filters.count('type="submit"') == 1
+    assert 'Apply Filters' in filters.split('<noscript>', 1)[1].split('</noscript>', 1)[0]
+    assert "{% if activity_page.status != 'all' or activity_page.time_range != 'all' %}" in filters
+    assert 'Reset</a>' in filters.split("{% if activity_page.status != 'all' or activity_page.time_range != 'all' %}", 1)[1].split('{% endif %}', 1)[0]
     assert 'name="tab" value="activity"' in activity
     assert 'name="page" value="1"' in activity
     assert 'name="status"' in activity and 'name="time_range"' in activity
