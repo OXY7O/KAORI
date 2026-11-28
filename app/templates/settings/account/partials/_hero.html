@@ -8,6 +8,9 @@
             {% elif active_tab == 'credentials' %}
                 {% set leading_icon = "shield-check" %}
                 {% set summary = "Manage your Local Database credential or review provider-owned recovery." %}
+            {% elif active_tab == 'mfa' %}
+                {% set leading_icon = "shield-check" %}
+                {% set summary = "Manage your authenticator and recovery security." %}
             {% else %}
                 {% set leading_icon = "user-round-cog" %}
                 {% set summary = "Review identity, authentication source, roles, and sign-in posture." %}
@@ -42,6 +45,13 @@
                     {% else %}
                         {{ page_hero.context_info('lock-keyhole', 'Recovery stays with the provider; KAORI retains access controls.') }}
                     {% endif %}
+                {% elif active_tab == 'mfa' %}
+                    {{ page_hero.context_header('Authentication Security', mfa_state.policy_mode|replace('_', ' ')|title, 'shield-check') }}
+                    <div class="{{ page_hero.context_panel_metrics_classes() }}">
+                        {{ page_hero.context_metric('fingerprint', 'Authenticator', 'Enrolled' if mfa_state.enrolled else ('Setup Pending' if mfa_state.enrollment_pending else ('Setup Expired' if mfa_state.enrollment_expired else 'Not Enrolled')), 'Account factor state', 'text-sm font-semibold leading-6') }}
+                        {{ page_hero.context_metric('key-round', 'Recovery Codes', mfa_state.recovery_count if mfa_state.enrolled else 'Not Available', 'Remaining one-time codes', 'text-sm font-semibold leading-6') }}
+                    </div>
+                    {{ page_hero.context_info('lock-keyhole', 'Factor enrollment does not prove MFA verification in the current browser.') }}
                 {% else %}
                     {{ page_hero.context_header_status('Account Posture', current_user.display_label, 'Active Account' if current_user.account_is_active else 'Inactive Account', 'normal' if current_user.account_is_active else 'warning') }}
                     <div class="{{ page_hero.context_panel_metrics_classes() }}">
