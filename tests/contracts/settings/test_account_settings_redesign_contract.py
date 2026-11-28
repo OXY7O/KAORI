@@ -132,7 +132,7 @@ def test_authentication_activity_is_full_width_with_inline_evidence_boundary() -
     assert 'data-authentication-event-feed="primary"' in activity
     assert 'Event Summary' in activity
     assert 'Personal Event History' in activity
-    assert 'Based on {{ activity_summary.total }} displayed events (max 5), not full history' in activity
+    assert 'Based on {{ activity_summary.total }} displayed events (up to {{ activity_page.per_page }} per page), not full history' in activity
     assert 'sm:grid-cols-4 sm:divide-x sm:divide-y-0' in activity
     assert 'bg-status-normal-soft text-status-normal-text' in activity
     assert 'bg-status-critical-soft text-status-critical-text' in activity
@@ -142,8 +142,9 @@ def test_authentication_activity_is_full_width_with_inline_evidence_boundary() -
     assert 'Scroll horizontally to see all event details.' in activity
     assert 'aria-label="Recent authentication events, newest first"' in activity
     assert 'Counts from' not in activity
-    assert "activity_page.total ~ ('+' if activity_page.capped else '') ~ ' matching records'" in activity
-    assert 'max 5' in activity
+    assert 'table_label.result_count(activity_page.total)' in activity
+    assert "activity_page.total ~ '+ matching records'" in activity
+    assert 'activity_page.per_page' in activity
     assert "table_label.status_indicator_label('Failed', 'critical')" in activity
     assert "category='access', search=current_user.username" in activity
 
@@ -151,7 +152,7 @@ def test_authentication_activity_is_full_width_with_inline_evidence_boundary() -
     assert 'Authentication Evidence' in activity
     assert 'Event Summary' in activity
     assert 'activity_summary.total' in activity
-    assert 'max 5' in activity
+    assert 'activity_page.per_page' in activity
     assert 'if activity_summary.failed' in activity
     assert 'None in this sample' in activity
     assert "table_label.status_indicator_label('Observed', 'critical')" in activity
@@ -322,21 +323,28 @@ def test_readme_locks_account_presentation_contract() -> None:
 def test_personal_activity_uses_shared_get_filter_and_pagination() -> None:
     activity = read('app/templates/settings/account/partials/_recent_login_activity.html')
     hero = read('app/templates/settings/account/partials/_hero.html')
-    assert 'data-personal-activity-filters="true"' in activity
-    assert 'method="get"' in activity
-    assert 'hx-trigger="change from:select, submit"' in activity
-    assert 'hx-sync="#account-authentication-page:replace"' in activity
-    filters = activity.split('data-personal-activity-filters="true"', 1)[1].split('</form>', 1)[0]
-    assert filters.count('type="submit"') == 1
-    assert 'Apply Filters' in filters.split('<noscript>', 1)[1].split('</noscript>', 1)[0]
-    assert "{% if activity_page.status != 'all' or activity_page.time_range != 'all' %}" in filters
-    assert 'Reset</a>' in filters.split("{% if activity_page.status != 'all' or activity_page.time_range != 'all' %}", 1)[1].split('{% endif %}', 1)[0]
+    registry = read('app/templates/components/table_registry.html')
+    assert "marker_name='data-personal-activity-filters'" in activity
+    assert "registry_ui.filter_form('settings.account', 'account-authentication-page'" in activity
+    assert "registry_ui.clear_filters_link('settings.account', 'account-authentication-page'" in activity
+    assert "registry_ui.footer('settings.account', 'account-authentication-page'" in activity
+    assert 'table_ui.block_classes()' in activity
+    assert 'table_ui.block_header_classes()' in activity
+    assert 'table_ui.title_cell(' in activity
+    assert 'components/states/_empty_state.html' in activity
+    assert 'Apply Filters' in activity.split('<noscript>', 1)[1].split('</noscript>', 1)[0]
+    assert "query_params={'tab': 'activity'}, lead=false" in activity
+    assert "{% if activity_page.status != 'all' or activity_page.time_range != 'all' %}" in activity
     assert 'name="tab" value="activity"' in activity
-    assert 'name="page" value="1"' in activity
     assert 'name="status"' in activity and 'name="time_range"' in activity
-    assert 'pagination.numeric_pages(' in activity
-    assert "query_params={'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range}" in activity
-    assert 'hx-target="#account-authentication-page"' in activity
+    assert "activity_page.pagination, {'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range}" in activity
+    assert 'activity_page.per_page_options' in activity
+    assert 'noscript_submit=true' in activity
+    assert 'Apply Rows' in registry.split('{% if noscript_submit %}', 1)[1].split('{% endif %}', 1)[0]
+    assert 'hx-trigger="change, input changed delay:450ms"' in registry
+    assert 'name="{{ page_param }}" value="1"' in registry
+    assert 'pagination_ui.numeric_pages(' in registry
+    assert 'pagination_ui.navigation_classes(' in registry
     assert 'No Matching Authentication Events' in activity
     assert 'Latest Five Events' not in hero
     assert 'Displayed Events' in hero
