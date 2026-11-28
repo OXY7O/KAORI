@@ -72,8 +72,8 @@ def test_fixed_inputs_without_environment_inheritance(artifacts, monkeypatch):
 
 
 @pytest.mark.parametrize('drift', [
-    'source_bytes', 'extra_source', 'source_mode', 'source_symlink', 'ssh_mode',
-    'ssh_symlink', 'extra_ssh', 'inventory', 'foreign_alias', 'topology', 'authorized',
+    'source_bytes', 'extra_source', 'extra_directory', 'source_mode', 'source_symlink', 'ssh_mode',
+    'ssh_symlink', 'extra_ssh', 'inventory', 'foreign_alias', 'topology', 'authorized', 'source_revision',
 ])
 def test_input_drift_denies(artifacts, drift):
     snapshot, ssh = artifacts
@@ -83,6 +83,10 @@ def test_input_drift_denies(artifacts, drift):
         playbook.write_bytes(b'changed')
     elif drift == 'extra_source':
         _file(snapshot.root / 'extra.py', b'fixture')
+    elif drift == 'extra_directory':
+        (snapshot.root / 'extra').mkdir()
+    elif drift == 'source_revision':
+        snapshot = replace(snapshot, review=replace(snapshot.review, revision='a' * 40))
     elif drift == 'source_mode':
         playbook.chmod(0o644)
     elif drift == 'source_symlink':
@@ -114,3 +118,16 @@ def test_workspace_cleanup_on_consumer_failure(artifacts):
             root = result.private_data_dir
             raise RuntimeError('fixture')
     assert not root.exists()
+
+
+def test_real_source_snapshot_composes_with_input_assembler(artifacts, monkeypatch):
+    snapshot, ssh = artifacts
+    monkeypatch.setattr(source, '_EXPECTED_BLOBS', service._EXPECTED_BLOBS)
+    contents = {name: (snapshot.root / name).read_bytes() for name in service._EXPECTED_BLOBS}
+    monkeypatch.setattr(source, '_review_source_bytes', lambda path: (snapshot.review, contents))
+    with source.prepare_remote_source_candidate(str(snapshot.root)) as prepared:
+        with service.prepare_remote_runner_inputs(prepared, ssh, _TARGETS) as result:
+            assert result.project_dir == prepared.root / 'ansible/playbooks'
+            assert result.execution_authorized is False
+        assert not result.private_data_dir.exists()
+    assert not prepared.root.exists()

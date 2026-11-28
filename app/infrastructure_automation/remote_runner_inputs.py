@@ -13,8 +13,10 @@ from tempfile import TemporaryDirectory
 from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import (
+    REMOTE_CANDIDATE_SHA,
     REMOTE_GROUP,
     REMOTE_PLAYBOOK,
+    RemoteSourceReview,
     RemoteSourceSnapshot,
     _EXPECTED_BLOBS,
     _read_pinned_blob,
@@ -58,6 +60,8 @@ def _check_inputs(
         type(source) is not RemoteSourceSnapshot
         or type(ssh) is not EphemeralSSHFiles
         or source.execution_authorized is not False
+        or type(source.review) is not RemoteSourceReview
+        or source.review.revision != REMOTE_CANDIDATE_SHA
         or source.review.execution_authorized is not False
         or ssh.execution_authorized is not False
     ):
@@ -75,8 +79,12 @@ def _check_inputs(
                 break
             _private(parent, directory=True)
         _read_pinned_blob(source.root, name, pin)
-    actual = {str(path.relative_to(source.root)) for path in source.root.rglob('*') if not path.is_dir()}
-    if actual != set(_EXPECTED_BLOBS):
+    expected_paths = set(_EXPECTED_BLOBS)
+    expected_paths.update(
+        str(parent) for name in _EXPECTED_BLOBS for parent in Path(name).parents if parent != Path('.')
+    )
+    actual = {str(path.relative_to(source.root)) for path in source.root.rglob('*')}
+    if actual != expected_paths:
         raise _deny()
     root = ssh.config.parent
     if ssh.config != root / 'ssh_config' or ssh.inventory != root / 'inventory.ini':
