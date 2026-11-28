@@ -108,7 +108,9 @@ def test_account_tab_scopes_reads_and_retains_shared_layout() -> None:
     profile = (root / 'app/templates/settings/account/partials/_profile_cards.html').read_text(encoding='utf-8')
     assert "if active_tab == 'mfa':\n        mfa_factor = account_mfa_factor(user.id)" in route
     assert "read_personal_security_posture(user) if active_tab == 'profile' else None" in route
-    assert "recent_authentication_events(user.id) if active_tab == 'activity' else []" in route
+    assert 'personal_authentication_history(' in route
+    assert "if active_tab == 'activity' else None" in route
+    assert 'recent_login_events = activity_page.items if activity_page is not None else []' in route
     assert 'data-account-security-posture="effective"' in profile
     assert 'personal_security_posture.idle_minutes' in profile
     assert 'personal_security_posture.remember_label' in profile
@@ -153,3 +155,42 @@ def test_profile_navigation_and_session_snapshot_stay_read_only() -> None:
     assert "url_for('settings.account', tab='mfa')" in profile
     assert "url_for('settings.account', tab='activity')" in profile
     assert '<form' not in profile
+
+
+def test_personal_history_bounds_filtered_query_and_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = Mock()
+    filtered = base.filter.return_value
+    filtered.filter.return_value = filtered
+    filtered.limit.return_value.count.return_value = 1001
+    rows = filtered.order_by.return_value.offset.return_value.limit.return_value
+    rows.all.return_value = []
+    monkeypatch.setattr(queries, 'Notification', SimpleNamespace(
+        query=base, user_id=Notification.user_id, event_type=Notification.event_type,
+        metadata_json=Notification.metadata_json, created_at=Notification.created_at,
+        id=Notification.id, status=Notification.status,
+    ))
+    now = datetime(2026, 11, 29, tzinfo=UTC)
+    result = queries.personal_authentication_history(42, page=999999, status='error', time_range='7d', now=now)
+    assert result.page == 200 and result.total_pages == 200
+    assert result.total == 1000 and result.capped
+    assert result.status == 'error' and result.time_range == '7d'
+    assert 42 in base.filter.call_args.args[0].compile().params.values()
+    assert 'password_change' in base.filter.call_args.args[1].compile().params.values()
+    assert 'error' in filtered.filter.call_args_list[0].args[0].compile().params.values()
+    assert now - timedelta(days=7) in filtered.filter.call_args_list[1].args[0].compile().params.values()
+    filtered.limit.assert_called_once_with(1001)
+    filtered.order_by.return_value.offset.assert_called_once_with(995)
+    filtered.order_by.return_value.offset.return_value.limit.assert_called_once_with(5)
+
+
+def test_personal_history_normalizes_invalid_filters_and_empty_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    query = Mock()
+    query.limit.return_value.count.return_value = 0
+    query.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+    monkeypatch.setattr(queries, '_personal_authentication_query', lambda user_id: query)
+    result = queries.personal_authentication_history(42, page=-2, status='invalid', time_range='invalid')
+    assert (result.page, result.total_pages, result.total) == (1, 1, 0)
+    assert result.status == result.time_range == 'all'
+    assert not result.capped
+    query.filter.assert_not_called()
+    query.order_by.return_value.offset.assert_called_once_with(0)

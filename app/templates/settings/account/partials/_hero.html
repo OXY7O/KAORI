@@ -28,10 +28,10 @@
         <aside class="{{ page_hero.aside_classes() }}">
             <div class="{{ page_hero.context_panel_classes() }}">
                 {% if active_tab == 'activity' %}
-                    {{ page_hero.context_header('Authentication Evidence', 'Latest Five Events', 'activity') }}
+                    {{ page_hero.context_header('Authentication Evidence', 'Displayed Events', 'activity') }}
                     <div class="{{ page_hero.context_panel_metrics_classes() }}">
-                        {{ page_hero.context_metric('circle-check', 'Successful', activity_summary.success, 'Verified sign-ins') }}
-                        {{ page_hero.context_metric('circle-x', 'Failed', activity_summary.failed, 'Rejected attempts') }}
+                        {{ page_hero.context_metric('circle-check', 'Successful', activity_summary.success, 'Verified sign-ins on this page') }}
+                        {{ page_hero.context_metric('circle-x', 'Failed', activity_summary.failed, 'Rejected attempts on this page') }}
                     </div>
                     {{ page_hero.context_info('shield-check', 'Personal view only; full evidence remains in Activity Audit.') }}
                 {% elif active_tab == 'credentials' %}

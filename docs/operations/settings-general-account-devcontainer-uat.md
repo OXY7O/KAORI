@@ -1019,3 +1019,7 @@ The existing test name is retained for compatibility, now covering all four tabs
 ## 2026-11-29 — Account geometry contract reconciliation (#5484)
 
 Merged holding refinements #5474 and #5478 supersede the former three-column Profile posture and independent natural-height Credential panels. The existing Account source and browser tests now target paired header/row geometry and equal footer bottom insets at XL; smaller layouts stack naturally. The earlier human acceptance and visual runs remain historical. Execute focused Settings contracts, existing final-lock verifiers, CSS rebuild and six-viewport light/dark browser QA against the exact new holding SHA; record results and human acceptance separately. No new executed evidence is claimed here.
+
+
+## 2026-11-29 — Personal history continuation (#5490)
+Historical latest-five PASS remains historical. For the new candidate, verify five rows per page, status and time filters reset to page one, numeric navigation retains filters, GET fallback, browser back/forward, matching/nonmatching empty states, visible 1,000-match cap, exact user isolation and summary/Hero agreement with the displayed page. Verify tied timestamps order by descending ID and record PostgreSQL query evidence under realistic retained volume. No new executable or Human PASS claimed.
