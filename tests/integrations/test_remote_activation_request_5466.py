@@ -70,7 +70,7 @@ def test_invalid_prerequisites_roll_back_without_audit(store, failure):
     elif failure == 'actor':
         store.intent = replace(store.intent, actor_id=8)
     elif failure == 'expired':
-        store.intent = replace(store.intent, expires_at=_NOW)
+        store.intent = replace(store.intent, expires_at=datetime.now(UTC) - timedelta(seconds=1))
     elif failure == 'execution':
         store.intent = replace(store.intent, execution_authorized=True)
     else:
@@ -284,3 +284,23 @@ def test_revoked_history_is_exact_and_cannot_be_replayed(store, ack_store):
         )
     ack_store.row.metadata_json = {**revoked, 'revoked_by': 7}
     assert service._previous_ack(ack_store.row, connection_id=31) is None
+
+
+def test_new_request_can_be_acknowledged_after_revoked_request_expires(store, ack_store):
+    now = datetime.now(UTC)
+    old = service._record(
+        store.intent, issued_at=now - timedelta(minutes=10), expires_at=now - timedelta(minutes=5),
+    )
+    old_ack = service._ack_record(old, checker_id=9, acknowledged_at=now - timedelta(minutes=9))
+    revoked = service._revocation_record(old_ack, actor_id=7, now=now - timedelta(minutes=8))
+    ack_store.row = SimpleNamespace(
+        action=service._ACK_REVOKE, actor_user_id=7, metadata_json=revoked,
+    )
+    current = _ack(ack_store)
+    assert current['request_fingerprint'] == ack_store.request['request_fingerprint']
+    assert current['request_fingerprint'] != old['request_fingerprint']
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        service.acknowledge_remote_activation_request(
+            connection_id=31, maker_id=7, checker_id=9, request_fingerprint=old['request_fingerprint'],
+        )
+    assert _ack_review(ack_store) == current
