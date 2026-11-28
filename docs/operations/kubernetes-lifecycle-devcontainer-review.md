@@ -83,6 +83,7 @@ python -m pytest -q \
   tests/integrations/test_remote_activation_request_5466.py \
   tests/integrations/test_remote_preflight_review_5186.py \
   tests/integrations/test_remote_runner_inputs_5509.py \
+  tests/integrations/test_remote_facts_stream_5512.py \
   tests/integrations/test_remote_job_review_5186.py \
   tests/integrations/test_remote_review_posture_5186.py \
   tests/integrations/test_remote_credential_draft_5184.py \
@@ -405,6 +406,21 @@ The independently admitted caller must own current canonical selections,
 source/SSH context lifetimes and a qualified isolated launcher that replaces
 rather than merges the parent environment. No Runner invocation, material
 acquisition, provider access, dispatch or execution permit exists here.
+
+### Bounded streaming Runner facts collection (#5512)
+
+The batch normalizer and the internal serial callback collector share the
+same single-event setup projection. The collector retains only normalized
+host facts and validated recap state, counts every event (maximum 256),
+and rejects unexpected runner outcomes, malformed/duplicate/foreign results,
+missing or duplicate recap and cancellation. It captures the recap from
+the callback itself, requests suppression of raw event artifacts by
+returning False, and only returns partial facts once for exact successful
+status and integer zero exit code. Cancellation is sticky and discards
+candidate facts; it is not proof of worker cessation. Actual pinned Runner
+callback ordering, artifact/stdout suppression, environment/process
+isolation, termination behavior and native admission remain unqualified.
+No launcher or admitted caller is enabled.
 
 ## 4. End-to-end acceptance boundary
 
