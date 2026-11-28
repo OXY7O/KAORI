@@ -243,3 +243,7 @@ Supersedes the latest-five-only preview: Recorded Status and Time Range filters 
 
 ## 2026-11-29 — Shared credential interaction continuation (#5491)
 Supersedes the deferred reveal/confirmation interaction: use the same shared password visibility primitive and delegated controller for Login and the three Local Database Account fields. Independent masked defaults, accessible Show/Hide names, advisory live confirmation feedback, existing server error references and no HTMX history caching of the local password form. Preserve natural 7/5 panel geometry and external provider guidance without password inputs. No client-side acceptance authority or credential persistence. Exact-candidate qualification pending.
+
+
+### Personal history filter interaction refinement (#5490)
+Reuse Activity Audit select-change HTMX and General Compatibility native GET/noscript fallback. Both filters travel together, page resets to one, the existing Account workspace (including Hero and summary) refreshes with push-url and shared indicator. Hide Apply Filters during normal JavaScript-enabled use; expose Reset only for nondefault filters. History header shows matching records (including the cap marker); pagination footer owns page size. Existing evidence query, cap, permissions and pagination are unchanged. Exact-candidate browser acceptance pending.

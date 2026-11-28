@@ -111,11 +111,12 @@
             <h3 class="text-sm font-bold text-content-primary">Personal Event History</h3>
             <p class="mt-0.5 text-xs text-content-muted">Newest first · recorded authentication evidence</p>
         </div>
-        {{ table_label.metadata_label('Showing ' ~ activity_summary.total ~ ' · max 5 per page', 'history') }}
+        {{ table_label.metadata_label(activity_page.total ~ ('+' if activity_page.capped else '') ~ ' matching records', 'history') }}
     </div>
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         <form method="get" action="{{ url_for('settings.account') }}"
               hx-get="{{ url_for('settings.account') }}"
+              hx-trigger="change from:select, submit"
               hx-target="#account-authentication-page"
               hx-swap="outerHTML" hx-push-url="true"
               hx-sync="#account-authentication-page:replace"
@@ -140,15 +141,22 @@
                     {% endfor %}
                 </select>
             </div>
-            <button type="submit" class="{{ action_button.classes('primary') }}">
-                <i data-lucide="filter" class="h-4 w-4" aria-hidden="true"></i>
-                Apply Filters
-            </button>
-            <a href="{{ url_for('settings.account', tab='activity') }}"
-               hx-get="{{ url_for('settings.account', tab='activity') }}"
-               hx-target="#account-authentication-page" hx-swap="outerHTML" hx-push-url="true"
-               hx-sync="#account-authentication-page:replace" hx-indicator="#account-settings-loading"
-               class="{{ action_button.classes('secondary') }}">Reset</a>
+            <noscript>
+                <button type="submit" class="{{ action_button.classes('primary') }}">
+                    <i data-lucide="filter" class="h-4 w-4" aria-hidden="true"></i>
+                    Apply Filters
+                </button>
+            </noscript>
+            {% if activity_page.status != 'all' or activity_page.time_range != 'all' %}
+                <a href="{{ url_for('settings.account', tab='activity') }}"
+                   hx-get="{{ url_for('settings.account', tab='activity') }}"
+                   hx-target="#account-authentication-page"
+                   hx-swap="outerHTML"
+                   hx-push-url="true"
+                   hx-sync="#account-authentication-page:replace"
+                   hx-indicator="#account-settings-loading"
+                   class="{{ action_button.classes('secondary') }}">Reset</a>
+            {% endif %}
         </form>
     </div>
     {% if recent_login_events %}
