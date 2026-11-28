@@ -22,7 +22,7 @@ from app.access.authentication.session_lifecycle import SessionDeadlines, Sessio
 from app.common.pagination import build_pagination_window, pagination_payload
 from app.extensions import login_manager
 from app.models import User
-from app.settings.account.queries import build_personal_security_posture
+from app.settings.account.queries import PersonalActivityPage, build_personal_security_posture
 
 CANONICAL_VIEWPORTS = {
     'large-desktop': (1440, 900),
@@ -319,7 +319,9 @@ def kaori_authenticated_base_url() -> Iterator[str]:
         # Deterministic Account view: no live audit/history DB query.
         patch.multiple(
             'app.settings.routes',
-            recent_authentication_events=Mock(return_value=[]),
+            personal_authentication_history=Mock(side_effect=lambda user_id, *, page, status, time_range: PersonalActivityPage(
+                items=[], page=1, total=0, total_pages=1, status=status, time_range=time_range, capped=False,
+            )),
             account_mfa_factor=Mock(return_value=None),
             mfa_policy_mode=Mock(return_value='disabled'),
             read_personal_security_posture=Mock(return_value=build_personal_security_posture(
