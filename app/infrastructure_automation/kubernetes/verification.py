@@ -16,6 +16,7 @@ from uuid import UUID
 
 from app.infrastructure_automation.kubernetes.inventory_document import digest
 from app.infrastructure_automation.kubernetes.kubespray_preflight import KUBESPRAY_KUBERNETES_MINOR
+from app.infrastructure_automation.kubernetes.verification_target import canonical_pilot_target
 from app.integrations.kernel.registry import get_integration
 from app.models.kubernetes import KubernetesConnection
 
@@ -68,7 +69,7 @@ class PilotReadback:
 
     def committed_summary(self) -> dict[str, Any]:
         return {
-            'schema_version': 3,
+            'schema_version': 4,
             'status': 'independent_api_readback_observed',
             'cluster_identity_fingerprint': self.cluster_identity_fingerprint,
             'node_identity_fingerprint': self.node_identity_fingerprint,
@@ -87,6 +88,7 @@ class PilotReadback:
             'node_runtime_reported': True,
             'dns_service_endpoints_ready': True,
             'dns_target_pods_verified': True,
+            'canonical_target_binding_verified': True,
             'etcd_quorum_verified': False,
             'cni_cri_verified': False,
             'provisioning_verified': False,
@@ -441,18 +443,17 @@ def observe_independent_pilot_api(
     completion writer. No generic kubeconfig or user-selected URL is accepted.
     """
     expected = _qualified_nodes(intent)
-    if (
-        connection.cluster_id != intent.cluster_id
-        or connection.cluster is None
-        or connection.cluster.environment not in ('development', 'testing', 'laboratory', 'sandbox')
-        or connection.verify_ssl is not True
-        or connection.allow_weak_tls is not False
-        or not isinstance(connection.server, str)
-        or not connection.server.startswith('https://')
-    ):
-        raise _deny()
     clients: list[Any] = []
     try:
+        target = canonical_pilot_target(connection, cluster_id=intent.cluster_id)
+        if (
+            target is None
+            or connection.verify_ssl is not True
+            or connection.allow_weak_tls is not False
+            or not isinstance(connection.server, str)
+            or not connection.server.startswith('https://')
+        ):
+            raise _deny()
         client = get_integration('container_orchestrator').execute('client.build', connection)
         core = client.core_api()
         clients.append(core.api_client)
@@ -495,10 +496,15 @@ def observe_independent_pilot_api(
             raise _deny()
         _require_ready_endpoint(core.api_client, '/readyz')
         _require_ready_endpoint(core.api_client, '/readyz/etcd')
+        if canonical_pilot_target(connection, cluster_id=intent.cluster_id) != target:
+            raise _deny()
         cluster_fingerprint = digest({
-            'schema': 'kaori.kubespray.native_cluster_identity.v1',
+            'schema': 'kaori.kubespray.native_cluster_identity.v2',
             'cluster_id': connection.cluster_id,
             'namespace_uid': uid,
+            'kubernetes_connection_id': target[0],
+            'integration_instance_id': target[1],
+            'primary_binding_id': target[2],
         })
         return PilotReadback(
             cluster_fingerprint, nodes, intent.plan_fingerprint, datetime.now(UTC), runtime, dns_endpoints

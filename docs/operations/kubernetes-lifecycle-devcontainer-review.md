@@ -287,6 +287,20 @@ not successful DNS queries, network dataplane, etcd quorum, CRI/CNI or Run
 acceptance. The same read-only Pod permission used for core component
 readback must cover the actual CoreDNS Pods.
 
+### Canonical Kubernetes target identity (#5479)
+
+Before building the canonical API client, independent pilot verification
+now qualifies the selected Cluster, KubernetesConnection, active/enabled
+Kubernetes API IntegrationInstance and exactly one enabled primary
+kubernetes_cluster IntegrationBinding. Provider, adapter, environment
+and exact asset/instance identities must agree. Disabled, retired,
+foreign and ambiguous targets deny before provider access. The caller
+still owns authenticated canonical selection and transaction/currentness;
+the in-memory predicate is not an independent database refresh or access
+approval. No binding is created or enabled. Readback schema v4 correlates
+connection, instance and primary binding IDs in the v2 cluster identity
+fingerprint alongside the independently pinned namespace UID.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

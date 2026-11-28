@@ -121,8 +121,18 @@ def provider(monkeypatch):
     client = Obj(core_api=lambda: core, apps_api=lambda: apps, version_api=lambda: version,
                  discovery_api=lambda: discovery)
     monkeypatch.setattr(service, 'get_integration', lambda key: Obj(execute=lambda *args: client))
+    binding = Obj(
+        id=43, integration_instance_id=42, asset_type='kubernetes_cluster',
+        asset_key=_CLUSTER, binding_role='primary', enabled=True,
+    )
+    instance = Obj(
+        id=42, integration_type='container_orchestrator', provider_key='kubernetes',
+        adapter_key='kubernetes_api', environment='laboratory', enabled=True,
+        lifecycle_status='active', bindings=[binding],
+    )
     connection = Obj(
-        cluster_id=_CLUSTER, cluster=Obj(environment='laboratory'), verify_ssl=True,
+        id=41, integration_instance_id=42, integration_instance=instance,
+        cluster_id=_CLUSTER, cluster=Obj(id=_CLUSTER, environment='laboratory'), verify_ssl=True,
         allow_weak_tls=False, server=_ORIGIN,
     )
     return connection, core, nodes, namespace, deployment, api_client, calls
@@ -138,7 +148,8 @@ def test_independent_readback_remains_partial_not_run_acceptance(provider):
     assert summary['dns_deployment_ready'] is True
     assert summary['node_kubelet_minor_verified'] is True
     assert summary['node_runtime_reported'] is True
-    assert summary['schema_version'] == 3
+    assert summary['schema_version'] == 4
+    assert summary['canonical_target_binding_verified'] is True
     assert summary['dns_service_endpoints_ready'] is True
     assert summary['dns_target_pods_verified'] is True
     assert len(summary['node_runtime_fingerprint']) == 64
@@ -350,3 +361,39 @@ def test_oversized_dns_endpoints_denied_before_target_pod_read(provider):
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, _INTENT)
     assert dns_reads == []
+
+
+def test_disabled_primary_binding_denies_before_client_construction(provider, monkeypatch):
+    connection, *_ = provider
+    connection.integration_instance.bindings[0].enabled = False
+    calls = []
+    monkeypatch.setattr(service, 'get_integration', lambda key: calls.append(key))
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
+    assert calls == []
+
+
+def test_cluster_fingerprint_correlates_primary_binding_identity(provider):
+    connection, *_ = provider
+    first = service.observe_independent_pilot_api(connection, _INTENT)
+    connection.integration_instance.bindings[0].id = 44
+    second = service.observe_independent_pilot_api(connection, _INTENT)
+    assert first.cluster_identity_fingerprint != second.cluster_identity_fingerprint
+    assert first.node_identity_fingerprint == second.node_identity_fingerprint
+
+
+def test_binding_state_changed_during_observation_denies(provider):
+    connection, core, *_ = provider
+    read_namespace = core.read_namespace
+    reads = 0
+
+    def changed(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            connection.integration_instance.bindings[0].enabled = False
+        return read_namespace(*args, **kwargs)
+
+    core.read_namespace = changed
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
