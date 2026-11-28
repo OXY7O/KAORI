@@ -247,6 +247,32 @@ request expires and its historical record is structurally qualified.
 Neither record authorizes enabling the connection, retrieving credentials,
 SSH, dispatch or mutation. No authenticated operator route exists yet.
 
+### Independent runtime measurement receipt (#5471)
+
+The internal `resolve_remote_runtime_measurement` reader verifies a distinct
+Ed25519 receipt against the exact current request and acknowledgement. It
+reuses the existing read-only authority directory with a separately
+provisioned `runtime-root.pub` pin and selector-named
+`measurement-<sha256>.json` artifact. A historical `worker-*.json` review
+or its root pin cannot substitute. The deployment authority must measure
+the immutable image digest and runtime identity independently, reference OCI
+provenance and exact target authority, and sign the canonical statement.
+No private signing key belongs in KAORI. Measurement must follow the
+acknowledgement, be younger than 60 seconds and expire within the request
+window and five-minute receipt limit. The signer must be distinct from
+maker and checker. The reader requalifies both canonical ledgers before
+returning non-authorizing evidence and rejects scope, signature, time and
+revocation drift. The worker/runtime identity must come from a trusted
+deployment context, not browser or broker input.
+
+This is signature/currentness verification of an external measurement
+claim, not live OCI attestation, upstream source acceptance or a runtime
+permit. No worker caller, mount configuration, signing authority or
+actual deployment measurement is supplied by this change. The remote
+source candidate is still disabled. A later separately reviewed admission
+must correlate a real accepted source, measured execution identity,
+current target authority and worker operation before material access.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
