@@ -1,297 +1,283 @@
 {% import "components/action_button.html" as action_button %}
-{% import "components/pagination.html" as pagination %}
+{% import "components/table_registry.html" as registry_ui %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
-<section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card"
-         data-authentication-activity-layout="full-width">
-    <header class="flex flex-col gap-4 border-b border-outline-default px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
-        <div class="flex items-start gap-3">
-            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary">
-                <i data-lucide="activity" class="h-5 w-5"></i>
-            </span>
-            <div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <h2 class="text-base font-bold text-content-primary">Recent Authentication Activity</h2>
-                    {{ info_tip.render('account-recent-authentication-guide',
-                                        'Recent authentication evidence',
-                                        'Browse bounded personal authentication and security evidence, five records per page.',
-                                        [
-                                        'Summary counts describe only the displayed page, after filters.',
-                                        'Recorded source and context describe authentication evidence, not active sessions.',
-                                        'Open Activity Audit for broader evidence when your permissions allow.'
-                                        ],
-                                        placement='right',
-                                        variant='guide') }}
-                </div>
-                <p class="mt-1 max-w-3xl text-sm leading-6 text-content-muted">A focused view of recent sign-ins, sign-outs, session expiry and personal security events.</p>
-            </div>
-        </div>
-        {% if current_user.has_permission('activity_audit.view') %}
-            <a href="{{ url_for('access.activity_audit.index', category='access', search=current_user.username) }}"
-               class="inline-flex h-10 w-fit items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3.5 text-sm font-semibold text-content-secondary transition hover:border-outline-focus hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-                <i data-lucide="external-link" class="h-4 w-4"></i>
-                Open Activity Audit
-            </a>
-        {% endif %}
-    </header>
-    <section class="border-b border-outline-default bg-surface-card px-5 py-4 sm:px-6"
-             aria-labelledby="authentication-event-summary-heading"
-             data-authentication-summary="compact-strip">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 id="authentication-event-summary-heading"
-                class="text-xs font-bold text-content-secondary">Event Summary</h3>
-            <p class="text-xs text-content-muted">Based on {{ activity_summary.total }} displayed events (max 5), not full history</p>
-        </div>
-        <dl class="mt-3 grid divide-y divide-outline-subtle sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-            <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5 sm:first:pl-0">
-                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-status-normal-soft text-status-normal-text">
-                    <i data-lucide="log-in" class="h-4 w-4" aria-hidden="true"></i>
+<div class="space-y-4" data-authentication-activity-layout="full-width">
+    <section class="{{ table_ui.block_classes() }}">
+        <header class="{{ table_ui.block_header_classes() }}">
+            <div class="flex items-start gap-3">
+                <span class="{{ table_ui.block_icon_classes() }}">
+                    <i data-lucide="activity" class="h-5 w-5"></i>
                 </span>
-                <div class="min-w-0">
-                    <dt class="text-xs font-semibold text-content-secondary">Successful Sign-Ins</dt>
-                    <dd class="mt-0.5 text-2xl font-bold tracking-tight text-content-primary">
-                        {{ activity_summary.success }}
-                    </dd>
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h2 class="{{ table_ui.block_title_classes() }}">Recent Authentication Activity</h2>
+                        {{ info_tip.render('account-recent-authentication-guide',
+                                            'Recent authentication evidence',
+                                            'Browse bounded personal authentication and security evidence, with standard Rows selection.',
+                                            [
+                                            'Summary counts describe only the displayed page, after filters.',
+                                            'Recorded source and context describe authentication evidence, not active sessions.',
+                                            'Open Activity Audit for broader evidence when your permissions allow.'
+                                            ],
+                                            placement='right',
+                                            variant='guide') }}
+                    </div>
+                    <p class="mt-1 max-w-3xl text-sm leading-6 text-content-muted">A focused view of recent sign-ins, sign-outs, session expiry and personal security events.</p>
                 </div>
             </div>
-            <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5">
-                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg {{ 'bg-status-critical-soft text-status-critical-text' if activity_summary.failed else 'bg-surface-hover text-content-secondary' }}">
-                    <i data-lucide="shield-alert" class="h-4 w-4" aria-hidden="true"></i>
+            {% if current_user.has_permission('activity_audit.view') %}
+                <a href="{{ url_for('access.activity_audit.index', category='access', search=current_user.username) }}"
+                   class="inline-flex h-10 w-fit items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3.5 text-sm font-semibold text-content-secondary transition hover:border-outline-focus hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
+                    <i data-lucide="external-link" class="h-4 w-4"></i>
+                    Open Activity Audit
+                </a>
+            {% endif %}
+        </header>
+        <section class="bg-surface-card px-5 py-4 sm:px-6"
+                 aria-labelledby="authentication-event-summary-heading"
+                 data-authentication-summary="compact-strip">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="authentication-event-summary-heading"
+                    class="text-xs font-bold text-content-secondary">Event Summary</h3>
+                <p class="text-xs text-content-muted">Based on {{ activity_summary.total }} displayed events (up to {{ activity_page.per_page }} per page), not full history</p>
+            </div>
+            <dl class="mt-3 grid divide-y divide-outline-subtle sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5 sm:first:pl-0">
+                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-status-normal-soft text-status-normal-text">
+                        <i data-lucide="log-in" class="h-4 w-4" aria-hidden="true"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <dt class="text-xs font-semibold text-content-secondary">Successful Sign-Ins</dt>
+                        <dd class="mt-0.5 text-2xl font-bold tracking-tight text-content-primary">
+                            {{ activity_summary.success }}
+                        </dd>
+                    </div>
+                </div>
+                <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5">
+                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg {{ 'bg-status-critical-soft text-status-critical-text' if activity_summary.failed else 'bg-surface-hover text-content-secondary' }}">
+                        <i data-lucide="shield-alert" class="h-4 w-4" aria-hidden="true"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <dt class="text-xs font-semibold text-content-secondary">Failed Sign-Ins</dt>
+                        <dd class="mt-0.5 text-2xl font-bold tracking-tight {{ 'text-status-critical-text' if activity_summary.failed else 'text-content-primary' }}">
+                            {{ activity_summary.failed }}
+                        </dd>
+                        {% if activity_summary.failed %}
+                            <p class="mt-1">{{ table_label.status_indicator_label('Observed', 'critical') }}</p>
+                        {% else %}
+                            <p class="text-xs text-content-muted">None in this sample</p>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5">
+                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
+                        <i data-lucide="log-out" class="h-4 w-4" aria-hidden="true"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <dt class="text-xs font-semibold text-content-secondary">Sign-Out Events</dt>
+                        <dd class="mt-0.5 text-2xl font-bold tracking-tight text-content-primary">
+                            {{ activity_summary.sign_out }}
+                        </dd>
+                    </div>
+                </div>
+                <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5 sm:last:pr-0">
+                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-status-warning-soft text-status-warning-text">
+                        <i data-lucide="clock" class="h-4 w-4" aria-hidden="true"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <dt class="text-xs font-semibold text-content-secondary">Session Expiry</dt>
+                        <dd class="mt-0.5 text-2xl font-bold tracking-tight text-content-primary">
+                            {{ activity_summary.expired }}
+                        </dd>
+                    </div>
+                </div>
+            </dl>
+            <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-outline-subtle pt-3 text-xs text-content-muted">
+                <span class="inline-flex items-center gap-2">
+                    <i data-lucide="shield-check" class="h-4 w-4 text-kaori-primary" aria-hidden="true"></i>
+                    Personal Security Events: <strong class="text-content-primary">{{ activity_summary.security }}</strong>
                 </span>
-                <div class="min-w-0">
-                    <dt class="text-xs font-semibold text-content-secondary">Failed Sign-Ins</dt>
-                    <dd class="mt-0.5 text-2xl font-bold tracking-tight {{ 'text-status-critical-text' if activity_summary.failed else 'text-content-primary' }}">
-                        {{ activity_summary.failed }}
-                    </dd>
-                    {% if activity_summary.failed %}
-                        <p class="mt-1">{{ table_label.status_indicator_label('Observed', 'critical') }}</p>
-                    {% else %}
-                        <p class="text-xs text-content-muted">None in this sample</p>
-                    {% endif %}
-                </div>
-            </div>
-            <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5">
-                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
-                    <i data-lucide="log-out" class="h-4 w-4" aria-hidden="true"></i>
+                <span class="inline-flex items-center gap-2">
+                    <i data-lucide="history" class="h-4 w-4 text-content-muted" aria-hidden="true"></i>
+                    Unclassified Events: <strong class="text-content-primary">{{ activity_summary.unknown }}</strong>
                 </span>
-                <div class="min-w-0">
-                    <dt class="text-xs font-semibold text-content-secondary">Sign-Out Events</dt>
-                    <dd class="mt-0.5 text-2xl font-bold tracking-tight text-content-primary">
-                        {{ activity_summary.sign_out }}
-                    </dd>
-                </div>
             </div>
-            <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5 sm:last:pr-0">
-                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-status-warning-soft text-status-warning-text">
-                    <i data-lucide="clock" class="h-4 w-4" aria-hidden="true"></i>
-                </span>
-                <div class="min-w-0">
-                    <dt class="text-xs font-semibold text-content-secondary">Session Expiry</dt>
-                    <dd class="mt-0.5 text-2xl font-bold tracking-tight text-content-primary">
-                        {{ activity_summary.expired }}
-                    </dd>
-                </div>
-            </div>
-        </dl>
-        <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-outline-subtle pt-3 text-xs text-content-muted">
-            <span class="inline-flex items-center gap-2">
-                <i data-lucide="shield-check" class="h-4 w-4 text-kaori-primary" aria-hidden="true"></i>
-                Personal Security Events: <strong class="text-content-primary">{{ activity_summary.security }}</strong>
-            </span>
-            <span class="inline-flex items-center gap-2">
-                <i data-lucide="history" class="h-4 w-4 text-content-muted" aria-hidden="true"></i>
-                Unclassified Events: <strong class="text-content-primary">{{ activity_summary.unknown }}</strong>
-            </span>
-        </div>
+        </section>
     </section>
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-subtle px-5 py-3.5 sm:px-6"
-         data-authentication-event-feed="primary">
-        <div>
-            <h3 class="text-sm font-bold text-content-primary">Personal Event History</h3>
-            <p class="mt-0.5 text-xs text-content-muted">Newest first · recorded authentication evidence</p>
-        </div>
-        {{ table_label.metadata_label(activity_page.total ~ ('+' if activity_page.capped else '') ~ ' matching records', 'history') }}
-    </div>
-    <div class="{{ table_ui.inventory_filter_bar_classes() }}">
-        <form method="get" action="{{ url_for('settings.account') }}"
-              hx-get="{{ url_for('settings.account') }}"
-              hx-trigger="change from:select, submit"
-              hx-target="#account-authentication-page"
-              hx-swap="outerHTML" hx-push-url="true"
-              hx-sync="#account-authentication-page:replace"
-              hx-indicator="#account-settings-loading"
-              class="flex flex-wrap items-end gap-3"
-              data-personal-activity-filters="true">
-            <input type="hidden" name="tab" value="activity">
-            <input type="hidden" name="page" value="1">
-            <div class="min-w-40 flex-1">
-                <label class="{{ table_ui.filter_label_classes() }}" for="personal-activity-status">Recorded Status</label>
-                <select id="personal-activity-status" name="status" class="{{ table_ui.filter_select_classes() }}">
-                    {% for value, label in [('all', 'All Statuses'), ('success', 'Success'), ('warning', 'Warning'), ('error', 'Failed'), ('info', 'Information')] %}
-                        <option value="{{ value }}" {% if activity_page.status == value %}selected{% endif %}>{{ label }}</option>
-                    {% endfor %}
-                </select>
+    <section class="{{ table_ui.block_classes() }}"
+             data-authentication-event-feed="primary"
+             aria-labelledby="personal-event-history-title">
+        <header class="{{ table_ui.block_header_classes() }}">
+            <div class="flex min-w-0 items-start gap-3">
+                <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true">
+                    <i data-lucide="history" class="h-5 w-5"></i>
+                </span>
+                <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 id="personal-event-history-title" class="{{ table_ui.block_title_classes() }}">Personal Event History</h3>
+                        {% if activity_page.capped %}
+                            {{ table_label.metadata_label(activity_page.total ~ '+ matching records', 'list-filter') }}
+                        {% else %}
+                            {{ table_label.result_count(activity_page.total) }}
+                        {% endif %}
+                    </div>
+                    <p class="{{ table_ui.block_description_classes() }}">Newest first · recorded authentication evidence</p>
+                </div>
             </div>
-            <div class="min-w-40 flex-1">
-                <label class="{{ table_ui.filter_label_classes() }}" for="personal-activity-range">Time Range</label>
-                <select id="personal-activity-range" name="time_range" class="{{ table_ui.filter_select_classes() }}">
-                    {% for value, label in [('all', 'All retained time'), ('7d', 'Last 7 days'), ('30d', 'Last 30 days')] %}
-                        <option value="{{ value }}" {% if activity_page.time_range == value %}selected{% endif %}>{{ label }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <noscript>
-                <button type="submit" class="{{ action_button.classes('primary') }}">
-                    <i data-lucide="filter" class="h-4 w-4" aria-hidden="true"></i>
-                    Apply Filters
-                </button>
-            </noscript>
             {% if activity_page.status != 'all' or activity_page.time_range != 'all' %}
-                <a href="{{ url_for('settings.account', tab='activity') }}"
-                   hx-get="{{ url_for('settings.account', tab='activity') }}"
-                   hx-target="#account-authentication-page"
-                   hx-swap="outerHTML"
-                   hx-push-url="true"
-                   hx-sync="#account-authentication-page:replace"
-                   hx-indicator="#account-settings-loading"
-                   class="{{ action_button.classes('secondary') }}">Reset</a>
+                {{ registry_ui.clear_filters_link('settings.account', 'account-authentication-page',
+                    'account-settings-loading', activity_page.per_page, table_ui.action_classes(),
+                    query_params={'tab': 'activity'}, lead=false) }}
             {% endif %}
-        </form>
-    </div>
-    {% if recent_login_events %}
-        <div class="overflow-x-auto">
-            <table class="{{ table_ui.table_classes('min-w-[48rem]') }}"
-                   data-authentication-activity-table="compact-events"
-                   aria-label="Recent authentication events, newest first">
-                <thead class="{{ table_ui.head_classes() }}">
-                    <tr>
-                        <th class="{{ table_ui.header_cell_classes() }}">Event</th>
-                        <th class="{{ table_ui.header_cell_classes() }}">Source</th>
-                        <th class="{{ table_ui.header_cell_classes() }}">Context</th>
-                        <th class="{{ table_ui.header_cell_classes(action=true) }}">Result</th>
-                    </tr>
-                </thead>
-                <tbody class="{{ table_ui.body_classes() }}">
-                    {% for event in recent_login_events %}
-                        {% set metadata = event.metadata_json or {} %}
-                        {% set kind = authentication_event_kind(event) %}
-                        {% set security_label = personal_security_event_label(event) %}
-                        {% set provider_value = 'KAORI' if kind == 'expired' or security_label else metadata.get('authentication_provider') or metadata.get('auth_source') or '-' %}
-                        {% set is_logout = kind == 'sign_out' %}
-                        {% set is_success = kind == 'success' %}
-                        <tr class="{{ table_ui.row_classes() }} align-middle">
-                            <td class="{{ table_ui.cell_classes() }}">
-                                <div class="flex min-w-0 items-start gap-3">
-                                    <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg {{ 'bg-kaori-soft text-kaori-primary' if is_logout else 'bg-status-critical-soft text-status-critical-text' if kind == 'failed' else 'bg-status-normal-soft text-status-normal-text' if is_success else 'bg-status-warning-soft text-status-warning-text' if kind == 'expired' else 'bg-surface-hover text-content-secondary' }}">
-                                        <i data-lucide="{{ 'log-out' if is_logout else 'clock' if kind == 'expired' else 'history' if kind == 'unknown' else 'log-in' }}"
-                                           class="h-4 w-4"></i>
-                                    </span>
-                                    <div class="min-w-0">
-                                        <p class="text-sm font-bold text-content-primary">{{ 'Sign Out' if is_logout else 'Session Expired' if kind == 'expired' else (security_label or 'Authentication Event') if kind == 'unknown' else 'Sign In' }}</p>
-                                        <p class="mt-0.5 whitespace-nowrap text-xs text-content-muted">{{ event.created_at|user_datetime(include_seconds=true) }}</p>
-                                    </div>
-                                </div>
-                            </td>
-                            <td class="{{ table_ui.cell_classes() }}">
-                                <p class="whitespace-nowrap text-sm font-semibold text-content-secondary">
-                                    {{ provider_value|replace('_', ' ') |title if '_' in provider_value else provider_value }}
-                                </p>
-                                <p class="mt-1 inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-content-muted">
-                                    <i data-lucide="network" class="h-3.5 w-3.5 text-content-disabled"></i>
-                                    <span>Recorded IP: {{ (metadata.get("ip_address") or 'Unavailable') if not security_label else 'Not displayed' }}</span>
-                                </p>
-                            </td>
-                            <td class="{{ table_ui.cell_classes() }} min-w-56">
-                                {% if is_logout %}
-                                    <p class="text-sm font-semibold text-content-secondary">Session Ended</p>
-                                    <p class="mt-0.5 text-xs text-content-muted">User initiated</p>
-                                {% elif is_success %}
-                                    <p class="text-sm font-semibold text-content-secondary">Access Granted</p>
-                                    <p class="mt-0.5 text-xs text-content-muted">Authentication accepted</p>
-                                {% elif kind == 'failed' %}
-                                    <p class="text-sm font-semibold text-content-secondary">Sign-In Failed</p>
-                                    <p class="mt-0.5 text-xs text-content-muted">Authentication did not complete</p>
-                                {% elif kind == 'expired' %}
-                                    <p class="text-sm font-semibold text-content-secondary">Session Ended</p>
-                                    <p class="mt-0.5 text-xs text-content-muted">
-                                        {{ 'Idle timeout' if metadata.get('reason_code') == 'idle_timeout' else 'Absolute timeout' if metadata.get('reason_code') == 'absolute_timeout' else 'Session admission expired' }}
-                                    </p>
-                                {% elif security_label %}
-                                    <p class="text-sm font-semibold text-content-secondary">Personal Security Evidence</p>
-                                    <p class="mt-0.5 text-xs text-content-muted">Recorded control outcome, not a sign-in</p>
-                                {% else %}
-                                    <p class="text-sm font-semibold text-content-secondary">Recorded Event</p>
-                                    <p class="mt-0.5 text-xs text-content-muted">Outcome not classified as a sign-in</p>
-                                {% endif %}
-                                {% if not security_label and (metadata.get('browser') or metadata.get('device_type')) %}
-                                    <p class="mt-1 inline-flex items-center gap-1.5 text-xs text-content-muted">
-                                        <i data-lucide="monitor-smartphone"
-                                           class="h-3.5 w-3.5 shrink-0 text-content-disabled"
-                                           aria-hidden="true"></i>
-                                        <span>{{ metadata.get("browser") or 'Browser unavailable' }}
-                                            {% if metadata.get('device_type') %} · {{ metadata.get("device_type") }}{% endif %}
-                                        </span>
-                                    </p>
-                                {% endif %}
-                            </td>
-                            <td class="{{ table_ui.cell_classes(action=true) }} whitespace-nowrap">
-                                {% if is_logout %}
-                                    {{ table_label.metadata_label('Recorded', 'check') }}
-                                {% elif is_success %}
-                                    {{ table_label.status_indicator_label('Success', 'normal') }}
-                                {% elif kind == 'failed' %}
-                                    {{ table_label.status_indicator_label('Failed', 'critical') }}
-                                {% elif kind == 'expired' %}
-                                    {{ table_label.status_indicator_label('Expired', 'warning') }}
-                                {% elif security_label and event.status == 'success' %}
-                                    {{ table_label.status_indicator_label('Success', 'normal') }}
-                                {% elif security_label and event.status == 'error' %}
-                                    {{ table_label.status_indicator_label('Failed', 'critical') }}
-                                {% elif security_label and event.status == 'warning' %}
-                                    {{ table_label.status_indicator_label('Review', 'warning') }}
-                                {% else %}
-                                    {{ table_label.metadata_label('Recorded', 'history') }}
-                                {% endif %}
-                            </td>
+        </header>
+        <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+            {% call registry_ui.filter_form('settings.account', 'account-authentication-page',
+                'account-settings-loading', activity_page.per_page,
+                marker_name='data-personal-activity-filters', aria_label='Personal history filters') %}
+                <input type="hidden" name="tab" value="activity">
+                <div>
+                    <label class="{{ table_ui.filter_label_classes() }}" for="personal-activity-status">Recorded Status</label>
+                    <select id="personal-activity-status" name="status" class="{{ table_ui.filter_select_classes() }}">
+                        {% for value, label in [('all', 'All Statuses'), ('success', 'Success'), ('warning', 'Warning'), ('error', 'Failed'), ('info', 'Information')] %}
+                            <option value="{{ value }}" {% if activity_page.status == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label class="{{ table_ui.filter_label_classes() }}" for="personal-activity-range">Time Range</label>
+                    <select id="personal-activity-range" name="time_range" class="{{ table_ui.filter_select_classes() }}">
+                        {% for value, label in [('all', 'All retained time'), ('7d', 'Last 7 days'), ('30d', 'Last 30 days')] %}
+                            <option value="{{ value }}" {% if activity_page.time_range == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <noscript>
+                    <button type="submit" class="{{ action_button.classes('primary') }}">Apply Filters</button>
+                </noscript>
+            {% endcall %}
+        </div>
+        {% if recent_login_events %}
+            <div class="overflow-x-auto">
+                <table class="{{ table_ui.table_classes('min-w-[48rem]') }}"
+                       data-authentication-activity-table="compact-events"
+                       aria-label="Recent authentication events, newest first">
+                    <thead class="{{ table_ui.head_classes() }}">
+                        <tr>
+                            <th class="{{ table_ui.header_cell_classes() }}">Event</th>
+                            <th class="{{ table_ui.header_cell_classes() }}">Source</th>
+                            <th class="{{ table_ui.header_cell_classes() }}">Context</th>
+                            <th class="{{ table_ui.header_cell_classes(action=true) }}">Result</th>
                         </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            <p class="px-5 py-2 text-xs text-content-muted sm:hidden">Scroll horizontally to see all event details.</p>
-        </div>
-    {% else %}
-        <div class="m-5 rounded-xl border border-outline-default bg-surface-card px-5 py-8 text-center">
-            <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-surface-card text-kaori-primary shadow-sm">
-                <i data-lucide="scroll-text" class="h-5 w-5"></i>
+                    </thead>
+                    <tbody class="{{ table_ui.body_classes() }}">
+                        {% for event in recent_login_events %}
+                            {% set metadata = event.metadata_json or {} %}
+                            {% set kind = authentication_event_kind(event) %}
+                            {% set security_label = personal_security_event_label(event) %}
+                            {% set provider_value = 'KAORI' if kind == 'expired' or security_label else metadata.get('authentication_provider') or metadata.get('auth_source') or '-' %}
+                            {% set is_logout = kind == 'sign_out' %}
+                            {% set is_success = kind == 'success' %}
+                            <tr class="{{ table_ui.row_classes() }}">
+                                <td class="{{ table_ui.cell_classes() }}">
+                                    {{ table_ui.title_cell(
+                                        'Sign Out' if is_logout else 'Session Expired' if kind == 'expired' else (security_label or 'Authentication Event') if kind == 'unknown' else 'Sign In',
+                                        event.created_at|user_datetime(include_seconds=true),
+                                        'log-out' if is_logout else 'clock' if kind == 'expired' else 'history' if kind == 'unknown' else 'log-in') }}
+                                </td>
+                                <td class="{{ table_ui.cell_classes() }}">
+                                    <p class="whitespace-nowrap text-sm font-semibold text-content-secondary">
+                                        {{ provider_value|replace('_', ' ') |title if '_' in provider_value else provider_value }}
+                                    </p>
+                                    <p class="mt-1 inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-content-muted">
+                                        <i data-lucide="network" class="h-3.5 w-3.5 text-content-disabled"></i>
+                                        <span>Recorded IP: {{ (metadata.get("ip_address") or 'Unavailable') if not security_label else 'Not displayed' }}</span>
+                                    </p>
+                                </td>
+                                <td class="{{ table_ui.cell_classes() }} min-w-56">
+                                    {% if is_logout %}
+                                        <p class="text-sm font-semibold text-content-secondary">Session Ended</p>
+                                        <p class="mt-0.5 text-xs text-content-muted">User initiated</p>
+                                    {% elif is_success %}
+                                        <p class="text-sm font-semibold text-content-secondary">Access Granted</p>
+                                        <p class="mt-0.5 text-xs text-content-muted">Authentication accepted</p>
+                                    {% elif kind == 'failed' %}
+                                        <p class="text-sm font-semibold text-content-secondary">Sign-In Failed</p>
+                                        <p class="mt-0.5 text-xs text-content-muted">Authentication did not complete</p>
+                                    {% elif kind == 'expired' %}
+                                        <p class="text-sm font-semibold text-content-secondary">Session Ended</p>
+                                        <p class="mt-0.5 text-xs text-content-muted">
+                                            {{ 'Idle timeout' if metadata.get('reason_code') == 'idle_timeout' else 'Absolute timeout' if metadata.get('reason_code') == 'absolute_timeout' else 'Session admission expired' }}
+                                        </p>
+                                    {% elif security_label %}
+                                        <p class="text-sm font-semibold text-content-secondary">Personal Security Evidence</p>
+                                        <p class="mt-0.5 text-xs text-content-muted">Recorded control outcome, not a sign-in</p>
+                                    {% else %}
+                                        <p class="text-sm font-semibold text-content-secondary">Recorded Event</p>
+                                        <p class="mt-0.5 text-xs text-content-muted">Outcome not classified as a sign-in</p>
+                                    {% endif %}
+                                    {% if not security_label and (metadata.get('browser') or metadata.get('device_type')) %}
+                                        <p class="mt-1 inline-flex items-center gap-1.5 text-xs text-content-muted">
+                                            <i data-lucide="monitor-smartphone"
+                                               class="h-3.5 w-3.5 shrink-0 text-content-disabled"
+                                               aria-hidden="true"></i>
+                                            <span>{{ metadata.get("browser") or 'Browser unavailable' }}
+                                                {% if metadata.get('device_type') %} · {{ metadata.get("device_type") }}{% endif %}
+                                            </span>
+                                        </p>
+                                    {% endif %}
+                                </td>
+                                <td class="{{ table_ui.cell_classes(action=true) }} whitespace-nowrap">
+                                    {% if is_logout %}
+                                        {{ table_label.metadata_label('Recorded', 'check') }}
+                                    {% elif is_success %}
+                                        {{ table_label.status_indicator_label('Success', 'normal') }}
+                                    {% elif kind == 'failed' %}
+                                        {{ table_label.status_indicator_label('Failed', 'critical') }}
+                                    {% elif kind == 'expired' %}
+                                        {{ table_label.status_indicator_label('Expired', 'warning') }}
+                                    {% elif security_label and event.status == 'success' %}
+                                        {{ table_label.status_indicator_label('Success', 'normal') }}
+                                    {% elif security_label and event.status == 'error' %}
+                                        {{ table_label.status_indicator_label('Failed', 'critical') }}
+                                    {% elif security_label and event.status == 'warning' %}
+                                        {{ table_label.status_indicator_label('Review', 'warning') }}
+                                    {% else %}
+                                        {{ table_label.metadata_label('Recorded', 'history') }}
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                <p class="px-5 py-2 text-xs text-content-muted sm:hidden">Scroll horizontally to see all event details.</p>
             </div>
-            <h3 class="mt-3 text-sm font-bold text-content-primary">{{ 'No Matching Authentication Events' if activity_page.status != 'all' or activity_page.time_range != 'all' else 'No Authentication Activity Recorded' }}</h3>
-            <p class="mx-auto mt-1 max-w-lg text-xs leading-5 text-content-muted">{{ 'Change or reset the filters to review other recorded events.' if activity_page.status != 'all' or activity_page.time_range != 'all' else 'Authentication events will appear here after they are recorded.' }}</p>
-        </div>
-    {% endif %}
-    <nav class="{{ pagination.footer_classes() }}" aria-label="Personal authentication history pagination"
-         hx-push-url="true" hx-sync="#account-authentication-page:replace">
-        <div>
-            <p>Page {{ activity_page.page }} of {{ activity_page.total_pages }} · {{ activity_page.total }}{{ '+' if activity_page.capped else '' }} matching records · 5 per page</p>
-            {% if activity_page.capped %}
-                <p class="mt-1">Showing the latest 1,000 matching records. Narrow the time or status filter to review a smaller sample.</p>
-            {% endif %}
-        </div>
-        {{ pagination.numeric_pages(activity_page.page, activity_page.total_pages,
-            hx_target='#account-authentication-page', hx_indicator='#account-settings-loading',
-            endpoint='settings.account', query_params={'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range},
-            hx_swap='outerHTML') }}
-    </nav>
-    <footer class="border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
-            data-authentication-evidence-boundary="inline">
-        <div class="flex items-start gap-2.5">
-            <i data-lucide="shield-check"
-               class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary"
-               aria-hidden="true"></i>
-            <p class="text-xs leading-5 text-content-muted">
-                <span class="font-semibold text-content-secondary">Authentication Evidence.</span>
-                Recorded IP may identify a trusted proxy or container-network hop, not the user's device. Credentials and secrets are excluded.
-            </p>
-        </div>
-    </footer>
-</section>
+        {% else %}
+            {% set empty_state_icon = 'history' %}
+            {% set empty_state_label = '' %}
+            {% set empty_state_title = 'No Matching Authentication Events' if activity_page.status != 'all' or activity_page.time_range != 'all' else 'No Authentication Activity Recorded' %}
+            {% set empty_state_description = 'Change or clear the filters to review other recorded events.' if activity_page.status != 'all' or activity_page.time_range != 'all' else 'Authentication events will appear here after they are recorded.' %}
+            {% include "components/states/_empty_state.html" %}
+        {% endif %}
+        {{ registry_ui.footer('settings.account', 'account-authentication-page', 'account-settings-loading',
+            activity_page.pagination, {'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range},
+            activity_page.per_page_options, resource_label='Records', control_name='personal-activity',
+            noscript_submit=true) }}
+        {% if activity_page.capped %}
+            <p class="border-t border-outline-subtle px-5 py-3 text-xs text-content-muted sm:px-6">Showing the latest 1,000 matching records. Narrow the time or status filter to review a smaller sample.</p>
+        {% endif %}
+        <footer class="border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
+                data-authentication-evidence-boundary="inline">
+            <div class="flex items-start gap-2.5">
+                <i data-lucide="shield-check"
+                   class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary"
+                   aria-hidden="true"></i>
+                <p class="text-xs leading-5 text-content-muted">
+                    <span class="font-semibold text-content-secondary">Authentication Evidence.</span>
+                    Recorded IP may identify a trusted proxy or container-network hop, not the user's device. Credentials and secrets are excluded.
+                </p>
+            </div>
+        </footer>
+    </section>
+</div>

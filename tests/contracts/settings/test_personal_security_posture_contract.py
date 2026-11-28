@@ -194,3 +194,23 @@ def test_personal_history_normalizes_invalid_filters_and_empty_page(monkeypatch:
     assert not result.capped
     query.filter.assert_not_called()
     query.order_by.return_value.offset.assert_called_once_with(0)
+
+
+@pytest.mark.parametrize(('requested', 'normalized'), [(5, 5), (10, 10), (25, 25), (50, 50), (1000, 5), (-1, 5)])
+def test_personal_history_standard_rows_preserve_record_cap(
+    requested: int, normalized: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    query = Mock()
+    query.limit.return_value.count.return_value = 1001
+    query.order_by.return_value.offset.return_value.limit.return_value.all.return_value = []
+    monkeypatch.setattr(queries, '_personal_authentication_query', lambda user_id: query)
+    result = queries.personal_authentication_history(42, page=9999, per_page=requested)
+    assert result.per_page == normalized
+    assert result.total == 1000 and result.capped
+    assert result.per_page_options == (5, 10, 25, 50)
+    assert result.pagination.end_item == 1000
+    assert result.pagination.start_item == 1001 - normalized
+    assert result.page == result.total_pages == 1000 // normalized
+    query.limit.assert_called_once_with(1001)
+    query.order_by.return_value.offset.assert_called_once_with(1000 - normalized)
+    query.order_by.return_value.offset.return_value.limit.assert_called_once_with(normalized)

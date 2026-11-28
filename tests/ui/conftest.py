@@ -319,8 +319,8 @@ def kaori_authenticated_base_url() -> Iterator[str]:
         # Deterministic Account view: no live audit/history DB query.
         patch.multiple(
             'app.settings.routes',
-            personal_authentication_history=Mock(side_effect=lambda user_id, *, page, status, time_range: PersonalActivityPage(
-                items=[], page=1, total=0, total_pages=1, status=status, time_range=time_range, capped=False,
+            personal_authentication_history=Mock(side_effect=lambda user_id, *, page, per_page, status, time_range: PersonalActivityPage(
+                items=[], page=1, total=0, total_pages=1, status=status, time_range=time_range, capped=False, per_page=per_page,
             )),
             account_mfa_factor=Mock(return_value=None),
             mfa_policy_mode=Mock(return_value='disabled'),

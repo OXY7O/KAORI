@@ -456,6 +456,7 @@ def account():
     activity_page = (
         personal_authentication_history(
             user.id, page=request.args.get('page', 1, type=int),
+            per_page=request.args.get('per_page', 5, type=int),
             status=request.args.get('status', 'all'), time_range=request.args.get('time_range', 'all'),
         ) if active_tab == 'activity' else None
     )
