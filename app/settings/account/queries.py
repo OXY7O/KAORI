@@ -10,7 +10,7 @@ from sqlalchemy.orm import Query, load_only
 from app.access.authentication.mfa.policy import MfaGate, MfaPolicyMode, evaluate_mfa_policy
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.access.authentication.session_lifecycle import SessionDeadlines, SessionPolicy, read_session_policy
-from app.common.pagination import DEFAULT_PER_PAGE, build_pagination_window
+from app.common.pagination import DEFAULT_PER_PAGE, PER_PAGE_OPTIONS, PaginationWindow, build_pagination_window
 from app.extensions.db import db
 from app.models import Notification, User
 from app.models.authentication_security import AuthenticationMfaFactor, AuthenticationSecurityPolicy
@@ -51,10 +51,19 @@ class PersonalActivityPage:
     status: str
     time_range: str
     capped: bool
+    per_page: int = DEFAULT_PER_PAGE
+
+    @property
+    def pagination(self) -> PaginationWindow:
+        return build_pagination_window(total_items=self.total, page=self.page, per_page=self.per_page)
+
+    @property
+    def per_page_options(self) -> tuple[int, ...]:
+        return PER_PAGE_OPTIONS
 
 
 def personal_authentication_history(
-    user_id: int, *, page: int = 1, status: str = 'all', time_range: str = 'all',
+    user_id: int, *, page: int = 1, per_page: int = DEFAULT_PER_PAGE, status: str = 'all', time_range: str = 'all',
     now: datetime | None = None,
 ) -> PersonalActivityPage:
     """Bound personal history before materializing rows; never accept a user selector."""
@@ -69,8 +78,7 @@ def personal_authentication_history(
     observed = query.limit(PERSONAL_ACTIVITY_MAX_RECORDS + 1).count()
     total = min(observed, PERSONAL_ACTIVITY_MAX_RECORDS)
     window = build_pagination_window(
-        total_items=total, page=page, per_page=PERSONAL_ACTIVITY_PAGE_SIZE,
-        allowed_per_page=(PERSONAL_ACTIVITY_PAGE_SIZE,),
+        total_items=total, page=page, per_page=per_page,
     )
     items = (
         query.order_by(Notification.created_at.desc(), Notification.id.desc())
@@ -78,7 +86,7 @@ def personal_authentication_history(
         .limit(window.per_page)
         .all()
     )
-    return PersonalActivityPage(items, window.page, total, window.total_pages, status, time_range, observed > total)
+    return PersonalActivityPage(items, window.page, total, window.total_pages, status, time_range, observed > total, window.per_page)
 
 
 AuthenticationEventKind = Literal['success', 'failed', 'sign_out', 'expired', 'unknown']
