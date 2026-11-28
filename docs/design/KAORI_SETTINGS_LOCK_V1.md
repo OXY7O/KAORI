@@ -239,3 +239,7 @@ Identity and provider linkage anchor the read-only Profile before access/policy 
 
 ## 2026-11-29 — Personal history continuation (#5490)
 Supersedes the latest-five-only preview: Recorded Status and Time Range filters apply server-side to the existing exact-user evidence query. Shared numeric pagination, five rows, bounded to 1,000 newest matching records with visible cap disclosure. Summary/Hero count only the displayed page after filtering. Preserve the four tabs, stable descending timestamp/ID order, safe evidence labels, generic failure descriptions and RBAC-gated global audit. Normal GET fallback and Account HTMX replace/push URL; no raw metadata search or new storage. Exact-candidate query, isolation and browser qualification pending.
+
+
+## 2026-11-29 — Shared credential interaction continuation (#5491)
+Supersedes the deferred reveal/confirmation interaction: use the same shared password visibility primitive and delegated controller for Login and the three Local Database Account fields. Independent masked defaults, accessible Show/Hide names, advisory live confirmation feedback, existing server error references and no HTMX history caching of the local password form. Preserve natural 7/5 panel geometry and external provider guidance without password inputs. No client-side acceptance authority or credential persistence. Exact-candidate qualification pending.
