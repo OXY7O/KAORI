@@ -152,6 +152,7 @@ def prepare_remote_source_candidate(source_path: str) -> Iterator[RemoteSourceSn
                 path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
                 with os.fdopen(fd, 'wb') as stream:
+                    os.fchmod(stream.fileno(), 0o600)
                     stream.write(content)
                 if _read_pinned_blob(root, filename, _EXPECTED_BLOBS[filename]) != content:
                     raise AutomationPilotDenied('Remote review source snapshot is unqualified')

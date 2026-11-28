@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -317,3 +318,39 @@ def test_snapshot_cleans_up_on_caller_failure(source_store):
             root = snapshot.root
             raise RuntimeError('fixture failure')
     assert not root.exists()
+
+
+def test_real_git_clean_filter_cannot_mask_checkout_byte_drift(tmp_path, monkeypatch):
+    module = remote_preflight_source
+
+    def git(*args):
+        return subprocess.run(
+            ['git', '-C', str(tmp_path), *args], check=True, capture_output=True, text=True, timeout=8,
+        ).stdout.strip()
+
+    git('init', '-q')
+    git('config', 'user.name', 'KAORI fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    git('config', 'core.autocrlf', 'false')
+    git('remote', 'add', 'origin', 'https://github.com/OXY7O/kaori-operations.git')
+    for filename in module._EXPECTED_BLOBS:
+        item = tmp_path / filename
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_bytes(b'fixture\n')
+    (tmp_path / module.REMOTE_MANIFEST).write_bytes(canonical_statement(module._EXPECTED_MANIFEST))
+    (tmp_path / '.gitattributes').write_text(
+        f'{module.REMOTE_PLAYBOOK} text eol=lf\n', encoding='ascii'
+    )
+    pins = {name: module._raw_blob((tmp_path / name).read_bytes()) for name in module._EXPECTED_BLOBS}
+    git('add', '.')
+    git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture source')
+    monkeypatch.setattr(module, 'REMOTE_CANDIDATE_SHA', git('rev-parse', 'HEAD'))
+    monkeypatch.setattr(module, '_EXPECTED_BLOBS', pins)
+    assert module.review_remote_source_candidate(str(tmp_path)).execution_authorized is False
+    # Git's text normalization reports the same tracked blob and clean status.
+    (tmp_path / module.REMOTE_PLAYBOOK).write_bytes(b'fixture\r\n')
+    assert git('status', '--porcelain', '--untracked-files=all') == ''
+    assert git('hash-object', module.REMOTE_PLAYBOOK) == pins[module.REMOTE_PLAYBOOK]
+    assert git('hash-object', '--no-filters', module.REMOTE_PLAYBOOK) != pins[module.REMOTE_PLAYBOOK]
+    with pytest.raises(AutomationPilotDenied):
+        module.review_remote_source_candidate(str(tmp_path))
