@@ -1,3 +1,5 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/pagination.html" as pagination %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
@@ -13,9 +15,9 @@
                     <h2 class="text-base font-bold text-content-primary">Recent Authentication Activity</h2>
                     {{ info_tip.render('account-recent-authentication-guide',
                                         'Recent authentication evidence',
-                                        'This personal view summarizes up to five latest recorded authentication and personal security events, not full history.',
+                                        'Browse bounded personal authentication and security evidence, five records per page.',
                                         [
-                                        'Summary counts describe only the displayed sample.',
+                                        'Summary counts describe only the displayed page, after filters.',
                                         'Recorded source and context describe authentication evidence, not active sessions.',
                                         'Open Activity Audit for broader evidence when your permissions allow.'
                                         ],
@@ -39,7 +41,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 id="authentication-event-summary-heading"
                 class="text-xs font-bold text-content-secondary">Event Summary</h3>
-            <p class="text-xs text-content-muted">Based on {{ activity_summary.total }} latest events (max 5), not full history</p>
+            <p class="text-xs text-content-muted">Based on {{ activity_summary.total }} displayed events (max 5), not full history</p>
         </div>
         <dl class="mt-3 grid divide-y divide-outline-subtle sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             <div class="flex min-w-0 items-center gap-3 py-2 sm:px-5 sm:first:pl-0">
@@ -106,10 +108,48 @@
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-subtle px-5 py-3.5 sm:px-6"
          data-authentication-event-feed="primary">
         <div>
-            <h3 class="text-sm font-bold text-content-primary">Latest Events</h3>
+            <h3 class="text-sm font-bold text-content-primary">Personal Event History</h3>
             <p class="mt-0.5 text-xs text-content-muted">Newest first · recorded authentication evidence</p>
         </div>
-        {{ table_label.metadata_label('Showing ' ~ activity_summary.total ~ ' · max 5', 'history') }}
+        {{ table_label.metadata_label('Showing ' ~ activity_summary.total ~ ' · max 5 per page', 'history') }}
+    </div>
+    <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+        <form method="get" action="{{ url_for('settings.account') }}"
+              hx-get="{{ url_for('settings.account') }}"
+              hx-target="#account-authentication-page"
+              hx-swap="outerHTML" hx-push-url="true"
+              hx-sync="#account-authentication-page:replace"
+              hx-indicator="#account-settings-loading"
+              class="flex flex-wrap items-end gap-3"
+              data-personal-activity-filters="true">
+            <input type="hidden" name="tab" value="activity">
+            <input type="hidden" name="page" value="1">
+            <div class="min-w-40 flex-1">
+                <label class="{{ table_ui.filter_label_classes() }}" for="personal-activity-status">Recorded Status</label>
+                <select id="personal-activity-status" name="status" class="{{ table_ui.filter_select_classes() }}">
+                    {% for value, label in [('all', 'All Statuses'), ('success', 'Success'), ('warning', 'Warning'), ('error', 'Failed'), ('info', 'Information')] %}
+                        <option value="{{ value }}" {% if activity_page.status == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="min-w-40 flex-1">
+                <label class="{{ table_ui.filter_label_classes() }}" for="personal-activity-range">Time Range</label>
+                <select id="personal-activity-range" name="time_range" class="{{ table_ui.filter_select_classes() }}">
+                    {% for value, label in [('all', 'All retained time'), ('7d', 'Last 7 days'), ('30d', 'Last 30 days')] %}
+                        <option value="{{ value }}" {% if activity_page.time_range == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="{{ action_button.classes('primary') }}">
+                <i data-lucide="filter" class="h-4 w-4" aria-hidden="true"></i>
+                Apply Filters
+            </button>
+            <a href="{{ url_for('settings.account', tab='activity') }}"
+               hx-get="{{ url_for('settings.account', tab='activity') }}"
+               hx-target="#account-authentication-page" hx-swap="outerHTML" hx-push-url="true"
+               hx-sync="#account-authentication-page:replace" hx-indicator="#account-settings-loading"
+               class="{{ action_button.classes('secondary') }}">Reset</a>
+        </form>
     </div>
     {% if recent_login_events %}
         <div class="overflow-x-auto">
@@ -217,10 +257,23 @@
             <div class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-surface-card text-kaori-primary shadow-sm">
                 <i data-lucide="scroll-text" class="h-5 w-5"></i>
             </div>
-            <h3 class="mt-3 text-sm font-bold text-content-primary">No Authentication Activity Recorded</h3>
-            <p class="mx-auto mt-1 max-w-lg text-xs leading-5 text-content-muted">Authentication events will appear here after they are recorded.</p>
+            <h3 class="mt-3 text-sm font-bold text-content-primary">{{ 'No Matching Authentication Events' if activity_page.status != 'all' or activity_page.time_range != 'all' else 'No Authentication Activity Recorded' }}</h3>
+            <p class="mx-auto mt-1 max-w-lg text-xs leading-5 text-content-muted">{{ 'Change or reset the filters to review other recorded events.' if activity_page.status != 'all' or activity_page.time_range != 'all' else 'Authentication events will appear here after they are recorded.' }}</p>
         </div>
     {% endif %}
+    <nav class="{{ pagination.footer_classes() }}" aria-label="Personal authentication history pagination"
+         hx-push-url="true" hx-sync="#account-authentication-page:replace">
+        <div>
+            <p>Page {{ activity_page.page }} of {{ activity_page.total_pages }} · {{ activity_page.total }}{{ '+' if activity_page.capped else '' }} matching records · 5 per page</p>
+            {% if activity_page.capped %}
+                <p class="mt-1">Showing the latest 1,000 matching records. Narrow the time or status filter to review a smaller sample.</p>
+            {% endif %}
+        </div>
+        {{ pagination.numeric_pages(activity_page.page, activity_page.total_pages,
+            hx_target='#account-authentication-page', hx_indicator='#account-settings-loading',
+            endpoint='settings.account', query_params={'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range},
+            hx_swap='outerHTML') }}
+    </nav>
     <footer class="border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
             data-authentication-evidence-boundary="inline">
         <div class="flex items-start gap-2.5">
