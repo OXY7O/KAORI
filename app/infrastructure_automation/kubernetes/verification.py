@@ -56,6 +56,7 @@ class PilotReadback:
     observed_at: datetime
     node_runtime_fingerprint: str
     dns_endpoint_fingerprint: str
+    intent_fingerprint: str
     node_count: int = 3
     control_plane_count: int = 1
     worker_count: int = 2
@@ -69,11 +70,12 @@ class PilotReadback:
 
     def committed_summary(self) -> dict[str, Any]:
         return {
-            'schema_version': 4,
+            'schema_version': 5,
             'status': 'independent_api_readback_observed',
             'cluster_identity_fingerprint': self.cluster_identity_fingerprint,
             'node_identity_fingerprint': self.node_identity_fingerprint,
             'plan_fingerprint': self.plan_fingerprint,
+            'intent_fingerprint': self.intent_fingerprint,
             'observed_at': self.observed_at.isoformat(),
             'node_count': self.node_count,
             'control_plane_count': self.control_plane_count,
@@ -147,6 +149,20 @@ def _qualified_nodes(intent: PilotVerificationIntent) -> dict[str, ExpectedPilot
     ):
         raise _deny()
     return expected
+
+
+def verification_intent_fingerprint(intent: PilotVerificationIntent) -> str:
+    nodes = _qualified_nodes(intent)
+    return digest({
+        'schema': 'kaori.kubespray.verification_intent.v1',
+        'plan_fingerprint': intent.plan_fingerprint,
+        'cluster_id': intent.cluster_id,
+        'namespace_uid': intent.namespace_uid,
+        'nodes': [
+            {'asset_id': node.asset_id, 'name': node.name, 'address': node.address, 'role': node.role}
+            for node in sorted(nodes.values(), key=lambda item: item.asset_id)
+        ],
+    })
 
 
 def _conditions(value: object) -> dict[str, str]:
@@ -507,7 +523,8 @@ def observe_independent_pilot_api(
             'primary_binding_id': target[2],
         })
         return PilotReadback(
-            cluster_fingerprint, nodes, intent.plan_fingerprint, datetime.now(UTC), runtime, dns_endpoints
+            cluster_fingerprint, nodes, intent.plan_fingerprint, datetime.now(UTC), runtime, dns_endpoints,
+            verification_intent_fingerprint(intent),
         )
     except Exception:
         # Provider exceptions may include sensitive endpoint, body or credentials.
