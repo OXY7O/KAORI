@@ -458,3 +458,40 @@ def test_browser_timezone_json_http_requires_authenticated_session() -> None:
     assert response.status_code in {302, 401}
     assert user.timezone == 'Asia/Jakarta'
     commit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ('tab', 'action', 'exempt'),
+    [
+        ('credentials', '', False),
+        ('profile', '', False),
+        ('invalid', '', False),
+        ('mfa', 'begin', False),
+        ('mfa', 'confirm', False),
+        ('mfa', 'regenerate', False),
+        (' MFA ', 'replace_begin', False),
+        ('mfa', 'replace_confirm', False),
+        ('mfa', 'cancel', True),
+        (' MFA ', 'replace_cancel', True),
+        ('credentials', 'cancel', False),
+    ],
+)
+def test_account_proof_budget_covers_normalized_actions(tab: str, action: str, exempt: bool) -> None:
+    from app.settings.routes import _account_proof_budget_exempt
+
+    app = _settings_app()
+    with app.test_request_context('/settings/account', query_string={'tab': tab},
+                                  method='POST', data={'mfa_action': action}):
+        assert _account_proof_budget_exempt() is exempt
+
+
+def test_account_proof_budget_key_is_stable_across_session_generations(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.settings.routes import _account_proof_budget_key
+
+    user = SimpleNamespace(is_authenticated=True, get_id=lambda: '42:1')
+    monkeypatch.setattr('app.settings.routes.current_user', user)
+    assert _account_proof_budget_key() == 'account-proof:42'
+    user.get_id = lambda: '42:2'
+    assert _account_proof_budget_key() == 'account-proof:42'
+    user.get_id = lambda: '43:2'
+    assert _account_proof_budget_key() == 'account-proof:43'
