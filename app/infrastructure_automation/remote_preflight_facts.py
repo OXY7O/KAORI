@@ -166,6 +166,29 @@ def _normalize(target: RemoteFactsTarget, facts: dict[str, Any]) -> RemoteLinuxF
     )
 
 
+def _observe_setup(
+    event: dict[str, Any], expected: dict[str, RemoteFactsTarget], observed: dict[str, RemoteLinuxFacts],
+) -> None:
+    data = event.get('event_data')
+    if not isinstance(data, dict):
+        raise _deny()
+    alias = data.get('host')
+    if (
+        not isinstance(alias, str)
+        or alias not in expected
+        or alias in observed
+        or data.get('task_action') not in ('ansible.builtin.setup', 'setup')
+    ):
+        raise _deny()
+    result = data.get('res')
+    if not isinstance(result, dict) or result.get('changed') is not False:
+        raise _deny()
+    facts = result.get('ansible_facts')
+    if not isinstance(facts, dict):
+        raise _deny()
+    observed[alias] = _normalize(expected[alias], facts)
+
+
 def normalize_remote_facts(
     targets: tuple[RemoteFactsTarget, ...], *, events: list[dict[str, Any]], stats: object
 ) -> RemoteFactsReview:
@@ -187,24 +210,86 @@ def normalize_remote_facts(
             raise _deny()
         if kind != 'runner_on_ok':
             continue
-        data = event.get('event_data')
-        if not isinstance(data, dict):
-            raise _deny()
-        alias = data.get('host')
-        if (
-            not isinstance(alias, str)
-            or alias not in expected
-            or alias in observed
-            or data.get('task_action') not in ('ansible.builtin.setup', 'setup')
-        ):
-            raise _deny()
-        result = data.get('res')
-        if not isinstance(result, dict) or result.get('changed') is not False:
-            raise _deny()
-        facts = result.get('ansible_facts')
-        if not isinstance(facts, dict):
-            raise _deny()
-        observed[alias] = _normalize(expected[alias], facts)
+        _observe_setup(event, expected, observed)
     if set(observed) != set(expected):
         raise _deny()
     return RemoteFactsReview(tuple(observed[alias] for alias in sorted(observed)))
+
+
+class RemoteFactsStream:
+    """Single-use, serial callback collector for a future admitted Runner.
+
+    Only normalized facts and recap state are retained. Callback False is a
+    request not to persist the event; actual Runner artifact/stdout behavior
+    and process cancellation require native qualification. No I/O or launch.
+    """
+
+    def __init__(self, targets: tuple[RemoteFactsTarget, ...]) -> None:
+        self._expected = _qualified_targets(targets)
+        self._observed: dict[str, RemoteLinuxFacts] = {}
+        self._count = 0
+        self._recap = False
+        self._denied = False
+        self._finished = False
+
+    def _reject(self) -> None:
+        self._denied = True
+        self._observed.clear()
+
+    def request_cancel(self) -> None:
+        """Discard candidate and request cancellation; not cessation proof."""
+        self._reject()
+
+    def cancel_callback(self) -> bool:
+        return self._denied
+
+    def event_handler(self, event: object) -> bool:
+        """Project synchronously; always request suppression of raw event artifacts."""
+        if self._denied or self._finished:
+            self._reject()
+            return False
+        self._count += 1
+        try:
+            if self._count > 256 or not isinstance(event, dict):
+                raise _deny()
+            kind = event.get('event')
+            if not isinstance(kind, str) or not 1 <= len(kind) <= 128:
+                raise _deny()
+            if kind == 'runner_on_ok':
+                if self._recap:
+                    raise _deny()
+                _observe_setup(event, self._expected, self._observed)
+            elif kind == 'runner_on_start':
+                data = event.get('event_data')
+                if (
+                    self._recap or not isinstance(data, dict)
+                    or not isinstance(data.get('host'), str) or data['host'] not in self._expected
+                ):
+                    raise _deny()
+            elif kind == 'playbook_on_stats':
+                if self._recap or set(self._observed) != set(self._expected):
+                    raise _deny()
+                _verify_stats(event.get('event_data'), set(self._expected))
+                self._recap = True
+            elif kind.startswith(('runner_', 'playbook_on_no_hosts')) or kind in (
+                'error', 'playbook_on_include', 'playbook_on_handler_task_start',
+            ):
+                raise _deny()
+        except (AutomationPilotDenied, TypeError, ValueError, KeyError, AttributeError):
+            # Never retain exception objects, event dictionaries or raw recap.
+            self._reject()
+        return False
+
+    def finish(self, *, status: object, rc: object) -> RemoteFactsReview:
+        """Return partial facts once, only after a qualified successful recap."""
+        if (
+            self._finished or self._denied or not self._recap
+            or status != 'successful' or type(rc) is not int or rc != 0
+            or set(self._observed) != set(self._expected)
+        ):
+            self._reject()
+            raise _deny()
+        self._finished = True
+        result = RemoteFactsReview(tuple(self._observed[alias] for alias in sorted(self._observed)))
+        self._observed.clear()
+        return result
