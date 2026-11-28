@@ -1023,3 +1023,7 @@ Merged holding refinements #5474 and #5478 supersede the former three-column Pro
 
 ## 2026-11-29 — Personal history continuation (#5490)
 Historical latest-five PASS remains historical. For the new candidate, verify five rows per page, status and time filters reset to page one, numeric navigation retains filters, GET fallback, browser back/forward, matching/nonmatching empty states, visible 1,000-match cap, exact user isolation and summary/Hero agreement with the displayed page. Verify tied timestamps order by descending ID and record PostgreSQL query evidence under realistic retained volume. No new executable or Human PASS claimed.
+
+
+## 2026-11-29 — Shared password interaction continuation (#5491)
+Verify Login and Local Database Account masked defaults, independent keyboard reveal/hide, matching/mismatching/empty confirmation feedback, screen-reader error association, unchanged password manager autocomplete, HTMX swap and back/forward behavior, ordinary GET/POST with JavaScript unavailable, and external-provider guidance without reveal controls. Use synthetic inputs only; do not capture revealed values or submit real credentials in visual evidence. Existing security regression and full admission remain pending; no new Human PASS claimed.
