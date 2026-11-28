@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles
+from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles, _worker_tmpfs_root
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import (
     REMOTE_CANDIDATE_SHA,
@@ -69,7 +69,11 @@ def _check_inputs(
     aliases = _qualified_targets(targets)
     _private(source.root, directory=True)
     _private(ssh.config.parent, directory=True)
-    if source.root == ssh.config.parent or source.root in ssh.config.parents or ssh.config.parent in source.root.parents:
+    if (
+        source.root == ssh.config.parent
+        or source.root in ssh.config.parents
+        or ssh.config.parent in source.root.parents
+    ):
         raise _deny()
     for name, pin in _EXPECTED_BLOBS.items():
         path = source.root / name
@@ -115,9 +119,13 @@ def prepare_remote_runner_inputs(
     """
     try:
         _check_inputs(source, ssh, targets)
+        parent = _worker_tmpfs_root()
+        if not ssh.config.parent.is_relative_to(parent):
+            raise _deny()
     except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
         raise _deny() from None
-    with TemporaryDirectory(prefix='kaori-remote-runner-') as directory:
+    # Runner artifacts may contain sensitive raw facts; no disk fallback.
+    with TemporaryDirectory(prefix='kaori-remote-runner-', dir=parent) as directory:
         root = Path(directory)
         try:
             root.chmod(0o700)

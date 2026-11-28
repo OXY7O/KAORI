@@ -397,8 +397,9 @@ runtime/target/access and independently accept upstream PR #10.
 The internal input assembler accepts only existing private reviewed source
 and ephemeral SSH artifacts. It rechecks pinned bytes, regular-file ownership
 and modes, exact alias inventory/topology and expected artifact names. It
-constructs fixed playbook/limit, a separate private temporary Runner workspace
-and a minimal replacement environment with strict SSH configuration. This is
+constructs fixed playbook/limit, a separate private Runner workspace on the
+existing qualified non-root worker tmpfs (no disk fallback), and a minimal
+replacement environment referencing the existing strict SSH configuration. This is
 structural input qualification, not endpoint, credential or runtime provenance.
 The independently admitted caller must own current canonical selections,
 source/SSH context lifetimes and a qualified isolated launcher that replaces

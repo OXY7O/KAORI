@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from app.infrastructure_automation import remote_runner_inputs as service
 from app.infrastructure_automation import remote_preflight_source as source
+from app.infrastructure_automation import remote_runner_inputs as service
 from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.source import AutomationPilotDenied
@@ -37,7 +37,10 @@ def artifacts(tmp_path, monkeypatch):
                 break
             parent.chmod(0o700)
     monkeypatch.setattr(service, '_EXPECTED_BLOBS', pins)
-    ssh_root = tmp_path / 'ssh'
+    worker_tmpfs = tmp_path / 'worker-tmpfs'
+    worker_tmpfs.mkdir(mode=0o700)
+    monkeypatch.setattr(service, '_worker_tmpfs_root', lambda: worker_tmpfs)
+    ssh_root = worker_tmpfs / 'ssh'
     ssh_root.mkdir(mode=0o700)
     for filename in ('ssh_config', 'known_hosts', 'kaori-1.key', 'kaori-2.key', 'kaori-3.key'):
         _file(ssh_root / filename, b'fixture-not-credential')
@@ -62,6 +65,7 @@ def test_fixed_inputs_without_environment_inheritance(artifacts, monkeypatch):
         assert result.playbook == 'linux_remote_preflight.yml'
         assert result.limit == source.REMOTE_GROUP
         assert result.inventory == ssh.inventory
+        assert root.parent == ssh.config.parent.parent
         assert env['ANSIBLE_CONFIG'] == str(snapshot.root / 'ansible/ansible.cfg')
         assert env['ANSIBLE_SSH_ARGS'] == ssh.ssh_args
         assert env['ANSIBLE_HOST_KEY_CHECKING'] == 'True'
@@ -131,3 +135,17 @@ def test_real_source_snapshot_composes_with_input_assembler(artifacts, monkeypat
             assert result.execution_authorized is False
         assert not result.private_data_dir.exists()
     assert not prepared.root.exists()
+
+
+def test_workspace_has_no_disk_fallback(artifacts, monkeypatch, tmp_path):
+    def denied():
+        raise AutomationPilotDenied('fixture tmpfs unavailable')
+
+    monkeypatch.setattr(service, '_worker_tmpfs_root', denied)
+    with pytest.raises(AutomationPilotDenied):
+        with service.prepare_remote_runner_inputs(*artifacts, _TARGETS):
+            pytest.fail('Unqualified mount yielded inputs')
+    monkeypatch.setattr(service, '_worker_tmpfs_root', lambda: tmp_path / 'foreign')
+    with pytest.raises(AutomationPilotDenied):
+        with service.prepare_remote_runner_inputs(*artifacts, _TARGETS):
+            pytest.fail('Foreign SSH bundle yielded inputs')
