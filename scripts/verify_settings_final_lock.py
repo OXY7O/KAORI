@@ -242,7 +242,7 @@ def main() -> int:
     ):
         require(required in routes, f'Account security route contract missing: {required}', errors)
     for required in (
-        'preserve_current_session_after_password_change(user)',
+        'preserve_current_session_after_password_change(user_id=user_id, issued_session_version=issued_generation)',
         "reason_code='current_password_mismatch'",
         "reason_code='current_password_reuse'",
         "'session_effect': 'other_sessions_revoked'",
