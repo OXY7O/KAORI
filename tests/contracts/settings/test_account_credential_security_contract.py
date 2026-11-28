@@ -72,7 +72,7 @@ def test_credential_workspace_explains_session_effect_without_reopening_external
 
     assert 'password_form.new_password.flags.minlength' in change_password
     assert 'password_form.new_password.flags.minlength' in credential_information
-    assert 'Password reuse is blocked' in change_password
+    assert 'New password must differ from the current password.' in change_password
     assert 'Password, sessions, and audit.' in credential_information
     assert 'Provider ownership, KAORI access, and audit boundary.' in credential_information
     assert 'Session Handling' in credential_information
@@ -120,3 +120,13 @@ def test_credential_workspace_aligns_natural_header_and_footer_tracks() -> None:
     assert 'class="mt-auto border-t border-outline-subtle pt-4"' in security
     assert 'data-local-password-action="true"' in action
     assert 'data-provider-credential-guidance="true"' in action
+
+
+def test_local_password_field_errors_are_programmatically_associated() -> None:
+    template = read('app/templates/settings/account/partials/_change_password.html')
+    for field in ('current_password', 'new_password', 'confirm_password'):
+        assert f"aria_invalid='true' if password_form.{field}.errors else 'false'" in template
+        assert f"aria_describedby=password_form.{field}.id ~ '-errors'" in template
+        assert f'id="{{{{ password_form.{field}.id }}}}-errors"' in template
+    assert 'New password must differ from the current password.' in template
+    assert 'Password reuse is blocked' not in template
