@@ -61,6 +61,7 @@ python -m pytest -q \
   tests/integrations/test_kubespray_independent_verification_4801.py \
   tests/integrations/test_kubespray_verification_target_5479.py \
   tests/integrations/test_kubespray_verification_evidence_5483.py \
+  tests/integrations/test_kubespray_run_cessation_5500.py \
   tests/integrations/test_ansible_cluster_binding_read_model.py
 ```
 
@@ -345,6 +346,22 @@ database consistency/currentness review, not live attestation or a
 completion permit. No provider request, status write, commit or target
 release is performed; caller still owns authenticated locked selection
 and transaction cleanup.
+
+### Independently signed Run cessation claim (#5500)
+
+The internal cessation-claim reader reuses the adopted Run/claim locks
+and explicit independent observer permissions. A separately provisioned
+`cessation-root.pub` and `cessation-<selector SHA-256>.json` under the
+existing read-only worker authority directory authenticate a bounded
+claim about the exact Run, reservation, Plan, source/EE, immutable
+payload, hashed broker task, started attempt and last heartbeat. The
+issuer must differ from requester and observer; the observation expires
+within 60 seconds and the signed receipt within five minutes. No prior
+runtime measurement receipt may substitute. The claim is reread before
+use. This does not prove the actual worker stopped, remote descendants
+ceased, or independent dispatch provenance was resolved. All authority
+flags remain false. No caller, signing service, mount, actual receipt,
+terminal transition, retry or release is enabled by this change.
 
 ## 4. End-to-end acceptance boundary
 
