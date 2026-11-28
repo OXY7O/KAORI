@@ -59,6 +59,7 @@ python -m pytest -q \
   tests/integrations/test_kubespray_run_recovery_4801.py \
   tests/integrations/test_kubespray_reservation_retention_4801.py \
   tests/integrations/test_kubespray_independent_verification_4801.py \
+  tests/integrations/test_kubespray_verification_target_5479.py \
   tests/integrations/test_ansible_cluster_binding_read_model.py
 ```
 

@@ -15,7 +15,7 @@ def canonical_pilot_target(connection: Any, *, cluster_id: str) -> tuple[int, in
     """Qualify caller-selected canonical identities, not access or mutation permission.
 
     The caller owns authenticated selection and transaction/currentness. This
-    predicate does not query or update the database or contact the provider.
+    predicate issues no explicit database queries, writes or provider calls.
     """
     cluster = getattr(connection, 'cluster', None)
     instance = getattr(connection, 'integration_instance', None)
