@@ -273,6 +273,20 @@ source candidate is still disabled. A later separately reviewed admission
 must correlate a real accepted source, measured execution identity,
 current target authority and worker operation before material access.
 
+### Independent CoreDNS Pod readback (#5475)
+
+The independent API observer now resolves each bounded kube-dns
+EndpointSlice targetRef through the same canonical Kubernetes CoreV1
+client. Actual Pod namespace/name/UID, node, IPv4 Pod IP, Running/Ready
+state and container readiness must match; missing, deleted, stale or
+mismatched Pods deny the observation. The two observation passes repeat
+these checks. The sanitized readback schema is v3 and the DNS endpoint
+fingerprint schema is v2; no Pod names, addresses or raw API errors are
+exposed. This proves API-reported target Pod identity and readiness only,
+not successful DNS queries, network dataplane, etcd quorum, CRI/CNI or Run
+acceptance. The same read-only Pod permission used for core component
+readback must cover the actual CoreDNS Pods.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

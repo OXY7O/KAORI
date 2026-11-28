@@ -68,7 +68,7 @@ class PilotReadback:
 
     def committed_summary(self) -> dict[str, Any]:
         return {
-            'schema_version': 2,
+            'schema_version': 3,
             'status': 'independent_api_readback_observed',
             'cluster_identity_fingerprint': self.cluster_identity_fingerprint,
             'node_identity_fingerprint': self.node_identity_fingerprint,
@@ -86,6 +86,7 @@ class PilotReadback:
             'node_kubelet_minor_verified': True,
             'node_runtime_reported': True,
             'dns_service_endpoints_ready': True,
+            'dns_target_pods_verified': True,
             'etcd_quorum_verified': False,
             'cni_cri_verified': False,
             'provisioning_verified': False,
@@ -310,7 +311,33 @@ def _dns_service_identity(core: Any) -> str:
     return meta.uid
 
 
-def _dns_slice_endpoints(item: Any, service_uid: str, expected: dict[str, ExpectedPilotNode]) -> list[dict[str, str]]:
+def _dns_target_pod(core: Any, *, name: str, uid: str, node_name: str, address: str) -> None:
+    """Verify the referenced live Pod, not merely the EndpointSlice targetRef."""
+    pod = core.read_namespaced_pod(name, 'kube-system', _request_timeout=_TIMEOUT)
+    metadata, spec, status = pod.metadata, pod.spec, pod.status
+    if (
+        metadata.name != name
+        or metadata.namespace != 'kube-system'
+        or metadata.uid != uid
+        or metadata.deletion_timestamp is not None
+        or spec.node_name != node_name
+        or status.pod_ip != address
+        or status.phase != 'Running'
+        or _conditions(status.conditions).get('Ready') != 'True'
+    ):
+        raise _deny()
+    containers = status.container_statuses
+    if (
+        not isinstance(containers, list)
+        or not 1 <= len(containers) <= 16
+        or any(container.ready is not True for container in containers)
+    ):
+        raise _deny()
+
+
+def _dns_slice_endpoints(
+    core: Any, item: Any, service_uid: str, expected: dict[str, ExpectedPilotNode]
+) -> list[dict[str, str]]:
     meta = item.metadata
     if (
         meta.namespace != 'kube-system'
@@ -342,6 +369,7 @@ def _dns_slice_endpoints(item: Any, service_uid: str, expected: dict[str, Expect
             or target.namespace != 'kube-system'
             or not isinstance(target.name, str)
             or not target.name.startswith('coredns-')
+            or _NAME.fullmatch(target.name) is None
             or not _uuid(target.uid)
             or endpoint.node_name not in expected
             or not isinstance(endpoint.addresses, list)
@@ -352,7 +380,15 @@ def _dns_slice_endpoints(item: Any, service_uid: str, expected: dict[str, Expect
         address = IPv4Address(endpoint.addresses[0])
         if str(address) != endpoint.addresses[0] or not any(address in network for network in _PRIVATE):
             raise _deny()
-        records.append({'pod_uid': target.uid, 'address': str(address), 'node_asset_id': expected[endpoint.node_name].asset_id})
+        _dns_target_pod(
+            core, name=target.name, uid=target.uid, node_name=endpoint.node_name, address=str(address)
+        )
+        records.append({
+            'pod_uid': target.uid,
+            'pod_name': target.name,
+            'address': str(address),
+            'node_asset_id': expected[endpoint.node_name].asset_id,
+        })
     return records
 
 
@@ -371,7 +407,15 @@ def _dns_endpoint_identity(
         or len({item.metadata.uid for item in slices.items}) != len(slices.items)
     ):
         raise _deny()
-    endpoints = [record for item in slices.items for record in _dns_slice_endpoints(item, service_uid, expected)]
+    # Bound native Pod reads by the already qualified desired replica count.
+    # Reject oversized slices before any per-endpoint API lookup.
+    if any(not isinstance(item.endpoints, list) for item in slices.items):
+        raise _deny()
+    if sum(len(item.endpoints) for item in slices.items) != desired:
+        raise _deny()
+    endpoints = [
+        record for item in slices.items for record in _dns_slice_endpoints(core, item, service_uid, expected)
+    ]
     if (
         len(endpoints) != desired
         or len({record['pod_uid'] for record in endpoints}) != desired
@@ -379,7 +423,7 @@ def _dns_endpoint_identity(
     ):
         raise _deny()
     return digest({
-        'schema': 'kaori.kubespray.dns_endpoints.v1',
+        'schema': 'kaori.kubespray.dns_endpoints.v2',
         'service_uid': service_uid,
         'endpoints': sorted(endpoints, key=lambda record: record['pod_uid']),
     })
