@@ -116,7 +116,11 @@ def test_profile_posture_groups_and_general_settings_navigation() -> None:
     assert 'grid gap-4 xl:grid-cols-2' in profile
     assert 'aria-labelledby="account-posture-title"' in profile
     assert 'aria-labelledby="personal-security-posture-title"' in profile
-    assert profile.count('divide-y divide-outline-default px-4') == 2
+    assert profile.count('xl:row-span-4 xl:grid xl:grid-rows-subgrid') == 2
+    assert profile.count('first-of-type:border-t-0') == 6
+    assert profile.count('data-account-posture-boundary="policy-only"') == 1
+    assert 'personal_security_posture.mfa_detail' in profile
+    assert 'personal_security_posture.mfa_policy' in profile
     assert "{{ action_button.classes('primary') }}" in profile
     assert "url_for('settings.general', tab='time-locale')" in profile
     assert profile.count('Open General Settings') == 1

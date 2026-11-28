@@ -28,21 +28,21 @@
         {{ table_label.metadata_label('Read-Only Account View', 'scan-eye') }}
     </header>
     <div class="space-y-7 p-5 xl:p-6">
-        <div class="grid gap-4 xl:grid-cols-2" data-account-posture-layout="grouped">
-            <section class="min-w-0 rounded-xl border border-outline-default bg-surface-muted"
-                     aria-labelledby="account-posture-title">
-                <header class="flex items-start gap-3 border-b border-outline-default p-4">
-                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
-                        <i data-lucide="shield-check" class="h-5 w-5" aria-hidden="true"></i>
-                    </span>
-                    <div class="min-w-0">
-                        <h3 id="account-posture-title" class="text-sm font-bold text-content-primary">Access Posture</h3>
-                        <p class="mt-1 text-xs leading-5 text-content-muted">Account admission, assigned RBAC permissions, and independent administrative authority.</p>
-                    </div>
-                </header>
-                <div class="divide-y divide-outline-default px-4">
-                    <article class="py-3">
-                        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <div class="space-y-2">
+            <div class="grid gap-4 xl:grid-cols-2 xl:gap-y-0" data-account-posture-layout="grouped">
+                <section class="min-w-0 rounded-xl border border-outline-default bg-surface-card xl:row-span-4 xl:grid xl:grid-rows-subgrid"
+                         aria-labelledby="account-posture-title">
+                    <header class="flex items-center gap-3 rounded-t-xl border-b border-outline-default bg-surface-muted px-4 py-3">
+                        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
+                            <i data-lucide="shield-check" class="h-5 w-5" aria-hidden="true"></i>
+                        </span>
+                        <div class="min-w-0">
+                            <h3 id="account-posture-title" class="text-sm font-bold text-content-primary">Access Posture</h3>
+                            <p class="mt-1 text-xs leading-5 text-content-muted">RBAC, account admission, and administrative authority.</p>
+                        </div>
+                    </header>
+                    <article class="min-w-0 border-t border-outline-subtle px-4 py-3 first-of-type:border-t-0">
+                        <div class="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                             <h4 class="flex items-center gap-2 text-sm font-semibold text-content-secondary">
                                 <i data-lucide="shield" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
                                 Assigned Role
@@ -51,8 +51,8 @@
                         </div>
                         <p class="mt-1 text-xs leading-5 text-content-muted">RBAC permissions enforced after authentication.</p>
                     </article>
-                    <article class="py-3">
-                        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <article class="min-w-0 border-t border-outline-subtle px-4 py-3 first-of-type:border-t-0">
+                        <div class="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                             <h4 class="flex items-center gap-2 text-sm font-semibold text-content-secondary">
                                 <i data-lucide="power" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
                                 Account Lifecycle
@@ -61,8 +61,8 @@
                         </div>
                         <p class="mt-1 text-xs leading-5 text-content-muted">Global admission gate for every authentication provider.</p>
                     </article>
-                    <article class="py-3">
-                        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <article class="min-w-0 border-t border-outline-subtle px-4 py-3 first-of-type:border-t-0">
+                        <div class="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                             <h4 class="flex items-center gap-2 text-sm font-semibold text-content-secondary">
                                 <i data-lucide="crown" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
                                 Administrative Tier
@@ -71,34 +71,34 @@
                         </div>
                         <p class="mt-1 text-xs leading-5 text-content-muted">Super Admin: Local Database only; separate from RBAC.</p>
                     </article>
-                </div>
-            </section>
-            <section class="min-w-0 rounded-xl border border-outline-default bg-surface-muted"
-                     aria-labelledby="personal-security-posture-title"
-                     data-account-security-posture="effective">
-                <header class="flex items-start gap-3 border-b border-outline-default p-4">
-                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
-                        <i data-lucide="lock-keyhole" class="h-5 w-5" aria-hidden="true"></i>
-                    </span>
-                    <div class="min-w-0">
-                        <h3 id="personal-security-posture-title" class="text-sm font-bold text-content-primary">Personal Security Posture</h3>
-                        <p class="mt-1 text-xs leading-5 text-content-muted">Effective KAORI policy for this account. These values do not assert a current device or verified factor in this browser.</p>
-                    </div>
-                </header>
-                <div class="divide-y divide-outline-default px-4">
-                    <article class="py-3">
-                        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                </section>
+                <section class="min-w-0 rounded-xl border border-outline-default bg-surface-card xl:row-span-4 xl:grid xl:grid-rows-subgrid"
+                         aria-labelledby="personal-security-posture-title"
+                         data-account-security-posture="effective">
+                    <header class="flex items-center gap-3 rounded-t-xl border-b border-outline-default bg-surface-muted px-4 py-3">
+                        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
+                            <i data-lucide="lock-keyhole" class="h-5 w-5" aria-hidden="true"></i>
+                        </span>
+                        <div class="min-w-0">
+                            <h3 id="personal-security-posture-title" class="text-sm font-bold text-content-primary">Personal Security Posture</h3>
+                            <p class="mt-1 text-xs leading-5 text-content-muted">Effective MFA, session, and persistent sign-in policy.</p>
+                        </div>
+                    </header>
+                    <article class="min-w-0 border-t border-outline-subtle px-4 py-3 first-of-type:border-t-0">
+                        <div class="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                             <h4 class="flex items-center gap-2 text-sm font-semibold text-content-secondary">
                                 <i data-lucide="fingerprint" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
                                 Multi-Factor Authentication
                             </h4>
                             {{ table_label.status_indicator_label(personal_security_posture.mfa_label, personal_security_posture.mfa_tone) }}
                         </div>
-                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ personal_security_posture.mfa_detail }}</p>
-                        <p class="mt-1 text-xs text-content-secondary">Policy: {{ personal_security_posture.mfa_policy|replace('_', ' ')|title }}</p>
+                        <p class="mt-1 text-xs leading-5 text-content-muted">
+                            <span class="font-semibold text-content-secondary">Policy: {{ personal_security_posture.mfa_policy|replace('_', ' ')|title }}.</span>
+                            {{ personal_security_posture.mfa_detail }}
+                        </p>
                     </article>
-                    <article class="py-3">
-                        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <article class="min-w-0 border-t border-outline-subtle px-4 py-3 first-of-type:border-t-0">
+                        <div class="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                             <h4 class="flex items-center gap-2 text-sm font-semibold text-content-secondary">
                                 <i data-lucide="clock" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
                                 Session Security
@@ -107,8 +107,8 @@
                         </div>
                         <p class="mt-1 text-xs leading-5 text-content-muted">Background polling does not renew inactivity. Absolute age is not extended by continued activity.</p>
                     </article>
-                    <article class="py-3">
-                        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <article class="min-w-0 border-t border-outline-subtle px-4 py-3 first-of-type:border-t-0">
+                        <div class="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
                             <h4 class="flex items-center gap-2 text-sm font-semibold text-content-secondary">
                                 <i data-lucide="key-round" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
                                 Remember Me
@@ -117,8 +117,12 @@
                         </div>
                         <p class="mt-1 text-xs leading-5 text-content-muted">{{ personal_security_posture.remember_detail }}</p>
                     </article>
-                </div>
-            </section>
+                </section>
+            </div>
+            <p class="flex items-start gap-2 text-xs leading-5 text-content-muted" data-account-posture-boundary="policy-only">
+                <i data-lucide="info" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+                <span>Security posture reflects account policy, not a verified factor or device in the current browser.</span>
+            </p>
         </div>
         <section aria-labelledby="identity-profile-title"
                  data-identity-profile-layout="identity-record">
