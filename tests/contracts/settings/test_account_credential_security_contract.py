@@ -159,3 +159,14 @@ def test_password_interaction_is_shared_and_does_not_change_authority() -> None:
     external = local.split('data-provider-credential-guidance="true"', 1)[1]
     assert 'password_toggle(' not in external
     assert 'data-password-confirmation-feedback' not in external
+
+
+def test_settings_final_lock_requires_transaction_issued_password_generation() -> None:
+    verifier = read('scripts/verify_settings_final_lock.py')
+    actions = read('app/settings/account/actions.py')
+    required = 'preserve_current_session_after_password_change(user_id=user_id, issued_session_version=issued_generation)'
+
+    assert required in verifier
+    assert required in actions
+    assert 'preserve_current_session_after_password_change(user)' not in verifier
+    assert 'user_id, issued_generation, feedback = _commit_local_password_change(user, new_password)' in actions
