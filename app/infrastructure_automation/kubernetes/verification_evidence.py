@@ -61,6 +61,7 @@ def _qualify_observation(
         or type(intent) is not PilotVerificationIntent
         or not _aware(started_at)
         or not _aware(readback.observed_at)
+        or readback.observed_at.utcoffset() != timedelta(0)
         or not _aware(now)
         or not started_at <= readback.observed_at <= now
         or now - readback.observed_at > timedelta(minutes=2)
@@ -205,7 +206,7 @@ def stage_partial_verification_evidence(
         kubernetes=kubernetes, intent=intent,
     )
     previous = run.result_summary_json
-    if previous is not None and _SLOT in previous:
+    if (previous is not None and _SLOT in previous) or _candidate_audits(run.public_id):
         raise _deny()
     if run.started_at is None:
         raise _deny()

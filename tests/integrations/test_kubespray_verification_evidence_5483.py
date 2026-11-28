@@ -1,5 +1,6 @@
 """Partial observation candidate and caller-owned staging contract."""
 
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as Obj
@@ -95,6 +96,7 @@ def staging(monkeypatch, readback):
         inventory_fingerprint='e' * 64, host_count=3,
     ))
     monkeypatch.setattr(service, '_reservation_rows', lambda *args: claims)
+    monkeypatch.setattr(service, '_candidate_audits', lambda *args: audits)
     monkeypatch.setattr(service, 'canonical_pilot_target', lambda *args, **kwargs: _TARGET)
     monkeypatch.setattr(service, 'db', Obj(session=Obj(add=audits.append, flush=lambda: events.append('flush'))))
     kwargs = dict(
@@ -208,12 +210,10 @@ def test_candidate_readback_matches_exact_audit_without_writes(staging, monkeypa
     'missing_readback', 'stale', 'permission', 'recovery_hold', 'target', 'canceled',
 ])
 def test_current_candidate_denies_unqualified_record_or_context(staging, monkeypatch, failure):
-    import copy
-
     evidence = service.stage_partial_verification_evidence(**staging.kwargs)
     rows = list(staging.audits)
     monkeypatch.setattr(service, '_candidate_audits', lambda *args: rows)
-    candidate = copy.deepcopy(evidence)
+    candidate = deepcopy(evidence)
     if failure == 'missing':
         rows.clear()
     elif failure == 'duplicate':
@@ -258,7 +258,7 @@ def test_current_candidate_denies_unqualified_record_or_context(staging, monkeyp
     ):
         material = {key: value for key, value in candidate.items() if key != 'evidence_fingerprint'}
         candidate['evidence_fingerprint'] = service.payload_fingerprint(material)
-        rows[0].metadata_json = copy.deepcopy(candidate)
+        rows[0].metadata_json = deepcopy(candidate)
         staging.run.result_summary_json = {service._SLOT: candidate}
     if failure == 'recovery_hold':
         staging.run.result_summary_json = {service._SLOT: candidate, 'recovery_hold': {}}
@@ -266,4 +266,14 @@ def test_current_candidate_denies_unqualified_record_or_context(staging, monkeyp
     with pytest.raises(service.VerificationEvidenceDenied):
         _review(staging)
     assert vars(staging.run) == before
+    assert staging.events == ['flush']
+
+
+def test_orphaned_audit_prevents_second_candidate(staging):
+    service.stage_partial_verification_evidence(**staging.kwargs)
+    staging.run.result_summary_json = None
+    with pytest.raises(service.VerificationEvidenceDenied):
+        service.stage_partial_verification_evidence(**staging.kwargs)
+    assert staging.run.result_summary_json is None
+    assert len(staging.audits) == 1
     assert staging.events == ['flush']
