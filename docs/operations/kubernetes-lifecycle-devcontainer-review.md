@@ -82,6 +82,7 @@ python -m pytest -q \
   tests/integrations/test_remote_review_diagnostics_5186.py \
   tests/integrations/test_remote_activation_request_5466.py \
   tests/integrations/test_remote_preflight_review_5186.py \
+  tests/integrations/test_remote_runner_inputs_5509.py \
   tests/integrations/test_remote_job_review_5186.py \
   tests/integrations/test_remote_review_posture_5186.py \
   tests/integrations/test_remote_credential_draft_5184.py \
@@ -390,6 +391,20 @@ It never invokes Runner or SSH. This is nonsecret candidate material,
 not a measured or accepted execution environment. The future independently
 admitted worker must still isolate its environment, qualify toolchain,
 runtime/target/access and independently accept upstream PR #10.
+
+### Bounded native Runner input candidate (#5509)
+
+The internal input assembler accepts only existing private reviewed source
+and ephemeral SSH artifacts. It rechecks pinned bytes, regular-file ownership
+and modes, exact alias inventory/topology and expected artifact names. It
+constructs fixed playbook/limit, a separate private Runner workspace on the
+existing qualified non-root worker tmpfs (no disk fallback), and a minimal
+replacement environment referencing the existing strict SSH configuration. This is
+structural input qualification, not endpoint, credential or runtime provenance.
+The independently admitted caller must own current canonical selections,
+source/SSH context lifetimes and a qualified isolated launcher that replaces
+rather than merges the parent environment. No Runner invocation, material
+acquisition, provider access, dispatch or execution permit exists here.
 
 ## 4. End-to-end acceptance boundary
 
