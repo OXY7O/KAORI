@@ -138,6 +138,8 @@ def _require_run(
         or run.operation != RUN_OPERATION
         or run.job_type != 'infrastructure_automation'
         or run.queue_name != 'automation'
+        or run.workload_class != 'validation'
+        or run.resource_group is not None
         or run.integration_type != 'configuration_automation'
         or run.integration_instance_id != plan.integration_instance_id
         or run.scope_type != 'ansible_source_connection'

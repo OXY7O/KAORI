@@ -121,6 +121,7 @@ def test_stage_adoption_requires_new_exact_child_and_flushes_audit_without_commi
     elif failure == 'spec_payload':
         spec = replace(spec, payload={'fixture': 'different'})
     elif failure == 'spec_extra':
+        assert spec.parameters is not None
         spec = replace(spec, parameters=spec.parameters | {'credential': 'fixture'})
     elif failure == 'spec_resource':
         spec = replace(spec, resource_group='fixture')
