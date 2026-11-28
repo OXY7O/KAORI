@@ -227,6 +227,15 @@ def test_login_validation_errors_are_programmatically_associated(
         expect(username).to_be_visible()
         expect(password).to_be_visible()
 
+        # Reveal is keyboard-operable and the same controller serves Account.
+        password.fill('browser-visibility-fixture')
+        show = page.get_by_role('button', name='Show password', exact=True)
+        show.press('Enter')
+        expect(password).to_have_attribute('type', 'text')
+        expect(password).to_have_value('browser-visibility-fixture')
+        page.get_by_role('button', name='Hide password', exact=True).press('Space')
+        expect(password).to_have_attribute('type', 'password')
+
         username.fill('')
         password.fill('')
         login_form = username.locator('xpath=ancestor::form[1]')

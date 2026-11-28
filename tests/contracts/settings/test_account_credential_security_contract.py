@@ -130,3 +130,32 @@ def test_local_password_field_errors_are_programmatically_associated() -> None:
         assert f'id="{{{{ password_form.{field}.id }}}}-errors"' in template
     assert 'New password must differ from the current password.' in template
     assert 'Password reuse is blocked' not in template
+
+
+def test_password_interaction_is_shared_and_does_not_change_authority() -> None:
+    field = read('app/templates/components/form_field.html')
+    login = read('app/templates/access/authentication/partials/_login_form.html')
+    local = read('app/templates/settings/account/partials/_change_password.html')
+    script = read('app/static/js/password_fields.js')
+    legacy = read('app/static/js/auth_login.js')
+    assert 'macro password_toggle(' in field
+    assert 'type="button"' in field and 'aria-controls="{{ field_id }}"' in field
+    assert 'form_field.password_toggle(form.password.id)' in login
+    assert local.count('form_field.password_toggle(password_form.') == 3
+    assert local.count("data_password_input=''") == 3
+    assert local.count("autocomplete='new-password'") == 2
+    assert 'hx-history="false"' in local
+    assert 'data-password-confirmation-feedback' in local
+    assert 'role="status" aria-live="polite"' in local
+    assert "password_form.confirm_password.id ~ '-feedback'" in local
+    assert 'data-password-toggle' not in legacy
+    assert "document.addEventListener('htmx:afterSwap', initialize)" in script
+    assert 'input.form === button.form' in script
+    assert 'password.value === confirmation.value' in script
+    for forbidden in ('localStorage', 'sessionStorage', 'fetch(', 'console.', 'innerHTML', 'setCustomValidity'):
+        assert forbidden not in script
+    for layout in ('auth', 'app'):
+        assert read(f'app/templates/layouts/{layout}.html').count('js/password_fields.js') == 1
+    external = local.split('data-provider-credential-guidance="true"', 1)[1]
+    assert 'password_toggle(' not in external
+    assert 'data-password-confirmation-feedback' not in external
