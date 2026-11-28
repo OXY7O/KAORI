@@ -1027,3 +1027,10 @@ Historical latest-five PASS remains historical. For the new candidate, verify fi
 
 ## 2026-11-29 — Shared password interaction continuation (#5491)
 Verify Login and Local Database Account masked defaults, independent keyboard reveal/hide, matching/mismatching/empty confirmation feedback, screen-reader error association, unchanged password manager autocomplete, HTMX swap and back/forward behavior, ordinary GET/POST with JavaScript unavailable, and external-provider guidance without reveal controls. Use synthetic inputs only; do not capture revealed values or submit real credentials in visual evidence. Existing security regression and full admission remain pending; no new Human PASS claimed.
+
+
+## 2026-11-29 — Consolidated Account qualification checkpoint (#5484)
+
+At holding source baseline `03805b32cc999b26b6b3dbb081666def2f830678`, the Account password transaction binds the current browser to the exact issued generation. The release-gated Settings Final Lock verifier still required the retired user-object-only call; reconcile that assertion without weakening the generation fence. Existing credential source contract now checks verifier/implementation agreement. Historical UAT remains historical; no new full-gate PASS is claimed. The separate Account proof-budget candidate #5505 remains draft, not part of the holding candidate.
+
+For the integrated holding candidate, rebuild frontend CSS using the existing npm build and verification scripts. Run the existing Settings verifier, all Settings and authentication contracts, Ruff, djlint, Pyright and frontend format checks under the existing Developer Check flow. Use the existing four-tab six-viewport/two-theme Account browser selector, with synthetic inputs only. Execute real Local Database, LDAP and configured SSO acceptance separately, including session expiry/replay, MFA state transitions and nonempty personal history isolation. Record the exact tested SHA and any generated CSS separately; do not reuse this source checkpoint as executable or human acceptance evidence. Qualify the draft proof budget separately with real shared Redis before merge. Official admission remains HOLD.
