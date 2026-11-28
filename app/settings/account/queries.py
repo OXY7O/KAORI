@@ -10,6 +10,7 @@ from sqlalchemy.orm import Query, load_only
 from app.access.authentication.mfa.policy import MfaGate, MfaPolicyMode, evaluate_mfa_policy
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.access.authentication.session_lifecycle import SessionDeadlines, SessionPolicy, read_session_policy
+from app.common.pagination import DEFAULT_PER_PAGE, build_pagination_window
 from app.extensions.db import db
 from app.models import Notification, User
 from app.models.authentication_security import AuthenticationMfaFactor, AuthenticationSecurityPolicy
@@ -37,7 +38,7 @@ def recent_authentication_events(user_id: int, *, limit: int = 5) -> list[Notifi
     )
 
 
-PERSONAL_ACTIVITY_PAGE_SIZE = 5
+PERSONAL_ACTIVITY_PAGE_SIZE = DEFAULT_PER_PAGE
 PERSONAL_ACTIVITY_MAX_RECORDS = 1000
 
 
@@ -67,15 +68,17 @@ def personal_authentication_history(
         query = query.filter(Notification.created_at >= (now or datetime.now(UTC)) - timedelta(days=days))
     observed = query.limit(PERSONAL_ACTIVITY_MAX_RECORDS + 1).count()
     total = min(observed, PERSONAL_ACTIVITY_MAX_RECORDS)
-    total_pages = max(1, (total + PERSONAL_ACTIVITY_PAGE_SIZE - 1) // PERSONAL_ACTIVITY_PAGE_SIZE)
-    page = max(1, min(page, total_pages))
+    window = build_pagination_window(
+        total_items=total, page=page, per_page=PERSONAL_ACTIVITY_PAGE_SIZE,
+        allowed_per_page=(PERSONAL_ACTIVITY_PAGE_SIZE,),
+    )
     items = (
         query.order_by(Notification.created_at.desc(), Notification.id.desc())
-        .offset((page - 1) * PERSONAL_ACTIVITY_PAGE_SIZE)
-        .limit(PERSONAL_ACTIVITY_PAGE_SIZE)
+        .offset(window.offset)
+        .limit(window.per_page)
         .all()
     )
-    return PersonalActivityPage(items, page, total, total_pages, status, time_range, observed > total)
+    return PersonalActivityPage(items, window.page, total, window.total_pages, status, time_range, observed > total)
 
 
 AuthenticationEventKind = Literal['success', 'failed', 'sign_out', 'expired', 'unknown']
