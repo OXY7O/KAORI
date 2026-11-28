@@ -92,9 +92,16 @@
                 </div>
             </div>
         </dl>
-        {% if activity_summary.unknown %}
-            <p class="mt-2 text-xs text-content-muted">Security or unclassified events: {{ activity_summary.unknown }}</p>
-        {% endif %}
+        <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-outline-subtle pt-3 text-xs text-content-muted">
+            <span class="inline-flex items-center gap-2">
+                <i data-lucide="shield-check" class="h-4 w-4 text-kaori-primary" aria-hidden="true"></i>
+                Personal Security Events: <strong class="text-content-primary">{{ activity_summary.security }}</strong>
+            </span>
+            <span class="inline-flex items-center gap-2">
+                <i data-lucide="history" class="h-4 w-4 text-content-muted" aria-hidden="true"></i>
+                Unclassified Events: <strong class="text-content-primary">{{ activity_summary.unknown }}</strong>
+            </span>
+        </div>
     </section>
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-subtle px-5 py-3.5 sm:px-6"
          data-authentication-event-feed="primary">
@@ -191,7 +198,9 @@
                                     {{ table_label.status_indicator_label('Expired', 'warning') }}
                                 {% elif security_label and event.status == 'success' %}
                                     {{ table_label.status_indicator_label('Success', 'normal') }}
-                                {% elif security_label and event.status in ('warning', 'error') %}
+                                {% elif security_label and event.status == 'error' %}
+                                    {{ table_label.status_indicator_label('Failed', 'critical') }}
+                                {% elif security_label and event.status == 'warning' %}
                                     {{ table_label.status_indicator_label('Review', 'warning') }}
                                 {% else %}
                                     {{ table_label.metadata_label('Recorded', 'history') }}
