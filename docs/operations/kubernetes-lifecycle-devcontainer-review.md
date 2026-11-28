@@ -377,6 +377,20 @@ both records before returning non-authorizing correlation fingerprints.
 No actual runtime cessation, trusted dispatch linkage, remote descendant
 termination, terminal transition, retry, binding or release is inferred.
 
+### Isolated reviewed source snapshot (#5506)
+
+The disabled candidate review now verifies actual bounded regular-file
+bytes against the four existing Git blob pins, without Git checkout
+filters. Symlinked file or directory aliases, foreign revision/origin,
+unclean checkout and changed manifest fail closed. The internal
+`prepare_remote_source_candidate` context stages only those exact bytes
+in a private temporary directory, with owner-only files, no inventory,
+plugins, checkout metadata or credentials, and ordinary-exit cleanup.
+It never invokes Runner or SSH. This is nonsecret candidate material,
+not a measured or accepted execution environment. The future independently
+admitted worker must still isolate its environment, qualify toolchain,
+runtime/target/access and independently accept upstream PR #10.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
