@@ -320,7 +320,7 @@ def test_snapshot_cleans_up_on_caller_failure(source_store):
     assert not root.exists()
 
 
-def test_real_git_clean_filter_cannot_mask_checkout_byte_drift(tmp_path, monkeypatch):
+def test_git_filtered_blob_and_assumed_clean_status_cannot_mask_raw_drift(tmp_path, monkeypatch):
     module = remote_preflight_source
 
     def git(*args):
@@ -347,7 +347,9 @@ def test_real_git_clean_filter_cannot_mask_checkout_byte_drift(tmp_path, monkeyp
     monkeypatch.setattr(module, 'REMOTE_CANDIDATE_SHA', git('rev-parse', 'HEAD'))
     monkeypatch.setattr(module, '_EXPECTED_BLOBS', pins)
     assert module.review_remote_source_candidate(str(tmp_path)).execution_authorized is False
-    # Git's text normalization reports the same tracked blob and clean status.
+    # A checkout index hint can mask local drift; text normalization can
+    # still hash different raw bytes to the same tracked blob.
+    git('update-index', '--assume-unchanged', module.REMOTE_PLAYBOOK)
     (tmp_path / module.REMOTE_PLAYBOOK).write_bytes(b'fixture\r\n')
     assert git('status', '--porcelain', '--untracked-files=all') == ''
     assert git('hash-object', module.REMOTE_PLAYBOOK) == pins[module.REMOTE_PLAYBOOK]
