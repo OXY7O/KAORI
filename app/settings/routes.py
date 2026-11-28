@@ -71,7 +71,7 @@ from app.settings.account.queries import (
     build_current_session_posture,
     personal_security_event_label,
     read_personal_security_posture,
-    recent_authentication_events,
+    personal_authentication_history,
 )
 from app.settings.general.actions import (
     save_regional_format_preference,
@@ -383,7 +383,7 @@ def _process_account_mfa_action(
 )
 def account():
     user = cast(User, current_user._get_current_object())
-    is_htmx = bool(request.headers.get('HX-Request'))
+    is_htmx = request.headers.get('HX-Request') == 'true' and request.headers.get('HX-History-Restore-Request') != 'true'
     active_tab = (request.args.get('tab') or 'profile').strip().lower()
     if active_tab not in {'profile', 'activity', 'credentials', 'mfa'}:
         active_tab = 'profile'
@@ -453,7 +453,13 @@ def account():
         build_current_session_posture(user, session.get('_user_id'), getattr(g, 'kaori_session_deadlines', None))
         if active_tab == 'profile' else None
     )
-    recent_login_events = recent_authentication_events(user.id) if active_tab == 'activity' else []
+    activity_page = (
+        personal_authentication_history(
+            user.id, page=request.args.get('page', 1, type=int),
+            status=request.args.get('status', 'all'), time_range=request.args.get('time_range', 'all'),
+        ) if active_tab == 'activity' else None
+    )
+    recent_login_events = activity_page.items if activity_page is not None else []
     activity_summary = authentication_activity_summary(recent_login_events)
 
     context: dict[str, Any] = {
@@ -470,6 +476,7 @@ def account():
         'identity_context': identity_context,
         'recent_login_events': recent_login_events,
         'activity_summary': activity_summary,
+        'activity_page': activity_page,
         'authentication_event_kind': authentication_event_kind,
         'personal_security_event_label': personal_security_event_label,
         'personal_security_posture': personal_security_posture,
