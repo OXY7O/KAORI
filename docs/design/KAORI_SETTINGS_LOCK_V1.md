@@ -231,3 +231,7 @@ Keep the current five-event committed preview in this increment. Recognized pers
 
 ## 2026-11-29 — Local password copy and error association (#5491)
 The password form and credential context describe the actual current-password reuse restriction, not a password-history check. Server-rendered field errors use per-field aria-invalid and aria-describedby with alert regions while preserving the existing form, autocomplete and security semantics. Shared reveal/confirmation interaction remains a separate qualification increment; no client-side policy authority. Exact-candidate UAT pending.
+
+
+## 2026-11-29 — Personal identity and session posture (#5492)
+Identity and provider linkage anchor the read-only Profile before access/policy posture. Contextual links lead only to existing MFA/Activity tabs. Current Session projects the request-admitted server deadlines and issued timestamp for the exact authenticated account and generation; missing or mismatched evidence displays Unavailable. Inactivity display is capped by absolute expiry. No polling, session refresh, new storage, active-device inventory or upstream factor assurance. Last Verified Sign-In remains historical evidence. Exact-candidate runtime UAT pending.
