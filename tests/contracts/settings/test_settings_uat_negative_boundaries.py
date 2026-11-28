@@ -5,12 +5,14 @@ Negative cases never commit credentials or call external identity providers.
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from flask import Flask, abort, jsonify, request
+from flask import Flask, Response, abort, jsonify, request
+from flask.testing import FlaskClient
 from flask_login import LoginManager, UserMixin
 from flask_wtf.csrf import generate_csrf
 
@@ -527,7 +529,7 @@ def test_account_proof_budget_http_boundary(monkeypatch: pytest.MonkeyPatch) -> 
             return f'{self.id}:{self.auth_session_version}'
 
     @manager.user_loader
-    def load_identity(identifier: str):
+    def load_identity(identifier: str) -> ContractUser:
         return ContractUser(identifier)
 
     limiter.init_app(app)
@@ -539,11 +541,15 @@ def test_account_proof_budget_http_boundary(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr('app.settings.routes.process_password_change', proof)
     monkeypatch.setattr('app.settings.routes._process_account_mfa_action', proof)
     monkeypatch.setattr('app.settings.routes.build_user_identity_context', proof)
-    monkeypatch.setattr('app.extensions.limiter.render_template', lambda *args, **kwargs: 'Account recovery')
+    limiter_module = import_module('app.extensions.limiter')
+    monkeypatch.setattr(limiter_module, 'render_template', lambda *args, **kwargs: 'Account recovery')
     feedback = Mock()
     monkeypatch.setattr('app.platform_operations.notifications.service.create_transient_feedback', feedback)
 
-    def submit(client, identifier: str, tab: str, action: str = '', *, origin: str = '192.0.2.10', htmx: bool = False):
+    def submit(
+        client: FlaskClient, identifier: str, tab: str, action: str = '', *,
+        origin: str = '192.0.2.10', htmx: bool = False,
+    ) -> Response:
         with client.session_transaction() as session:
             session['_user_id'] = identifier
             session['_fresh'] = True
