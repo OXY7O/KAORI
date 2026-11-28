@@ -69,9 +69,9 @@ from app.settings.account.queries import (
     authentication_activity_summary,
     authentication_event_kind,
     build_current_session_posture,
+    personal_authentication_history,
     personal_security_event_label,
     read_personal_security_posture,
-    personal_authentication_history,
 )
 from app.settings.general.actions import (
     save_regional_format_preference,
