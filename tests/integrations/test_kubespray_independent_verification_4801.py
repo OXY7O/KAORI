@@ -54,7 +54,11 @@ def provider(monkeypatch):
         metadata=Obj(_continue=None),
         items=[_node(target, index) for index, target in enumerate(_NODES)],
     )
+    dns_pods = {}
+
     def pod(name, namespace, **kwargs):
+        if name in dns_pods:
+            return dns_pods[name]
         return Obj(
             metadata=_metadata(name, namespace=namespace),
             spec=Obj(node_name='node-1'),
@@ -78,6 +82,17 @@ def provider(monkeypatch):
         )
         for index in (1, 2)
     ]
+    for endpoint in endpoints:
+        target = endpoint.target_ref
+        dns_pods[target.name] = Obj(
+            metadata=_metadata(target.name, target.uid, namespace='kube-system'),
+            spec=Obj(node_name=endpoint.node_name),
+            status=Obj(
+                pod_ip=endpoint.addresses[0], phase='Running',
+                conditions=[Obj(type='Ready', status='True')],
+                container_statuses=[Obj(ready=True)],
+            ),
+        )
     endpoint_slice = Obj(
         metadata=_metadata('kube-dns-fixture', '00000000-0000-4000-8000-000000000021',
                            namespace='kube-system', labels={'kubernetes.io/service-name': 'kube-dns'},
@@ -93,6 +108,7 @@ def provider(monkeypatch):
         read_namespaced_service=lambda *args, **kwargs: dns_service,
         fixture_service=dns_service,
         fixture_slices=slices,
+        fixture_dns_pods=dns_pods,
     )
     deployment = Obj(
         metadata=_metadata('coredns', namespace='kube-system', generation=2),
@@ -122,7 +138,9 @@ def test_independent_readback_remains_partial_not_run_acceptance(provider):
     assert summary['dns_deployment_ready'] is True
     assert summary['node_kubelet_minor_verified'] is True
     assert summary['node_runtime_reported'] is True
+    assert summary['schema_version'] == 3
     assert summary['dns_service_endpoints_ready'] is True
+    assert summary['dns_target_pods_verified'] is True
     assert len(summary['node_runtime_fingerprint']) == 64
     assert len(summary['dns_endpoint_fingerprint']) == 64
     assert 'containerd://' not in str(summary)
@@ -259,3 +277,76 @@ def test_runtime_and_dns_endpoint_drift_denies(provider, drift):
         core.read_namespaced_service = read_service
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, _INTENT)
+
+
+@pytest.mark.parametrize('drift', [
+    'uid', 'address', 'node', 'namespace', 'name', 'phase', 'readiness',
+    'container', 'deleted', 'missing', 'second_read',
+])
+def test_actual_dns_target_pod_must_match_endpoint(provider, drift):
+    connection, core, *_ = provider
+    name = 'coredns-fixture-1'
+    pod = core.fixture_dns_pods[name]
+    if drift == 'uid':
+        pod.metadata.uid = _NAMESPACE
+    elif drift == 'address':
+        pod.status.pod_ip = '10.244.0.99'
+    elif drift == 'node':
+        pod.spec.node_name = 'node-3'
+    elif drift == 'namespace':
+        pod.metadata.namespace = 'default'
+    elif drift == 'name':
+        pod.metadata.name = 'coredns-other'
+    elif drift == 'phase':
+        pod.status.phase = 'Pending'
+    elif drift == 'readiness':
+        pod.status.conditions[0].status = 'False'
+    elif drift == 'container':
+        pod.status.container_statuses[0].ready = False
+    elif drift == 'deleted':
+        pod.metadata.deletion_timestamp = 'fixture'
+    elif drift == 'missing':
+        original = core.read_namespaced_pod
+
+        def missing(pod_name, *args, **kwargs):
+            if pod_name == name:
+                raise RuntimeError('fixture sensitive provider response')
+            return original(pod_name, *args, **kwargs)
+
+        core.read_namespaced_pod = missing
+    else:
+        original = core.read_namespaced_pod
+        reads = 0
+
+        def changed(pod_name, *args, **kwargs):
+            nonlocal reads
+            observed = original(pod_name, *args, **kwargs)
+            if pod_name == name:
+                reads += 1
+                if reads == 2:
+                    observed.metadata.uid = _NAMESPACE
+            return observed
+
+        core.read_namespaced_pod = changed
+    with pytest.raises(service.PilotVerificationDenied) as caught:
+        service.observe_independent_pilot_api(connection, _INTENT)
+    assert 'sensitive' not in str(caught.value)
+
+
+def test_oversized_dns_endpoints_denied_before_target_pod_read(provider):
+    connection, core, *_ = provider
+    endpoints = core.fixture_slices.items[0].endpoints
+    endpoints.append(endpoints[0])
+    original = core.read_namespaced_pod
+
+    dns_reads = []
+
+    def record_dns_read(name, *args, **kwargs):
+        if name.startswith('coredns-'):
+            dns_reads.append(name)
+        return original(name, *args, **kwargs)
+
+    core.read_namespaced_pod = record_dns_read
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
+    assert dns_reads == []
