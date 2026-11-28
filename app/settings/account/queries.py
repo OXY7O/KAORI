@@ -60,9 +60,16 @@ def authentication_event_kind(event: Notification) -> AuthenticationEventKind:
 
 
 def authentication_activity_summary(events: list[Notification]) -> dict[str, int]:
-    summary = {'total': len(events), 'success': 0, 'failed': 0, 'sign_out': 0, 'expired': 0, 'unknown': 0}
+    summary = {
+        'total': len(events), 'success': 0, 'failed': 0, 'sign_out': 0, 'expired': 0,
+        'security': 0, 'unknown': 0,
+    }
     for event in events:
-        summary[authentication_event_kind(event)] += 1
+        kind = authentication_event_kind(event)
+        if kind == 'unknown' and personal_security_event_label(event) is not None:
+            summary['security'] += 1
+        else:
+            summary[kind] += 1
     return summary
 
 
