@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import and_, or_, select
@@ -15,22 +15,67 @@ from app.models import Notification, User
 from app.models.authentication_security import AuthenticationMfaFactor, AuthenticationSecurityPolicy
 
 
+def _personal_authentication_query(user_id: int):
+    return Notification.query.filter(
+        Notification.user_id == user_id,
+        or_(
+            Notification.event_type == 'authentication',
+            and_(
+                Notification.event_type == 'account_security',
+                Notification.metadata_json['security_action'].as_string() == 'password_change',
+            ),
+        ),
+    )
+
+
 def recent_authentication_events(user_id: int, *, limit: int = 5) -> list[Notification]:
     return (
-        Notification.query.filter(
-            Notification.user_id == user_id,
-            or_(
-                Notification.event_type == 'authentication',
-                and_(
-                    Notification.event_type == 'account_security',
-                    Notification.metadata_json['security_action'].as_string() == 'password_change',
-                ),
-            ),
-        )
+        _personal_authentication_query(user_id)
         .order_by(Notification.created_at.desc(), Notification.id.desc())
         .limit(max(1, min(limit, 5)))
         .all()
     )
+
+
+PERSONAL_ACTIVITY_PAGE_SIZE = 5
+PERSONAL_ACTIVITY_MAX_RECORDS = 1000
+
+
+@dataclass(frozen=True, slots=True)
+class PersonalActivityPage:
+    items: list[Notification]
+    page: int
+    total: int
+    total_pages: int
+    status: str
+    time_range: str
+    capped: bool
+
+
+def personal_authentication_history(
+    user_id: int, *, page: int = 1, status: str = 'all', time_range: str = 'all',
+    now: datetime | None = None,
+) -> PersonalActivityPage:
+    """Bound personal history before materializing rows; never accept a user selector."""
+    status = status if status in {'all', 'success', 'warning', 'error', 'info'} else 'all'
+    time_range = time_range if time_range in {'all', '7d', '30d'} else 'all'
+    query = _personal_authentication_query(user_id)
+    if status != 'all':
+        query = query.filter(Notification.status == status)
+    if time_range != 'all':
+        days = 7 if time_range == '7d' else 30
+        query = query.filter(Notification.created_at >= (now or datetime.now(UTC)) - timedelta(days=days))
+    observed = query.limit(PERSONAL_ACTIVITY_MAX_RECORDS + 1).count()
+    total = min(observed, PERSONAL_ACTIVITY_MAX_RECORDS)
+    total_pages = max(1, (total + PERSONAL_ACTIVITY_PAGE_SIZE - 1) // PERSONAL_ACTIVITY_PAGE_SIZE)
+    page = max(1, min(page, total_pages))
+    items = (
+        query.order_by(Notification.created_at.desc(), Notification.id.desc())
+        .offset((page - 1) * PERSONAL_ACTIVITY_PAGE_SIZE)
+        .limit(PERSONAL_ACTIVITY_PAGE_SIZE)
+        .all()
+    )
+    return PersonalActivityPage(items, page, total, total_pages, status, time_range, observed > total)
 
 
 AuthenticationEventKind = Literal['success', 'failed', 'sign_out', 'expired', 'unknown']
