@@ -223,3 +223,7 @@ The previously accepted four Account tabs are authoritative: Profile & Access, R
 
 ## 2026-11-29 — Personal MFA state and controls (#5488)
 The shared Account Hero has an MFA-specific context using the existing factor state, policy and recovery count only; it makes no current-browser factor assurance claim. Enrollment verification is available only for an owned, unexpired pending setup. Otherwise show explicit next-step guidance, without an actionable confirmation form. MFA actions reuse the canonical action button; zero remaining recovery codes are visibly identified without introducing a configurable threshold. Existing provider-specific assurance, replacement availability, CSRF and one-time secret handling remain unchanged. Exact-candidate state and visual UAT pending.
+
+
+## 2026-11-29 — Personal authentication evidence classification (#5490)
+Keep the current five-event committed preview in this increment. Recognized personal security actions are counted separately from unclassified evidence and from sign-in totals; an error outcome on a recognized security event is Failed, a warning is Review, and success is Success. Preserve exact-user scoping, safe label allowlist, recorded-IP caveat and permission-gated Activity Audit. Filtering and paginated history are a separate implementation increment; no full-history claim or policy change. Runtime evidence pending.
