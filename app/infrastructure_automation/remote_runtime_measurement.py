@@ -250,4 +250,5 @@ def resolve_remote_runtime_measurement(
     final_request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
     if final_ack != ack or final_request != request:
         return None
-    return evidence
+    final_evidence = _verify_receipt(selector, acknowledged_at=acknowledged_at, deadline=deadline, now=now)
+    return evidence if final_evidence == evidence else None

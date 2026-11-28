@@ -139,3 +139,17 @@ def test_measurement_expiry_cannot_be_extended_by_receipt(store):
 def test_receipt_wire_must_be_canonical(store):
     store.files[store.name] = store.files[store.name].replace(b'{"payload":', b'{"payload": {}, "payload":')
     assert _resolve() is None
+
+
+def test_receipt_revoked_during_ledger_readback_denies(store, monkeypatch):
+    replies = iter((store.ack, store.ack))
+
+    def read_ack(**kwargs):
+        ack = next(replies)
+        if ack is not None and getattr(read_ack, 'called', False):
+            store.files.pop(store.name)
+        read_ack.called = True
+        return ack
+
+    monkeypatch.setattr(service, 'review_current_activation_acknowledgement', read_ack)
+    assert _resolve() is None
