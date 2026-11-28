@@ -33,6 +33,7 @@ def test_sso_replacement_renders_guidance_without_any_mutation_form() -> None:
     env = Environment(
         loader=DictLoader({
             'replacement.html': html,
+            'components/action_button.html': '{% macro classes(variant, full=false) %}button{% endmacro %}',
             'components/info_tip.html': '{% macro render(id, title, text, items, placement, variant) %}{% endmacro %}',
             'components/table_label.html': '{% macro status_indicator_label(text, tone) %}{{ text }}{% endmacro %}',
         })
