@@ -107,3 +107,16 @@ def test_account_tab_scopes_reads_and_retains_shared_layout() -> None:
     assert 'personal_security_posture.idle_minutes' in profile
     assert 'personal_security_posture.remember_label' in profile
     assert '<form' not in profile
+
+
+def test_profile_posture_groups_and_general_settings_navigation() -> None:
+    root = Path(__file__).resolve().parents[3]
+    profile = (root / 'app/templates/settings/account/partials/_profile_cards.html').read_text(encoding='utf-8')
+    assert 'data-account-posture-layout="grouped"' in profile
+    assert 'grid gap-4 xl:grid-cols-2' in profile
+    assert 'aria-labelledby="account-posture-title"' in profile
+    assert 'aria-labelledby="personal-security-posture-title"' in profile
+    assert profile.count('divide-y divide-outline-default px-4') == 2
+    assert "{{ action_button.classes('primary') }}" in profile
+    assert "url_for('settings.general', tab='time-locale')" in profile
+    assert profile.count('Open General Settings') == 1
