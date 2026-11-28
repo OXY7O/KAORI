@@ -131,8 +131,8 @@ def test_authentication_activity_is_full_width_with_inline_evidence_boundary() -
     assert 'data-authentication-summary="compact-strip"' in activity
     assert 'data-authentication-event-feed="primary"' in activity
     assert 'Event Summary' in activity
-    assert 'Latest Events' in activity
-    assert 'Based on {{ activity_summary.total }} latest events (max 5), not full history' in activity
+    assert 'Personal Event History' in activity
+    assert 'Based on {{ activity_summary.total }} displayed events (max 5), not full history' in activity
     assert 'sm:grid-cols-4 sm:divide-x sm:divide-y-0' in activity
     assert 'bg-status-normal-soft text-status-normal-text' in activity
     assert 'bg-status-critical-soft text-status-critical-text' in activity
@@ -317,3 +317,19 @@ def test_readme_locks_account_presentation_contract() -> None:
     assert 'simple tab contract as General Settings' in readme
     assert 'Last Verified Sign-In' in readme
     assert 'Avoid hand-built status badges' in readme
+
+
+def test_personal_activity_uses_shared_get_filter_and_pagination() -> None:
+    activity = read('app/templates/settings/account/partials/_recent_login_activity.html')
+    hero = read('app/templates/settings/account/partials/_hero.html')
+    assert 'data-personal-activity-filters="true"' in activity
+    assert 'method="get"' in activity
+    assert 'name="tab" value="activity"' in activity
+    assert 'name="page" value="1"' in activity
+    assert 'name="status"' in activity and 'name="time_range"' in activity
+    assert 'pagination.numeric_pages(' in activity
+    assert "query_params={'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range}" in activity
+    assert 'hx-target="#account-authentication-page"' in activity
+    assert 'No Matching Authentication Events' in activity
+    assert 'Latest Five Events' not in hero
+    assert 'Displayed Events' in hero
