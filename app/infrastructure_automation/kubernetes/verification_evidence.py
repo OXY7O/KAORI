@@ -10,7 +10,7 @@ from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.inventory_document import digest
-from app.infrastructure_automation.kubernetes.run_recovery import _lock_adopted_run
+from app.infrastructure_automation.kubernetes.run_recovery import _lock_adopted_run, _uuid
 from app.infrastructure_automation.kubernetes.run_reservation import _reservation_rows
 from app.infrastructure_automation.kubernetes.verification import (
     ExpectedPilotNode,
@@ -107,12 +107,12 @@ def stage_partial_verification_evidence(
     """
     if (
         not local_security_review_enabled()
+        or not _uuid(reservation_id)
         or type(actor_id) is not int or actor_id <= 0
         or not lock_explicit_permissions(actor_id, _PERMISSIONS)
     ):
         raise _deny()
     plan, run, fingerprint = _lock_adopted_run(reservation_id, actor_id)
-    now = datetime.now(UTC)
     previous = run.result_summary_json
     if (
         run.status != 'running'
@@ -129,6 +129,7 @@ def stage_partial_verification_evidence(
         or ansible.enabled is not True
         or ansible.environment not in ('development', 'testing', 'laboratory', 'sandbox')
         or len(assignments) != 3
+        or any(item.host is None for item in assignments)
     ):
         raise _deny()
     registry = preview_inventory_intent(ansible, assignments)
@@ -153,8 +154,17 @@ def stage_partial_verification_evidence(
     if len(keys) != 7 or len(claims) != 7 or {row.resource_key for row in claims} != keys:
         raise _deny()
     target = canonical_pilot_target(kubernetes, cluster_id=intent.cluster_id)
-    if target is None or kubernetes.cluster is None or kubernetes.cluster.environment != ansible.environment:
+    if (
+        target is None
+        or kubernetes.cluster is None
+        or kubernetes.cluster.environment != ansible.environment
+        or kubernetes.verify_ssl is not True
+        or kubernetes.allow_weak_tls is not False
+        or not isinstance(kubernetes.server, str)
+        or not kubernetes.server.startswith('https://')
+    ):
         raise _deny()
+    now = datetime.now(UTC)
     summary = _qualify_observation(readback, intent, started_at=run.started_at, now=now, target=target)
     evidence = {
         'schema_version': 1,

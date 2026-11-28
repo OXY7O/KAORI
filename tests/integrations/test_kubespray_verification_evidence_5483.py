@@ -99,7 +99,8 @@ def staging(monkeypatch, readback):
     monkeypatch.setattr(service, 'db', Obj(session=Obj(add=audits.append, flush=lambda: events.append('flush'))))
     kwargs = dict(
         reservation_id=str(uuid4()), actor_id=9, ansible=ansible, assignments=assignments,
-        kubernetes=Obj(cluster=Obj(environment='laboratory')), intent=_INTENT, readback=readback,
+        kubernetes=Obj(cluster=Obj(environment='laboratory'), verify_ssl=True,
+                       allow_weak_tls=False, server='https://fixture:6443'), intent=_INTENT, readback=readback,
     )
     return Obj(run=run, kwargs=kwargs, claims=claims, audits=audits, events=events)
 
@@ -124,7 +125,8 @@ def test_stage_only_preserves_run_state_and_stages_audit(staging):
 
 @pytest.mark.parametrize('failure', [
     'permission', 'disabled_review', 'queued', 'terminal', 'canceled', 'attempt', 'pre_start',
-    'recovery_hold', 'registry', 'foreign_host', 'claim', 'target', 'environment',
+    'recovery_hold', 'registry', 'foreign_host', 'missing_host', 'claim', 'target', 'environment',
+    'invalid_reservation', 'tls', 'weak_tls', 'origin',
 ])
 def test_stage_denies_before_write(staging, monkeypatch, failure):
     run = staging.run
@@ -149,6 +151,16 @@ def test_stage_denies_before_write(staging, monkeypatch, failure):
         ))
     elif failure == 'foreign_host':
         staging.kwargs['assignments'][0].host.name = 'foreign'
+    elif failure == 'missing_host':
+        staging.kwargs['assignments'][0].host = None
+    elif failure == 'invalid_reservation':
+        staging.kwargs['reservation_id'] = 'invalid'
+    elif failure == 'tls':
+        staging.kwargs['kubernetes'].verify_ssl = False
+    elif failure == 'weak_tls':
+        staging.kwargs['kubernetes'].allow_weak_tls = True
+    elif failure == 'origin':
+        staging.kwargs['kubernetes'].server = 'http://fixture'
     elif failure == 'claim':
         staging.claims.pop()
     elif failure == 'target':
@@ -161,3 +173,15 @@ def test_stage_denies_before_write(staging, monkeypatch, failure):
     assert vars(run) == before
     assert staging.audits == []
     assert staging.events == []
+
+
+def test_flush_failure_is_propagated_to_transaction_owner(staging, monkeypatch):
+    def fail():
+        raise RuntimeError('fixture transaction failure')
+
+    monkeypatch.setattr(service.db.session, 'flush', fail)
+    with pytest.raises(RuntimeError, match='fixture transaction failure'):
+        service.stage_partial_verification_evidence(**staging.kwargs)
+    assert staging.run.status == 'running'
+    # The owner must roll back staged changes; this primitive never commits.
+    assert len(staging.audits) == 1
