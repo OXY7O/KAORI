@@ -339,10 +339,14 @@ def test_oversized_dns_endpoints_denied_before_target_pod_read(provider):
     endpoints.append(endpoints[0])
     original = core.read_namespaced_pod
 
-    def no_dns_read(name, *args, **kwargs):
-        assert not name.startswith('coredns-')
+    dns_reads = []
+
+    def record_dns_read(name, *args, **kwargs):
+        if name.startswith('coredns-'):
+            dns_reads.append(name)
         return original(name, *args, **kwargs)
 
-    core.read_namespaced_pod = no_dns_read
+    core.read_namespaced_pod = record_dns_read
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, _INTENT)
+    assert dns_reads == []

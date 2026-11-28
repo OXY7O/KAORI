@@ -419,6 +419,7 @@ def _dns_endpoint_identity(
     if (
         len(endpoints) != desired
         or len({record['pod_uid'] for record in endpoints}) != desired
+        or len({record['pod_name'] for record in endpoints}) != desired
         or len({record['address'] for record in endpoints}) != desired
     ):
         raise _deny()

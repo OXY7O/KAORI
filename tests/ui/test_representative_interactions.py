@@ -840,6 +840,34 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                     expect(page.get_by_role('heading', name='Personal Security Posture')).to_be_visible()
                     expect(page.locator('[data-account-security-posture="effective"]')).to_contain_text('15 min idle')
                     expect(page.locator('[data-account-security-posture="effective"]')).to_contain_text('Not Permitted')
+                    posture = page.locator('[data-account-posture-layout="grouped"]')
+                    expect(posture.locator('section')).to_have_count(2)
+                    expect(page.locator('[data-account-posture-boundary="policy-only"]')).to_be_visible()
+                    geometry = posture.evaluate("""element => {
+                        const panels = [...element.children];
+                        const rect = node => {
+                            const r = node.getBoundingClientRect();
+                            return {x: r.x, y: r.y, width: r.width, height: r.height};
+                        };
+                        return {
+                            wide: matchMedia('(min-width: 80rem)').matches,
+                            panels: panels.map(rect),
+                            rows: panels.map(panel => [...panel.children].map(rect)),
+                            overflow: panels.some(panel => panel.scrollWidth > panel.clientWidth + 1)
+                        };
+                    }""")
+                    assert not geometry['overflow'], geometry
+                    left, right = geometry['panels']
+                    if geometry['wide']:
+                        assert right['x'] > left['x'], geometry
+                        assert abs(left['width'] - right['width']) <= 1, geometry
+                        assert abs(left['height'] - right['height']) <= 1, geometry
+                        for left_row, right_row in zip(*geometry['rows'], strict=True):
+                            assert abs(left_row['y'] - right_row['y']) <= 1, geometry
+                            assert abs(left_row['height'] - right_row['height']) <= 1, geometry
+                    else:
+                        assert right['y'] >= left['y'] + left['height'], geometry
+
 
                 _assert_query_tab_strip_has_no_vertical_overflow(
                     page, expect_horizontal_scroll=viewport_name in {'mobile', 'small-mobile'}
