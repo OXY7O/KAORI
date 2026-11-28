@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import Query, load_only
 
 from app.access.authentication.mfa.policy import MfaGate, MfaPolicyMode, evaluate_mfa_policy
 from app.access.authentication.session import parse_authenticated_user_identifier
@@ -15,7 +15,7 @@ from app.models import Notification, User
 from app.models.authentication_security import AuthenticationMfaFactor, AuthenticationSecurityPolicy
 
 
-def _personal_authentication_query(user_id: int):
+def _personal_authentication_query(user_id: int) -> Query[Notification]:
     return Notification.query.filter(
         Notification.user_id == user_id,
         or_(
