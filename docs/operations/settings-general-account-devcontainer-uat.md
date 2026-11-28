@@ -1014,3 +1014,8 @@ python -m pytest -q -s tests/ui/test_representative_interactions.py -k settings_
 ```
 
 The existing test name is retained for compatibility, now covering all four tabs; synthetic browser fixtures do not prove real session admission. Executable checks and Human Acceptance remain NOT RUN in the source authoring session. No baseline hash update or official admission.
+
+
+## 2026-11-29 — Account geometry contract reconciliation (#5484)
+
+Merged holding refinements #5474 and #5478 supersede the former three-column Profile posture and independent natural-height Credential panels. The existing Account source and browser tests now target paired header/row geometry and equal footer bottom insets at XL; smaller layouts stack naturally. The earlier human acceptance and visual runs remain historical. Execute focused Settings contracts, existing final-lock verifiers, CSS rebuild and six-viewport light/dark browser QA against the exact new holding SHA; record results and human acceptance separately. No new executed evidence is claimed here.
