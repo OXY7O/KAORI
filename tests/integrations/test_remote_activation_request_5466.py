@@ -132,24 +132,99 @@ def test_activation_acknowledgement_rejects_invalid_checker(store, checker):
     assert store.events == ['rollback']
 
 
-def test_activation_acknowledgement_is_not_runtime_authority(store, monkeypatch):
+@pytest.fixture
+def ack_store(store, monkeypatch):
     request = _request()
-    query = SimpleNamespace()
-    query.filter_by = lambda **kwargs: query
-    query.order_by = lambda *args: query
-    query.populate_existing = lambda: query
-    query.with_for_update = lambda: query
-    query.first = lambda: None
-    monkeypatch.setattr(service, 'AuditEvent', type('AuditFixture', (), {
-        'query': query, 'id': SimpleNamespace(desc=lambda: None),
-        '__init__': lambda self, **kwargs: self.__dict__.update(kwargs),
-    }))
-    record = service.acknowledge_remote_activation_request(
-        connection_id=31, maker_id=7, checker_id=9,
-        request_fingerprint=request['request_fingerprint'],
+    # Keep the canonical request and acknowledgement ledgers separate.
+    state = SimpleNamespace(row=None, request=request)
+
+    def add(row):
+        assert row.target_type == service._ACK_TARGET
+        state.row = row
+        store.events.append('add')
+
+    monkeypatch.setattr(service, '_latest_ack', lambda *args: state.row)
+    monkeypatch.setattr(service.db.session, 'add', add)
+    return state
+
+
+def _ack(state, checker=9):
+    return service.acknowledge_remote_activation_request(
+        connection_id=31, maker_id=7, checker_id=checker,
+        request_fingerprint=state.request['request_fingerprint'],
     )
+
+
+def _ack_review(state, *, now=None, checker=9):
+    return service.review_current_activation_acknowledgement(
+        connection_id=31, maker_id=7, checker_id=checker,
+        request_fingerprint=state.request['request_fingerprint'],
+        now=now or datetime.now(UTC),
+    )
+
+
+def test_activation_acknowledgement_is_not_runtime_authority(store, ack_store):
+    record = _ack(ack_store)
     assert record['acknowledged_by'] == 9
     assert record['runtime_activation_authorized'] is False
     assert record['execution_authorized'] is False
     assert record['mutation_authorized'] is False
+    assert len(record['acknowledgement_fingerprint']) == 64
     assert store.events[-3:] == ['begin', 'add', 'commit']
+    assert _ack_review(ack_store) == record
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        _ack(ack_store)
+    assert store.events[-2:] == ['begin', 'rollback']
+
+
+@pytest.mark.parametrize('denied_actor', [7, 9])
+def test_ack_rechecks_both_actor_permissions(store, ack_store, monkeypatch, denied_actor):
+    _ack(ack_store)
+    calls = []
+
+    def permitted(actor_id, permissions):
+        calls.append(actor_id)
+        return actor_id != denied_actor
+
+    monkeypatch.setattr(service, 'lock_explicit_permissions', permitted)
+    assert _ack_review(ack_store) is None
+    assert calls == ([7] if denied_actor == 7 else [7, 9])
+
+
+@pytest.mark.parametrize('field,value', [
+    ('schema_version', True), ('runtime_activation_authorized', True),
+    ('execution_authorized', True), ('mutation_authorized', True),
+    ('request_fingerprint', '9' * 64), ('acknowledged_by', 7),
+    ('acknowledgement_fingerprint', '9' * 64), ('extra', 'unexpected'),
+])
+def test_acknowledgement_tamper_denies_currentness(ack_store, field, value):
+    record = _ack(ack_store)
+    ack_store.row.metadata_json = {**record, field: value}
+    assert _ack_review(ack_store) is None
+
+
+def test_acknowledgement_expiry_scope_drift_and_checker_mismatch(store, ack_store):
+    _ack(ack_store)
+    assert _ack_review(ack_store, now=store.intent.expires_at) is None
+    assert _ack_review(ack_store, checker=10) is None
+    store.intent = replace(store.intent, access_fingerprint='9' * 64)
+    assert _ack_review(ack_store) is None
+
+
+def test_acknowledgement_rejects_request_drift_before_commit(store, ack_store, monkeypatch):
+    replies = iter((ack_store.request, None))
+    monkeypatch.setattr(service, 'review_current_activation_request', lambda **kwargs: next(replies))
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        _ack(ack_store)
+    assert ack_store.row is None
+    assert store.events[-2:] == ['begin', 'rollback']
+
+
+def test_acknowledgement_commit_error_rolls_back(store, ack_store, monkeypatch):
+    def fail():
+        raise RuntimeError('fixture database failure')
+
+    monkeypatch.setattr(service.db.session, 'commit', fail)
+    with pytest.raises(RuntimeError, match='fixture database failure'):
+        _ack(ack_store)
+    assert store.events[-3:] == ['begin', 'add', 'rollback']

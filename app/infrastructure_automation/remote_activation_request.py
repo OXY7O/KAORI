@@ -215,6 +215,56 @@ def review_current_activation_request(
 
 _ACK_TARGET = 'automation_remote_activation_acknowledgement'
 _ACK_ACTION = 'automation.remote.activation_acknowledged'
+_ACK_STATUS = 'acknowledged_pending_external_admission'
+
+
+def _latest_ack(connection_id: int) -> AuditEvent | None:
+    return (
+        AuditEvent.query.filter_by(target_type=_ACK_TARGET, target_id=str(connection_id))
+        .order_by(AuditEvent.id.desc())
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+
+
+def _ack_record(
+    request: dict[str, Any], *, checker_id: int, acknowledged_at: datetime
+) -> dict[str, Any]:
+    maker_id = request.get('requested_by')
+    issued, expiry = (_time(request.get(key)) for key in ('issued_at', 'expires_at'))
+    fingerprint = request.get('request_fingerprint')
+    if (
+        not _actor(maker_id)
+        or not _actor(checker_id)
+        or maker_id == checker_id
+        or not _actor(request.get('connection_id'))
+        or not isinstance(fingerprint, str)
+        or _HEX.fullmatch(fingerprint) is None
+        or request.get('status') != _STATUS
+        or request.get('runtime_activation_authorized') is not False
+        or request.get('execution_authorized') is not False
+        or request.get('mutation_authorized') is not False
+        or issued is None
+        or expiry is None
+        or acknowledged_at.utcoffset() is None
+        or not issued <= acknowledged_at < expiry
+    ):
+        raise _deny()
+    record = {
+        'schema_version': 1,
+        'status': _ACK_STATUS,
+        'connection_id': request['connection_id'],
+        'request_fingerprint': fingerprint,
+        'requested_by': maker_id,
+        'acknowledged_by': checker_id,
+        'acknowledged_at': acknowledged_at.astimezone(UTC).isoformat(),
+        'expires_at': expiry.isoformat(),
+        'runtime_activation_authorized': False,
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    return {**record, 'acknowledgement_fingerprint': payload_fingerprint(record)}
 
 
 def acknowledge_remote_activation_request(
@@ -239,38 +289,29 @@ def acknowledge_remote_activation_request(
         request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
         if request is None or request.get('request_fingerprint') != request_fingerprint:
             raise _deny()
-        previous = (
-            AuditEvent.query.filter_by(target_type=_ACK_TARGET, target_id=str(connection_id))
-            .order_by(AuditEvent.id.desc())
-            .populate_existing()
-            .with_for_update()
-            .first()
-        )
+        previous = _latest_ack(connection_id)
         if previous is not None:
             metadata = previous.metadata_json
             if (
                 previous.action != _ACK_ACTION
                 or not isinstance(metadata, dict)
                 or metadata.get('request_fingerprint') == request_fingerprint
+                or metadata.get('status') != _ACK_STATUS
+                or metadata.get('connection_id') != connection_id
+                or metadata.get('acknowledged_by') != previous.actor_user_id
+                or metadata.get('runtime_activation_authorized') is not False
+                or metadata.get('execution_authorized') is not False
+                or metadata.get('mutation_authorized') is not False
+                or metadata.get('acknowledgement_fingerprint') != payload_fingerprint({
+                    key: value for key, value in metadata.items() if key != 'acknowledgement_fingerprint'
+                })
             ):
                 raise _deny()
         fresh_now = datetime.now(UTC)
         fresh = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=fresh_now)
         if fresh is None or payload_fingerprint(fresh) != payload_fingerprint(request):
             raise _deny()
-        record = {
-            'schema_version': 1,
-            'status': 'acknowledged_pending_external_admission',
-            'connection_id': connection_id,
-            'request_fingerprint': request_fingerprint,
-            'requested_by': maker_id,
-            'acknowledged_by': checker_id,
-            'acknowledged_at': fresh_now.isoformat(),
-            'expires_at': fresh['expires_at'],
-            'runtime_activation_authorized': False,
-            'execution_authorized': False,
-            'mutation_authorized': False,
-        }
+        record = _ack_record(fresh, checker_id=checker_id, acknowledged_at=fresh_now)
         db.session.add(AuditEvent(
             actor_user_id=checker_id,
             target_type=_ACK_TARGET,
@@ -285,3 +326,44 @@ def acknowledge_remote_activation_request(
     finally:
         if not committed:
             db.session.rollback()
+
+
+def review_current_activation_acknowledgement(
+    *, connection_id: int, maker_id: int, checker_id: int, request_fingerprint: str, now: datetime
+) -> dict[str, Any] | None:
+    """Requalify both actors and exact current acknowledgement in caller-owned locks.
+
+    No activation, external admission or execution authority is returned.
+    """
+    if (
+        not review_enabled()
+        or not all(_actor(value) for value in (connection_id, maker_id, checker_id))
+        or maker_id == checker_id
+        or not isinstance(request_fingerprint, str)
+        or _HEX.fullmatch(request_fingerprint) is None
+        or not isinstance(now, datetime)
+        or now.utcoffset() is None
+    ):
+        return None
+    try:
+        for actor_id in sorted((maker_id, checker_id)):
+            if not lock_explicit_permissions(actor_id, _PERMISSIONS):
+                return None
+        request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
+        if request is None or request.get('request_fingerprint') != request_fingerprint:
+            return None
+        row = _latest_ack(connection_id)
+        if row is None or row.action != _ACK_ACTION or row.actor_user_id != checker_id:
+            return None
+        record = row.metadata_json
+        if not isinstance(record, dict):
+            return None
+        acknowledged_at = _time(record.get('acknowledged_at'))
+        if acknowledged_at is None or acknowledged_at > now:
+            return None
+        expected = _ack_record(request, checker_id=checker_id, acknowledged_at=acknowledged_at)
+        if payload_fingerprint(record) != payload_fingerprint(expected):
+            return None
+        return dict(expected)
+    except RemoteActivationRequestDenied:
+        return None

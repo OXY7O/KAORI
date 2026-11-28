@@ -233,6 +233,15 @@ may set the connection enabled flag. The upstream remote source remains
 disabled and an accepted source revision, signed measured EE, explicit
 target operation authority and current worker checks remain mandatory.
 
+The independent acknowledgement service (#5468) requires a different
+checker with current explicit permissions, binds the immutable request
+fingerprint and persists a separate canonical audit record. Its currentness
+reader rechecks both actors and the exact latest request and acknowledgement,
+including expiry, drift and the acknowledgement fingerprint. The reader
+requires caller-owned transaction locks and returns review evidence only.
+Neither record authorizes enabling the connection, retrieving credentials,
+SSH, dispatch or mutation. No authenticated operator route exists yet.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
