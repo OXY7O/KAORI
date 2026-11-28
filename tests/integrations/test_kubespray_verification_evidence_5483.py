@@ -7,6 +7,8 @@ from types import SimpleNamespace as Obj
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import Column, Integer, MetaData, Table, create_engine
+from sqlalchemy.orm import Session
 
 from app.infrastructure_automation.kubernetes import verification_evidence as service
 from app.infrastructure_automation.kubernetes.inventory_document import digest
@@ -16,6 +18,7 @@ from app.infrastructure_automation.kubernetes.verification import (
     PilotVerificationIntent,
     verification_intent_fingerprint,
 )
+from app.models.audit import AuditEvent
 
 _CLUSTER = '00000000-0000-4000-8000-000000000001'
 _NAMESPACE = '00000000-0000-4000-8000-000000000002'
@@ -277,3 +280,31 @@ def test_orphaned_audit_prevents_second_candidate(staging):
     assert staging.run.result_summary_json is None
     assert len(staging.audits) == 1
     assert staging.events == ['flush']
+
+
+def test_candidate_audit_lookup_is_scoped_and_bounded(monkeypatch):
+    metadata = MetaData()
+    Table('users', metadata, Column('id', Integer, primary_key=True))
+    AuditEvent.__table__.to_metadata(metadata)
+    engine = create_engine('sqlite://')
+    try:
+        metadata.create_all(engine)
+        with Session(engine) as session:
+            def add(target_type, target_id, action):
+                row = AuditEvent(target_type=target_type, target_id=target_id, action=action, summary='fixture')
+                session.add(row)
+                session.flush()
+                return row.id
+
+            run = str(uuid4())
+            add('other', run, service._ACTION)
+            first = add('job_execution', run, service._ACTION)
+            add('job_execution', str(uuid4()), service._ACTION)
+            add('job_execution', run, 'other')
+            second = add('job_execution', run, service._ACTION)
+            add('job_execution', run, service._ACTION)
+            monkeypatch.setattr(service, 'AuditEvent', Obj(id=AuditEvent.id, query=session.query(AuditEvent)))
+            assert [row.id for row in service._candidate_audits(run)] == [first, second]
+            assert service._candidate_audits(str(uuid4())) == []
+    finally:
+        engine.dispose()
