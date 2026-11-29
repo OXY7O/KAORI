@@ -591,6 +591,25 @@ repair synchronized with the qualified Report credential holding
 `a7889dc`, preserving all four jobs and the 16 Report regression cases.
 Synthetic qualification pending.
 
+### Independent result public-key receipt candidate (#5557)
+
+Signed handoff verifier qualified at `5c1f124` (46231253935,
+128 worker regression cases including 16 signed handoff cases,
+16 Report cases and all actual scoped image/VM gates) and merged
+to temporary holding `b2f3d05` with identical tree. The next
+candidate uses the existing read-only runtime authority directory
+and `runtime-root.pub` to authenticate a separate per-attempt
+result public-key receipt. Exact job binding includes the current
+measurement fingerprint; receipt and result validity cannot exceed
+the supplied current measurement deadline. Root and result key
+must differ, and the root/receipt are read again after verification.
+No private signer, runtime key issuance, database commit, ENV
+fallback, provider or remote call. Synthetic qualification pending.
+The caller must independently resolve fresh canonical measurement
+and scope under locks, then consume once. A signed receipt does
+not prove live runtime or remote cessation; the existing review
+job remains review-only. No admission or operation activation.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

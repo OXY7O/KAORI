@@ -13,6 +13,7 @@ on:
       - kaori/issue-5552-supervised-native-facts
       - kaori/issue-5532-report-credential-ownership-review
       - kaori/issue-5555-signed-facts-handoff
+      - kaori/issue-5557-runtime-result-key
   pull_request:
     branches:
       - kaori/staging
@@ -39,6 +40,8 @@ on:
       - tests/integrations/test_report_s3_credential_material_5532.py
       - app/infrastructure_automation/remote_result_handoff.py
       - tests/integrations/test_remote_result_handoff_5555.py
+      - app/infrastructure_automation/remote_result_key.py
+      - tests/integrations/test_remote_result_key_5557.py
 
 permissions:
   contents: read
@@ -69,7 +72,8 @@ jobs:
             tests/integrations/test_native_runner_callback_5515.py \
             tests/integrations/test_remote_runner_execution_5545.py \
             tests/integrations/test_remote_execution_watchdog_5550.py \
-            tests/integrations/test_remote_result_handoff_5555.py
+            tests/integrations/test_remote_result_handoff_5555.py \
+            tests/integrations/test_remote_result_key_5557.py
       - name: Ruff format
         run: |
           # --diff is read-only and fails when formatting differs, with exact repair evidence.
@@ -81,7 +85,8 @@ jobs:
             tests/integrations/test_native_runner_callback_5515.py \
             tests/integrations/test_remote_runner_execution_5545.py \
             tests/integrations/test_remote_execution_watchdog_5550.py \
-            tests/integrations/test_remote_result_handoff_5555.py
+            tests/integrations/test_remote_result_handoff_5555.py \
+            tests/integrations/test_remote_result_key_5557.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests
@@ -93,7 +98,8 @@ jobs:
             tests/integrations/test_automation_inventory_receipt_5257.py \
             tests/integrations/test_remote_runner_execution_5545.py \
             tests/integrations/test_remote_execution_watchdog_5550.py \
-            tests/integrations/test_remote_result_handoff_5555.py
+            tests/integrations/test_remote_result_handoff_5555.py \
+            tests/integrations/test_remote_result_key_5557.py
       - name: Qualify candidate atomic Report credential schema
         run: |
           python -m ruff check app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
