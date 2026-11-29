@@ -100,9 +100,9 @@ def postgres_stage(monkeypatch):
 
 def _state(session, job_id):
     job = session.get(JobExecution, job_id, populate_existing=True)
-    events = session.execute(
-        select(Notification).where(Notification.event_type == service.RESULT_EVENT)
-    ).scalars().all()
+    events = (
+        session.execute(select(Notification).where(Notification.event_type == service.RESULT_EVENT)).scalars().all()
+    )
     matching = [event for event in events if (event.metadata_json or {}).get('job_execution_id') == job_id]
     return job, matching
 
