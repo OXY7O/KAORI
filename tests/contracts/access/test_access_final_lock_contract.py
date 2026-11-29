@@ -266,3 +266,34 @@ def test_activity_audit_sensitive_evidence_candidate_cache_and_copy() -> None:
     assert "response.headers['Cache-Control'] = 'no-store, max-age=0'" in routes
     assert 'hx-history="false"' in index
     assert 'Normalized Recorded Outcome' in detail
+
+
+def test_activity_source_references_are_exact_and_fail_closed_after_redaction() -> None:
+    from app.access.activity_audit.source_links import _exact_source_reference, _source_identifier
+    from app.platform_operations.notifications.metadata import redact_operational_metadata
+
+    assert _source_identifier('job-123') == 'job-123'
+    assert _source_identifier(' job-123 ') is None
+    assert _source_identifier('job/123') is None
+    assert _source_identifier('job-123\n') is None
+    assert _source_identifier('a' * 65) is None
+    for value in (' job-123 ', 'job-123\n', 'password=synthetic-example', 'x' * 256, ['job-123'], None):
+        raw = {'delivery_event_key': value}
+        sanitized = redact_operational_metadata(raw) or {}
+        assert _exact_source_reference(raw, sanitized, 'delivery_event_key', limit=255) is None
+    raw = {'delivery_event_key': 'report.generated:123'}
+    assert _exact_source_reference(raw, raw, 'delivery_event_key', limit=255) == 'report.generated:123'
+    assert _exact_source_reference(raw, {}, 'delivery_event_key', limit=255) is None
+
+
+def test_activity_source_link_candidate_preserves_permission_and_exact_lookup_boundaries() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    links = read('app/access/activity_audit/source_links.py')
+    assert "can_view_jobs=current_user.has_permission('jobs.view')" in routes
+    assert "can_view_deliveries=current_user.has_permission('integrations.manage')" in routes
+    assert "current_user.has_permission('tenant.view') or current_user.has_permission('tenant.manage')" in routes
+    assert 'if not can_view_jobs and not can_view_tenants and not can_view_deliveries:' in links
+    assert 'JobExecution.query.filter_by(public_id=job_id)' in links
+    assert 'TenantAuditEvidence.query.filter_by(public_id=evidence_id)' in links
+    assert 'NotificationDelivery.query.filter_by(event_key=delivery_key)' in links
+    assert "'delivery_event_key' if 'delivery_event_key' in raw else 'event_key'" in links
