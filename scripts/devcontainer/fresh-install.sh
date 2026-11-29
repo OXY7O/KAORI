@@ -2,7 +2,10 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -eq 2 ]] || abort 'usage: fresh-install.sh PROJECT WEB_PORT'
+[[ $# -eq 2 || ( $# -eq 3 && "$3" = --prepare-recovery ) ]] ||
+  abort 'usage: fresh-install.sh PROJECT WEB_PORT [--prepare-recovery]'
+mode=fresh
+if [[ $# -eq 3 ]]; then mode=recovery; fi
 fresh_context "$1"
 port="$2"
 check_port "$port"
@@ -10,6 +13,9 @@ check_port "$port"
   abort 'fresh local DevContainer requires host UID/GID 1000 for canonical vscode access'
 [[ ! -e "$root/.env" && ! -L "$root/.env" && ! -e "$root/secrets" && ! -L "$root/secrets" ]] ||
   abort 'fresh checkout must not contain existing ENV or local secrets'
+git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+  abort 'fresh/recovery target requires a clean tracked source checkout'
+source_sha=$(git -C "$root" rev-parse HEAD)
 command -v openssl >/dev/null || abort 'host openssl is required for local PKI'
 docker_local compose version >/dev/null
 containers=$(docker_local ps -a --format '{{.Names}}' --filter "label=com.docker.compose.project=$project")
@@ -24,6 +30,8 @@ mkdir -p "$HOME/.kaori-dev/fresh"
 mkdir -m 0700 "$state"
 printf '%s\n' "$root" > "$state/checkout"
 printf '%s\n' "$port" > "$state/web-port"
+printf '%s\n' "$mode" > "$state/install-mode"
+printf '%s\n' "$source_sha" > "$state/prepared-source"
 trap 'echo "Fresh target retained for diagnosis; no automatic cleanup or reset." >&2' ERR
 
 # Canonical initializer retains independent app/bootstrap/migrator roots.
@@ -111,6 +119,11 @@ done
   echo "PASS: dedicated role cleartext connection rejected"
 '
 echo 'PASS: dedicated PostgreSQL schema and verify-full TLS'
+if [[ "$mode" = recovery ]]; then
+  : > "$state/recovery-prepared"
+  echo 'RECOVERY_TARGET_PREPARED=PASS; application schema and provider records remain empty.'
+  exit 0
+fi
 
 # Reuse canonical workspace ownership and virgin application bootstrap.
 "${compose[@]}" up -d --no-deps workspace
@@ -142,8 +155,6 @@ for _ in {1..30}; do
   sleep 2
 done
 [[ "$uninitialized" = true ]] || abort 'fresh provider status could not be qualified'
-"${compose[@]}" up -d --no-deps inventory-worker registry-security-worker \
-  maintenance-worker runtime-worker validation-worker analytics-worker reports-worker \
-  forecasting-worker resolver-execution-worker resolver-maintenance-worker beat
+printf '%s\n' "$source_sha" > "$state/installed-source"
 printf 'FRESH_OPENBAO_PREINIT=PASS project=%s web=http://localhost:%s\n' "$project" "$port"
-echo 'Next: native operator initialization/unseal; post-unseal bootstrap is a separate gate.'
+echo 'Next: native operator initialization/unseal, lifecycle bootstrap and resume. Workers remain stopped.'

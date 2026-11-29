@@ -17,7 +17,7 @@ Do not copy existing .env or secrets. For example, from the existing repo:
 git fetch origin kaori/review/staging-uat
 git worktree add --detach "$HOME/kaori-fresh-01" origin/kaori/review/staging-uat
 cd "$HOME/kaori-fresh-01"
-bash scripts/devcontainer/fresh-install.sh kaori-dev-fresh-01 5500
+bash scripts/devcontainer/lifecycle.sh fresh kaori-dev-fresh-01 5500
 ```
 
 The installer refuses reused state, project volumes/networks or existing
@@ -47,10 +47,8 @@ with protected recovery custody remains required, as in [DEVCONTAINER.md](DEVCON
 Do not paste key shares or tokens into chat. After native init/unseal, independently observe the native cluster UUID and run:
 
 ```bash
-"${fresh[@]}" exec -u vscode workspace flask --app run:app \
-  bootstrap-secret-store --apply --cluster-id "$CLUSTER_ID"
-"${fresh[@]}" exec -u vscode workspace flask --app run:app \
-  verify-internal-openbao-registration --cluster-id "$CLUSTER_ID"
+bash scripts/devcontainer/lifecycle.sh bootstrap kaori-dev-fresh-01 "$CLUSTER_ID"
+bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-01
 ```
 
 Apply prompts once for transient native root authority (never ENV/argv),
@@ -82,7 +80,9 @@ Review any partial first-run before reattempting. The fresh installer is
 not a repair tool and refuses repeat execution. Start a new isolated target
 with another checkout/project/port to repeat a genuine fresh UAT.
 Existing `kaori-dev` activation and recovery remain in DEVCONTAINER.md.
-Do not use the fresh profile for upgrades or silently discard old volumes.
+Do not rerun the fresh installer for upgrades or silently discard old volumes.
+See [LIFECYCLE.md](LIFECYCLE.md) for explicit existing-state, upgrade and
+paired recovery operations using the same isolated target adapter.
 
 Actual fresh host execution, PostgreSQL negative TLS matrix, native init/
 unseal, audit, post-unseal bootstrap, restart/recovery, UI and worker checks
