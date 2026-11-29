@@ -141,7 +141,8 @@ def _review_member(
         or local_target.ansible_connection_id != connection_id
         or local_policy.principal_user_id != actor_id
         or local_target.profile_key != PROFILE_KEY
-        or (local_target.source_revision, local_target.operation_key) != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
+        or (local_target.source_revision, local_target.operation_key)
+        != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
         or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
     ):
         return None
@@ -255,7 +256,11 @@ def review_remote_credential_transition(
             members = []
             for alias in sorted(targets):
                 member = _review_member(
-                    actor_id=maker_id, checker_id=checker_id, connection_id=connection_id, member=targets[alias], now=now
+                    actor_id=maker_id,
+                    checker_id=checker_id,
+                    connection_id=connection_id,
+                    member=targets[alias],
+                    now=now,
                 )
                 if member is None:
                     return None

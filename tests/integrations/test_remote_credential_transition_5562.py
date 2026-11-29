@@ -33,8 +33,10 @@ def pair(monkeypatch):
         'scope_level': 'automation_credential',
         'permission_key': service.CREDENTIAL_USE_PERMISSION,
     }
-    policies = [SimpleNamespace(id='local', current_revision=2, **common),
-                SimpleNamespace(id='remote', current_revision=1, **common)]
+    policies = [
+        SimpleNamespace(id='local', current_revision=2, **common),
+        SimpleNamespace(id='remote', current_revision=1, **common),
+    ]
     target = {
         'ansible_connection_id': 31,
         'assignment_id': 1,
@@ -48,27 +50,35 @@ def pair(monkeypatch):
     }
     targets = {
         'local': SimpleNamespace(
-            **target, policy_id='local', source_revision=service.SOURCE_CANDIDATE_SHA,
+            **target,
+            policy_id='local',
+            source_revision=service.SOURCE_CANDIDATE_SHA,
             operation_key=service.READ_ONLY_FACTS_OPERATION,
         ),
         'remote': SimpleNamespace(
-            **target, policy_id='remote', source_revision=service.REMOTE_CANDIDATE_SHA,
+            **target,
+            policy_id='remote',
+            source_revision=service.REMOTE_CANDIDATE_SHA,
             operation_key=service.REMOTE_PLAYBOOK,
         ),
     }
-    window = {'effective_from': now - timedelta(minutes=1), 'effective_until': expiry,
-              'requested_by_user_id': 8}
+    window = {'effective_from': now - timedelta(minutes=1), 'effective_until': expiry, 'requested_by_user_id': 8}
     revisions = {
         'local': SimpleNamespace(revision_number=2, lifecycle_status='active', **window),
         'remote': SimpleNamespace(
-            revision_number=1, lifecycle_status='draft', approved_by_user_id=None, approved_at=None,
-            credential_evidence_ref=None, **window,
+            revision_number=1,
+            lifecycle_status='draft',
+            approved_by_user_id=None,
+            approved_at=None,
+            credential_evidence_ref=None,
+            **window,
         ),
     }
     proof = SimpleNamespace(expires_at=expiry)
     local = SimpleNamespace(policy_id='local', revision=2, evidence=proof, expires_at=expiry)
-    remote = SimpleNamespace(policy_id='remote', revision=1, evidence=proof, expires_at=expiry,
-                             execution_authorized=False)
+    remote = SimpleNamespace(
+        policy_id='remote', revision=1, evidence=proof, expires_at=expiry, execution_authorized=False
+    )
     access = SimpleNamespace(fingerprint='c' * 64, expires_at=expiry, execution_authorized=False)
     state = SimpleNamespace(
         now=now, policies=policies, targets=targets, revisions=revisions, local=local, remote=remote, access=access
@@ -78,18 +88,20 @@ def pair(monkeypatch):
     monkeypatch.setattr(service, 'review_remote_access_evidence', lambda **kwargs: state.access)
     monkeypatch.setattr(service, '_latest_revision', revisions.get)
     monkeypatch.setattr(
-        service, 'db', SimpleNamespace(session=SimpleNamespace(
-            execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: policies)),
-            get=lambda model, identity, **kwargs: targets.get(identity),
-        ))
+        service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: policies)),
+                get=lambda model, identity, **kwargs: targets.get(identity),
+            )
+        ),
     )
     return state
 
 
 def _member(pair, checker_id=9):
-    return service._review_member(
-        actor_id=7, checker_id=checker_id, connection_id=31, member=_TARGETS[0], now=pair.now
-    )
+    return service._review_member(actor_id=7, checker_id=checker_id, connection_id=31, member=_TARGETS[0], now=pair.now)
 
 
 def test_exact_remote_replacement_pair_is_nonmutating(pair):
