@@ -15,7 +15,13 @@ from app.commands.rbac import seed_rbac
 from app.commands.report_credentials import report_credentials_store
 from app.commands.reports import run_report_schedules
 from app.commands.retention import archive_retention
-from app.commands.secret_store import bootstrap_secret_store, qualify_openbao, secret_store_status, verify_secret_store
+from app.commands.secret_store import (
+    bootstrap_secret_store,
+    qualify_openbao,
+    secret_store_status,
+    verify_internal_openbao_registration,
+    verify_secret_store,
+)
 from app.infrastructure_automation.cli import automation_localhost_probe
 
 
@@ -35,6 +41,7 @@ def register_commands(app: Flask) -> None:
     app.cli.add_command(secret_store_status)
     app.cli.add_command(verify_secret_store)
     app.cli.add_command(bootstrap_secret_store)
+    app.cli.add_command(verify_internal_openbao_registration)
     app.cli.add_command(qualify_openbao)
     app.cli.add_command(register_internal_openbao)
     app.cli.add_command(collect_openbao_inventory)

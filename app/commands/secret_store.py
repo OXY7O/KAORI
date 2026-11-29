@@ -8,6 +8,10 @@ import click
 from flask import current_app
 from flask.cli import with_appcontext
 
+from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import (
+    apply_bootstrap,
+    verify_registered_internal,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import (
     OpenBaoQualificationTarget,
@@ -72,11 +76,29 @@ def _internal_endpoint() -> str:
 
 @click.command('bootstrap-secret-store', short_help='Inspect the internal Secret Store before governed bootstrap.')
 @click.option('--plan', is_flag=True, help='Read-only inspection; no provider or database writes.')
+@click.option('--apply', 'apply_changes', is_flag=True, help='Explicit local create-or-compare bootstrap.')
+@click.option('--cluster-id', help='Independently observed native cluster UUID; required for apply.')
 @with_appcontext
-def bootstrap_secret_store(plan: bool) -> None:
-    """First bootstrap increment: actual metadata inspection, never policy activation."""
-    if not plan:
-        raise click.ClickException('Only --plan is admitted; bootstrap apply is not available.')
+def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | None) -> None:
+    if plan == apply_changes:
+        raise click.ClickException('Only --plan or explicit --apply is permitted; select one.')
+    if apply_changes:
+        _internal_endpoint()
+        if os.getenv('APP_ENV') != 'development' or current_app.config.get('APP_ENV') != 'development' or not cluster_id:
+            raise click.ClickException('Apply requires local development and an independently observed cluster UUID.')
+        click.confirm('Create missing exact bootstrap objects and register this internal cluster?', abort=True)
+        token = click.prompt('Transient native bootstrap root token', hide_input=True)
+        try:
+            identity, created = apply_bootstrap(cluster_id, token)
+        except Exception:
+            raise click.ClickException('Bootstrap blocked; inspect exact existing resources and registration. No destructive repair.') from None
+        finally:
+            del token
+        click.echo(f'Internal bootstrap: PASS; canonical integration ID {identity}; created resources={created}.')
+        click.echo('Recovery custody, root retirement, credential rotation and consumer readiness remain separate.')
+        return
+    if cluster_id is not None:
+        raise click.ClickException('--cluster-id is for explicit apply; plan remains read-only.')
     endpoint = _internal_endpoint()
     try:
         OpenBaoClient.verify_internal_active_health(endpoint=endpoint)
@@ -144,3 +166,15 @@ def qualify_openbao(
     click.echo('Cluster match, bounded token, exact KV v2/AppRole mounts and audit configuration: observed.')
     click.echo(f'Observation reference: {evidence.evidence_ref} at {evidence.observed_at.isoformat()}')
     click.echo('REGISTRATION PENDING: independent identity, policy, audit delivery and human acceptance required.')
+
+
+@click.command('verify-internal-openbao-registration', short_help='Verify the existing internal cluster and scoped registration.')
+@click.option('--cluster-id', required=True)
+@with_appcontext
+def verify_internal_openbao_registration(cluster_id: str) -> None:
+    _internal_endpoint()
+    try:
+        identity = verify_registered_internal(cluster_id)
+    except Exception:
+        raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
+    click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')

@@ -44,9 +44,28 @@ Expected installer marker: `FRESH_OPENBAO_PREINIT=PASS`. It establishes
 uninitialized private OpenBao, dedicated TLS storage and first application
 schema/admin, not policy or runtime admission. Native operator init/unseal
 with protected recovery custody remains required, as in [DEVCONTAINER.md](DEVCONTAINER.md).
-Do not paste key shares or tokens into chat. Configure post-unseal policy
-and registration through the existing governed flow until its automation
-is separately delivered. Do not use an existing integration ID on a fresh DB.
+Do not paste key shares or tokens into chat. After native init/unseal, independently observe the native cluster UUID and run:
+
+```bash
+"${fresh[@]}" exec -u vscode workspace flask --app run:app \
+  bootstrap-secret-store --apply --cluster-id "$CLUSTER_ID"
+"${fresh[@]}" exec -u vscode workspace flask --app run:app \
+  verify-internal-openbao-registration --cluster-id "$CLUSTER_ID"
+```
+
+Apply prompts once for transient native root authority (never ENV/argv),
+creates only missing reviewed KV v2 mounts, AppRole mounts, four scoped
+policies and two roles, verifies readback, and registers the canonical
+identity via the existing encryption/audit transaction. It refuses a
+conflicting existing resource rather than overwriting it. Run serially
+with exclusive operator custody; this is not atomic across provider API
+and application DB. A failed attempt can leave newly created provider
+objects; inspect them before repeat. An existing matching registration
+is verified without new SecretID issuance. Existing manual configuration
+may differ from the exact candidate and must not be silently changed.
+Registration SecretID and Report AppRole SecretIDs are 24-hour UAT
+credentials; rotation and root retirement/recovery remain separate gates.
+Do not use an existing integration ID on a fresh DB.
 
 For the first web login, inspect the generated initial admin credential
 privately in the new checkout's protected .env. Do not copy it into a ticket.

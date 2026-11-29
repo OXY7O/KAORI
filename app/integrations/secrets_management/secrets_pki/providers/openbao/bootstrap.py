@@ -1,0 +1,248 @@
+"""Bounded create-or-compare bootstrap for the bundled local OpenBao (#5576).
+
+Native init/unseal, recovery custody and root retirement remain operator-owned.
+Only explicitly approved names may be created; no update, delete or broad KV
+material access. A conflicting existing resource blocks the whole plan.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
+    OpenBaoClient,
+    _read_metadata,
+    _verify_internal_audit,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    OpenBaoConnectionInput,
+    connection_values,
+    local_provider_enabled,
+    register_connection,
+    verify_connection,
+    verify_health,
+)
+from app.models.openbao import OpenBaoInstance
+
+ENDPOINT = 'https://secret-store:8200'
+REGISTRATION_MOUNT = 'kaori-automation-approle'
+REGISTRATION_ROLE = 'kaori-registration'
+REPORT_MOUNT = 'kaori-report-approle'
+REPORT_ROLE = 'kaori-report-runtime'
+KV_MOUNTS = ('kaori-automation', 'kaori-config')
+AUTH_MOUNTS = (REGISTRATION_MOUNT, REPORT_MOUNT)
+
+
+def _policy(*rules: tuple[str, tuple[str, ...]]) -> str:
+    return '\n\n'.join(
+        f'path "{path}" {{\n  capabilities = [{", ".join(chr(34) + capability + chr(34) for capability in capabilities)}]\n}}'
+        for path, capabilities in rules
+    ) + '\n'
+
+
+_LOOKUP = ('auth/token/lookup-self', ('read',))
+_REPORT_METADATA = ('kaori-config/metadata/report-storage/s3', ('read',))
+_REPORT_READ = ('kaori-config/data/report-storage/s3', ('read',))
+POLICIES = {
+    'kaori-registration': _policy(_LOOKUP),
+    'kaori-inspection': _policy(
+        _LOOKUP, ('sys/mounts', ('read',)), ('sys/auth', ('read',)), ('sys/audit', ('read', 'sudo')),
+    ),
+    'kaori-report-storage-read': _policy(_LOOKUP, _REPORT_METADATA, _REPORT_READ),
+    'kaori-report-storage-publish': _policy(
+        _LOOKUP, _REPORT_METADATA, ('kaori-config/data/report-storage/s3', ('create', 'read')),
+    ),
+}
+
+
+def _role(policy: str, *, report: bool) -> dict[str, Any]:
+    return {
+        'bind_secret_id': True,
+        'secret_id_ttl': 86400,
+        'secret_id_num_uses': 0,
+        'token_policies': [policy],
+        'token_no_default_policy': True,
+        'token_type': 'batch' if report else 'service',
+        'token_ttl': 300,
+        'token_max_ttl': 300 if report else 900,
+        'token_explicit_max_ttl': 0,
+        'token_period': 0,
+        'token_num_uses': 0,
+    }
+
+
+ROLES = {
+    (REGISTRATION_MOUNT, REGISTRATION_ROLE): _role('kaori-registration', report=False),
+    (REPORT_MOUNT, REPORT_ROLE): _role('kaori-report-storage-read', report=True),
+}
+
+
+def _deny() -> SecretProviderError:
+    return SecretProviderError('Bootstrap authority or exact existing configuration could not be qualified.')
+
+
+def _transport(cluster_id: str) -> KV2HTTPTransport:
+    if not local_provider_enabled() or str(UUID(cluster_id)) != cluster_id:
+        raise _deny()
+    transport = KV2HTTPTransport(
+        endpoint=ENDPOINT,
+        provider_label=OpenBaoClient.provider_label,
+        allowed_origins_env=OpenBaoClient.allowed_origins_env,
+        ca_bundle_env=OpenBaoClient.ca_bundle_env,
+    )
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    return transport
+
+
+def _data(transport: KV2HTTPTransport, token: str, path: str) -> dict[str, Any] | None:
+    code, body = transport._request(path, token=token)
+    if code == 404:
+        return None
+    data = body.get('data')
+    if code != 200 or not isinstance(data, dict):
+        raise _deny()
+    return data
+
+
+def _write(transport: KV2HTTPTransport, token: str, path: str, payload: dict[str, Any]) -> None:
+    code, _ = transport._request(path, token=token, method='POST', payload=payload)
+    if code not in (200, 204):
+        raise _deny()
+
+
+def _mount_matches(entry: dict[str, Any], *, kv: bool) -> bool:
+    return (
+        entry.get('type') == ('kv' if kv else 'approle')
+        and (not kv or (isinstance(entry.get('options'), dict) and entry['options'].get('version') == '2'))
+    )
+
+
+def _policy_matches(data: dict[str, Any], policy: str) -> bool:
+    # Accept only the exact reviewed rules, modulo surrounding whitespace.
+    return isinstance(data.get('policy'), str) and data['policy'].strip() == policy.strip()
+
+
+def _role_matches(data: dict[str, Any], desired: dict[str, Any]) -> bool:
+    return all(data.get(key) == value for key, value in desired.items()) and all(
+        data.get(key) in (None, [], '') for key in (
+            'secret_id_bound_cidrs', 'token_bound_cidrs',
+        )
+    ) and data.get('local_secret_ids', False) is False
+
+
+def _plan(transport: KV2HTTPTransport, token: str) -> list[tuple[str, dict[str, Any]]]:
+    """Read all existing owned resources before returning create operations."""
+    _verify_internal_audit(_read_metadata(transport, token, '/v1/sys/audit'))
+    mounts = _read_metadata(transport, token, '/v1/sys/mounts')
+    auth = _read_metadata(transport, token, '/v1/sys/auth')
+    pending: list[tuple[str, dict[str, Any]]] = []
+    for names, entries, prefix, kv in (
+        (KV_MOUNTS, mounts, '/v1/sys/mounts/', True),
+        (AUTH_MOUNTS, auth, '/v1/sys/auth/', False),
+    ):
+        for name in names:
+            entry = entries.get(name + '/')
+            if entry is None:
+                payload: dict[str, Any] = {'type': 'kv', 'options': {'version': '2'}} if kv else {'type': 'approle'}
+                pending.append((prefix + name, payload))
+            elif not _mount_matches(entry, kv=kv):
+                raise _deny()
+    for name, policy in POLICIES.items():
+        path = '/v1/sys/policies/acl/' + name
+        data = _data(transport, token, path)
+        if data is None:
+            pending.append((path, {'policy': policy}))
+        elif not _policy_matches(data, policy):
+            raise _deny()
+    for (mount, name), desired in ROLES.items():
+        path = f'/v1/auth/{mount}/role/{name}'
+        data = _data(transport, token, path) if mount + '/' in auth else None
+        if data is None:
+            pending.append((path, desired))
+        elif not _role_matches(data, desired):
+            raise _deny()
+    return pending
+
+
+def _registered(cluster_id: str) -> OpenBaoInstance | None:
+    row = OpenBaoInstance.query.filter_by(internal_slot='bundled').one_or_none()
+    if row is not None and (
+        row.ownership != 'internal'
+        or row.cluster_id != cluster_id
+        or row.endpoint != ENDPOINT
+        or row.auth_mount != REGISTRATION_MOUNT
+        or not row.enabled
+        or row.integration_instance.lifecycle_status != 'active'
+        or row.provider_key != 'openbao'
+        or row.adapter_key != 'openbao_http_v1'
+    ):
+        raise _deny()
+    return row
+
+
+def _verify_registration_policy(values: OpenBaoConnectionInput) -> None:
+    client = OpenBaoClient(
+        endpoint=values.endpoint, auth_mount=values.auth_mount,
+        role_id=values.role_id, secret_id=values.secret_id,
+    )
+    _require_current_cluster(client, cluster_id=values.cluster_id)
+    token = client.login()
+    data = _data(client, token, '/v1/auth/token/lookup-self')
+    if (
+        data is None or data.get('policies') != ['kaori-registration']
+        or data.get('identity_policies') not in (None, [])
+        or type(data.get('ttl')) is not int or not 0 < data['ttl'] <= 900
+    ):
+        raise _deny()
+
+
+def verify_registered_internal(cluster_id: str) -> int:
+    """Read-only restart/recovery qualification of canonical provider identity."""
+    _transport(cluster_id)
+    row = _registered(cluster_id)
+    if row is None:
+        raise _deny()
+    verify_health(row)
+    _verify_registration_policy(connection_values(row))
+    return row.integration_instance_id
+
+
+def apply_bootstrap(cluster_id: str, token: str) -> tuple[int, int]:
+    """Explicit operator-only apply; returns canonical ID and created resource count."""
+    transport = _transport(cluster_id)
+    authority = _data(transport, token, '/v1/auth/token/lookup-self')
+    if authority is None or authority.get('policies') != ['root']:
+        raise _deny()
+    row = _registered(cluster_id)
+    pending = _plan(transport, token)
+    if row is not None:
+        # A registration must not be silently recreated or repaired. Missing
+        # provider objects on an existing registered cluster need review.
+        if pending:
+            raise _deny()
+        return verify_registered_internal(cluster_id), 0
+    for path, payload in pending:
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        _write(transport, token, path, payload)
+    if _plan(transport, token):
+        raise _deny()
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    role_path = f'/v1/auth/{REGISTRATION_MOUNT}/role/{REGISTRATION_ROLE}'
+    data = _data(transport, token, role_path + '/role-id')
+    role_id = data.get('role_id') if data is not None else None
+    code, body = transport._request(role_path + '/secret-id', method='POST', token=token, payload={})
+    result = body.get('data')
+    secret_id = result.get('secret_id') if code == 200 and isinstance(result, dict) else None
+    if not isinstance(role_id, str) or not role_id or not isinstance(secret_id, str) or not secret_id:
+        raise _deny()
+    values = OpenBaoConnectionInput(
+        'KAORI Internal Secret Store', 'internal', ENDPOINT, cluster_id, REGISTRATION_MOUNT, role_id, secret_id,
+    )
+    _verify_registration_policy(values)
+    # Reuse canonical registration/audit/encryption transaction.
+    verify_connection(values)
+    row = register_connection(values, actor_id=None)
+    return row.integration_instance_id, len(pending)
