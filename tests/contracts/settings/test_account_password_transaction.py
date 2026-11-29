@@ -18,6 +18,7 @@ def _actor() -> User:
     user = User(
         id=42,
         auth_source='database',
+        must_change_password=True,
         account_is_active=True,
         is_super_admin=True,
         auth_session_version=8,
@@ -71,6 +72,9 @@ def test_password_success_evidence_and_session_follow_commit(failure: str, monke
     assert 'for update' in statement
     if failure == 'none':
         assert result.saved
+        assert user.must_change_password is False
+        assert not user.check_password('original-passphrase-test')
+        assert user.check_password('replacement-passphrase-test')
         assert [call[0] for call in timeline.mock_calls] == ['stage', 'commit', 'preserve']
         assert stage.call_args.kwargs['metadata']['auth_session_version'] == 9
         preserve.assert_called_once_with(user_id=42, issued_session_version=9)

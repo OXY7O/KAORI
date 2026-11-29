@@ -383,13 +383,13 @@ def initial_password():
     """Restricted authenticated credential replacement, before normal workspace access."""
     user = cast(User, current_user._get_current_object())
     if not user.must_change_password:
-        return redirect(url_for('welcome.index'))
+        return redirect(url_for('welcome.index')), 302, {'Cache-Control': 'no-store, max-age=0'}
     form = ChangePasswordForm()
     feedback = None
     if request.method == 'POST':
         result = process_password_change(user=user, form=form, auth_source=user.auth_source, is_htmx=False)
         if result.saved:
-            return redirect(url_for('welcome.index'))
+            return redirect(url_for('welcome.index')), 302, {'Cache-Control': 'no-store, max-age=0'}
         feedback = result.inline_feedback
         form = result.form
     return (
