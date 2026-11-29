@@ -177,9 +177,10 @@ def _child(root: Path, mode: str) -> None:
                 res = data.get('res') if isinstance(data, dict) else None
                 facts = res.get('ansible_facts') if isinstance(res, dict) else None
                 mounts = facts.get('ansible_mounts') if isinstance(facts, dict) else None
-                if isinstance(mounts, list) and len(
-                    [item for item in mounts if isinstance(item, dict) and item.get('mount') == '/']
-                ) != 1:
+                if (
+                    isinstance(mounts, list)
+                    and len([item for item in mounts if isinstance(item, dict) and item.get('mount') == '/']) != 1
+                ):
                     denied_category = 26
             elif isinstance(event, dict) and event.get('event') == 'playbook_on_stats':
                 denied_category = 28
