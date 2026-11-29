@@ -15,7 +15,11 @@ from app.infrastructure_automation.credential_scope_target import exact_credenti
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.infrastructure_automation.ssh_trust_authority import ConsoleEvidence, console_target, resolve_console_evidence
 from app.infrastructure_automation.ssh_trust_candidate import trust_revision_candidate_matches
-from app.models.automation import AutomationHostAccessBinding, AutomationHostTrustRevision, AutomationInventoryAssignment
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+)
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 from app.platform_operations.notifications.service import stage_operational_activity

@@ -13,7 +13,11 @@ from app.infrastructure_automation.kubernetes.kubespray_preflight import (
     KUBESPRAY_KUBERNETES_MINOR,
     KUBESPRAY_RELEASE,
 )
-from app.infrastructure_automation.kubernetes.source_policy import REPOSITORY, SOURCE_CANDIDATE_SHA, committed_source_state
+from app.infrastructure_automation.kubernetes.source_policy import (
+    REPOSITORY,
+    SOURCE_CANDIDATE_SHA,
+    committed_source_state,
+)
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 

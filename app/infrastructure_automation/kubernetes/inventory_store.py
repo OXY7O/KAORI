@@ -22,7 +22,10 @@ from app.infrastructure_automation.kubernetes.inventory_parser import verify_ans
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import validate_auth_mount
-from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient, _verify_inspection_authority
+from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
+    OpenBaoClient,
+    _verify_inspection_authority,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import local_provider_enabled
 from app.integrations.secrets_management.secrets_pki.providers.vault.client import VaultClient

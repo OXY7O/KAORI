@@ -19,7 +19,10 @@ from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION, PLAN_RESULT_TYPE
 from app.infrastructure_automation.kubernetes.run_envelope import matches_review_run_envelope
 from app.infrastructure_automation.kubernetes.run_reservation import RUN_OPERATION, _reservation_rows
-from app.infrastructure_automation.security_review import begin_security_review_transaction, local_security_review_enabled
+from app.infrastructure_automation.security_review import (
+    begin_security_review_transaction,
+    local_security_review_enabled,
+)
 from app.infrastructure_automation.target_claims import connection_resource
 from app.models.audit import AuditEvent
 from app.models.automation import AutomationRunReservationAdoption, AutomationRunTargetClaim

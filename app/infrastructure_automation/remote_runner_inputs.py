@@ -13,12 +13,12 @@ from tempfile import TemporaryDirectory
 from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles, _worker_tmpfs_root
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import (
+    _EXPECTED_BLOBS,
     REMOTE_CANDIDATE_SHA,
     REMOTE_GROUP,
     REMOTE_PLAYBOOK,
     RemoteSourceReview,
     RemoteSourceSnapshot,
-    _EXPECTED_BLOBS,
     _read_pinned_blob,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
