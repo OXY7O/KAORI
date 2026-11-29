@@ -54,6 +54,13 @@ def create_app(config_name: str | None = None) -> Flask:
     from app.security.credentials import init_integration_keyring
 
     init_integration_keyring(app)
+    if (
+        app.config.get('DATABASE_URL_SOURCE', 'env') != 'env'
+        or app.config.get('REDIS_CONNECTION_SOURCE', 'env') != 'env'
+    ):
+        from app.security.runtime_connection_material import init_runtime_connections
+
+        init_runtime_connections(app)
     _apply_proxy_fix(app)
     _initialize_extensions(app)
 
