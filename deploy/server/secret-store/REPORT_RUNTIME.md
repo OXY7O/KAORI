@@ -49,9 +49,9 @@ The opt-in `.devcontainer/compose.report-openbao.yml` overlays only workspace,
 reports-worker and maintenance-worker. The latter owns the default Report
 storage readiness, verification and integrity queue. Confirm that the actual
 Report generation and storage health queue routing matches these workers;
-custom queue assignments require separate qualification. The default VS Code
-startup remains unchanged; a later recreation without this overlay is not
-a persistent cutover. Do not set the shared .env source to openbao or remove
+custom queue assignments require separate qualification. The default VS Code Compose profile remains ENV-compatible; a later
+recreation without this overlay is not a persistent cutover. Select the explicit
+`KAORI Development (Report OpenBao)` configuration for persistent opt-in startup. Do not set the shared .env source to openbao or remove
 legacy credentials yet. The overlay blanks the legacy Report pair only for
 the three selected services and retains explicit independent Archive credentials.
 
@@ -89,7 +89,11 @@ unreadable on WSL/NTFS, stop at config validation; do not weaken its mode or
 reset the database. Correct host access through the existing deployment
 boundary before recreating consumers. Reattach VS Code without rebuilding
 or dropping the explicit overlay, and start the web process with its actual
-qualified non-root user. On each consumer under its actual runtime UID run:
+qualified non-root user. Both checked-in Flask debug configurations inherit
+Compose runtime, use the intentionally empty `.vscode/compose-debug.env`, and
+set `FLASK_SKIP_DOTENV=1`. Do not point debugpy at shared `.env`. For a direct
+DevContainer Flask launch, use the same flag. ENV mode still comes from Compose,
+not a second dotenv load. On each consumer under its actual runtime UID run:
 
     flask --app run:app report-credentials-store --action verify-runtime
 
@@ -108,3 +112,32 @@ Rollback: stop consumers, restore full independent legacy pair, explicitly
 set source to env, restart and requalify. No production cutover.
 
 No actual provider, data or S3 operation is proven by source changes alone.
+
+
+### Persistent opt-in startup qualification (#5594)
+
+The nested .devcontainer/report-openbao/devcontainer.json reuses the default
+DevContainer settings and Compose inputs, appending the Report overlay last.
+It is not a new project, recovery target, or provider bootstrap. Keep the
+native secret-store running and unsealed on the existing kaori-dev network.
+Do not use this configuration for isolated fresh/recovery projects.
+
+Persist only the approved non-secret selectors and absolute host file paths
+listed above in the protected local Compose interpolation input (the existing
+ignored root .env, with no duplicate keys). Keep source=env and the legacy
+pair until final admission; the overlay is authoritative for its consumers.
+On Windows use the actual previously qualified host path syntax and readable
+protected PostgreSQL inputs; do not change permissions to work around WSL
+access. Validate the full resolved Compose model with config --quiet before
+using the VS Code configuration selector. If VS Code does not offer the nested
+configuration or proposes removing unrelated services, stop and use the
+approved explicit Compose cutover and Attach to Running Container instead.
+
+Do not rebuild merely to validate source. First qualify both debug launch modes
+on the running workspace (including the auto-reload child process), then plan
+a controlled drained recreation using the opt-in configuration and verify the
+three actual consumer UIDs, mounts, selectors, matching fingerprints, fresh
+Verify Storage, report generation/download and independent Archive restore.
+Repeat the debug launch and readiness check in the existing ENV mode on a
+disposable target; do not switch the accepted primary runtime back just for
+a test. A configuration file is not evidence of successful VS Code recreation.
