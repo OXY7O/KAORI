@@ -169,10 +169,16 @@ hosted staging, immutable release and production admission remain pending.
 Human local UAT at a5bac0bb: fresh bootstrap/login/rendering (manual repair),
 existing restart/unseal and registration, upgrade schema/ACL, paired checkpoint
 and independent recovery with original login, dashboard, light/dark, OpenBao
-connection, activity history and Jobs UI accepted. Actual job execution,
-mandatory initial administrator replacement on virgin source, registration
-rotation, Report/Archive external storage, revised admission/volume behavior
-and official executable checks remain separate gates.
+connection, activity history and Jobs UI accepted. Registration rotation on
+fresh-02 preserved canonical integration ID 1; old SecretID retirement request
+accepted, independent native retirement evidence remains separate. At 45cd61a,
+guarded web admission, consolidated UI regression and virgin fresh-03 initial
+password replacement (all nine operator checklist items) accepted. Vendor
+reconciliation #5588/#5590 verified four pinned assets and one font; disposable
+vendor checkout removed after ancestry verification. Actual queue execution,
+Report/Archive external storage, native negative paths, new recovery volume
+behavior and official executable checks remain separate gates. See issue
+#5577, #5576, #5581, #5586 and #5588 for operator evidence.
 
 Inventory disposable containers, ignored local build output and historical
 work branches by exact project/commit; no global Docker prune or Git clean.
@@ -180,5 +186,12 @@ Retain canonical tests, lifecycle scripts, protected checkpoints, original
 Shamir custody, audit evidence and the accepted recovery target. Retire test
 credentials and remove only explicitly approved disposable environments after
 final acceptance. Do not relabel or recreate accepted existing volumes merely
-to silence the historical Compose warning. Reconcile committed vendor snapshot
-against the current package lock before official admission.
+to silence the historical Compose warning. The committed vendor snapshot was reconciled in #5590. Return normal local
+work to the canonical kaori-dev checkout on kaori/review/staging-uat; do not
+copy fresh-target .env, database, provider identity or Shamir material into
+it. Stop and inventory the exact disposable fresh projects first, retain
+protected checkpoints and audit custody, verify primary workspace before
+explicit removal of temporary resources. Qualify Report/Archive against the
+primary environment's independently approved storage profile (#5532), not
+new real credentials copied into disposable targets. Official CI and branch
+hygiene dispatch remain on explicit maintainer hold.
