@@ -297,3 +297,27 @@ def test_activity_source_link_candidate_preserves_permission_and_exact_lookup_bo
     assert 'TenantAuditEvidence.query.filter_by(public_id=evidence_id)' in links
     assert 'NotificationDelivery.query.filter_by(event_key=delivery_key)' in links
     assert "'delivery_event_key' if 'delivery_event_key' in raw else 'event_key'" in links
+
+
+def test_activity_metadata_read_projection_is_globally_bounded_and_non_mutating() -> None:
+    from app.platform_operations.notifications.metadata import project_operational_metadata
+
+    raw = {'job_public_id': 'job-123', 'password': 'synthetic', 'nested': {'count': 2}}
+    projected, limited = project_operational_metadata(raw)
+    assert not limited
+    assert projected == {'job_public_id': 'job-123', 'nested': {'count': 2}}
+    assert raw['password'] == 'synthetic'
+    assert project_operational_metadata(None) == ({}, False)
+    for value in (
+        ['not an object'],
+        {'values': [0] * 501},
+        {'values': [[0] * 500 for _ in range(5)]},
+        {'values': ['a' * 32768 for _ in range(9)]},
+        {'value': 'a' * 32769},
+        {'a' * 257: 1},
+    ):
+        assert project_operational_metadata(value) == ({}, True)
+    deep: dict[str, object] = {}
+    for _ in range(12):
+        deep = {'nested': deep}
+    assert project_operational_metadata(deep) == ({}, True)
