@@ -421,3 +421,7 @@ The existing backend-only grant lifecycle now accepts the canonical `intelligenc
 ### Activity Audit route consolidation (#5533)
 
 The canonical index owns both source views. Full-page Administrative Evidence loads the Notification-backed overview only, not the inactive Notification register or actor options. Canonical administrative partials and the historical `/administrative-evidence` endpoint share one permission-checked request projection. Previously published `admin_scope`/`admin_page` URLs and the old endpoint remain intentional compatibility boundaries pending exhaustive consumer discovery; no audit data retirement is implied. History-restore requests are not treated as ordinary HTMX fragments. Existing source permissions and read-only evidence boundaries remain unchanged.
+
+### Activity Audit canonical registry (#5534)
+
+Both registers use canonical server-backed filter, clear and footer controls and canonical pagination, default five and allowed 5/10/25/50. Activity Register clamps page to current filtered totals and searches literal text up to 120 characters, matching the administrative input contract; wildcard operators are not supported. Stable created_at/id ordering, source permissions, loading track, evidence detail and hot/retention semantics are unchanged. Both registers provide native GET Apply Filters and Apply Rows fallbacks. Cross-tab overlap, actor scalability, browser evidence and runtime qualification remain pending.
