@@ -570,6 +570,27 @@ and credentials, isolated runtime transport and an authenticated
 bounded result handoff before canonical JobExecution integration.
 No provider access, ENV relocation or VM mutation is introduced.
 
+### Signed partial facts result handoff candidate (#5555)
+
+The supervised facts candidate qualified at `85eaaa6` (46230256267,
+112 regressions, four native tests, three watchdog cases, actual image
+missing-root denial and complete isolated Linux VM facts) and merged to
+temporary holding `d62a311` with identical tree. The new offline verifier
+uses existing canonical statement and Ed25519 verification. A bounded
+canonical wire binds the exact job UUID, attempt nonce, parameter,
+source, worker, target and runtime evidence fingerprints to three
+typed target facts and a short validity window. Only partial facts,
+not full preflight or execution permission, may be returned.
+No private key, raw output, provider I/O or JobExecution mutation is
+introduced. The independently admitted caller still owns trusted key
+selection, runtime identity, current scope, job locking and one-time
+consumption; repeated verification alone does not prevent replay.
+Signature verification is not remote SSH cessation or runtime proof.
+Initial scoped workflow 46231144329 failed formatting only; exact Ruff
+repair synchronized with the qualified Report credential holding
+`a7889dc`, preserving all four jobs and the 16 Report regression cases.
+Synthetic qualification pending.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
