@@ -180,6 +180,14 @@ def build_s3_storage_health() -> dict[str, Any]:
         access_key and secret_key,
     )
 
+    source = str(current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE', 'env'))
+    if source != 'env':
+        access_key = secret_key = ''
+        explicit_credentials_configured = False
+    provider_selected = source == 'openbao'
+    selector_configured = all(current_app.config.get(key) for key in (
+        'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION', 'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE',
+    ))
     return {
         'bucket': bucket or 'Not configured',
         'bucket_configured': bool(
@@ -197,11 +205,14 @@ def build_s3_storage_health() -> dict[str, Any]:
         'secret_key_configured': bool(
             secret_key,
         ),
-        'credential_mode': 'Explicit access key from ENV'
-        if explicit_credentials_configured
-        else 'IAM role / ambient AWS credentials',
+        'credential_mode': (
+            'Internal OpenBao — exact version (verify storage for readiness)' if provider_selected
+            else 'Unsupported credential source' if source != 'env'
+            else 'Explicit access key from ENV' if explicit_credentials_configured
+            else 'IAM role / ambient AWS credentials'
+        ),
         'configuration_complete': bool(
-            bucket and boto3_available,
+            bucket and boto3_available and (source == 'env' or (provider_selected and selector_configured)),
         ),
         'bucket_reachability': 'Use Test Storage to verify bucket access.',
     }

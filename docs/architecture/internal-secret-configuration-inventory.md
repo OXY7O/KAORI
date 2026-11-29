@@ -378,3 +378,7 @@ protected workflow references beyond this bounded source set. Review
 candidate scope names and independently approve policy before implementing
 apply. Synthetic fixture and recovery UAT remain mandatory; this document
 does not authorize changing any ENV, provider, database or deployment.
+
+## DevContainer implementation update (#5532)
+
+The local-only candidate implements Report credential consumption and explicit operator publish/compare in [REPORT_RUNTIME.md](../../deploy/server/secret-store/REPORT_RUNTIME.md). The preceding baseline remains historical; no actual values were moved by this source change. Other ENV, independent bootstrap and production authority remain unchanged. Human UAT and official admission are pending.

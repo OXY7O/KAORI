@@ -790,7 +790,11 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
         's3': build_s3_storage_health() if backend_name == 's3' else None,
         'artifact_summary': artifact_summary,
         'retention_policy': retention_policy,
-        'configuration_source': 'Environment / config.py',
+        'configuration_source': (
+            'Environment / config.py + Internal OpenBao credentials'
+            if backend_name == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'openbao'
+            else 'Environment / config.py'
+        ),
         'is_mutable_from_ui': False,
         'object_key_format': (
             'reports/<domain>/<source_kind>/YYYY/MM/<asset_slug>/<report_type_slug>/'

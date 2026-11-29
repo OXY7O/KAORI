@@ -8,6 +8,7 @@ from flask import current_app
 from app.artifact_storage.base import StoredArtifact
 from app.artifact_storage.s3 import S3ArtifactStorage, normalize_optional_string, normalize_s3_prefix
 from app.artifact_storage.service import parse_bool_config, resolve_app_path
+from app.reports.storage.openbao_credentials import credential_source, resolve_runtime_credentials
 
 
 class S3ReportStorage(S3ArtifactStorage):
@@ -74,12 +75,21 @@ def build_s3_download_cache_path(
 
 
 def build_s3_report_storage() -> S3ReportStorage:
+    source = credential_source()
+    if source == 'openbao':
+        pair = resolve_runtime_credentials()
+        access_key_id, secret_access_key = pair.access_key_id, pair.secret_access_key
+    elif source == 'env':
+        access_key_id = current_app.config.get('REPORT_S3_ACCESS_KEY_ID')
+        secret_access_key = current_app.config.get('REPORT_S3_SECRET_ACCESS_KEY')
+    else:
+        raise RuntimeError('Unsupported Report S3 credential source.')
     return S3ReportStorage(
         bucket=str(current_app.config.get('REPORT_S3_BUCKET', '') or ''),
         region=current_app.config.get('REPORT_S3_REGION', 'us-east-1'),
         endpoint_url=current_app.config.get('REPORT_S3_ENDPOINT_URL'),
-        access_key_id=current_app.config.get('REPORT_S3_ACCESS_KEY_ID'),
-        secret_access_key=current_app.config.get('REPORT_S3_SECRET_ACCESS_KEY'),
+        access_key_id=access_key_id,
+        secret_access_key=secret_access_key,
         prefix=current_app.config.get('REPORT_S3_PREFIX', ''),
         force_path_style=parse_bool_config(current_app.config.get('REPORT_S3_FORCE_PATH_STYLE', False)),
         connect_timeout_seconds=int(current_app.config.get('REPORT_S3_CONNECT_TIMEOUT_SECONDS', 2) or 2),

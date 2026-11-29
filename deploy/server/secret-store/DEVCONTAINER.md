@@ -158,3 +158,7 @@ legacy copies after acceptance. Keep deployment identity, independent
 bootstrap/recovery roots and app DB/Redis startup credentials outside
 OpenBao during the first increment. Never copy every ENV variable or allow
 silent fallback. The initial activation overlay is not a runtime cutover.
+
+## 6. First application ENV relocation: Report storage (#5532)
+
+Follow [REPORT_RUNTIME.md](REPORT_RUNTIME.md) after activation and inventory qualification. The opt-in local consumer uses the existing registered internal provider, a dedicated read-only AppRole, exact current KV version, independent Archive credentials, and explicit rollback.
