@@ -53,10 +53,12 @@ def create_app(config_name: str | None = None) -> Flask:
     from app.bootstrap.presentation import register_presentation
     from app.bootstrap.security import register_security_headers
     from app.commands import register_commands
+    from app.extensions.login import register_initial_password_gate
 
     register_security_headers(app)
     register_presentation(app)
     register_blueprints(app)
+    register_initial_password_gate(app)
 
     @app.errorhandler(403)
     def forbidden(_error):

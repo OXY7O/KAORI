@@ -67,6 +67,13 @@ Do not use an existing integration ID on a fresh DB.
 
 For the first web login, inspect the generated initial admin credential
 privately in the new checkout's protected .env. Do not copy it into a ticket.
+The generated password must work directly; new bootstrap administrators must
+complete the restricted Change Initial Password screen before workspace access.
+Existing accounts are unaffected by the additive migration. CLI reset is
+explicit recovery, not a first-run step. Fresh web cookies use a project-specific
+namespace to avoid collisions between localhost ports. Verify first-login and
+old-password rejection on a genuinely virgin target; an upgraded test target
+with an existing admin does not prove this gate.
 Start the normal development Flask process inside the fresh workspace (as
 vscode), or attach VS Code to the already running container. Do not use
 Reopen in Container or its default initializer for this checkout; that

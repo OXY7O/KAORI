@@ -22,6 +22,7 @@ services:
     ports: !override
       - "127.0.0.1:${KAORI_FRESH_WEB_PORT:?Supply an alternate local web port}:5000"
     environment:
+      KAORI_DEV_SESSION_NAMESPACE: ${KAORI_FRESH_PROJECT:?Supply fresh project}
       KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
       KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
       INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200

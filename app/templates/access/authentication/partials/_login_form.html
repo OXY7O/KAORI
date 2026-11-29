@@ -31,6 +31,11 @@
         {% include "access/authentication/partials/_login_alerts.html" %}
         <form class="mt-6 space-y-4" method="POST">
             {{ form.hidden_tag() }}
+            {% if form.csrf_token is defined and form.csrf_token.errors %}
+                <p class="rounded-lg border border-outline-default bg-status-critical-soft p-3 text-sm text-status-critical-text" role="alert">
+                    The sign-in form expired or could not be verified. Refresh the page and try again.
+                </p>
+            {% endif %}
             <div>
                 <label for="{{ form.username.id }}"
                        class="mb-1.5 block text-sm font-semibold text-content-primary">Username</label>

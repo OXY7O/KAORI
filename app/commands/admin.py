@@ -103,6 +103,7 @@ def bootstrap_admin() -> None:
     user.is_super_admin = True
     user.auth_source = 'database'
     user.set_password(password)
+    user.must_change_password = True
 
     db.session.add(user)
     db.session.commit()

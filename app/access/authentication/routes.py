@@ -153,6 +153,8 @@ def _complete_successful_login(
         remember_requested=remember_requested,
         issued_session_version=issued_session_version,
     )
+    if getattr(user, 'must_change_password', False) is True:
+        return redirect(url_for('settings.initial_password'))
     return redirect(safe_next_url(next_url) or url_for('welcome.index'))
 
 
@@ -733,6 +735,8 @@ def mfa_challenge():
             except (SQLAlchemyError, AuthSessionError):
                 clear_authenticated_session()
                 return redirect(url_for('auth.login'))
+            if getattr(user, 'must_change_password', False) is True:
+                return redirect(url_for('settings.initial_password'))
             return redirect(safe_next_url(pending.get('next_url')) or url_for('welcome.index'))
 
     return render_template('access/authentication/mfa_challenge.html', form=form, error=error)
