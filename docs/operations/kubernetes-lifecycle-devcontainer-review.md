@@ -631,6 +631,29 @@ before operation registration. No implicit extension of 60-second
 measurement freshness to match 60-second Runner/75-second watchdog.
 Executable qualification pending.
 
+### Protected operation and atomic result staging candidate (#5559)
+
+The attempt guard qualified at `6f5aff0` (46232961303: 156
+focused tests, separate actual PostgreSQL contention/terminal
+fixture PASS, 16 Report cases and four scoped jobs) and merged
+to temporary holding `00f9d95` with identical tree.
+The reserved operation now shares the existing domain lifecycle
+fence: generic creation, dispatch, terminal/progress updates,
+cancellation and stale recovery cannot bypass its future owner.
+A private candidate staging helper reuses the row lock, independently
+bound signature verifier, canonical terminal/progress helpers and
+transactional Activity Audit. It stages only a partially-succeeded
+facts result, bounded fingerprints and audit in the same transaction;
+a savepoint rolls back partial staging on observed failure. It never
+commits, registers, dispatches or resolves live authority. Synthetic
+signed receipts and actual disposable PostgreSQL test commit, replay,
+outer rollback, audit failure and receipt revocation. Production
+canonical current-scope resolution, final transaction owner, concurrent
+actual consumption, cancellation/recovery and independent runtime
+admission remain outstanding. No result is full preflight, runtime
+attestation, remote cessation or mutation permission.
+Executable qualification pending.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

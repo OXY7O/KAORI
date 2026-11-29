@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from flask import Flask
 
-from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
+from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION
 from app.platform_operations.jobs import dispatcher, service
 
 
@@ -30,8 +30,9 @@ def _candidate(status='queued', operation=KUBESPRAY_APPLY_OPERATION):
     ('mark_job_retrying', {'message': 'fixture'}),
     ('mark_job_canceled', {}),
 ])
-def test_mutation_refuses_generic_lifecycle_writes(monkeypatch, method, kwargs):
-    job = _candidate()
+@pytest.mark.parametrize('operation', [KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION])
+def test_mutation_refuses_generic_lifecycle_writes(monkeypatch, method, kwargs, operation):
+    job = _candidate(operation=operation)
     original = vars(job).copy()
     monkeypatch.setattr(service, '_lock_job_by_task_id', lambda task_id: job)
     with pytest.raises(service.JobDomainReconciliationRequired):
@@ -40,8 +41,9 @@ def test_mutation_refuses_generic_lifecycle_writes(monkeypatch, method, kwargs):
 
 
 @pytest.mark.parametrize('status', ['queued', 'running', 'retrying', 'cancel_requested'])
-def test_mutation_refuses_generic_cancellation(status):
-    job = _candidate(status)
+@pytest.mark.parametrize('operation', [KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION])
+def test_mutation_refuses_generic_cancellation(status, operation):
+    job = _candidate(status, operation)
     original = vars(job).copy()
     assert service.job_can_cancel(job) is False
     with pytest.raises(service.JobCancellationNotAllowed):
@@ -52,10 +54,11 @@ def test_mutation_refuses_generic_cancellation(status):
 
 
 @pytest.mark.parametrize('status', ['queued', 'running', 'retrying', 'cancel_requested'])
-def test_stale_recovery_preserves_mutation_and_recovers_normal_job(monkeypatch, status):
+@pytest.mark.parametrize('operation', [KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION])
+def test_stale_recovery_preserves_mutation_and_recovers_normal_job(monkeypatch, status, operation):
     app = Flask(__name__)
     app.config.update(JOB_QUEUED_STALE_SECONDS=300, JOB_RUNNING_STALE_SECONDS=300, JOB_CANCEL_GRACE_SECONDS=120)
-    mutation = _candidate(status)
+    mutation = _candidate(status, operation)
     original = vars(mutation).copy()
     normal = _candidate(operation='fixture_validation')
     normal.public_id = 'normal'
@@ -81,19 +84,21 @@ def test_stale_recovery_preserves_mutation_and_recovers_normal_job(monkeypatch, 
     assert commits == [True]
 
 
-def test_generic_creation_rejects_apply_before_staging(monkeypatch):
+@pytest.mark.parametrize('operation', [KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION])
+def test_generic_creation_rejects_apply_before_staging(monkeypatch, operation):
     monkeypatch.setattr(service, 'stage_job_execution', lambda *args: pytest.fail('Unexpected staged job'))
     with pytest.raises(service.JobDomainReconciliationRequired):
         service.create_or_attach_job(
             job_type='infrastructure_automation',
-            operation=KUBESPRAY_APPLY_OPERATION,
+            operation=operation,
             queue_name='automation',
             workload_class='validation',
             requested_by_user_id=7,
         )
 
 
-def test_generic_dispatch_rejects_apply_before_worker_or_job_creation(monkeypatch):
+@pytest.mark.parametrize('operation', [KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION])
+def test_generic_dispatch_rejects_apply_before_worker_or_job_creation(monkeypatch, operation):
     monkeypatch.setattr(
         dispatcher, 'ensure_task_registered_for_queue', lambda **kwargs: pytest.fail('Unexpected worker inspection')
     )
@@ -104,7 +109,7 @@ def test_generic_dispatch_rejects_apply_before_worker_or_job_creation(monkeypatc
             task=task,
             task_kwargs={},
             job_type='infrastructure_automation',
-            operation=KUBESPRAY_APPLY_OPERATION,
+            operation=operation,
             queue_name='automation',
             workload_class='validation',
             requested_by_user_id=7,

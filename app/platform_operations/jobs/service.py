@@ -14,7 +14,11 @@ from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION, job_operation_label
+from app.common.job_execution_contract import (
+    KUBESPRAY_APPLY_OPERATION,
+    REMOTE_PREFLIGHT_FACTS_OPERATION,
+    job_operation_label,
+)
 from app.extensions.db import db
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution, JobExecutionSubscriber
@@ -33,24 +37,24 @@ class JobCancellationNotAllowed(RuntimeError):
 
 
 class JobDomainReconciliationRequired(RuntimeError):
-    """A mutation operation must use its owning domain's lifecycle writer."""
+    """A protected operation must use its owning domain's lifecycle writer."""
 
 
 def require_generic_job_creation(operation: str) -> None:
-    """Reject direct generic creation of a domain-owned mutation operation."""
-    if operation == KUBESPRAY_APPLY_OPERATION:
-        raise JobDomainReconciliationRequired('Infrastructure mutation requires domain-owned admission.')
+    """Reject direct generic creation of a domain-owned execution operation."""
+    if operation in (KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION):
+        raise JobDomainReconciliationRequired('Infrastructure execution requires domain-owned admission.')
 
 
 def _requires_domain_reconciliation(job: JobExecution) -> bool:
     # Operation identity, not a caller flag or mutable payload, controls the
     # boundary. The protected pilot has no admitted lifecycle writer yet.
-    return getattr(job, 'operation', None) == KUBESPRAY_APPLY_OPERATION
+    return getattr(job, 'operation', None) in (KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION)
 
 
 def _require_generic_lifecycle(job: JobExecution) -> None:
     if _requires_domain_reconciliation(job):
-        raise JobDomainReconciliationRequired('Infrastructure mutation requires domain-owned lifecycle reconciliation.')
+        raise JobDomainReconciliationRequired('Infrastructure execution requires domain-owned lifecycle reconciliation.')
 
 
 def _now() -> datetime:
@@ -557,7 +561,7 @@ def mark_job_failed(task_id: str, *, error: Exception | str, error_code: str | N
 
 def request_job_cancel(job: JobExecution) -> JobExecution:
     if _requires_domain_reconciliation(job):
-        raise JobCancellationNotAllowed('Infrastructure mutation requires domain-owned cancellation and reconciliation.')
+        raise JobCancellationNotAllowed('Infrastructure execution requires domain-owned cancellation and reconciliation.')
     if not job.is_active:
         return job
     job.status = 'cancel_requested'
@@ -613,7 +617,7 @@ def job_can_cancel(job: JobExecution) -> bool:
 
 def cancel_job_execution(job: JobExecution, *, terminate: bool = False) -> JobExecution:
     if _requires_domain_reconciliation(job):
-        raise JobCancellationNotAllowed('Infrastructure mutation requires domain-owned cancellation and reconciliation.')
+        raise JobCancellationNotAllowed('Infrastructure execution requires domain-owned cancellation and reconciliation.')
     if not job_can_cancel(job):
         raise JobCancellationNotAllowed(
             'Only queued jobs or cooperative analytics and forecasting jobs can be canceled.'

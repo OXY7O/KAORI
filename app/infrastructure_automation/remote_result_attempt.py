@@ -14,13 +14,14 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.common.job_execution_contract import REMOTE_PREFLIGHT_FACTS_OPERATION
 from app.infrastructure_automation.remote_result_handoff import RemoteResultBinding, _binding
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.job import JobExecution
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 # Reserved candidate identity, deliberately not registered for dispatch.
-RESULT_OPERATION = 'automation_remote_preflight_facts'
+RESULT_OPERATION = REMOTE_PREFLIGHT_FACTS_OPERATION
 
 
 @dataclass(frozen=True, slots=True, repr=False)
