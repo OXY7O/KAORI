@@ -21,8 +21,8 @@ from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
-    _ReplacementMember,
     _identity,
+    _ReplacementMember,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.ssh_trust_lifecycle import review_current_console_trust

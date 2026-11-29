@@ -14,19 +14,20 @@ from tests.integrations.test_remote_credential_transition_5562 import _member, p
 
 
 @pytest.fixture
-def replaced(pair, monkeypatch):
-    member = _member(pair)
+def replaced(request, monkeypatch):
+    prior = request.getfixturevalue('pair')
+    member = _member(prior)
     assert member is not None
-    now = pair.now
-    local, remote = pair.revisions['local'], pair.revisions['remote']
+    now = prior.now
+    local, remote = prior.revisions['local'], prior.revisions['remote']
     local.approved_by_user_id = 10
     local.approved_at = now - timedelta(seconds=20)
     local.credential_evidence_ref = 'c' * 64
     remote.change_reason = 'operational_access'
     old = {('local', 2): local, ('remote', 1): remote}
-    pair.policies[0].current_revision = 3
-    pair.policies[1].current_revision = 2
-    pair.revisions['local'] = SimpleNamespace(
+    prior.policies[0].current_revision = 3
+    prior.policies[1].current_revision = 2
+    prior.revisions['local'] = SimpleNamespace(
         revision_number=3,
         lifecycle_status='revoked',
         effective_from=local.effective_from,
@@ -37,7 +38,7 @@ def replaced(pair, monkeypatch):
         change_reason='revocation',
         credential_evidence_ref=None,
     )
-    pair.revisions['remote'] = SimpleNamespace(
+    prior.revisions['remote'] = SimpleNamespace(
         revision_number=2,
         lifecycle_status='active',
         effective_from=remote.effective_from,
@@ -56,18 +57,18 @@ def replaced(pair, monkeypatch):
     trust = SimpleNamespace(
         evidence_ref='d' * 64, target=SimpleNamespace(revision_number=4), expires_at=remote.effective_until
     )
-    state = SimpleNamespace(pair=pair, member=member, proof=proof, trust=trust, old=old, permitted=True)
+    state = SimpleNamespace(pair=prior, member=member, proof=proof, trust=trust, old=old, permitted=True)
     monkeypatch.setattr(
         service,
         'db',
         SimpleNamespace(
             session=SimpleNamespace(
-                execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: pair.policies)),
-                get=lambda model, identity, **kwargs: pair.targets.get(identity),
+                execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: prior.policies)),
+                get=lambda model, identity, **kwargs: prior.targets.get(identity),
             )
         ),
     )
-    monkeypatch.setattr(service, '_latest_revision', pair.revisions.get)
+    monkeypatch.setattr(service, '_latest_revision', prior.revisions.get)
     monkeypatch.setattr(service, '_revision', lambda policy_id, revision: old.get((policy_id, revision)))
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: state.permitted)
     monkeypatch.setattr(service, 'resolve_remote_draft_credential_evidence', lambda *args, **kwargs: state.proof)
@@ -143,9 +144,10 @@ def test_overlapping_future_active_denied(replaced):
 
 
 @pytest.fixture
-def batch(transition, monkeypatch):
-    members = tuple(transition.members.values())
-    expiry = transition.preparation.expires_at
+def batch(request, monkeypatch):
+    prior = request.getfixturevalue('transition')
+    members = tuple(prior.members.values())
+    expiry = prior.preparation.expires_at
     review = RemoteCredentialTransitionReview('a' * 64, 'b' * 64, members, expiry)
     state = SimpleNamespace(review=review, failed=None, permitted=True)
     session = SimpleNamespace(
