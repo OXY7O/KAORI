@@ -126,5 +126,3 @@ def runtime_token(client: OpenBaoClient, token: str, *, policy: str) -> None:
         or data.get('renewable') is not False
     ):
         raise _deny()
-
-
