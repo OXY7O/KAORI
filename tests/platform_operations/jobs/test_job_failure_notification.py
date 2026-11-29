@@ -39,16 +39,16 @@ def test_committed_job_failure_event_is_redacted_and_has_stable_identity() -> No
 
 
 @pytest.mark.parametrize(
-    ('base_url', 'application_root', 'expected'),
+    ('public_url', 'application_root', 'expected'),
     [
         ('', '/', '/jobs/executions'),
         ('', '/kaori', '/kaori/jobs/executions'),
         ('https://kaori.example/kaori/', '/kaori', 'https://kaori.example/kaori/jobs/executions'),
     ],
 )
-def test_worker_action_url_without_server_name(base_url: str, application_root: str, expected: str) -> None:
+def test_worker_action_url_without_server_name(public_url: str, application_root: str, expected: str) -> None:
     app = Flask(__name__)
-    app.config.update(KAORI_PUBLIC_BASE_URL=base_url, APPLICATION_ROOT=application_root, SERVER_NAME=None)
+    app.config.update(KAORI_PUBLIC_BASE_URL=public_url, APPLICATION_ROOT=application_root, SERVER_NAME=None)
     with app.app_context():
         assert notifications.build_failed_job_event(_failed_job()).message.action_url == expected
 
