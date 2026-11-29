@@ -74,9 +74,18 @@ def test_isolated_frontend_uses_canonical_build_without_application_secrets() ->
     assert 'secrets/' not in builder
     assert '- .:/workspace/kaori' not in builder
     assert 'kaori_node_modules:/workspace/kaori/node_modules' in builder
+    assert './app/static/vendor/cytoscape:/seed/cytoscape:ro' in builder
+    assert './app/static/vendor:/workspace/kaori/app/static/vendor' not in builder
+    assert './app/static/fonts:/workspace/kaori/app/static/fonts' not in builder
+    assert overlay.count('volumes: *frontend-runtime-volumes') == 11
+    assert 'read_only: true' in overlay.split('services:', 1)[0]
+    assert 'source: ${KAORI_FRESH_FRONTEND_DIR:?' in overlay
+    wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
+    assert 'KAORI_FRESH_FRONTEND_DIR="$state/frontend"' in wrapper
     common = (ROOT / 'scripts/devcontainer/fresh-common.sh').read_text(encoding='utf-8')
     assert 'run --rm --no-deps frontend-assets' in common
     assert 'test -s /workspace/kaori/app/static/css/output.css' in common
+    assert 'git -C "$root" diff --quiet -- app/static/css app/static/vendor app/static/fonts' in common
     assert 'prepare_frontend' in (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
     assert lifecycle.count('    prepare_frontend\n') == 4

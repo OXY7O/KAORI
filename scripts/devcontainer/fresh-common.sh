@@ -32,7 +32,7 @@ docker_local() {
   for key in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY \
     DOCKER_CERT_PATH XDG_RUNTIME_DIR SSH_AUTH_SOCK WSL_INTEROP WSL_DISTRO_NAME TERM \
     KAORI_FRESH_PROJECT KAORI_FRESH_WEB_PORT KAORI_FRESH_DB_ENV_FILE \
-    KAORI_FRESH_PG_TLS_DIR KAORI_FRESH_PUBLIC_CA_FILE KAORI_SECRET_STORE_IMAGE \
+    KAORI_FRESH_PG_TLS_DIR KAORI_FRESH_PUBLIC_CA_FILE KAORI_FRESH_FRONTEND_DIR KAORI_SECRET_STORE_IMAGE \
     KAORI_SECRET_STORE_ENV_FILE KAORI_SECRET_STORE_CONFIG_DIR KAORI_SECRET_STORE_AUDIT_DIR
   do
     if [[ -v "$key" ]]; then vars+=("$key=${!key}"); fi
@@ -56,5 +56,8 @@ prepare_frontend() {
   "${compose[@]}" run --rm --no-deps frontend-assets
   # Verify from the serving runtime, not merely the builder.
   "${compose[@]}" exec -T -u vscode workspace test -s /workspace/kaori/app/static/css/output.css
+  "${compose[@]}" exec -T -u vscode workspace test -s /workspace/kaori/app/static/vendor/manifest.json
+  git -C "$root" diff --quiet -- app/static/css app/static/vendor app/static/fonts ||
+    abort 'frontend preparation changed tracked source; inspect rather than reset'
   echo 'FRONTEND_ASSETS=PASS'
 }

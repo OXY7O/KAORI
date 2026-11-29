@@ -33,6 +33,13 @@ runtime ACL and exact registered provider before named workers start.
 Fresh, start, resume, upgrade and restore run the canonical frontend preparation
 and verify CSS/vendor assets through the isolated Node builder. This is a
 readiness gate, not an application migration; no generated CSS is committed.
+Vendor/font generation is isolated in the target's private frontend directory;
+workspace and workers mount it read-only. The source integrity guard remains
+strict. If an earlier UAT build changed tracked vendor files, inspect the diff
+and restore only confirmed generated files from HEAD before upgrading.
+Do not reset unrelated tracked changes or commit generated drift. The runtime
+cache is reproducible and not part of the recovery checkpoint. The committed
+vendor snapshot is reconciled separately via the maintainer vendoring flow.
 The Flask development process remains an explicit developer action
 (run as vscode). Worker startup is not proof of actual queue/readiness.
 
