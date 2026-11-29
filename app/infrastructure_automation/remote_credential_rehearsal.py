@@ -83,29 +83,27 @@ def rehearse_remote_credential_replacement(
                 or now >= member.expires_at
             ):
                 raise _deny()
-            revoked = ScopeAccessPolicyRevision(
-                policy_id=local.id,
-                revision_number=member.local_revision + 1,
-                lifecycle_status='revoked',
-                effective_from=prior_local.effective_from,
-                effective_until=prior_local.effective_until,
-                requested_by_user_id=checker_id,
-                approved_by_user_id=prior_local.approved_by_user_id,
-                approved_at=prior_local.approved_at,
-                change_reason='revocation',
-            )
-            active = ScopeAccessPolicyRevision(
-                policy_id=remote.id,
-                revision_number=member.remote_revision + 1,
-                lifecycle_status='active',
-                effective_from=prior_remote.effective_from,
-                effective_until=prior_remote.effective_until,
-                requested_by_user_id=prior_remote.requested_by_user_id,
-                approved_by_user_id=checker_id,
-                approved_at=now,
-                change_reason=prior_remote.change_reason,
-                credential_evidence_ref=prior_local.credential_evidence_ref,
-            )
+            revoked = ScopeAccessPolicyRevision()
+            revoked.policy_id = local.id
+            revoked.revision_number = member.local_revision + 1
+            revoked.lifecycle_status = 'revoked'
+            revoked.effective_from = prior_local.effective_from
+            revoked.effective_until = prior_local.effective_until
+            revoked.requested_by_user_id = checker_id
+            revoked.approved_by_user_id = prior_local.approved_by_user_id
+            revoked.approved_at = prior_local.approved_at
+            revoked.change_reason = 'revocation'
+            active = ScopeAccessPolicyRevision()
+            active.policy_id = remote.id
+            active.revision_number = member.remote_revision + 1
+            active.lifecycle_status = 'active'
+            active.effective_from = prior_remote.effective_from
+            active.effective_until = prior_remote.effective_until
+            active.requested_by_user_id = prior_remote.requested_by_user_id
+            active.approved_by_user_id = checker_id
+            active.approved_at = now
+            active.change_reason = prior_remote.change_reason
+            active.credential_evidence_ref = prior_local.credential_evidence_ref
             staged.extend(((local, revoked), (remote, active)))
         for policy, revision in staged:
             session.add(revision)
