@@ -694,6 +694,33 @@ implemented and accepted. No connection enablement, provider read,
 worker dispatch, result commit or mutation. Synthetic scope regression
 and unchanged activation/currentness tests pending.
 
+### Operation-specific credential replacement review (#5562/#5184/#5204)
+
+Runtime preparation qualified at `5e67052` (46237213957:
+168 focused, 102 activation/measurement/diagnostic, 32 fence,
+16 Report, seven actual PostgreSQL cases and all four jobs)
+and merged to temporary holding `7bf57dd` with identical tree.
+The existing active-grant evaluator intentionally permits only
+one current grant per actor/assignment; local approval rejects
+the remote selector and the remote draft reader rejects active
+remote revisions. The proposed pilot transition is atomic
+replacement, not simultaneous grants or relaxed generic approval.
+Review the complete three-host local-active/remote-draft pairs,
+exact matching provider/host/version/reference scope, independent
+checker permissions, latest revisions and any future overlapping
+active window. Use existing grant, typed proof, independent SSH
+trust and current runtime preparation readers. Final re-read must
+return the same three pairs; bind the separate review fingerprint
+and earliest expiry. This is review-only: no grant state is
+changed. Future admission must independently accept source, EE,
+target and operation, then atomically append remote active/local
+retired revisions and audit under canonical locks, with a distinct
+admitted currentness evaluator and revocation/recovery contract.
+The old preparation fingerprint must not be relabelled as admitted
+authority after its draft/local prerequisites change. External PR
+#10 is still disabled and awaiting independent source review.
+No material use, SSH, dispatch or mutation. Qualification pending.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
