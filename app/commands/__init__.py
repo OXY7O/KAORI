@@ -24,6 +24,7 @@ from app.commands.secret_store import (
     verify_internal_openbao_registration,
     verify_secret_store,
 )
+from app.commands.startup_credentials import startup_credentials_store
 from app.infrastructure_automation.cli import automation_localhost_probe
 
 
@@ -37,6 +38,7 @@ def register_commands(app: Flask) -> None:
     app.cli.add_command(run_report_schedules)
     app.cli.add_command(report_credentials_store)
     app.cli.add_command(archive_credentials_store)
+    app.cli.add_command(startup_credentials_store)
     app.cli.add_command(archive_retention)
     app.cli.add_command(refresh_integration_runtime_command)
     app.cli.add_command(import_internal_pki)
