@@ -58,6 +58,49 @@ No actual value, hash of a secret, hostname, password, token or credential
 material is included. The intended consumers above are review candidates,
 not proof of effective access or complete code-level dependency mapping.
 
+## Report storage credential migration precondition (#5532)
+
+Source review at holding commit `4501e73`, without collecting effective
+ENV values. Current behavior remains authoritative until independently
+approved implementation and consumer UAT.
+
+| Source / consumer | Existing behavior | Migration consequence |
+| --- | --- | --- |
+| `app/config/default.py` | Archive access key and secret key each independently fall back to the corresponding Report ENV field; Archive bucket, endpoint, region, prefix and addressing also have Report defaults | Moving only the Report pair can silently change Archive credentials; partial Archive overrides can create mixed pairs. Establish explicit Archive ownership first |
+| `app/reports/storage/s3.py`, `service.py` | Report builder reads both credential fields from Flask config; readiness, upload, download and verification share the Report backend | One atomic resolved pair must serve all these paths, including web and asynchronous consumers |
+| `app/artifact_storage/service.py` | Archive profile reads the effective config pair; durable locators retain non-secret bucket/endpoint/region/prefix, but access uses the current profile credentials | Do not persist credentials in locators; qualify historical archive readback and current Archive write/restore behavior separately |
+| `app/artifact_storage/s3.py` | boto3 receives explicit credentials only if both normalized fields are present; otherwise SDK credential resolution applies | Partial pair does not currently fail closed. Preserve explicitly selected legacy SDK semantics until reviewed; provider-owned mode must never enter SDK discovery or fall back to ENV |
+| `app/reports/storage/state.py`, `service.py` | Redis and process readiness caches derive identity from effective config, including credentials | New provider-owned generation must invalidate both caches; do not treat cached health as proof that the exact KV version remains current |
+
+### Candidate atomic-source and failure contract
+
+The proposed Report-only source selection is a mutually exclusive, explicit
+mode, not a global ENV import. Existing ENV remains the default in this
+delivery. A later opt-in must resolve the two Report credential fields as
+one exact versioned document through the canonical registered internal
+OpenBao identity, TLS and scoped credential contract; reject extra fields,
+partial/empty pairs, wrong provider/cluster/namespace/path/version, denied
+or expired scope, stale observations, and sealed/unavailable provider.
+Do not add a second source of truth or put material in shared config state,
+persistent evidence, broker arguments, logs, UI or archive locators.
+Concrete mount, identity, selectors and role ACL remain subject to #724
+and separate review; this document creates none.
+
+| Scenario | Required future result |
+| --- | --- |
+| Report remains legacy ENV | Preserve reviewed current behavior; no provider dependency |
+| Archive uses Report fallback or partial overrides | Block Report cutover until explicit separately qualified Archive ownership |
+| Provider-selected Report exact complete pair | Bounded read-only validation before activation, no mutation or cross-provider fallback |
+| Missing/partial/extra/stale/denied provider data | Fail closed; never mix fields or enter ambient boto3 resolution |
+| Rotation or source generation changes | Requalify exact version and invalidate both readiness cache layers |
+| Provider unavailable or sealed | Deny new provider-dependent S3 operations; no automatic legacy recovery |
+| Approved rollback | Stop affected consumers, restore independently recoverable complete legacy pair and approved source ownership, restart/requalify and audit; no indefinite dual write |
+
+A synthetic pair fixture, independent provider authorization, Archive
+compatibility review, Report worker/web readiness and recovery evidence
+must precede any real cutover. Source review only: no changes to current
+ENV, SDK selection, runtime code, deployment, provider or actual data.
+
 ## Deployment and trust bootstrap
 
 All eleven deploy.env example names remain target-owned:
