@@ -96,6 +96,16 @@ and separate review; this document creates none.
 | Provider unavailable or sealed | Deny new provider-dependent S3 operations; no automatic legacy recovery |
 | Approved rollback | Stop affected consumers, restore independently recoverable complete legacy pair and approved source ownership, restart/requalify and audit; no indefinite dual write |
 
+Candidate payload-only schema `kaori.secrets.kv2.report_s3_credentials.v1`
+uses the existing in-memory material validation pattern. It requires exactly
+the schema identifier and complete nonempty printable ASCII access key and
+secret fields (candidate maximum lengths 256 and 1024 respectively),
+without trimming or ambient credential discovery. The pair is repr-hidden;
+this is not encryption or guaranteed memory zeroization. Synthetic negative
+fixtures cover missing, partial, malformed, extra and wrong-schema fields
+even with legacy ENV present. No provider read, version qualification,
+consumer wiring or source selector is added; executable QA pending.
+
 A synthetic pair fixture, independent provider authorization, Archive
 compatibility review, Report worker/web readiness and recovery evidence
 must precede any real cutover. Source review only: no changes to current
