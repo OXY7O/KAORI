@@ -63,14 +63,20 @@ rotation evidence.
    configuration, verify process boundary, queue readiness, strong Verify
    Storage, Report generation/download, historical download, independent
    Archive verification/recovery and disposable artifact cleanup.
-6. Record new generation acceptance and expiry. Only after successful Human
-   UAT, destroy the old SecretIDs by their native accessors and verify old
+6. While both generations are valid, qualify controlled rollback to the old
+   paths using the same drain, selective recreation and verification gates.
+   Switch back to the new generation and repeat runtime and functional
+   acceptance. If overlap is insufficient, stop and obtain a fresh authorized
+   replacement; do not retire the rollback generation to finish the test.
+7. Record new generation acceptance, rollback evidence and expiry. Only after
+   successful Human UAT and confirmed rollback, destroy the old SecretIDs by
+   their native accessors and verify old
    accessors no longer resolve. Do not destroy KV data or change Report version.
    Previously issued batch tokens are not necessarily revoked by SecretID
    destruction; allow their bounded TTL to elapse before final retirement
    evidence. Remove old protected files through operator custody only after
    confirming no container uses them. Retain metadata-only receipt.
-7. Verify periodic readiness and repeat the startup admission after a planned
+8. Verify periodic readiness and repeat the startup admission after a planned
    recreation. Test expiry/denied/revoked SecretID behavior only in disposable
    fixtures, with no fallback to ENV/ambient credentials. No deliberate outage
    of the accepted primary environment.
