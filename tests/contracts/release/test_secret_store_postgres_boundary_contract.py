@@ -135,6 +135,12 @@ def test_secret_store_schema_real_postgresql_boundary() -> None:
                         db.execute('GRANT TRUNCATE ON public.openbao_kv_store TO kaori_secret_store')
                         _assert_refused('kaori_secret_store', 'Storage effective ACL contract mismatch', VERIFY)
                         db.execute('REVOKE TRUNCATE ON public.openbao_kv_store FROM kaori_secret_store')
+                        if storage.server_version >= 170000:
+                            db.execute('GRANT MAINTAIN ON public.openbao_kv_store TO kaori_secret_store')
+                            _assert_refused('kaori_secret_store', 'Storage effective ACL contract mismatch', VERIFY)
+                            db.execute('REVOKE MAINTAIN ON public.openbao_kv_store FROM kaori_secret_store')
+                        verified = _run_schema('kaori_secret_store', VERIFY)
+                        assert verified.returncode == 0, verified.stderr
                         db.execute('SET ROLE kaori_secret_store')
                         db.execute('SELECT value FROM public.openbao_kv_store WHERE key = %s', ('one',))
                         row = db.fetchone()
