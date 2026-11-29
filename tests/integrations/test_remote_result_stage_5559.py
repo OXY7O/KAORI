@@ -186,9 +186,7 @@ def test_postgres_concurrent_signed_result_consumption(postgres_stage, first_com
             waiting_pid = backend_pid.get(timeout=5)
             deadline = monotonic() + 5
             while monotonic() < deadline:
-                blockers = session.execute(
-                    text('SELECT pg_blocking_pids(:pid)'), {'pid': waiting_pid}
-                ).scalar_one()
+                blockers = session.execute(text('SELECT pg_blocking_pids(:pid)'), {'pid': waiting_pid}).scalar_one()
                 if winner_pid in blockers:
                     break
                 sleep(0.02)
