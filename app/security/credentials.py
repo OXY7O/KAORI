@@ -26,9 +26,14 @@ def _configured_secrets() -> tuple[str, ...]:
         configured = (os.getenv('INTEGRATION_CREDENTIAL_KEY') or '').strip()
         previous_raw = os.getenv('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') or ''
 
-    if not configured:
+    return normalize_keyring(configured, previous_raw)
+
+
+def normalize_keyring(current: str, previous_raw: str) -> tuple[str, ...]:
+    """Canonical effective legacy key ordering, shared with relocation checks."""
+    current = current.strip()
+    if not current:
         raise CredentialEncryptionError('INTEGRATION_CREDENTIAL_KEY is required for integration credentials.')
-    current = configured
     previous = tuple(value.strip() for value in previous_raw.split(',') if value.strip())
     return tuple(dict.fromkeys((current, *previous)))
 
