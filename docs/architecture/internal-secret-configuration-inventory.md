@@ -382,3 +382,196 @@ does not authorize changing any ENV, provider, database or deployment.
 ## DevContainer implementation update (#5532)
 
 The local-only candidate implements Report credential consumption and explicit operator publish/compare in [REPORT_RUNTIME.md](../../deploy/server/secret-store/REPORT_RUNTIME.md). The preceding baseline remains historical; no actual values were moved by this source change. Other ENV, independent bootstrap and production authority remain unchanged. Human UAT and official admission are pending.
+
+## Next bounded runtime slice: independent Archive S3 (#5609)
+
+Report operator-assisted relocation and rollback were accepted on
+2026-11-30 WIB (see [rotation evidence](../../deploy/server/secret-store/REPORT_SECRETID_ROTATION.md)).
+The Archive pair remains ENV-owned. The candidate
+`kaori.secrets.kv2.archive_s3_credentials.v1` uses the same exact atomic
+pair validation bounds as Report, with independent schema and type.
+Report and Archive payloads reject each other's schema; this is not
+native authorization or proof of independent provider scope.
+
+Archive current and historical S3 reads use the current storage profile
+pair through `build_artifact_storage_for_backend`; durable locators
+contain only non-secret destination settings. Report's current
+`require_archive_independence` guard requires the Archive OS ENV pair
+when Archive S3 is relevant. Before any Archive ENV removal, reconcile
+that guard without cross-domain credential access or circular lookup.
+Trace all Archive retention, recovery and historical read consumers,
+including worker queue assignments. Do not resolve provider material
+during non-secret locator construction or local-only operations.
+
+The candidate also resolves the independent Archive pair only for actual
+Archive S3 backend construction (including historical S3 reads). Non-secret
+locators and local operations do not resolve provider material. Historical
+bucket, endpoint, region, prefix and addressing-style differences deny before any
+credential acquisition; a different target needs separate qualification.
+
+Candidate process selectors: `ARCHIVE_S3_CREDENTIAL_SOURCE=openbao`,
+`ARCHIVE_OPENBAO_PROVIDER_ID`, `ARCHIVE_OPENBAO_VERSION`,
+`ARCHIVE_OPENBAO_ROLE_ID`, `ARCHIVE_OPENBAO_SECRET_ID_FILE`. Proposed
+native scope: `kaori-config/{data,metadata}/archive-storage/s3`, dedicated
+`kaori-archive-approle` mount and `kaori-archive-storage-read` policy.
+No provider publication, policy creation, Compose activation or actual
+migration has occurred. The default ENV behavior remains unchanged.
+Report's independence guard now validates an explicit independent Archive
+source declaration without retrieving Archive material. This is structural
+admission only, not proof of native access or actual Archive readiness.
+Do not blank Archive ENV in accepted primary Report consumers before
+native Archive verification and complete consumer coverage.
+The new provider primitive is extracted from the existing Report contract;
+Report delegation/consolidation requires exact existing regression tests.
+The actual consumer/queue map and operator publication/compare are pending.
+
+The candidate operator command follows the existing Report workflow:
+`flask --app run:app archive-credentials-store --action plan`,
+`publish`, `compare`, and `verify-runtime`. Publication reads only the
+explicit independent Archive ENV pair, never the inherited Report pair.
+Publication is create-only CAS 0 at version 1, with exact readback;
+comparison is read-only. Use independently scoped short-lived non-root
+tokens (TTL <= 3600s, no default or identity policy). Native policy names
+are `kaori-archive-storage-publish` (lookup-self read, exact metadata
+read, exact data create/read) and `kaori-archive-storage-compare`
+(lookup-self read, exact metadata/data read only). Runtime policy is
+separate, with exact metadata/data read and lookup-self read, <=300s TTL.
+Verify actual native ACLs and cross-scope denials before use; policy
+names alone do not prove native authorization. Tokens are prompted
+without echo. Do not create policies or publish against the primary
+provider before the scoped candidate and operator procedure are reviewed.
+Retain explicit independent Archive ENV for rollback until all Archive
+consumers and historical destinations are qualified. No active source
+selection or legacy ENV removal is authorized by this candidate.
+
+
+## Resolver signing key relocation candidate (#5613)
+
+The current bootstrap validates the HMAC key before registering Resolver
+actions and before Celery initialization. Worker execution reads the same
+Flask configuration key; workflow issuance and consumption accept the key
+explicitly and the decision token uses HMAC-SHA256. This is a relocation,
+not key rotation or a replacement signing protocol. Do not introduce a
+live OpenBao or application DB dependency into that bootstrap boundary.
+
+The candidate independent KV v2 scope is
+`kaori-config/{data,metadata}/resolver/token-signing-key`, schema
+`kaori.secrets.kv2.resolver_token_signing_key.v1` with exactly
+`schema` and `key`. The current effective key must compare exactly;
+the legacy ENV loader strips outer whitespace. The new schema accepts
+32–4096 printable characters without surrounding whitespace, preserving
+the literal effective key rather than deriving or transforming it.
+
+Default ENV mode remains unchanged. Explicit deployment selection
+`RESOLVER_TOKEN_SIGNING_KEY_SOURCE=protected-file` requires an absolute
+`RESOLVER_SIGNING_KEY_FILE` and pinned `RESOLVER_OPENBAO_VERSION`.
+The operator-delivered JSON envelope contains only `version` and
+`material` (the exact schema document). No legacy key may be present
+in effective app configuration. The process checks the regular file,
+effective UID, mode 0600, size, duplicate keys, exact version and payload.
+The envelope version is only a local consistency check; it is not native
+version or provenance evidence. The deployment must supply a trusted
+protected parent directory and read-only mount. Selected mode fails
+closed before registry/Celery initialization on any invalid input.
+
+The resolved key remains in the same process-local Flask configuration,
+without changing the HMAC algorithm or token format. This is not memory
+zeroization or a live renewal mechanism. Explicit protected-file mode
+requires delivery even if no actions are enabled; only select it on
+qualified processes. Native scoped pre-delivery and exact comparison,
+all issuance/execution call-site mapping, enabled-action topology,
+consistent web/worker restart, queued token compatibility and rollback
+remain required. Do not print key values, fingerprints or tokens.
+No native ACL, KV publication, actual pre-delivery or active mutation
+is performed in this candidate. Retain independent recovery custody.
+
+
+## Integration encryption keyring relocation candidate (#5615)
+
+The canonical `app/security/credentials.py` derives Fernet keys from
+the effective current key and ordered, deduplicated previous keys.
+`EncryptedText` encrypts new values using the current key and tries the
+whole effective keyring on read; the same implementation uses Flask
+config in application context and ENV otherwise. Provider registration
+and other encrypted ORM reads may require this material before a
+registered OpenBao runtime resolver can be used. Do not introduce
+provider I/O into encryption/decryption or application bootstrap.
+
+Candidate exact KV v2 scope:
+`kaori-config/{data,metadata}/application/integration-credential-keyring`.
+Schema `kaori.secrets.kv2.integration_credential_keyring.v1` contains
+exactly `schema`, `current` and ordered `previous` (an array, including
+an explicit empty array if no history). Qualification preserves the
+existing Fernet derivation, requires distinct canonical printable keys
+(1–4096 characters, at most 64 previous keys), rejects unsupported
+previous-key comma separators and never silently discards material.
+These bounds are candidate compatibility gates, not evidence that
+every existing deployment already conforms. Compare against the
+canonical effective legacy ordering and reject every difference,
+including missing or reordered history; do not print values or digests.
+Do not strengthen legacy key derivation or rotate as part of relocation.
+
+Synthetic regression fixtures exercise ciphertext created by the
+existing algorithm using each historic key and the current key, in both
+Flask and non-Flask contexts. This is not actual database decryption
+evidence. Explicit protected-file source selection and process startup wiring are
+candidate code only, not deployed. Native ACL and exact-version pre-delivery
+remain unqualified. Reuse the shared protected startup reader (#5613/#5617);
+preserve independent
+recovery custody of the entire keyring and pair the native version with
+database recovery evidence (#5577). Complete the ORM/CLI/migration/worker
+consumer map before cutover. Verify historical ciphertext and paired
+restore in isolation; no automatic fallback, destructive key retirement,
+ciphertext rewrite or live key rotation. Existing ENV remains authoritative.
+
+Candidate selectors: INTEGRATION_CREDENTIAL_KEY_SOURCE=protected-file,
+INTEGRATION_OPENBAO_VERSION and INTEGRATION_KEYRING_FILE. Both effective
+legacy key inputs must be absent or empty. App startup admits the complete
+keyring before extension initialization and retains a repr-hidden snapshot
+in app.extensions. Non-Flask consumers read the pinned protected envelope
+on demand. Require immutable read-only deployment delivery across all
+consumers; the shared reader's 32768-byte envelope bound is an additional
+compatibility gate. No provider requests or new key derivation at startup.
+Unknown sources and missing snapshots fail closed. This is not native
+provenance evidence or memory zeroization.
+
+
+## Flask signing key relocation candidate (#5617)
+
+The application factory loads the literal Flask SECRET_KEY before extension
+initialization. Session and remember-cookie signatures depend on that key;
+server-owned session generations, expiry and provider revocation remain
+independent admission checks. Relocation is not rotation, session renewal
+or a change to signing algorithms. Complete signed-proof and CSRF call-site
+inventory is still required before activation.
+
+Candidate KV v2 scope:
+`kaori-config/{data,metadata}/application/flask-signing-key`.
+Schema `kaori.secrets.kv2.flask_signing_key.v1` contains exactly
+`schema` and `key`. Selected protected-file mode requires 32–4096
+printable characters, not all whitespace; literal surrounding whitespace
+is preserved because legacy Flask ENV is not trimmed. Length is a
+compatibility gate, not an entropy measurement. Legacy ENV and the
+existing development/test defaults remain unchanged in ENV mode.
+
+Use explicit `SECRET_KEY_SOURCE=protected-file`,
+`FLASK_OPENBAO_VERSION` and `FLASK_SIGNING_KEY_FILE` only after native
+pre-delivery qualification. The shared protected startup reader checks
+an absolute regular file, owner UID, mode 0600, bounded JSON, duplicate
+fields and matching envelope version. The selected source rejects a
+nonempty effective legacy key; the legacy default is suppressed only
+outside ENV mode. TestingConfig's independent test key is not silently
+overridden. No provider requests occur at app initialization.
+A matching local envelope version does not prove native provenance.
+Protected parent and read-only mount are deployment admission gates.
+
+Synthetic tests cover cross-instance Flask session signatures, remember
+cookies and generic signed proof compatibility. These do not qualify
+actual KAORI session replay, CSRF, provider onboarding proof or recovery.
+Perform exact material comparison without logging secret or digest,
+native scoped publication/pre-delivery, complete process mapping,
+coordinated restart and actual Local Database break-glass, session and
+signed-proof regression. Retain independent recovery custody; never
+enable key fallback or retire legacy material before separate acceptance.
+Shared startup helper is identical in #5614 and #5618 candidates;
+consolidate and validate both drafts before merging.

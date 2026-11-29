@@ -57,7 +57,14 @@ def selector() -> tuple[int, int]:
 def require_archive_independence() -> None:
     # Historical Archive S3 access may remain relevant with a local active backend.
     if current_app.config.get('ARCHIVE_STORAGE_BACKEND') == 's3' or current_app.config.get('ARCHIVE_S3_BUCKET'):
-        if not all(os.getenv(key, '').strip() for key in ('ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY')):
+        source = os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
+        if source == 'openbao':
+            from app.artifact_storage.openbao_credentials import require_independent_configuration
+
+            require_independent_configuration()
+        elif source != 'env' or not all(
+            os.getenv(key, '').strip() for key in ('ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY')
+        ):
             raise SecretProviderError('Configure and qualify the independent Archive S3 credential pair first.')
 
 
