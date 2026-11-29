@@ -74,6 +74,7 @@ def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
         assert launch['envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
         assert launch['env']['FLASK_SKIP_DOTENV'] == '1'
         assert not any(key.startswith(('REPORT_', 'ARCHIVE_')) for key in launch['env'])
+    assert '!.vscode/compose-debug.env' in (ROOT / '.gitignore').read_text(encoding='utf-8').splitlines()
     env_file = ROOT / '.vscode/compose-debug.env'
     assert all(not line.strip() or line.lstrip().startswith('#') for line in env_file.read_text().splitlines())
 
