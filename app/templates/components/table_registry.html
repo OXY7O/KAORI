@@ -13,7 +13,7 @@
 
   Consumers own only endpoint, filter fields, table content, and optional polling.
 #}
-{% macro filter_form(endpoint, registry_id, loading_id, per_page, classes='', marker_name='', marker_value='true', page_param='page', per_page_param='per_page', form_id='', aria_label='', path_params=none, push_url='true') -%}
+{% macro filter_form(endpoint, registry_id, loading_id, per_page, classes='', marker_name='', marker_value='true', page_param='page', per_page_param='per_page', form_id='', aria_label='', path_params=none, push_url='true', sync='closest section:replace') -%}
     <form method="GET"
           {% if form_id %}id="{{ form_id }}"{% endif %}
           {% if aria_label %}aria-label="{{ aria_label }}"{% endif %}
@@ -25,7 +25,7 @@
           hx-swap="outerHTML"
           hx-push-url="{{ push_url }}"
           hx-indicator="#{{ loading_id }}"
-          hx-sync="closest section:replace"
+          hx-sync="{{ sync }}"
           data-kaori-canonical-registry-filter="{{ registry_id }}"
           {% if marker_name %}{{ marker_name }}="{{ marker_value }}"{% endif %}
           class="{{ table_primitives.filter_layout_classes() }} {{ classes }}">
@@ -53,7 +53,7 @@
         {{ label }}
     </a>
 {%- endmacro %}
-{% macro clear_filters_link(endpoint, registry_id, loading_id, per_page, classes, label='Clear Filters', query_params=none, page_param='page', per_page_param='per_page', lead=true) -%}
+{% macro clear_filters_link(endpoint, registry_id, loading_id, per_page, classes, label='Clear Filters', query_params=none, page_param='page', per_page_param='per_page', lead=true, sync='closest section:replace') -%}
     {% set clear_query = query_params.copy() if query_params else {} %}
     {% set _ = clear_query.update({page_param: 1, per_page_param: per_page}) %}
     {% set clear_url = url_for(endpoint, **clear_query) %}
@@ -66,11 +66,11 @@
         select='#' ~ registry_id,
         swap='outerHTML',
         push_url='true',
-        sync='closest section:replace',
+        sync=sync,
         marker=registry_id,
         lead=lead) }}
 {%- endmacro %}
-{% macro footer(endpoint, registry_id, loading_id, pagination, query_params, per_page_options, resource_label='Records', rows_aria_label='Records per page', control_name='registry', page_param='page', per_page_param='per_page', path_params=none, push_url='true', noscript_submit=false) -%}
+{% macro footer(endpoint, registry_id, loading_id, pagination, query_params, per_page_options, resource_label='Records', rows_aria_label='Records per page', control_name='registry', page_param='page', per_page_param='per_page', path_params=none, push_url='true', noscript_submit=false, sync='closest section:replace') -%}
     {% set canonical_query = query_params.copy() if query_params else {} %}
     {% set _ = canonical_query.update({per_page_param: pagination.per_page}) %}
     <footer class="{{ pagination_ui.footer_classes() }}"
@@ -88,7 +88,7 @@
                   hx-swap="outerHTML"
                   hx-push-url="{{ push_url }}"
                   hx-indicator="#{{ loading_id }}"
-                  hx-sync="closest section:replace"
+                  hx-sync="{{ sync }}"
                   class="{{ pagination_ui.rows_group_classes() }}"
                   data-kaori-page-size-control="{{ control_name }}"
                   data-kaori-canonical-registry-rows="{{ registry_id }}">
@@ -117,7 +117,7 @@
              aria-label="{{ resource_label }} Pagination"
              hx-select="#{{ registry_id }}"
              hx-push-url="{{ push_url }}"
-             hx-sync="closest section:replace"
+             hx-sync="{{ sync }}"
              data-kaori-canonical-registry-pagination="{{ registry_id }}">
             {% set previous_query = canonical_query.copy() %}
             {% set _ = previous_query.update({page_param: pagination.prev_page}) %}
