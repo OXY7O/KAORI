@@ -1,14 +1,16 @@
 """Atomic relocation candidate for the existing integration encryption keyring (#5615).
 
-This module performs no provider I/O, runtime source selection or key rotation.
+No provider I/O or key rotation; protected startup delivery is explicit.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hmac import compare_digest
 
 from app.security.credentials import CredentialEncryptionError, _fernet_for, normalize_keyring
+from app.security.protected_startup_material import parse_version, read_protected_material
 
 SCHEMA = 'kaori.secrets.kv2.integration_credential_keyring.v1'
 DATA_PATH = 'kaori-config/data/application/integration-credential-keyring'
@@ -71,5 +73,23 @@ def require_legacy_equivalence(material: IntegrationKeyring, *, current: str, pr
             for left, right in zip(expected, actual, strict=True)
         ):
             raise _deny()
+    except Exception:
+        raise _deny() from None
+
+
+def select_protected_keyring(config: Mapping[str, object]) -> IntegrationKeyring:
+    """Select one exact protected envelope; no partial ENV or implicit fallback."""
+    try:
+        if config.get('INTEGRATION_CREDENTIAL_KEY_SOURCE') != 'protected-file':
+            raise _deny()
+        if config.get('INTEGRATION_CREDENTIAL_KEY') not in (None, ''):
+            raise _deny()
+        if config.get('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') not in (None, ''):
+            raise _deny()
+        path = config.get('INTEGRATION_KEYRING_FILE')
+        if type(path) is not str:
+            raise _deny()
+        version = parse_version(config.get('INTEGRATION_OPENBAO_VERSION'))
+        return qualify_keyring_payload(read_protected_material(path, version=version))
     except Exception:
         raise _deny() from None
