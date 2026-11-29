@@ -51,7 +51,7 @@ def build_storage_profile(profile_name: str) -> StorageProfile:
 
     provider_owned = prefix == 'ARCHIVE' and os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env') == 'openbao'
     return StorageProfile(
-        name=profile_name.lower(),
+        name=prefix.lower(),
         backend=backend,
         local_root=resolve_app_path(
             current_app.config.get(f'{prefix}_LOCAL_STORAGE_DIR'),
@@ -114,10 +114,11 @@ def build_artifact_storage_for_backend(
         if source == 'openbao':
             # Never send the independently scoped pair to a historical
             # destination that differs from the admitted current target.
-            if (bucket, region, endpoint_url, force_path_style) != (
+            if (bucket, region, endpoint_url, s3_prefix, force_path_style) != (
                 profile.s3_bucket,
                 profile.s3_region,
                 profile.s3_endpoint_url,
+                profile.s3_prefix,
                 profile.s3_force_path_style,
             ):
                 raise RuntimeError('Historical Archive S3 destination requires independent qualification.')
