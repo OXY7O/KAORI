@@ -441,6 +441,30 @@ requires a successful exact-head workflow result; do not treat the
 test source, skipped cases or workflow scheduling as PASS. No upstream
 source, credentials, SSH transport, canonical job or admission is used.
 
+### Shared native Runner settings and OpenBao custody (#5530)
+
+Both the remote input adapter and pinned local-only QA now use the same
+fixed nonsecret settings writer and effective-config validator. The adapter
+creates an exclusive private env/settings under its qualified worker tmpfs
+and confines local temporary files there; never serialize inherited
+environment variables or provider tokens. The settings file is not an
+execution permit. A future isolated launcher must validate effective
+settings before execution and preserve the qualified environment and
+artifact/cleanup boundaries. Actual remote process supervision is pending.
+
+OpenBao remains the preferred bundled inventory and credential authority
+under #5257/#5204, not a substitute for the canonical asset registry or
+Git source. Inventory is immutable KV v2 content with exact version,
+provider/cluster/mount identity and committed fingerprint; credentials use
+separate scoped references and independently verified SSH trust. The
+worker must read only qualified versions and use transient private files.
+No cross-provider fallback or secret material in job evidence. Actual
+provider UAT and independently admitted consumption remain required.
+Selective ENV migration stays under #5206: bootstrap DB/auth/TLS and
+unseal/recovery custody must remain independently recoverable, while
+component-scoped runtime secret migration requires separate qualification,
+rotation/rollback and explicit cutover. Current ENV authority is unchanged.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
