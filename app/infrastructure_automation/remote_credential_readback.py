@@ -1,0 +1,281 @@
+"""Non-authorizing post-replacement consistency candidate (#5562).
+
+A future admitted transaction owner must supply its freshly reviewed, locked
+predecessor scope, stage all six revisions and mandatory audit, and call this
+reader before commit. No source acceptance, grant writer or material access.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from hashlib import sha256
+
+from sqlalchemy import select, text
+
+from app.access.scope_policy import lock_explicit_permissions
+from app.extensions.db import db
+from app.infrastructure_automation.credential_evidence import resolve_remote_draft_credential_evidence
+from app.infrastructure_automation.credential_grants import _latest_revision
+from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
+from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_credential_transition import (
+    RemoteCredentialTransitionReview,
+    _ReplacementMember,
+    _identity,
+)
+from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
+from app.infrastructure_automation.ssh_trust_lifecycle import review_current_console_trust
+from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
+from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _ReplacementReadback:
+    fingerprint: str
+    expires_at: datetime
+    execution_authorized: bool = False
+    mutation_authorized: bool = False
+
+
+def _revision(policy_id: str, revision_number: int) -> ScopeAccessPolicyRevision | None:
+    return db.session.execute(
+        select(ScopeAccessPolicyRevision)
+        .where(
+            ScopeAccessPolicyRevision.policy_id == policy_id,
+            ScopeAccessPolicyRevision.revision_number == revision_number,
+        )
+        .with_for_update(of=ScopeAccessPolicyRevision)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+
+
+def _window(row: ScopeAccessPolicyRevision) -> tuple[datetime, datetime]:
+    return row.effective_from, row.effective_until
+
+
+def _review_replaced_member(
+    *,
+    member: _ReplacementMember,
+    actor_id: int,
+    checker_id: int,
+    connection_id: int,
+    now: datetime,
+) -> _ReplacementReadback | None:
+    policies = (
+        db.session.execute(
+            select(ScopeAccessPolicy)
+            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
+            .where(
+                ScopeAccessPolicy.principal_user_id == actor_id,
+                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
+                ScopeAccessPolicy.scope_level == 'automation_credential',
+                AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
+                AutomationCredentialScopeTarget.assignment_id == member.assignment_id,
+            )
+            .order_by(ScopeAccessPolicy.id)
+            .limit(33)
+            .with_for_update(of=ScopeAccessPolicy)
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
+    by_id = {policy.id: policy for policy in policies}
+    if (
+        len(policies) > 32
+        or member.local_policy_id == member.remote_policy_id
+        or member.local_policy_id not in by_id
+        or member.remote_policy_id not in by_id
+    ):
+        return None
+    local, remote = by_id[member.local_policy_id], by_id[member.remote_policy_id]
+    local_target = db.session.get(
+        AutomationCredentialScopeTarget, local.id, populate_existing=True, with_for_update=True
+    )
+    remote_target = db.session.get(
+        AutomationCredentialScopeTarget, remote.id, populate_existing=True, with_for_update=True
+    )
+    if (
+        local_target is None
+        or remote_target is None
+        or local_target.policy_id != local.id
+        or remote_target.policy_id != remote.id
+        or _identity(local, local_target) != _identity(remote, remote_target)
+        or local.principal_user_id != actor_id
+        or local.permission_key != CREDENTIAL_USE_PERMISSION
+        or local.scope_level != 'automation_credential'
+        or local_target.ansible_connection_id != connection_id
+        or local_target.assignment_id != member.assignment_id
+        or local_target.host_id != member.asset_id
+        or local_target.profile_key != PROFILE_KEY
+        or (local_target.source_revision, local_target.operation_key)
+        != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
+        or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+    ):
+        return None
+
+    old_local = _revision(local.id, member.local_revision)
+    old_remote = _revision(remote.id, member.remote_revision)
+    latest = {policy.id: _latest_revision(policy.id) for policy in policies}
+    if any(
+        row is None
+        or row.revision_number != by_id[policy_id].current_revision
+        or row.effective_from.utcoffset() is None
+        or row.effective_until.utcoffset() is None
+        or row.effective_from >= row.effective_until
+        for policy_id, row in latest.items()
+    ):
+        return None
+    revoked, active = latest[local.id], latest[remote.id]
+    if (
+        old_local is None
+        or old_remote is None
+        or revoked is None
+        or active is None
+        or old_local.lifecycle_status != 'active'
+        or old_remote.lifecycle_status != 'draft'
+        or revoked.lifecycle_status != 'revoked'
+        or active.lifecycle_status != 'active'
+        or revoked.revision_number != member.local_revision + 1
+        or active.revision_number != member.remote_revision + 1
+        or _window(revoked) != _window(old_local)
+        or _window(active) != _window(old_remote)
+        or revoked.requested_by_user_id != checker_id
+        or revoked.change_reason != 'revocation'
+        or revoked.approved_by_user_id != old_local.approved_by_user_id
+        or revoked.approved_at != old_local.approved_at
+        or revoked.credential_evidence_ref is not None
+        or old_remote.approved_by_user_id is not None
+        or old_remote.approved_at is not None
+        or old_remote.credential_evidence_ref is not None
+        or active.requested_by_user_id != old_remote.requested_by_user_id
+        or active.change_reason != old_remote.change_reason
+        or active.approved_by_user_id != checker_id
+        or checker_id in (actor_id, active.requested_by_user_id)
+        or active.approved_at is None
+        or active.approved_at.utcoffset() is None
+        or not active.effective_from <= active.approved_at <= now < active.effective_until
+        or not old_local.effective_from <= active.approved_at < old_local.effective_until
+        or not lock_explicit_permissions(active.requested_by_user_id, {'roles.manage', 'users.manage'})
+    ):
+        return None
+
+    for policy_id, row in latest.items():
+        if (
+            policy_id != remote.id
+            and row is not None
+            and row.lifecycle_status == 'active'
+            and row.effective_from < active.effective_until
+            and active.effective_from < row.effective_until
+        ):
+            return None
+    # The draft proof reader qualifies only the fixed remote selector and
+    # independent typed provider evidence, not the policy's lifecycle state.
+    proof = resolve_remote_draft_credential_evidence(remote, remote_target, now=now)
+    # Console trust is independent of local grant activation. The local
+    # predecessor is used only for its exact immutable reference selector.
+    trust = review_current_console_trust(local, local_target, now=now)
+    if (
+        proof is None
+        or trust is None
+        or proof.evidence_ref != active.credential_evidence_ref
+        or proof.evidence_ref != old_local.credential_evidence_ref
+        or not proof.issued_at <= active.approved_at <= now < active.effective_until <= proof.expires_at
+    ):
+        return None
+    expires = min(member.expires_at, active.effective_until, proof.expires_at, trust.expires_at)
+    if expires <= now:
+        return None
+    fingerprint = sha256(
+        canonical_statement(
+            {
+                'schema': 'kaori.automation.remote_credential_replacement_readback_member.v1',
+                'predecessor_fingerprint': member.fingerprint,
+                'actor_id': actor_id,
+                'checker_id': checker_id,
+                'connection_id': connection_id,
+                'assignment_id': member.assignment_id,
+                'asset_id': member.asset_id,
+                'local_policy_id': local.id,
+                'local_revoked_revision': revoked.revision_number,
+                'remote_policy_id': remote.id,
+                'remote_active_revision': active.revision_number,
+                'credential_evidence_ref': proof.evidence_ref,
+                'trust_revision': trust.target.revision_number,
+                'trust_evidence_ref': trust.evidence_ref,
+                'expires_at': expires.isoformat(),
+            }
+        )
+    ).hexdigest()
+    return _ReplacementReadback(fingerprint, expires)
+
+
+def _review_replacement_readback(
+    *,
+    review: RemoteCredentialTransitionReview,
+    actor_id: int,
+    checker_id: int,
+    connection_id: int,
+) -> _ReplacementReadback | None:
+    """Verify an initial replacement inside its caller-owned transaction.
+
+    Historical review must originate from the same locked transaction;
+    this reader cannot prove that provenance or serve as admission.
+    Caller must roll back on denial. No automatic recovery or resurrection.
+    """
+    try:
+        session = db.session()
+        now = datetime.now(UTC)
+        if (
+            type(review) is not RemoteCredentialTransitionReview
+            or review.execution_authorized is not False
+            or review.mutation_authorized is not False
+            or len(review.members) != 3
+            or len({member.assignment_id for member in review.members}) != 3
+            or len({member.asset_id for member in review.members}) != 3
+            or len({identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)})
+            != 6
+            or review.expires_at <= now
+            or any(type(value) is not int or value <= 0 for value in (actor_id, checker_id, connection_id))
+            or actor_id == checker_id
+            or not session.in_transaction()
+            or session.new
+            or session.dirty
+            or session.deleted
+            or session.get_bind().dialect.name != 'postgresql'
+            or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
+            or not lock_explicit_permissions(
+                actor_id, {CREDENTIAL_USE_PERMISSION, 'secrets_pki.view', 'inventory.view', 'jobs.execute'}
+            )
+            or not lock_explicit_permissions(checker_id, {'roles.manage', 'users.manage'})
+        ):
+            return None
+        results = []
+        for member in sorted(review.members, key=lambda item: item.assignment_id):
+            result = _review_replaced_member(
+                member=member,
+                actor_id=actor_id,
+                checker_id=checker_id,
+                connection_id=connection_id,
+                now=datetime.now(UTC),
+            )
+            if result is None:
+                return None
+            results.append(result)
+        expires = min(review.expires_at, *(result.expires_at for result in results))
+        if expires <= datetime.now(UTC):
+            return None
+        fingerprint = sha256(
+            canonical_statement(
+                {
+                    'schema': 'kaori.automation.remote_credential_replacement_readback.v1',
+                    'transition_review_fingerprint': review.fingerprint,
+                    'members': [result.fingerprint for result in results],
+                    'expires_at': expires.isoformat(),
+                }
+            )
+        ).hexdigest()
+        return _ReplacementReadback(fingerprint, expires)
+    except Exception:
+        return None

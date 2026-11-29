@@ -19,6 +19,7 @@ on:
       - kaori/issue-5559-concurrent-result-consumption
       - kaori/issue-5562-runtime-preparation-scope
       - kaori/issue-5562-credential-transition
+      - kaori/issue-5562-replacement-readback
   pull_request:
     branches:
       - kaori/staging
@@ -59,6 +60,8 @@ on:
       - tests/integrations/test_remote_runtime_preparation_5562.py
       - app/infrastructure_automation/remote_credential_transition.py
       - tests/integrations/test_remote_credential_transition_5562.py
+      - app/infrastructure_automation/remote_credential_readback.py
+      - tests/integrations/test_remote_credential_readback_5562.py
 
 permissions:
   contents: read
@@ -94,7 +97,8 @@ jobs:
             tests/integrations/test_remote_result_attempt_5559.py \
             tests/integrations/test_remote_result_stage_5559.py \
             tests/integrations/test_remote_runtime_preparation_5562.py \
-            tests/integrations/test_remote_credential_transition_5562.py
+            tests/integrations/test_remote_credential_transition_5562.py \
+            tests/integrations/test_remote_credential_readback_5562.py
       - name: Ruff format
         run: |
           # --diff is read-only and fails when formatting differs, with exact repair evidence.
@@ -111,7 +115,8 @@ jobs:
             tests/integrations/test_remote_result_attempt_5559.py \
             tests/integrations/test_remote_result_stage_5559.py \
             tests/integrations/test_remote_runtime_preparation_5562.py \
-            tests/integrations/test_remote_credential_transition_5562.py
+            tests/integrations/test_remote_credential_transition_5562.py \
+            tests/integrations/test_remote_credential_readback_5562.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests
@@ -128,7 +133,8 @@ jobs:
             tests/integrations/test_remote_result_attempt_5559.py \
             tests/integrations/test_remote_result_stage_5559.py \
             tests/integrations/test_remote_runtime_preparation_5562.py \
-            tests/integrations/test_remote_credential_transition_5562.py
+            tests/integrations/test_remote_credential_transition_5562.py \
+            tests/integrations/test_remote_credential_readback_5562.py
       - name: Qualify candidate atomic Report credential schema
         run: |
           python -m ruff check app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
