@@ -382,3 +382,44 @@ does not authorize changing any ENV, provider, database or deployment.
 ## DevContainer implementation update (#5532)
 
 The local-only candidate implements Report credential consumption and explicit operator publish/compare in [REPORT_RUNTIME.md](../../deploy/server/secret-store/REPORT_RUNTIME.md). The preceding baseline remains historical; no actual values were moved by this source change. Other ENV, independent bootstrap and production authority remain unchanged. Human UAT and official admission are pending.
+
+
+## Resolver signing key relocation candidate (#5613)
+
+The current bootstrap validates the HMAC key before registering Resolver
+actions and before Celery initialization. Worker execution reads the same
+Flask configuration key; workflow issuance and consumption accept the key
+explicitly and the decision token uses HMAC-SHA256. This is a relocation,
+not key rotation or a replacement signing protocol. Do not introduce a
+live OpenBao or application DB dependency into that bootstrap boundary.
+
+The candidate independent KV v2 scope is
+`kaori-config/{data,metadata}/resolver/token-signing-key`, schema
+`kaori.secrets.kv2.resolver_token_signing_key.v1` with exactly
+`schema` and `key`. The current effective key must compare exactly;
+the legacy ENV loader strips outer whitespace. The new schema accepts
+32–4096 printable characters without surrounding whitespace, preserving
+the literal effective key rather than deriving or transforming it.
+
+Default ENV mode remains unchanged. Explicit deployment selection
+`RESOLVER_TOKEN_SIGNING_KEY_SOURCE=protected-file` requires an absolute
+`RESOLVER_SIGNING_KEY_FILE` and pinned `RESOLVER_OPENBAO_VERSION`.
+The operator-delivered JSON envelope contains only `version` and
+`material` (the exact schema document). No legacy key may be present
+in effective app configuration. The process checks the regular file,
+effective UID, mode 0600, size, duplicate keys, exact version and payload.
+The envelope version is only a local consistency check; it is not native
+version or provenance evidence. The deployment must supply a trusted
+protected parent directory and read-only mount. Selected mode fails
+closed before registry/Celery initialization on any invalid input.
+
+The resolved key remains in the same process-local Flask configuration,
+without changing the HMAC algorithm or token format. This is not memory
+zeroization or a live renewal mechanism. Explicit protected-file mode
+requires delivery even if no actions are enabled; only select it on
+qualified processes. Native scoped pre-delivery and exact comparison,
+all issuance/execution call-site mapping, enabled-action topology,
+consistent web/worker restart, queued token compatibility and rollback
+remain required. Do not print key values, fingerprints or tokens.
+No native ACL, KV publication, actual pre-delivery or active mutation
+is performed in this candidate. Retain independent recovery custody.
