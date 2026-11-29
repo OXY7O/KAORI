@@ -82,7 +82,7 @@ def normalize_timezone_name(value: str | None) -> str:
 
     try:
         ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
+    except (ValueError, ZoneInfoNotFoundError):
         return DEFAULT_TIMEZONE
 
     return timezone_name
@@ -95,7 +95,7 @@ def is_valid_timezone_name(value: str | None) -> bool:
 
     try:
         ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
+    except (ValueError, ZoneInfoNotFoundError):
         return False
 
     return True

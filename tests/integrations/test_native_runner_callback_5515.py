@@ -14,6 +14,17 @@ from typing import Any
 from unittest.mock import patch
 
 _MARKER = 'KAORI_QA_PARENT_MARKER'
+_FAILURES = {
+    11: 'setup callback shape or recap',
+    12: 'Runner completion status',
+    13: 'artifact directory missing',
+    14: 'stdout artifact retained',
+    15: 'stderr artifact retained',
+    16: 'event directory missing',
+    17: 'event JSON retained',
+    18: 'unexpected probe exception',
+    19: 'incomplete-facts rejection',
+}
 _ALIASES = ('kaori-1', 'kaori-2', 'kaori-3')
 _PLAYBOOK = """---
 - name: Native callback qualification fixture
@@ -29,6 +40,10 @@ _PLAYBOOK = """---
         filter:
           - ansible_env
           - ansible_kernel
+      register: local_facts
+      failed_when: >-
+        local_facts.ansible_facts.ansible_env is not defined or
+        'KAORI_QA_PARENT_MARKER' in local_facts.ansible_facts.ansible_env
 """
 
 
@@ -82,8 +97,11 @@ def _child(root: Path, mode: str) -> None:
                     or data['task_action'] not in ('setup', 'ansible.builtin.setup')
                     or result['changed'] is not False
                     or not isinstance(facts.get('ansible_kernel'), str)
-                    or not isinstance(facts.get('ansible_env'), dict)
-                    or _MARKER in facts['ansible_env']
+                    or result.get('failed_when_result') is not False
+                    or (
+                        'ansible_env' in facts
+                        and (not isinstance(facts['ansible_env'], dict) or _MARKER in facts['ansible_env'])
+                    )
                 ):
                     invalid = True
                 else:
@@ -95,7 +113,7 @@ def _child(root: Path, mode: str) -> None:
                 recap = True
             elif kind in ('runner_on_failed', 'runner_on_unreachable', 'runner_on_skipped'):
                 invalid = True
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, AutomationPilotDenied):
             invalid = True
         return False
 
@@ -120,22 +138,38 @@ def _child(root: Path, mode: str) -> None:
     if mode == 'deny':
         # Deliberately incomplete setup result must never become partial facts.
         # Runner may finish before observing cancellation; this is not cessation proof.
-        assert incomplete_setup and stream.cancel_callback()
+        if not incomplete_setup or not stream.cancel_callback():
+            raise SystemExit(19)
         try:
             stream.finish(status=runner.status, rc=runner.rc)
         except AutomationPilotDenied:
             pass
         else:
-            raise AssertionError('Incomplete facts accepted')
+            raise SystemExit(19)
     else:
-        assert not invalid and recap and seen == set(_ALIASES)
-        assert runner.status == 'successful' and type(runner.rc) is int and runner.rc == 0
+        if invalid or not recap or seen != set(_ALIASES):
+            raise SystemExit(11)
+        if runner.status != 'successful' or type(runner.rc) is not int or runner.rc != 0:
+            raise SystemExit(12)
         artifacts = root / 'artifacts' / 'local-callback-qa'
-        assert artifacts.is_dir()
-        assert not (artifacts / 'stdout').exists()
-        assert not (artifacts / 'stderr').exists()
-        assert (artifacts / 'job_events').is_dir()
-        assert not list((artifacts / 'job_events').glob('*.json'))
+        if not artifacts.is_dir():
+            raise SystemExit(13)
+        if (artifacts / 'stdout').exists():
+            raise SystemExit(14)
+        if (artifacts / 'stderr').exists():
+            raise SystemExit(15)
+        if not (artifacts / 'job_events').is_dir():
+            raise SystemExit(16)
+        if list((artifacts / 'job_events').glob('*.json')):
+            raise SystemExit(17)
+
+
+def _probe(root: Path, mode: str) -> None:
+    try:
+        _child(root, mode)
+    except Exception:
+        # Never print exception details, raw facts, paths or Runner output.
+        raise SystemExit(18) from None
 
 
 @unittest.skipUnless(
@@ -171,7 +205,7 @@ class NativeRunnerCallbackTests(unittest.TestCase):
             bootstrap = (
                 'import runpy, sys; from pathlib import Path; '
                 'sys.path.insert(0, sys.argv[1]); '
-                'runpy.run_path(sys.argv[2])["_child"](Path(sys.argv[3]), sys.argv[4])'
+                'runpy.run_path(sys.argv[2])["_probe"](Path(sys.argv[3]), sys.argv[4])'
             )
             with patch.dict(os.environ, {_MARKER: 'synthetic-parent-only'}):
                 result = subprocess.run(
@@ -192,7 +226,8 @@ class NativeRunnerCallbackTests(unittest.TestCase):
                     timeout=90,
                     check=False,
                 )
-            self.assertEqual(result.returncode, 0, f'Native local callback probe failed ({mode})')
+            category = _FAILURES.get(result.returncode, 'unclassified probe failure')
+            self.assertEqual(result.returncode, 0, f'Native local callback probe failed ({mode}): {category}')
 
     def test_native_callback_recap_and_suppression(self) -> None:
         self._run_probe('observe')

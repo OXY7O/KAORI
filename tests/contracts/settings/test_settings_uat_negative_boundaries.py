@@ -458,3 +458,59 @@ def test_browser_timezone_json_http_requires_authenticated_session() -> None:
     assert response.status_code in {302, 401}
     assert user.timezone == 'Asia/Jakarta'
     commit.assert_not_called()
+
+
+@pytest.mark.parametrize('payload', [['UTC'], 'UTC', 42, True, {}, {'timezone': []}, {'timezone': 42}])
+def test_browser_timezone_rejects_non_object_or_non_string_payload(payload: object) -> None:
+    app = _settings_app()
+    app.config['WTF_CSRF_ENABLED'] = True
+    user = SimpleNamespace(timezone_mode='automatic', timezone='Asia/Jakarta')
+    with (
+        app.test_request_context('/settings/general/browser-timezone', method='POST', json=payload),
+        patch('app.settings.routes.current_user', SimpleNamespace(_get_current_object=lambda: user)),
+        patch('app.settings.routes.sync_browser_timezone_preference') as sync,
+    ):
+        request.environ['HTTP_X_CSRFTOKEN'] = generate_csrf()
+        response, status = sync_browser_timezone.__wrapped__()
+    assert status == 400
+    assert response.get_json() == {'status': 'invalid_payload'}
+    assert user.timezone == 'Asia/Jakarta'
+    sync.assert_not_called()
+
+
+@pytest.mark.parametrize('value', ['/UTC', '../UTC', 'Asia/../UTC', 'Not/A-Timezone'])
+def test_invalid_iana_path_is_rejected_by_shared_kernel(value: str) -> None:
+    from app.common.timezone import is_valid_timezone_name, normalize_timezone_name
+
+    assert not is_valid_timezone_name(value)
+    assert normalize_timezone_name(value) == 'UTC'
+
+
+def test_timezone_pending_guard_is_document_scoped() -> None:
+    root = Path(__file__).resolve().parents[3]
+    script = (root / 'app/static/js/user_timezone_sync.js').read_text(encoding='utf-8')
+    assert 'let syncPending = false' in script
+    assert 'if (syncPending) return' in script
+    assert 'sessionStorage' not in script
+
+
+def test_general_preference_forms_share_canonical_choices_and_error_references() -> None:
+    from app.common.timezone import date_format_choices, locale_choices, time_format_choices
+
+    app = _settings_app()
+    with app.test_request_context('/settings/general'):
+        form = RegionalFormatForm()
+        assert form.locale.choices == locale_choices()
+        assert form.date_format.choices == date_format_choices()
+        assert form.time_format.choices == time_format_choices()
+
+    root = Path(__file__).resolve().parents[3] / 'app/templates/settings/general/partials'
+    regional = (root / '_regional_format.html').read_text(encoding='utf-8')
+    timezone = (root / '_time_locale.html').read_text(encoding='utf-8')
+    for field in ('locale', 'date_format', 'time_format'):
+        assert f"aria_invalid='true' if regional_form.{field}.errors else 'false'" in regional
+        assert f"aria_describedby=regional_form.{field}.id ~ '-errors'" in regional
+        assert f'id="{{{{ regional_form.{field}.id }}}}-errors"' in regional
+    for reference in ('timezone-mode-errors', 'timezone-value-errors'):
+        assert f'aria-describedby="{reference}"' in timezone
+        assert f'id="{reference}"' in timezone

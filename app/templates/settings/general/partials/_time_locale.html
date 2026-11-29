@@ -55,6 +55,8 @@
                             <div class="flex items-start gap-3">
                                 <input type="radio"
                                        name="{{ timezone_form.timezone_mode.name }}"
+                                       aria-invalid="{{ 'true' if timezone_form.timezone_mode.errors else 'false' }}"
+                                       aria-describedby="timezone-mode-errors"
                                        value="{{ value }}"
                                        class="mt-1 h-4 w-4 border-outline-default text-kaori-primary focus:ring-kaori-primary"
                                        {% if timezone_form.timezone_mode.data == value %}checked{% endif %}>
@@ -74,6 +76,11 @@
                                 </span>
                             </div>
                         </label>
+                    {% endfor %}
+                </div>
+                <div id="timezone-mode-errors" {% if timezone_form.timezone_mode.errors %}role="alert"{% endif %}>
+                    {% for error in timezone_form.timezone_mode.errors %}
+                        <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
                     {% endfor %}
                 </div>
             </section>
@@ -121,6 +128,8 @@
                            class="mt-4 block text-xs font-semibold text-content-primary">IANA Time Zone</label>
                     <select id="{{ timezone_form.timezone.id }}"
                             name="{{ timezone_form.timezone.name }}"
+                            aria-invalid="{{ 'true' if timezone_form.timezone.errors else 'false' }}"
+                            aria-describedby="timezone-value-errors"
                             class="mt-2 h-11 w-full rounded-xl border border-outline-default bg-surface-card px-3 text-sm font-semibold text-content-primary outline-none transition focus:border-kaori-primary focus:ring-4 focus:ring-kaori-primary/10">
                         {% for group_label, timezone_names in timezone_choice_groups %}
                             <optgroup label="{{ group_label }}">
@@ -138,9 +147,11 @@
                     </p>
                 </section>
             </div>
-            {% for error in timezone_form.timezone.errors %}
-                <p class="rounded-xl border {{ operational_callout.semantic_surface_classes('critical') }} px-4 py-3 text-sm font-semibold text-status-critical-text">{{ error }}</p>
-            {% endfor %}
+            <div id="timezone-value-errors" {% if timezone_form.timezone.errors %}role="alert"{% endif %}>
+                {% for error in timezone_form.timezone.errors %}
+                    <p class="rounded-xl border {{ operational_callout.semantic_surface_classes('critical') }} px-4 py-3 text-sm font-semibold text-status-critical-text">{{ error }}</p>
+                {% endfor %}
+            </div>
             <section class="border-t border-outline-subtle pt-5"
                      aria-labelledby="timezone-preference-boundary-title"
                      data-timezone-preference-boundary="inline">

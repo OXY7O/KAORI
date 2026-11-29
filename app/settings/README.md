@@ -151,3 +151,17 @@ Existing authenticated Account GET, exact current-user scope, committed evidence
 ### Shared local password interaction (#5491)
 
 Login and Local Database Account use the shared form-field password toggle and delegated controller. Each field is independently masked by default; confirmation feedback compares in-memory input values only and never replaces WTForms validation. Existing error associations, autocomplete, CSRF, credential ownership, session rotation and audit semantics remain authoritative. Local form opts out of HTMX history caching; no new persistence or external requests. Exact-candidate login/HTMX, no-JS and provider UAT remain pending.
+
+### Timezone input and sync recovery (#5518)
+
+The authenticated browser-timezone JSON endpoint rejects non-object or non-string payloads with `invalid_payload` (HTTP 400) after the existing CSRF check. The shared IANA kernel rejects invalid path-shaped names without raising. Automatic browser sync uses a document-scoped in-flight guard rather than persistent pending markers; a fresh navigation can recover from an interrupted request. Manual/automatic concurrent database update qualification remains open; no new ENV, migration, audit delivery, or display policy.
+
+### General preference field consistency (#5519)
+
+Regional form choices consume the common timezone kernel rather than duplicate option definitions. Time Zone mode/value and Regional Format controls associate server errors with their inputs via aria-invalid, aria-describedby and conditional alert containers. Existing saved preview, submit semantics, CSRF, layout and presentation-only preference boundary remain unchanged. Exact-candidate browser acceptance pending.
+
+### System Information release reconciliation (#5520)
+
+Review baseline: General audit at `d981f3b`; source `VERSION=0.3.0`, with [Release Governance](../../docs/deployment/RELEASE_GOVERNANCE.md), [Release Lifecycle](../../docs/releases/README.md) and root CHANGELOG as authority. The planned product line is not evidence of a published stable release. Runtime APP_VERSION and optional build metadata remain deployment-owned; supplied metadata alone is not artifact attestation.
+
+The existing curated catalog is not a live feature inventory or complete release-specific change list. Identity & Access and Personal Workspace already cover authentication/authorization and personal preferences/history; the newer MFA/session and abuse-control work requires exact-candidate qualification before expanding release claims (Account proof budget #5505 remains draft). Object Storage, Artifact Registry, Source Control, Security and Operations Center are candidate review domains, not automatically approved shipped claims: this review has not established an accepted release lineage covering their additions. Retain existing catalog and read-only layout until the reviewed release-specific notes and accepted candidate establish which additions may be represented. Do not infer capability shipping from sidebar presence, source merge, version default, or provider qualification alone. No system.view, compatibility policy or runtime metadata change.
