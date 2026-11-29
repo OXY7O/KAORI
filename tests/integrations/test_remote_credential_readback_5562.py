@@ -163,9 +163,11 @@ def batch(request, monkeypatch):
     monkeypatch.setattr(
         service,
         '_review_replaced_member',
-        lambda **kwargs: None
-        if kwargs['member'].assignment_id == state.failed
-        else service._ReplacementReadback(kwargs['member'].fingerprint, expiry),
+        lambda **kwargs: (
+            None
+            if kwargs['member'].assignment_id == state.failed
+            else service._ReplacementReadback(kwargs['member'].fingerprint, expiry)
+        ),
     )
     return state
 
@@ -188,7 +190,9 @@ def test_one_failed_member_denies_all(batch):
 
 def test_duplicate_member_denied(batch):
     first, second, third = batch.review.members
-    batch.review = replace(batch.review, members=(first, replace(second, remote_policy_id=first.remote_policy_id), third))
+    batch.review = replace(
+        batch.review, members=(first, replace(second, remote_policy_id=first.remote_policy_id), third)
+    )
     assert _batch(batch) is None
 
 

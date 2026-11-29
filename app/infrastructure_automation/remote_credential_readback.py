@@ -234,7 +234,13 @@ def _review_replacement_readback(
             or len(review.members) != 3
             or len({member.assignment_id for member in review.members}) != 3
             or len({member.asset_id for member in review.members}) != 3
-            or len({identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)})
+            or len(
+                {
+                    identity
+                    for member in review.members
+                    for identity in (member.local_policy_id, member.remote_policy_id)
+                }
+            )
             != 6
             or review.expires_at <= now
             or any(type(value) is not int or value <= 0 for value in (actor_id, checker_id, connection_id))
