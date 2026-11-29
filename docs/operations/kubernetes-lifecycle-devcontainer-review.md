@@ -721,6 +721,29 @@ authority after its draft/local prerequisites change. External PR
 #10 is still disabled and awaiting independent source review.
 No material use, SSH, dispatch or mutation. Qualification pending.
 
+### Initial replacement readback candidate (#5562)
+
+Exact grant replacement review qualified at `16856cc`
+(46239037091: 376 focused and seven actual PostgreSQL cases,
+all four scoped jobs) and received independent PR approval
+6101952379 by donibawono. Merged to holding `8ec6aa3`
+with identical tree. Approval is review-only, not actual admission.
+Use the canonical lifecycle value revoked (not a new retired enum).
+A separate initial post-replacement consistency reader checks
+the exact predecessor active/draft revisions and subsequent
+revoked/active revisions under current row locks, immutable scope,
+independent checker, current permissions, exact typed proof and
+console trust, overlap and earliest expiry. It returns a distinct
+non-authorizing readback fingerprint and does not revive the local
+grant. The old review must originate from the same caller-owned
+transaction; this helper cannot establish that provenance, audit
+persistence, source acceptance or a continuing runtime identity.
+The future admitted writer must supply that scope, stage all six
+revisions and mandatory audit and roll back on any readback denial.
+Synthetic regression pending; no actual revision writes, provider
+access, execution or operation activation. External #10 remains
+independently unaccepted.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
