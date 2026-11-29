@@ -11,7 +11,7 @@ from app.config.environment import (
     _env_str,
     _load_environment_files,
 )
-from app.config.storage_helpers import _normalize_storage_backend, _resolve_path
+from app.config.storage_helpers import _archive_legacy_credentials, _normalize_storage_backend, _resolve_path
 from app.integrations.delivery.notification_channels.config import build_notification_beat_schedule
 from app.intelligence.alert_signals.config import build_alert_signal_beat_schedule
 
@@ -638,12 +638,7 @@ class Config:
     )
     ARCHIVE_S3_BUCKET = _env_str('ARCHIVE_S3_BUCKET', _env_str('REPORT_S3_BUCKET', ''))
     ARCHIVE_S3_REGION = _env_str('ARCHIVE_S3_REGION', _env_str('REPORT_S3_REGION', 'us-east-1'))
-    ARCHIVE_S3_ACCESS_KEY_ID = _env_optional_str('ARCHIVE_S3_ACCESS_KEY_ID') or _env_optional_str(
-        'REPORT_S3_ACCESS_KEY_ID'
-    )
-    ARCHIVE_S3_SECRET_ACCESS_KEY = _env_optional_str('ARCHIVE_S3_SECRET_ACCESS_KEY') or _env_optional_str(
-        'REPORT_S3_SECRET_ACCESS_KEY'
-    )
+    ARCHIVE_S3_ACCESS_KEY_ID, ARCHIVE_S3_SECRET_ACCESS_KEY = _archive_legacy_credentials()
     ARCHIVE_S3_ENDPOINT_URL = _env_optional_str('ARCHIVE_S3_ENDPOINT_URL') or _env_optional_str(
         'REPORT_S3_ENDPOINT_URL'
     )
