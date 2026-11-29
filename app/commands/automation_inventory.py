@@ -6,6 +6,7 @@ from flask.cli import with_appcontext
 from app.infrastructure_automation.kubernetes.inventory_store import (
     LocalInventoryStoreIntent,
     observe_inventory_store,
+    plan_inventory_store,
 )
 
 
@@ -16,14 +17,25 @@ from app.infrastructure_automation.kubernetes.inventory_store import (
 @click.option('--mount', required=True, help='Independently approved local KV v2 mount.')
 @click.option('--pod-cidr', required=True)
 @click.option('--service-cidr', required=True)
+@click.option('--plan', is_flag=True, help='Show exact provider data ACL path without token, I/O or writes.')
 @click.option('--publish', is_flag=True, help='Create immutable version 1; default is read/compare only.')
 @click.option('--check-ansible', is_flag=True, help='Verify the exact readback with pinned Ansible inventory parser; read-only.')
 @with_appcontext
 def automation_inventory_store(
     connection_id: int, provider_id: int, cluster_id: str, mount: str, pod_cidr: str, service_cidr: str,
-    publish: bool, check_ansible: bool
+    publish: bool, check_ansible: bool, plan: bool
 ) -> None:
     intent = LocalInventoryStoreIntent(connection_id, provider_id, cluster_id, mount, pod_cidr, service_cidr)
+    if plan:
+        if publish or check_ansible:
+            raise click.ClickException('Plan must be separate from publication and parser verification.')
+        try:
+            reference = plan_inventory_store(intent)
+        except Exception:
+            raise click.ClickException('Inventory plan blocked; review committed source, hosts and provider scope.') from None
+        click.echo(f'Exact KV v2 ACL path: {reference.path.removeprefix("/v1/")}')
+        click.echo('Expected version=1; PLAN ONLY: no provider access or write.')
+        return
     if publish and check_ansible:
         raise click.ClickException('Publish and parser verification must be separate operations.')
     token = click.prompt('Short-lived scoped operator token', hide_input=True)

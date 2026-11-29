@@ -218,6 +218,17 @@ def _commit_receipt(
     return receipt
 
 
+def plan_inventory_store(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
+    """Derive the exact local ACL path without provider I/O or a committed receipt."""
+    try:
+        _require_scope(intent)
+        _connection, inventory = _source(intent)
+        provider_key, _transport = _provider(intent)
+        return _reference(intent, provider_key, inventory)
+    finally:
+        db.session.rollback()
+
+
 def observe_inventory_store(
     intent: LocalInventoryStoreIntent, *, token: str, publish: bool = False, check_ansible: bool = False
 ) -> dict[str, Any]:

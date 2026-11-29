@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.infrastructure_automation.kubernetes import inventory_store
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
 from app.infrastructure_automation.kubernetes.inventory_kv import (
     InventoryStoreReference,
@@ -165,3 +166,21 @@ def test_local_preparation_requires_explicit_negative_authority_and_checked_sour
     del connection.metadata_json[field]
     with pytest.raises(ValueError):
         _document(connection, preparation=True)
+
+
+def test_inventory_plan_derives_exact_path_without_provider_io_or_receipt(monkeypatch):
+    inventory, reference, _response = _fixture()
+    intent = inventory_store.LocalInventoryStoreIntent(
+        reference.connection_id, reference.provider_id, reference.cluster_id, reference.mount,
+        '10.244.0.0/16', '10.96.0.0/16',
+    )
+    transport = Mock()
+    session = Mock()
+    monkeypatch.setattr(inventory_store, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(inventory_store, '_require_scope', Mock())
+    monkeypatch.setattr(inventory_store, '_source', Mock(return_value=(None, inventory)))
+    monkeypatch.setattr(inventory_store, '_provider', Mock(return_value=('openbao', transport)))
+    assert inventory_store.plan_inventory_store(intent) == reference
+    transport._request.assert_not_called()
+    session.rollback.assert_called_once_with()
+    session.commit.assert_not_called()

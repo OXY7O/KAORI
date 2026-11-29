@@ -68,6 +68,12 @@ failure dependency. No new storage engine/container is required.
    consistent recovery point with KAORI reference DB. No restore or wipe
    on staging based solely on its name or presumed emptiness.
 
+## DevContainer operator activation (#5569)
+
+Use [the explicit DevContainer overlay and activation sequence](DEVCONTAINER.md)
+for the existing local project. It preserves the server profile and native
+recovery boundaries; it is not loaded by default or deployed to production.
+
 ## Configuration migration
 
 [#5206 configuration bootstrap model](../../../docs/architecture/internal-secret-configuration-bootstrap.md)
