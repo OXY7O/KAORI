@@ -382,3 +382,41 @@ does not authorize changing any ENV, provider, database or deployment.
 ## DevContainer implementation update (#5532)
 
 The local-only candidate implements Report credential consumption and explicit operator publish/compare in [REPORT_RUNTIME.md](../../deploy/server/secret-store/REPORT_RUNTIME.md). The preceding baseline remains historical; no actual values were moved by this source change. Other ENV, independent bootstrap and production authority remain unchanged. Human UAT and official admission are pending.
+
+
+## Integration encryption keyring relocation candidate (#5615)
+
+The canonical `app/security/credentials.py` derives Fernet keys from
+the effective current key and ordered, deduplicated previous keys.
+`EncryptedText` encrypts new values using the current key and tries the
+whole effective keyring on read; the same implementation uses Flask
+config in application context and ENV otherwise. Provider registration
+and other encrypted ORM reads may require this material before a
+registered OpenBao runtime resolver can be used. Do not introduce
+provider I/O into encryption/decryption or application bootstrap.
+
+Candidate exact KV v2 scope:
+`kaori-config/{data,metadata}/application/integration-credential-keyring`.
+Schema `kaori.secrets.kv2.integration_credential_keyring.v1` contains
+exactly `schema`, `current` and ordered `previous` (an array, including
+an explicit empty array if no history). Qualification preserves the
+existing Fernet derivation, requires distinct canonical printable keys
+(1–4096 characters, at most 64 previous keys), rejects unsupported
+previous-key comma separators and never silently discards material.
+These bounds are candidate compatibility gates, not evidence that
+every existing deployment already conforms. Compare against the
+canonical effective legacy ordering and reject every difference,
+including missing or reordered history; do not print values or digests.
+Do not strengthen legacy key derivation or rotate as part of relocation.
+
+Synthetic regression fixtures exercise ciphertext created by the
+existing algorithm using each historic key and the current key, in both
+Flask and non-Flask contexts. This is not actual database decryption
+evidence. Source selection, native ACL, exact-version pre-delivery and
+process startup wiring are intentionally not enabled. Reuse the separately
+qualified protected startup delivery pattern (#5613); preserve independent
+recovery custody of the entire keyring and pair the native version with
+database recovery evidence (#5577). Complete the ORM/CLI/migration/worker
+consumer map before cutover. Verify historical ciphertext and paired
+restore in isolation; no automatic fallback, destructive key retirement,
+ciphertext rewrite or live key rotation. Existing ENV remains authoritative.
