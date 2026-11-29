@@ -7,6 +7,7 @@ on:
     branches:
       - kaori/issue-4799-ansible-localhost-worker-pilot
       - kaori/issue-5515-native-runner-callback-qa
+      - kaori/issue-5530-runner-settings-preparation
   pull_request:
     branches:
       - kaori/staging
@@ -19,6 +20,9 @@ on:
       - app/infrastructure_automation/cli.py
       - tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
       - app/infrastructure_automation/remote_preflight_facts.py
+      - app/infrastructure_automation/remote_runner_inputs.py
+      - app/infrastructure_automation/remote_runner_settings.py
+      - tests/integrations/test_remote_runner_inputs_5509.py
       - tests/integrations/test_native_runner_callback_5515.py
 
 permissions:
@@ -62,7 +66,8 @@ jobs:
       - name: Focused contract tests
         run: |
           python -m pytest -q -p no:cacheprovider \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_remote_runner_inputs_5509.py
       - name: Validate Celery and Flask CLI registration
         run: |
           python - <<'PY'

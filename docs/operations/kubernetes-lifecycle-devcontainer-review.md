@@ -441,6 +441,29 @@ requires a successful exact-head workflow result; do not treat the
 test source, skipped cases or workflow scheduling as PASS. No upstream
 source, credentials, SSH transport, canonical job or admission is used.
 
+### Shared worker settings and OpenBao custody (#5530)
+
+The qualified native local-only fixture and the non-authorizing remote
+input adapter now use the same fixed Runner settings writer and effective
+configuration contract. Only nonsecret output suppression and bounded
+timeout settings are written to a fresh private worker tmpfs env/settings;
+TMPDIR is also confined to that workspace. No provider token, envvars,
+SSH keys or inventory is serialized into settings. This does not yet
+invoke the production launcher or prove process cessation.
+
+For the three-VM pilot, retain the existing OpenBao-backed immutable
+inventory path under #5257: canonical KAORI asset identities and Git
+source authority, exact provider cluster/mount/version and content digest,
+CAS-create and readback. SSH credentials use separate scoped provider
+references under #5204; the worker may resolve exact material only after
+admission. No secret value in JobExecution, broker, Git or UI readback.
+Selective ENV migration remains governed by #5206 and its existing
+[bootstrap model](../architecture/internal-secret-configuration-bootstrap.md).
+Do not move OpenBao storage credentials, unseal/recovery custody, provider
+trust roots or required independent bootstrap identity into the only store
+they are needed to start. No ENV value relocation, provider write, new
+configuration key or runtime activation is performed by this change.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

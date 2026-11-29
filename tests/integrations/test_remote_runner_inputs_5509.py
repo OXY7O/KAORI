@@ -1,6 +1,8 @@
 """Offline Runner input assembly; synthetic source/SSH artifacts only."""
 
+import json
 from dataclasses import replace
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,11 @@ from app.infrastructure_automation import remote_preflight_source as source
 from app.infrastructure_automation import remote_runner_inputs as service
 from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+from app.infrastructure_automation.remote_runner_settings import (
+    remote_runner_settings,
+    remote_runner_settings_effective,
+    stage_remote_runner_settings,
+)
 from app.infrastructure_automation.source import AutomationPilotDenied
 
 _TARGETS = tuple(
@@ -71,7 +78,14 @@ def test_fixed_inputs_without_environment_inheritance(artifacts, monkeypatch):
         assert env['ANSIBLE_HOST_KEY_CHECKING'] == 'True'
         assert env['ANSIBLE_SSH_COMMON_ARGS'] == env['ANSIBLE_SSH_EXTRA_ARGS'] == ''
         assert 'FIXTURE_TOKEN' not in env
-        assert all(path.stat().st_mode & 0o777 == 0o700 for path in (root, root / 'home', root / 'local'))
+        assert env['TMPDIR'] == str(root / 'tmp')
+        paths = (root, root / 'home', root / 'local', root / 'tmp', root / 'env')
+        assert all(path.stat().st_mode & 0o777 == 0o700 for path in paths)
+        settings = root / 'env/settings'
+        assert settings.stat().st_mode & 0o777 == 0o600
+        assert json.loads(settings.read_bytes()) == remote_runner_settings()
+        assert set((root / 'env').iterdir()) == {settings}
+        assert b'secret' not in settings.read_bytes()
     assert not root.exists()
 
 
@@ -149,3 +163,45 @@ def test_workspace_has_no_disk_fallback(artifacts, monkeypatch, tmp_path):
     with pytest.raises(AutomationPilotDenied):
         with service.prepare_remote_runner_inputs(*artifacts, _TARGETS):
             pytest.fail('Foreign SSH bundle yielded inputs')
+
+
+def test_runner_settings_are_fixed_and_checked_without_boolean_integer_coercion():
+    settings = remote_runner_settings()
+    assert settings == {
+        'suppress_output_file': True,
+        'suppress_ansible_output': True,
+        'job_timeout': 60,
+        'idle_timeout': 30,
+    }
+    assert remote_runner_settings_effective(SimpleNamespace(**settings))
+    for key, value in (
+        ('job_timeout', True),
+        ('idle_timeout', '30'),
+        ('suppress_output_file', 1),
+        ('suppress_ansible_output', False),
+    ):
+        assert not remote_runner_settings_effective(SimpleNamespace(**{**settings, key: value}))
+    settings['job_timeout'] = 999
+    assert remote_runner_settings()['job_timeout'] == 60
+
+
+@pytest.mark.parametrize('drift', ['public_root', 'symlink_root', 'existing_env', 'symlink_env'])
+def test_settings_never_overwrite_or_follow_alias(tmp_path, drift):
+    root = tmp_path / 'workspace'
+    root.mkdir(mode=0o700)
+    foreign = tmp_path / 'foreign'
+    foreign.mkdir(mode=0o700)
+    marker = foreign / 'settings'
+    marker.write_text('untouched', encoding='ascii')
+    if drift == 'public_root':
+        root.chmod(0o755)
+    elif drift == 'symlink_root':
+        root.rmdir()
+        root.symlink_to(foreign, target_is_directory=True)
+    elif drift == 'existing_env':
+        (root / 'env').mkdir()
+    else:
+        (root / 'env').symlink_to(foreign, target_is_directory=True)
+    with pytest.raises(AutomationPilotDenied):
+        stage_remote_runner_settings(root)
+    assert marker.read_text(encoding='ascii') == 'untouched'
