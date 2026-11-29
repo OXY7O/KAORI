@@ -19,18 +19,40 @@ from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 _HEX = re.compile(r'[a-f0-9]{64}')
 _EE = re.compile(r'sha256:[a-f0-9]{64}')
-_PARAMETER_KEYS = frozenset({
-    'schema_version', 'actor_id', 'connection_id', 'profile_sha', 'remote_candidate_sha',
-    'ee_digest', 'inventory_fingerprint', 'host_registry_fingerprint',
-    'target_review_fingerprint', 'execution_authorized',
-})
-_NEGATIVE_FLAGS = frozenset({
-    'execution_authorized', 'runtime_attestation_verified', 'full_preflight_verified',
-    'credential_material_accessed', 'ssh_executed', 'mutation_authorized',
-})
-_RESULT_KEYS = _PARAMETER_KEYS | _NEGATIVE_FLAGS | {
-    'source_review_fingerprint', 'worker_review_fingerprint', 'expires_at', 'status',
-}
+_PARAMETER_KEYS = frozenset(
+    {
+        'schema_version',
+        'actor_id',
+        'connection_id',
+        'profile_sha',
+        'remote_candidate_sha',
+        'ee_digest',
+        'inventory_fingerprint',
+        'host_registry_fingerprint',
+        'target_review_fingerprint',
+        'execution_authorized',
+    }
+)
+_NEGATIVE_FLAGS = frozenset(
+    {
+        'execution_authorized',
+        'runtime_attestation_verified',
+        'full_preflight_verified',
+        'credential_material_accessed',
+        'ssh_executed',
+        'mutation_authorized',
+    }
+)
+_RESULT_KEYS = (
+    _PARAMETER_KEYS
+    | _NEGATIVE_FLAGS
+    | {
+        'source_review_fingerprint',
+        'worker_review_fingerprint',
+        'expires_at',
+        'status',
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,8 +116,11 @@ def _matches_receipt(job: JobExecution, receipt: dict[str, Any]) -> bool:
         and all(
             isinstance(receipt[key], str) and _HEX.fullmatch(receipt[key]) is not None
             for key in (
-                'inventory_fingerprint', 'host_registry_fingerprint', 'target_review_fingerprint',
-                'source_review_fingerprint', 'worker_review_fingerprint',
+                'inventory_fingerprint',
+                'host_registry_fingerprint',
+                'target_review_fingerprint',
+                'source_review_fingerprint',
+                'worker_review_fingerprint',
             )
         )
     )
@@ -135,7 +160,10 @@ def review_remote_job_posture(
         )
     if job.status != 'succeeded':
         return RemoteReviewPosture(
-            'blocked', 'Review Blocked', 'blocked', 'The latest review attempt did not succeed; older receipts are not reused.'
+            'blocked',
+            'Review Blocked',
+            'blocked',
+            'The latest review attempt did not succeed; older receipts are not reused.',
         )
     receipt = job.result_summary_json
     if (
@@ -157,23 +185,32 @@ def review_remote_job_posture(
         or metadata.get('execution_environment_digest') != receipt['ee_digest']
     ):
         return RemoteReviewPosture(
-            'source_changed', 'Source Changed', 'blocked', 'The committed source or execution environment must be requalified.'
+            'source_changed',
+            'Source Changed',
+            'blocked',
+            'The committed source or execution environment must be requalified.',
         )
     if now >= expires_at:
         return RemoteReviewPosture(
             'expired', 'Review Expired', 'blocked', 'The recorded review validity has ended; a new review is required.'
         )
     return RemoteReviewPosture(
-        'historical', 'Historical Review', 'attention',
+        'historical',
+        'Historical Review',
+        'attention',
         'A review receipt was recorded. Current access, native runtime, SSH and full preflight are not verified here.',
     )
 
 
 def committed_remote_review_posture(connection: IntegrationInstance) -> RemoteReviewPosture:
     """Use the newest attempt, irrespective of success or failure."""
-    job = JobExecution.query.filter_by(
-        integration_type='configuration_automation',
-        integration_instance_id=connection.id,
-        operation=REVIEW_OPERATION,
-    ).order_by(JobExecution.created_at.desc(), JobExecution.id.desc()).first()
+    job = (
+        JobExecution.query.filter_by(
+            integration_type='configuration_automation',
+            integration_instance_id=connection.id,
+            operation=REVIEW_OPERATION,
+        )
+        .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
+        .first()
+    )
     return review_remote_job_posture(connection, job, now=datetime.now(UTC))

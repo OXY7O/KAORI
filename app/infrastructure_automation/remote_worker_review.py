@@ -109,8 +109,10 @@ def resolve_remote_worker_review(
         or any(
             not isinstance(value, str) or _HEX.fullmatch(value) is None
             for value in (
-                source.fingerprint, target.access_fingerprint,
-                target.inventory_fingerprint, target.host_registry_fingerprint,
+                source.fingerprint,
+                target.access_fingerprint,
+                target.inventory_fingerprint,
+                target.host_registry_fingerprint,
             )
         )
         or re.fullmatch(r'sha256:[a-f0-9]{64}', target.ee_digest) is None
@@ -132,8 +134,14 @@ def resolve_remote_worker_review(
         if not isinstance(payload, dict) or not isinstance(signature, str) or _SIGNATURE.fullmatch(signature) is None:
             return None
         if set(payload) != {
-            'schema', 'state', 'selector', 'provenance_evidence_ref',
-            'target_authority_ref', 'reviewer_id', 'issued_at', 'expires_at',
+            'schema',
+            'state',
+            'selector',
+            'provenance_evidence_ref',
+            'target_authority_ref',
+            'reviewer_id',
+            'issued_at',
+            'expires_at',
         }:
             return None
         if (
@@ -151,7 +159,8 @@ def resolve_remote_worker_review(
             return None
         issued, expires = _utc_time(payload['issued_at']), _utc_time(payload['expires_at'])
         if (
-            issued is None or expires is None
+            issued is None
+            or expires is None
             or not issued <= now < expires <= target.expires_at
             or not timedelta(0) < expires - issued <= _MAX_VALIDITY
             or not verify_statement(

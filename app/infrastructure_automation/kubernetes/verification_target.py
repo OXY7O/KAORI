@@ -44,7 +44,8 @@ def canonical_pilot_target(connection: Any, *, cluster_id: str) -> tuple[int, in
     if not isinstance(bindings, list):
         return None
     primary = [
-        item for item in bindings
+        item
+        for item in bindings
         if getattr(item, 'asset_type', None) == 'kubernetes_cluster'
         and getattr(item, 'binding_role', None) == 'primary'
     ]

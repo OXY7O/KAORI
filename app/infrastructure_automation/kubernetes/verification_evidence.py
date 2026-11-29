@@ -52,7 +52,11 @@ def _digest(value: object) -> bool:
 
 
 def _qualify_observation(
-    readback: PilotReadback, intent: PilotVerificationIntent, *, started_at: datetime, now: datetime,
+    readback: PilotReadback,
+    intent: PilotVerificationIntent,
+    *,
+    started_at: datetime,
+    now: datetime,
     target: tuple[int, int, int],
 ) -> dict[str, Any]:
     """Correlate typed bounded observation; this is not attestation verification."""
@@ -67,23 +71,40 @@ def _qualify_observation(
         or now - readback.observed_at > timedelta(minutes=2)
         or readback.plan_fingerprint != intent.plan_fingerprint
         or readback.intent_fingerprint != verification_intent_fingerprint(intent)
-        or readback.cluster_identity_fingerprint != digest({
-            'schema': 'kaori.kubespray.native_cluster_identity.v2',
-            'cluster_id': intent.cluster_id,
-            'namespace_uid': intent.namespace_uid,
-            'kubernetes_connection_id': target[0],
-            'integration_instance_id': target[1],
-            'primary_binding_id': target[2],
-        })
-        or not all(_digest(value) for value in (
-            readback.node_identity_fingerprint, readback.node_runtime_fingerprint, readback.dns_endpoint_fingerprint,
-        ))
-        or type(readback.node_count) is not int or readback.node_count != 3
-        or type(readback.control_plane_count) is not int or readback.control_plane_count != 1
-        or type(readback.worker_count) is not int or readback.worker_count != 2
-        or any(value is not True for value in (
-            readback.api_ready, readback.api_etcd_ready, readback.core_components_ready, readback.dns_deployment_ready,
-        ))
+        or readback.cluster_identity_fingerprint
+        != digest(
+            {
+                'schema': 'kaori.kubespray.native_cluster_identity.v2',
+                'cluster_id': intent.cluster_id,
+                'namespace_uid': intent.namespace_uid,
+                'kubernetes_connection_id': target[0],
+                'integration_instance_id': target[1],
+                'primary_binding_id': target[2],
+            }
+        )
+        or not all(
+            _digest(value)
+            for value in (
+                readback.node_identity_fingerprint,
+                readback.node_runtime_fingerprint,
+                readback.dns_endpoint_fingerprint,
+            )
+        )
+        or type(readback.node_count) is not int
+        or readback.node_count != 3
+        or type(readback.control_plane_count) is not int
+        or readback.control_plane_count != 1
+        or type(readback.worker_count) is not int
+        or readback.worker_count != 2
+        or any(
+            value is not True
+            for value in (
+                readback.api_ready,
+                readback.api_etcd_ready,
+                readback.core_components_ready,
+                readback.dns_deployment_ready,
+            )
+        )
         or readback.provisioning_verified is not False
         or readback.mutation_authorized is not False
     ):
@@ -104,7 +125,8 @@ def _lock_verification_context(
     if (
         not local_security_review_enabled()
         or not _uuid(reservation_id)
-        or type(actor_id) is not int or actor_id <= 0
+        or type(actor_id) is not int
+        or actor_id <= 0
         or not lock_explicit_permissions(actor_id, _PERMISSIONS)
     ):
         raise _deny()
@@ -112,13 +134,12 @@ def _lock_verification_context(
     previous = run.result_summary_json
     if (
         run.status != 'running'
-        or type(run.attempt_count) is not int or run.attempt_count != 1
+        or type(run.attempt_count) is not int
+        or run.attempt_count != 1
         or run.cancel_requested_at is not None
         or run.started_at is None
         or not _aware(run.started_at)
-        or (previous is not None and (
-            not isinstance(previous, dict) or 'recovery_hold' in previous
-        ))
+        or (previous is not None and (not isinstance(previous, dict) or 'recovery_hold' in previous))
         or type(intent) is not PilotVerificationIntent
         or fingerprint != intent.plan_fingerprint
         or ansible.id != plan.integration_instance_id
@@ -138,8 +159,7 @@ def _lock_verification_context(
     ):
         raise _deny()
     expected = tuple(
-        ExpectedPilotNode(item.host.id, item.host.name, item.host.address, item.role)
-        for item in assignments
+        ExpectedPilotNode(item.host.id, item.host.name, item.host.address, item.role) for item in assignments
     )
     if set(expected) != set(intent.nodes):
         raise _deny()
@@ -164,8 +184,14 @@ def _lock_verification_context(
 
 
 def _candidate_record(
-    *, reservation_id: str, actor_id: int, plan: JobExecution, run: JobExecution,
-    fingerprint: str, summary: dict[str, Any], recorded_at: datetime,
+    *,
+    reservation_id: str,
+    actor_id: int,
+    plan: JobExecution,
+    run: JobExecution,
+    fingerprint: str,
+    summary: dict[str, Any],
+    recorded_at: datetime,
 ) -> dict[str, Any]:
     evidence = {
         'schema_version': 1,
@@ -202,8 +228,12 @@ def stage_partial_verification_evidence(
     observer provenance remain separate obligations. No enabled caller exists.
     """
     plan, run, fingerprint, target = _lock_verification_context(
-        reservation_id=reservation_id, actor_id=actor_id, ansible=ansible, assignments=assignments,
-        kubernetes=kubernetes, intent=intent,
+        reservation_id=reservation_id,
+        actor_id=actor_id,
+        ansible=ansible,
+        assignments=assignments,
+        kubernetes=kubernetes,
+        intent=intent,
     )
     previous = run.result_summary_json
     if (previous is not None and _SLOT in previous) or _candidate_audits(run.public_id):
@@ -213,18 +243,25 @@ def stage_partial_verification_evidence(
     now = datetime.now(UTC)
     summary = _qualify_observation(readback, intent, started_at=run.started_at, now=now, target=target)
     record = _candidate_record(
-        reservation_id=reservation_id, actor_id=actor_id, plan=plan, run=run,
-        fingerprint=fingerprint, summary=summary, recorded_at=now,
+        reservation_id=reservation_id,
+        actor_id=actor_id,
+        plan=plan,
+        run=run,
+        fingerprint=fingerprint,
+        summary=summary,
+        recorded_at=now,
     )
     run.result_summary_json = {**(previous or {}), _SLOT: record}
-    db.session.add(AuditEvent(
-        actor_user_id=actor_id,
-        target_type='job_execution',
-        target_id=run.public_id,
-        action=_ACTION,
-        summary='Partial Kubernetes verification candidate staged; Run and targets remain unresolved.',
-        metadata_json=record,
-    ))
+    db.session.add(
+        AuditEvent(
+            actor_user_id=actor_id,
+            target_type='job_execution',
+            target_id=run.public_id,
+            action=_ACTION,
+            summary='Partial Kubernetes verification candidate staged; Run and targets remain unresolved.',
+            metadata_json=record,
+        )
+    )
     db.session.flush()
     return record
 
@@ -268,9 +305,17 @@ def _restore_readback(summary: object) -> PilotReadback:
 
 
 def _candidate_audits(run_public_id: str) -> list[AuditEvent]:
-    return list(AuditEvent.query.filter_by(
-        target_type='job_execution', target_id=run_public_id, action=_ACTION,
-    ).order_by(AuditEvent.id).limit(2).populate_existing().all())
+    return list(
+        AuditEvent.query.filter_by(
+            target_type='job_execution',
+            target_id=run_public_id,
+            action=_ACTION,
+        )
+        .order_by(AuditEvent.id)
+        .limit(2)
+        .populate_existing()
+        .all()
+    )
 
 
 def review_current_partial_verification_evidence(
@@ -290,8 +335,12 @@ def review_current_partial_verification_evidence(
     No database writes, provider access, commit or reservation release.
     """
     plan, run, fingerprint, target = _lock_verification_context(
-        reservation_id=reservation_id, actor_id=actor_id, ansible=ansible, assignments=assignments,
-        kubernetes=kubernetes, intent=intent,
+        reservation_id=reservation_id,
+        actor_id=actor_id,
+        ansible=ansible,
+        assignments=assignments,
+        kubernetes=kubernetes,
+        intent=intent,
     )
     previous = run.result_summary_json
     record = previous.get(_SLOT) if isinstance(previous, dict) else None
@@ -307,8 +356,13 @@ def review_current_partial_verification_evidence(
     except PilotVerificationDenied:
         raise _deny() from None
     expected = _candidate_record(
-        reservation_id=reservation_id, actor_id=actor_id, plan=plan, run=run,
-        fingerprint=fingerprint, summary=summary, recorded_at=recorded_at,
+        reservation_id=reservation_id,
+        actor_id=actor_id,
+        plan=plan,
+        run=run,
+        fingerprint=fingerprint,
+        summary=summary,
+        recorded_at=recorded_at,
     )
     # Compare canonical JSON fingerprints rather than Python equality (True == 1).
     if payload_fingerprint(record) != payload_fingerprint(expected):

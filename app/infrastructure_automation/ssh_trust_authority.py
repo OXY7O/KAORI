@@ -135,8 +135,14 @@ def resolve_console_evidence(target: ConsoleTarget, *, now: datetime) -> Console
         if not isinstance(payload, dict) or not isinstance(signature, str) or _SIGNATURE.fullmatch(signature) is None:
             return None
         if set(payload) != {
-            'schema', 'state', 'target', 'source_kind', 'console_asset_ref',
-            'public_key', 'verified_at', 'expires_at',
+            'schema',
+            'state',
+            'target',
+            'source_kind',
+            'console_asset_ref',
+            'public_key',
+            'verified_at',
+            'expires_at',
         }:
             return None
         if (
@@ -152,7 +158,9 @@ def resolve_console_evidence(target: ConsoleTarget, *, now: datetime) -> Console
         verified, expires = _utc_time(payload['verified_at']), _utc_time(payload['expires_at'])
         key = qualify_ed25519_host_key(payload['public_key'], expected_digest=target.host_key_digest)
         if (
-            verified is None or expires is None or key is None
+            verified is None
+            or expires is None
+            or key is None
             or not verified <= now < expires
             or not timedelta(0) < expires - verified <= _MAX_VALIDITY
             or not verify_statement(

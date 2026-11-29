@@ -24,11 +24,13 @@ REMOTE_PLAYBOOK = 'ansible/playbooks/linux_remote_preflight.yml'
 REMOTE_MANIFEST = 'automation/remote_preflight_candidate.json'
 REMOTE_GROUP = 'kaori_remote_pilot'
 
-_ALLOWED_ORIGINS = frozenset({
-    'https://github.com/OXY7O/kaori-operations.git',
-    'https://github.com/OXY7O/kaori-operations',
-    'git@github.com:OXY7O/kaori-operations.git',
-})
+_ALLOWED_ORIGINS = frozenset(
+    {
+        'https://github.com/OXY7O/kaori-operations.git',
+        'https://github.com/OXY7O/kaori-operations',
+        'git@github.com:OXY7O/kaori-operations.git',
+    }
+)
 _EXPECTED_BLOBS = {
     REMOTE_PLAYBOOK: '0a7882fa033c92cc87dcffbbd45f0beb15fc396a',
     REMOTE_MANIFEST: '103972e2bc91d6aff70f154f29c3f532bb1e26d1',
@@ -65,9 +67,7 @@ class RemoteSourceReview:
 
 def _raw_blob(content: bytes) -> str:
     # Git SHA-1 blob identity, not an independent signature or trust authority.
-    return hashlib.sha1(
-        f'blob {len(content)}\0'.encode('ascii') + content, usedforsecurity=False
-    ).hexdigest()
+    return hashlib.sha1(f'blob {len(content)}\0'.encode('ascii') + content, usedforsecurity=False).hexdigest()
 
 
 def _read_pinned_blob(root: Path, filename: str, expected: str) -> bytes:

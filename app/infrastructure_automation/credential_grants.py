@@ -258,22 +258,26 @@ def review_credential_grant_approval(
     # The activation writer serializes local approval transactions. Refuse
     # any overlapping active grant for this principal and assignment, even
     # when another grant has stale metadata or an unqualified proof.
-    candidates = db.session.execute(
-        select(ScopeAccessPolicy)
-        .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
-        .where(
-            ScopeAccessPolicy.id != policy.id,
-            ScopeAccessPolicy.principal_user_id == policy.principal_user_id,
-            ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
-            ScopeAccessPolicy.scope_level == 'automation_credential',
-            AutomationCredentialScopeTarget.ansible_connection_id == target.ansible_connection_id,
-            AutomationCredentialScopeTarget.assignment_id == target.assignment_id,
+    candidates = (
+        db.session.execute(
+            select(ScopeAccessPolicy)
+            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
+            .where(
+                ScopeAccessPolicy.id != policy.id,
+                ScopeAccessPolicy.principal_user_id == policy.principal_user_id,
+                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
+                ScopeAccessPolicy.scope_level == 'automation_credential',
+                AutomationCredentialScopeTarget.ansible_connection_id == target.ansible_connection_id,
+                AutomationCredentialScopeTarget.assignment_id == target.assignment_id,
+            )
+            .order_by(ScopeAccessPolicy.id)
+            .limit(33)
+            .with_for_update(of=ScopeAccessPolicy)
+            .execution_options(populate_existing=True)
         )
-        .order_by(ScopeAccessPolicy.id)
-        .limit(33)
-        .with_for_update(of=ScopeAccessPolicy)
-        .execution_options(populate_existing=True)
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if len(candidates) > 32:
         return None
     for candidate in candidates:
@@ -283,10 +287,7 @@ def review_credential_grant_approval(
         if latest.lifecycle_status == 'active' and (
             latest.effective_from.utcoffset() is None
             or latest.effective_until.utcoffset() is None
-            or (
-                latest.effective_from < current.effective_until
-                and current.effective_from < latest.effective_until
-            )
+            or (latest.effective_from < current.effective_until and current.effective_from < latest.effective_until)
         ):
             return None
     return evidence
@@ -311,9 +312,7 @@ def _latest_revision(policy_id: str) -> ScopeAccessPolicyRevision | None:
     ).scalar_one_or_none()
 
 
-def approve_automation_credential_grant(
-    *, policy_id: str, approver_user_id: int, expected_revision: int
-) -> int:
+def approve_automation_credential_grant(*, policy_id: str, approver_user_id: int, expected_revision: int) -> int:
     """Append independently approved active revision in local review only.
 
     This does not permit material retrieval or dispatch. All inputs are opaque
@@ -324,8 +323,10 @@ def approve_automation_credential_grant(
         begin_security_review_transaction()
         now = datetime.now(UTC)
         evidence = review_credential_grant_approval(
-            policy_id=policy_id, approver_user_id=approver_user_id,
-            expected_revision=expected_revision, now=now,
+            policy_id=policy_id,
+            approver_user_id=approver_user_id,
+            expected_revision=expected_revision,
+            now=now,
         )
         if evidence is None:
             raise ScopedGrantRejected('Credential grant approval is unavailable.')
@@ -398,21 +399,25 @@ def review_current_credential_grant(
         )
     ):
         return None
-    policies = db.session.execute(
-        select(ScopeAccessPolicy)
-        .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
-        .where(
-            ScopeAccessPolicy.principal_user_id == actor_user_id,
-            ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
-            ScopeAccessPolicy.scope_level == 'automation_credential',
-            AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
-            AutomationCredentialScopeTarget.assignment_id == assignment_id,
+    policies = (
+        db.session.execute(
+            select(ScopeAccessPolicy)
+            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
+            .where(
+                ScopeAccessPolicy.principal_user_id == actor_user_id,
+                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
+                ScopeAccessPolicy.scope_level == 'automation_credential',
+                AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
+                AutomationCredentialScopeTarget.assignment_id == assignment_id,
+            )
+            .order_by(ScopeAccessPolicy.id)
+            .limit(33)
+            .with_for_update(of=ScopeAccessPolicy)
+            .execution_options(populate_existing=True)
         )
-        .order_by(ScopeAccessPolicy.id)
-        .limit(33)
-        .with_for_update(of=ScopeAccessPolicy)
-        .execution_options(populate_existing=True)
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if len(policies) > 32:
         return None
     matches = []
@@ -481,23 +486,27 @@ def review_remote_credential_draft(
         )
     ):
         return None
-    policies = db.session.execute(
-        select(ScopeAccessPolicy)
-        .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
-        .where(
-            ScopeAccessPolicy.principal_user_id == actor_user_id,
-            ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
-            ScopeAccessPolicy.scope_level == 'automation_credential',
-            AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
-            AutomationCredentialScopeTarget.assignment_id == assignment_id,
-            AutomationCredentialScopeTarget.source_revision == REMOTE_CANDIDATE_SHA,
-            AutomationCredentialScopeTarget.operation_key == REMOTE_PLAYBOOK,
+    policies = (
+        db.session.execute(
+            select(ScopeAccessPolicy)
+            .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
+            .where(
+                ScopeAccessPolicy.principal_user_id == actor_user_id,
+                ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
+                ScopeAccessPolicy.scope_level == 'automation_credential',
+                AutomationCredentialScopeTarget.ansible_connection_id == connection_id,
+                AutomationCredentialScopeTarget.assignment_id == assignment_id,
+                AutomationCredentialScopeTarget.source_revision == REMOTE_CANDIDATE_SHA,
+                AutomationCredentialScopeTarget.operation_key == REMOTE_PLAYBOOK,
+            )
+            .order_by(ScopeAccessPolicy.id)
+            .limit(33)
+            .with_for_update(of=ScopeAccessPolicy)
+            .execution_options(populate_existing=True)
         )
-        .order_by(ScopeAccessPolicy.id)
-        .limit(33)
-        .with_for_update(of=ScopeAccessPolicy)
-        .execution_options(populate_existing=True)
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if len(policies) > 32:
         return None
     candidates = []

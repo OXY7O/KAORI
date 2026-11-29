@@ -54,7 +54,9 @@ def _private(path: Path, *, directory: bool) -> None:
 
 
 def _check_inputs(
-    source: RemoteSourceSnapshot, ssh: EphemeralSSHFiles, targets: tuple[RemoteFactsTarget, ...],
+    source: RemoteSourceSnapshot,
+    ssh: EphemeralSSHFiles,
+    targets: tuple[RemoteFactsTarget, ...],
 ) -> None:
     if (
         type(source) is not RemoteSourceSnapshot
@@ -108,7 +110,9 @@ def _check_inputs(
 
 @contextmanager
 def prepare_remote_runner_inputs(
-    source: RemoteSourceSnapshot, ssh: EphemeralSSHFiles, targets: tuple[RemoteFactsTarget, ...],
+    source: RemoteSourceSnapshot,
+    ssh: EphemeralSSHFiles,
+    targets: tuple[RemoteFactsTarget, ...],
 ) -> Iterator[RemoteRunnerInputs]:
     """Assemble only fixed inputs for a future separately admitted worker.
 
@@ -148,8 +152,12 @@ def prepare_remote_runner_inputs(
                 'ANSIBLE_RETRY_FILES_ENABLED': 'False',
             }
             inputs = RemoteRunnerInputs(
-                root, (source.root / REMOTE_PLAYBOOK).parent, ssh.inventory,
-                Path(REMOTE_PLAYBOOK).name, REMOTE_GROUP, tuple(sorted(env.items())),
+                root,
+                (source.root / REMOTE_PLAYBOOK).parent,
+                ssh.inventory,
+                Path(REMOTE_PLAYBOOK).name,
+                REMOTE_GROUP,
+                tuple(sorted(env.items())),
             )
         except (OSError, ValueError, TypeError, RuntimeError):
             raise _deny() from None

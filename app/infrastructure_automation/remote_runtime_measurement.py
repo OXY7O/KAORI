@@ -154,9 +154,17 @@ def _verify_receipt(
         if not isinstance(payload, dict) or not isinstance(signature, str) or _SIGNATURE.fullmatch(signature) is None:
             return None
         if set(payload) != {
-            'schema', 'state', 'selector', 'measured_image_digest', 'measurement_evidence_ref',
-            'provenance_evidence_ref', 'target_authority_ref', 'measurer_id',
-            'measured_at', 'issued_at', 'expires_at',
+            'schema',
+            'state',
+            'selector',
+            'measured_image_digest',
+            'measurement_evidence_ref',
+            'provenance_evidence_ref',
+            'target_authority_ref',
+            'measurer_id',
+            'measured_at',
+            'issued_at',
+            'expires_at',
         }:
             return None
         if (
@@ -174,7 +182,9 @@ def _verify_receipt(
             return None
         measured, issued, expires = (_time(payload[key]) for key in ('measured_at', 'issued_at', 'expires_at'))
         if (
-            measured is None or issued is None or expires is None
+            measured is None
+            or issued is None
+            or expires is None
             or not acknowledged_at <= measured <= issued <= now < expires <= deadline
             or now - measured > _MAX_AGE
             or not timedelta(0) < expires - issued <= _MAX_VALIDITY
@@ -226,15 +236,24 @@ def resolve_remote_runtime_measurement(
     ):
         return None
     ack = review_current_activation_acknowledgement(
-        connection_id=connection_id, maker_id=maker_id, checker_id=checker_id,
-        request_fingerprint=request_fingerprint, now=now,
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        now=now,
     )
     request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
     if ack is None or request is None:
         return None
     selector = _selector(
-        request, ack, connection_id=connection_id, maker_id=maker_id, checker_id=checker_id,
-        worker_identity=worker_identity, runtime_identity=runtime_identity, request_fingerprint=request_fingerprint,
+        request,
+        ack,
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+        request_fingerprint=request_fingerprint,
     )
     acknowledged_at, deadline = (_time(ack.get(key)) for key in ('acknowledged_at', 'expires_at'))
     if selector is None or acknowledged_at is None or deadline is None or not acknowledged_at <= now < deadline:
@@ -244,8 +263,11 @@ def resolve_remote_runtime_measurement(
         return None
     # No cached measurement or request can survive a changed/revoked ledger.
     final_ack = review_current_activation_acknowledgement(
-        connection_id=connection_id, maker_id=maker_id, checker_id=checker_id,
-        request_fingerprint=request_fingerprint, now=now,
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        now=now,
     )
     final_request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
     if final_ack != ack or final_request != request:

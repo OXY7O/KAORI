@@ -94,9 +94,7 @@ def _selector(intent: SourceOnlyActivationIntent) -> dict[str, Any]:
     }
 
 
-def _record(
-    intent: SourceOnlyActivationIntent, *, issued_at: datetime, expires_at: datetime
-) -> dict[str, Any]:
+def _record(intent: SourceOnlyActivationIntent, *, issued_at: datetime, expires_at: datetime) -> dict[str, Any]:
     selector = _selector(intent)
     if not issued_at < expires_at <= min(intent.expires_at, issued_at + _MAX_VALIDITY):
         raise _deny()
@@ -154,9 +152,8 @@ def request_remote_runtime_activation(*, connection_id: int, actor_id: int) -> d
                 or existing.get('runtime_activation_authorized') is not False
                 or existing.get('execution_authorized') is not False
                 or existing.get('mutation_authorized') is not False
-                or existing.get('request_fingerprint') != payload_fingerprint({
-                    key: value for key, value in existing.items() if key != 'request_fingerprint'
-                })
+                or existing.get('request_fingerprint')
+                != payload_fingerprint({key: value for key, value in existing.items() if key != 'request_fingerprint'})
             ):
                 raise _deny()
             previous_expiry = _time(existing.get('expires_at'))
@@ -168,14 +165,16 @@ def request_remote_runtime_activation(*, connection_id: int, actor_id: int) -> d
             raise _deny()
         expiry = min(intent.expires_at, fresh.expires_at, fresh_now + _MAX_VALIDITY)
         record = _record(fresh, issued_at=fresh_now, expires_at=expiry)
-        db.session.add(AuditEvent(
-            actor_user_id=actor_id,
-            target_type=_TARGET,
-            target_id=str(connection_id),
-            action=_ACTION,
-            summary='Runtime activation requested; independent admission remains pending.',
-            metadata_json=record,
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=actor_id,
+                target_type=_TARGET,
+                target_id=str(connection_id),
+                action=_ACTION,
+                summary='Runtime activation requested; independent admission remains pending.',
+                metadata_json=record,
+            )
+        )
         db.session.commit()
         committed = True
         return record
@@ -184,13 +183,14 @@ def request_remote_runtime_activation(*, connection_id: int, actor_id: int) -> d
             db.session.rollback()
 
 
-def review_current_activation_request(
-    *, connection_id: int, actor_id: int, now: datetime
-) -> dict[str, Any] | None:
+def review_current_activation_request(*, connection_id: int, actor_id: int, now: datetime) -> dict[str, Any] | None:
     """Read exact current request in caller-owned locked transaction; never a permit."""
     if (
-        not review_enabled() or not _actor(connection_id) or not _actor(actor_id)
-        or not isinstance(now, datetime) or now.utcoffset() is None
+        not review_enabled()
+        or not _actor(connection_id)
+        or not _actor(actor_id)
+        or not isinstance(now, datetime)
+        or now.utcoffset() is None
         or not lock_explicit_permissions(actor_id, _PERMISSIONS)
     ):
         return None
@@ -217,11 +217,22 @@ _ACK_TARGET = 'automation_remote_activation_acknowledgement'
 _ACK_ACTION = 'automation.remote.activation_acknowledged'
 _ACK_STATUS = 'acknowledged_pending_external_admission'
 _ACK_REVOKE = 'automation.remote.activation_acknowledgement_revoked'
-_ACK_FIELDS = frozenset({
-    'schema_version', 'status', 'connection_id', 'request_fingerprint', 'requested_by',
-    'acknowledged_by', 'acknowledged_at', 'expires_at', 'runtime_activation_authorized',
-    'execution_authorized', 'mutation_authorized', 'acknowledgement_fingerprint',
-})
+_ACK_FIELDS = frozenset(
+    {
+        'schema_version',
+        'status',
+        'connection_id',
+        'request_fingerprint',
+        'requested_by',
+        'acknowledged_by',
+        'acknowledged_at',
+        'expires_at',
+        'runtime_activation_authorized',
+        'execution_authorized',
+        'mutation_authorized',
+        'acknowledgement_fingerprint',
+    }
+)
 
 
 def _latest_ack(connection_id: int) -> AuditEvent | None:
@@ -234,9 +245,7 @@ def _latest_ack(connection_id: int) -> AuditEvent | None:
     )
 
 
-def _ack_record(
-    request: dict[str, Any], *, checker_id: int, acknowledged_at: datetime
-) -> dict[str, Any]:
+def _ack_record(request: dict[str, Any], *, checker_id: int, acknowledged_at: datetime) -> dict[str, Any]:
     maker_id = request.get('requested_by')
     issued, expiry = (_time(request.get(key)) for key in ('issued_at', 'expires_at'))
     fingerprint = request.get('request_fingerprint')
@@ -273,9 +282,7 @@ def _ack_record(
     return {**record, 'acknowledgement_fingerprint': payload_fingerprint(record)}
 
 
-def _historical_ack(
-    record: object, *, connection_id: int
-) -> dict[str, Any] | None:
+def _historical_ack(record: object, *, connection_id: int) -> dict[str, Any] | None:
     """Validate the immutable redacted historical shape without granting currentness."""
     if not isinstance(record, dict) or set(record) != _ACK_FIELDS:
         return None
@@ -297,20 +304,22 @@ def _historical_ack(
             not isinstance(record.get(key), str) or _HEX.fullmatch(record[key]) is None
             for key in ('request_fingerprint', 'acknowledgement_fingerprint')
         )
-        or any(record.get(key) is not False for key in (
-            'runtime_activation_authorized', 'execution_authorized', 'mutation_authorized',
-        ))
-        or record['acknowledgement_fingerprint'] != payload_fingerprint({
-            key: value for key, value in record.items() if key != 'acknowledgement_fingerprint'
-        })
+        or any(
+            record.get(key) is not False
+            for key in (
+                'runtime_activation_authorized',
+                'execution_authorized',
+                'mutation_authorized',
+            )
+        )
+        or record['acknowledgement_fingerprint']
+        != payload_fingerprint({key: value for key, value in record.items() if key != 'acknowledgement_fingerprint'})
     ):
         return None
     return dict(record)
 
 
-def _revocation_record(
-    record: dict[str, Any], *, actor_id: int, now: datetime
-) -> dict[str, Any]:
+def _revocation_record(record: dict[str, Any], *, actor_id: int, now: datetime) -> dict[str, Any]:
     revoked = {
         'schema_version': 1,
         'status': 'revoked',
@@ -385,14 +394,16 @@ def acknowledge_remote_activation_request(
         if fresh is None or payload_fingerprint(fresh) != payload_fingerprint(request):
             raise _deny()
         record = _ack_record(fresh, checker_id=checker_id, acknowledged_at=fresh_now)
-        db.session.add(AuditEvent(
-            actor_user_id=checker_id,
-            target_type=_ACK_TARGET,
-            target_id=str(connection_id),
-            action=_ACK_ACTION,
-            summary='Independent activation request acknowledgement; external admission pending.',
-            metadata_json=record,
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=checker_id,
+                target_type=_ACK_TARGET,
+                target_id=str(connection_id),
+                action=_ACK_ACTION,
+                summary='Independent activation request acknowledgement; external admission pending.',
+                metadata_json=record,
+            )
+        )
         db.session.commit()
         committed = True
         return record
@@ -478,14 +489,16 @@ def revoke_remote_activation_acknowledgement(
         if acknowledged_at is None or now < acknowledged_at:
             raise _deny()
         revoked = _revocation_record(record, actor_id=actor_id, now=now)
-        db.session.add(AuditEvent(
-            actor_user_id=actor_id,
-            target_type=_ACK_TARGET,
-            target_id=str(connection_id),
-            action=_ACK_REVOKE,
-            summary='Independent activation request acknowledgement revoked.',
-            metadata_json=revoked,
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=actor_id,
+                target_type=_ACK_TARGET,
+                target_id=str(connection_id),
+                action=_ACK_REVOKE,
+                summary='Independent activation request acknowledgement revoked.',
+                metadata_json=revoked,
+            )
+        )
         db.session.commit()
         committed = True
         return revoked

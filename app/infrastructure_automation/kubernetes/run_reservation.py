@@ -57,10 +57,12 @@ def _resource_keys(connection_id: int, assignments: list[AutomationInventoryAssi
         for item in assignments:
             if item.integration_instance_id != connection_id or not item.enabled or item.host is None:
                 raise _deny()
-            keys.extend((
-                host_resource(item.host_id),
-                endpoint_resource(item.host.address),
-            ))
+            keys.extend(
+                (
+                    host_resource(item.host_id),
+                    endpoint_resource(item.host.address),
+                )
+            )
     except ValueError:
         raise _deny() from None
     if len(set(keys)) != 7:
@@ -72,17 +74,21 @@ def _plan_targets(connection_id: int, approval: dict) -> tuple[JobExecution, tup
     connection = db.session.get(IntegrationInstance, connection_id, with_for_update=True, populate_existing=True)
     if connection is None:
         raise _deny()
-    assignments = list(db.session.execute(
-        select(AutomationInventoryAssignment)
-        .where(
-            AutomationInventoryAssignment.integration_instance_id == connection_id,
-            AutomationInventoryAssignment.enabled.is_(True),
+    assignments = list(
+        db.session.execute(
+            select(AutomationInventoryAssignment)
+            .where(
+                AutomationInventoryAssignment.integration_instance_id == connection_id,
+                AutomationInventoryAssignment.enabled.is_(True),
+            )
+            .order_by(AutomationInventoryAssignment.host_id)
+            .limit(4)
+            .with_for_update(of=AutomationInventoryAssignment)
+            .execution_options(populate_existing=True)
         )
-        .order_by(AutomationInventoryAssignment.host_id)
-        .limit(4)
-        .with_for_update(of=AutomationInventoryAssignment)
-        .execution_options(populate_existing=True)
-    ).scalars().all())
+        .scalars()
+        .all()
+    )
     for item in assignments:
         db.session.refresh(item.host, with_for_update=True)
     registry = preview_inventory_intent(connection, assignments)
@@ -123,10 +129,12 @@ def reserve_review_targets(*, connection_id: int, plan_fingerprint: str, actor_i
             raise _deny()
         job, keys = _plan_targets(connection_id, approval)
         existing = db.session.execute(
-            select(AutomationRunTargetClaim.id).where(
+            select(AutomationRunTargetClaim.id)
+            .where(
                 (AutomationRunTargetClaim.active_resource_key.in_(keys))
                 | (AutomationRunTargetClaim.plan_job_id == job.id)
-            ).limit(1)
+            )
+            .limit(1)
         ).scalar_one_or_none()
         if existing is not None:
             raise _deny()
@@ -137,32 +145,36 @@ def reserve_review_targets(*, connection_id: int, plan_fingerprint: str, actor_i
         if current != approval:
             raise _deny()
         reservation_id = str(uuid4())
-        db.session.add_all([
-            AutomationRunTargetClaim(
-                reservation_id=reservation_id,
-                plan_job_id=job.id,
-                resource_key=key,
-                active_resource_key=key,
-                plan_fingerprint=plan_fingerprint,
-                reserved_by_user_id=actor_id,
-                reserved_at=now,
+        db.session.add_all(
+            [
+                AutomationRunTargetClaim(
+                    reservation_id=reservation_id,
+                    plan_job_id=job.id,
+                    resource_key=key,
+                    active_resource_key=key,
+                    plan_fingerprint=plan_fingerprint,
+                    reserved_by_user_id=actor_id,
+                    reserved_at=now,
+                )
+                for key in keys
+            ]
+        )
+        db.session.add(
+            AuditEvent(
+                actor_user_id=actor_id,
+                target_type=_TARGET,
+                target_id=reservation_id,
+                action=_RESERVED,
+                summary='Persistent pilot review target reservation; Run remains blocked.',
+                metadata_json={
+                    'connection_id': connection_id,
+                    'plan_job_public_id': job.public_id,
+                    'plan_fingerprint': plan_fingerprint,
+                    'resource_count': len(keys),
+                    'execution_authorized': False,
+                },
             )
-            for key in keys
-        ])
-        db.session.add(AuditEvent(
-            actor_user_id=actor_id,
-            target_type=_TARGET,
-            target_id=reservation_id,
-            action=_RESERVED,
-            summary='Persistent pilot review target reservation; Run remains blocked.',
-            metadata_json={
-                'connection_id': connection_id,
-                'plan_job_public_id': job.public_id,
-                'plan_fingerprint': plan_fingerprint,
-                'resource_count': len(keys),
-                'execution_authorized': False,
-            },
-        ))
+        )
         db.session.commit()
         committed = True
         return reservation_id
@@ -175,7 +187,11 @@ def reserve_review_targets(*, connection_id: int, plan_fingerprint: str, actor_i
 
 def _require_reservation_id(reservation_id: str) -> None:
     try:
-        if not isinstance(reservation_id, str) or len(reservation_id) != 36 or str(UUID(reservation_id)) != reservation_id:
+        if (
+            not isinstance(reservation_id, str)
+            or len(reservation_id) != 36
+            or str(UUID(reservation_id)) != reservation_id
+        ):
             raise _deny()
     except ValueError:
         raise _deny() from None
@@ -183,25 +199,34 @@ def _require_reservation_id(reservation_id: str) -> None:
 
 def _reservation_rows(reservation_id: str) -> list[AutomationRunTargetClaim]:
     _require_reservation_id(reservation_id)
-    return list(db.session.execute(
-        select(AutomationRunTargetClaim)
-        .where(AutomationRunTargetClaim.reservation_id == reservation_id)
-        .order_by(AutomationRunTargetClaim.resource_key)
-        .limit(8)
-        .with_for_update(of=AutomationRunTargetClaim)
-        .execution_options(populate_existing=True)
-    ).scalars().all())
+    return list(
+        db.session.execute(
+            select(AutomationRunTargetClaim)
+            .where(AutomationRunTargetClaim.reservation_id == reservation_id)
+            .order_by(AutomationRunTargetClaim.resource_key)
+            .limit(8)
+            .with_for_update(of=AutomationRunTargetClaim)
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
 
 
 def _existing_adoption(reservation_id: str, plan_job_id: int) -> bool:
-    return db.session.execute(
-        select(AutomationRunReservationAdoption.id)
-        .where(or_(
-            AutomationRunReservationAdoption.reservation_id == reservation_id,
-            AutomationRunReservationAdoption.plan_job_id == plan_job_id,
-        ))
-        .limit(1)
-    ).scalar_one_or_none() is not None
+    return (
+        db.session.execute(
+            select(AutomationRunReservationAdoption.id)
+            .where(
+                or_(
+                    AutomationRunReservationAdoption.reservation_id == reservation_id,
+                    AutomationRunReservationAdoption.plan_job_id == plan_job_id,
+                )
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        is not None
+    )
 
 
 def lock_reserved_plan(
@@ -234,9 +259,12 @@ def lock_reserved_plan(
         or _existing_adoption(reservation_id, plan.id)
     ):
         raise _deny()
-    if review_current_plan_acknowledgement(
-        connection_id=connection_id, plan_fingerprint=plan_fingerprint, now=datetime.now(UTC)
-    ) != approval:
+    if (
+        review_current_plan_acknowledgement(
+            connection_id=connection_id, plan_fingerprint=plan_fingerprint, now=datetime.now(UTC)
+        )
+        != approval
+    ):
         raise _deny()
     return plan
 
@@ -272,8 +300,10 @@ def _require_staged_child(
     if (
         not isinstance(payload, dict)
         or not matches_review_run_envelope(
-            payload, reservation_id=reservation_id,
-            plan_job_public_id=plan.public_id, plan_fingerprint=plan_fingerprint,
+            payload,
+            reservation_id=reservation_id,
+            plan_job_public_id=plan.public_id,
+            plan_fingerprint=plan_fingerprint,
         )
         or payload_fingerprint(payload) != child.parameter_fingerprint
     ):
@@ -302,13 +332,20 @@ def _require_run_spec(
         or spec.max_attempts != 1
         or spec.celery_task_id is not None
         or not matches_review_run_envelope(
-            spec.parameters, reservation_id=reservation_id,
-            plan_job_public_id=plan.public_id, plan_fingerprint=plan_fingerprint,
+            spec.parameters,
+            reservation_id=reservation_id,
+            plan_job_public_id=plan.public_id,
+            plan_fingerprint=plan_fingerprint,
         )
-        or (spec.payload is not None and not matches_review_run_envelope(
-            spec.payload, reservation_id=reservation_id,
-            plan_job_public_id=plan.public_id, plan_fingerprint=plan_fingerprint,
-        ))
+        or (
+            spec.payload is not None
+            and not matches_review_run_envelope(
+                spec.payload,
+                reservation_id=reservation_id,
+                plan_job_public_id=plan.public_id,
+                plan_fingerprint=plan_fingerprint,
+            )
+        )
     ):
         raise _deny()
 
@@ -324,8 +361,10 @@ def stage_run_reservation_adoption(
     follows from staging. A competing or previously committed child denies.
     """
     plan = lock_reserved_plan(
-        reservation_id=reservation_id, connection_id=connection_id,
-        plan_fingerprint=plan_fingerprint, actor_id=actor_id,
+        reservation_id=reservation_id,
+        connection_id=connection_id,
+        plan_fingerprint=plan_fingerprint,
+        actor_id=actor_id,
     )
     _require_run_spec(
         run_spec, plan, reservation_id=reservation_id, plan_fingerprint=plan_fingerprint, actor_id=actor_id
@@ -338,29 +377,35 @@ def stage_run_reservation_adoption(
     child, created = stage_job_execution(run_spec)
     if not created:
         raise _deny()
-    _require_staged_child(child, plan, reservation_id=reservation_id, plan_fingerprint=plan_fingerprint, actor_id=actor_id)
-    db.session.add(AutomationRunReservationAdoption(
-        reservation_id=reservation_id,
-        plan_job_id=plan.id,
-        run_job_id=child.id,
-        adopted_by_user_id=actor_id,
-        adopted_at=datetime.now(UTC),
-    ))
-    db.session.add(AuditEvent(
-        actor_user_id=actor_id,
-        target_type=_TARGET,
-        target_id=reservation_id,
-        action=_ADOPTED,
-        summary='Pilot reservation correlated with canonical child execution; not an execution permit.',
-        metadata_json={
-            'connection_id': connection_id,
-            'plan_job_public_id': plan.public_id,
-            'run_job_public_id': child.public_id,
-            'plan_fingerprint': plan_fingerprint,
-            'resource_count': 7,
-            'execution_authorized': False,
-        },
-    ))
+    _require_staged_child(
+        child, plan, reservation_id=reservation_id, plan_fingerprint=plan_fingerprint, actor_id=actor_id
+    )
+    db.session.add(
+        AutomationRunReservationAdoption(
+            reservation_id=reservation_id,
+            plan_job_id=plan.id,
+            run_job_id=child.id,
+            adopted_by_user_id=actor_id,
+            adopted_at=datetime.now(UTC),
+        )
+    )
+    db.session.add(
+        AuditEvent(
+            actor_user_id=actor_id,
+            target_type=_TARGET,
+            target_id=reservation_id,
+            action=_ADOPTED,
+            summary='Pilot reservation correlated with canonical child execution; not an execution permit.',
+            metadata_json={
+                'connection_id': connection_id,
+                'plan_job_public_id': plan.public_id,
+                'run_job_public_id': child.public_id,
+                'plan_fingerprint': plan_fingerprint,
+                'resource_count': 7,
+                'execution_authorized': False,
+            },
+        )
+    )
     db.session.flush()
     return child
 
@@ -379,11 +424,16 @@ def release_review_targets(*, reservation_id: str, actor_id: int) -> None:
             raise _deny()
         # Match adoption's Plan-before-claim lock order. Resolve the identity
         # first, then revalidate the entire group under the locked Plan.
-        plan_ids = db.session.execute(
-            select(AutomationRunTargetClaim.plan_job_id)
-            .where(AutomationRunTargetClaim.reservation_id == reservation_id)
-            .distinct().limit(2)
-        ).scalars().all()
+        plan_ids = (
+            db.session.execute(
+                select(AutomationRunTargetClaim.plan_job_id)
+                .where(AutomationRunTargetClaim.reservation_id == reservation_id)
+                .distinct()
+                .limit(2)
+            )
+            .scalars()
+            .all()
+        )
         if len(plan_ids) != 1:
             raise _deny()
         job = db.session.get(JobExecution, plan_ids[0], with_for_update=True, populate_existing=True)
@@ -415,19 +465,21 @@ def release_review_targets(*, reservation_id: str, actor_id: int) -> None:
         for row in rows:
             row.active_resource_key = None
             row.released_at = now
-        db.session.add(AuditEvent(
-            actor_user_id=actor_id,
-            target_type=_TARGET,
-            target_id=reservation_id,
-            action=_RELEASED,
-            summary='Released never-dispatched pilot review targets.',
-            metadata_json={
-                'plan_job_public_id': job.public_id,
-                'plan_fingerprint': rows[0].plan_fingerprint,
-                'resource_count': len(rows),
-                'execution_authorized': False,
-            },
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=actor_id,
+                target_type=_TARGET,
+                target_id=reservation_id,
+                action=_RELEASED,
+                summary='Released never-dispatched pilot review targets.',
+                metadata_json={
+                    'plan_job_public_id': job.public_id,
+                    'plan_fingerprint': rows[0].plan_fingerprint,
+                    'resource_count': len(rows),
+                    'execution_authorized': False,
+                },
+            )
+        )
         db.session.commit()
         committed = True
     finally:

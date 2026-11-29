@@ -56,9 +56,7 @@ class SourceOnlyActivationIntent:
     execution_authorized: bool = False
 
 
-def review_remote_preflight_target(
-    *, actor_id: int, connection_id: int, now: datetime
-) -> RemoteTargetReview | None:
+def review_remote_preflight_target(*, actor_id: int, connection_id: int, now: datetime) -> RemoteTargetReview | None:
     """Return only qualified exact target evidence to existing review callers."""
     _, target = diagnose_remote_preflight_target(actor_id=actor_id, connection_id=connection_id, now=now)
     return target
@@ -69,7 +67,9 @@ def diagnose_remote_preflight_target(
 ) -> tuple[str, RemoteTargetReview | None]:
     """Return a runtime review target only on the original enabled path."""
     state, evidence = _evaluate_remote_preflight_target(
-        actor_id=actor_id, connection_id=connection_id, now=now,
+        actor_id=actor_id,
+        connection_id=connection_id,
+        now=now,
         allow_source_only_diagnostics=allow_source_only_diagnostics,
     )
     return state, evidence if isinstance(evidence, RemoteTargetReview) else None
@@ -80,7 +80,10 @@ def review_source_only_activation_intent(
 ) -> SourceOnlyActivationIntent | None:
     """Resolve only committed prerequisite identity inside the caller's transaction."""
     _, evidence = _evaluate_remote_preflight_target(
-        actor_id=actor_id, connection_id=connection_id, now=now, allow_source_only_diagnostics=True,
+        actor_id=actor_id,
+        connection_id=connection_id,
+        now=now,
+        allow_source_only_diagnostics=True,
     )
     return evidence if isinstance(evidence, SourceOnlyActivationIntent) else None
 
@@ -116,17 +119,21 @@ def _evaluate_remote_preflight_target(
     source_sha, ee_digest = metadata.get('source_sha'), metadata.get('execution_environment_digest')
     if not isinstance(source_sha, str) or not isinstance(ee_digest, str) or _EE.fullmatch(ee_digest) is None:
         return 'ee_digest_unqualified', None
-    assignments = list(db.session.execute(
-        select(AutomationInventoryAssignment)
-        .where(
-            AutomationInventoryAssignment.integration_instance_id == connection_id,
-            AutomationInventoryAssignment.enabled.is_(True),
+    assignments = list(
+        db.session.execute(
+            select(AutomationInventoryAssignment)
+            .where(
+                AutomationInventoryAssignment.integration_instance_id == connection_id,
+                AutomationInventoryAssignment.enabled.is_(True),
+            )
+            .order_by(AutomationInventoryAssignment.id)
+            .limit(4)
+            .with_for_update(of=AutomationInventoryAssignment)
+            .execution_options(populate_existing=True)
         )
-        .order_by(AutomationInventoryAssignment.id)
-        .limit(4)
-        .with_for_update(of=AutomationInventoryAssignment)
-        .execution_options(populate_existing=True)
-    ).scalars().all())
+        .scalars()
+        .all()
+    )
     if len(assignments) != 3 or any(assignment.host is None for assignment in assignments):
         return 'topology_unqualified', None
     for assignment in assignments:
@@ -156,18 +163,23 @@ def _evaluate_remote_preflight_target(
         expiries.append(access.expires_at)
     schema = (
         'kaori.automation.source_only_activation_intent.v1'
-        if source_only else 'kaori.automation.remote_preflight_target.v1'
+        if source_only
+        else 'kaori.automation.remote_preflight_target.v1'
     )
-    fingerprint = sha256(canonical_statement({
-        'schema': schema,
-        'connection_id': connection_id,
-        'actor_id': actor_id,
-        'source_sha': source_sha,
-        'execution_environment_digest': ee_digest,
-        'inventory_fingerprint': receipt.fingerprint,
-        'host_registry_fingerprint': preview.inventory_fingerprint,
-        'members': members,
-    })).hexdigest()
+    fingerprint = sha256(
+        canonical_statement(
+            {
+                'schema': schema,
+                'connection_id': connection_id,
+                'actor_id': actor_id,
+                'source_sha': source_sha,
+                'execution_environment_digest': ee_digest,
+                'inventory_fingerprint': receipt.fingerprint,
+                'host_registry_fingerprint': preview.inventory_fingerprint,
+                'members': members,
+            }
+        )
+    ).hexdigest()
     if source_only:
         return 'runtime_activation_required', SourceOnlyActivationIntent(
             connection_id=connection_id,

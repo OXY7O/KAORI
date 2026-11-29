@@ -253,9 +253,7 @@ def review_current_console_trust(
     return evidence
 
 
-def activate_host_console_trust(
-    *, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int
-) -> int:
+def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int) -> int:
     """Append local active trust only from exact independently signed console evidence.
 
     The internal caller supplies authenticated verifier identity. No public
@@ -271,8 +269,12 @@ def activate_host_console_trust(
         if policy is None or target is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
         evidence = review_console_trust_activation(
-            policy, target, requester_id=requester_id, verifier_id=verifier_id,
-            expected_revision=expected_revision, now=datetime.now(UTC),
+            policy,
+            target,
+            requester_id=requester_id,
+            verifier_id=verifier_id,
+            expected_revision=expected_revision,
+            now=datetime.now(UTC),
         )
         if evidence is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')

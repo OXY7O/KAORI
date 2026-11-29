@@ -33,8 +33,9 @@ def has_active_target_claim(*keys: str) -> bool:
     keys. Database uniqueness remains the durable exclusion authority.
     """
     acquire_resource_admission_locks(*sorted(set(keys)))
-    return db.session.execute(
-        select(AutomationRunTargetClaim.id)
-        .where(AutomationRunTargetClaim.active_resource_key.in_(keys))
-        .limit(1)
-    ).scalar_one_or_none() is not None
+    return (
+        db.session.execute(
+            select(AutomationRunTargetClaim.id).where(AutomationRunTargetClaim.active_resource_key.in_(keys)).limit(1)
+        ).scalar_one_or_none()
+        is not None
+    )

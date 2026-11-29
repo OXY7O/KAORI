@@ -123,7 +123,9 @@ def _target_for_job(job: JobExecution, *, now: datetime) -> RemoteTargetReview:
     return target
 
 
-def run_remote_preflight_review(*, job_id: int, task_id: str, connection_id: int, worker_identity: str) -> dict[str, str]:
+def run_remote_preflight_review(
+    *, job_id: int, task_id: str, connection_id: int, worker_identity: str
+) -> dict[str, str]:
     """Claim one queued review attempt, recheck and commit an audited redacted receipt.
 
     A Celery hostname is only correlation with an independently configured
@@ -139,7 +141,9 @@ def run_remote_preflight_review(*, job_id: int, task_id: str, connection_id: int
             return {'status': 'blocked'}
         now = datetime.now(UTC)
         job = _job(job_id)
-        if job is None or not matches_review_job(job, task_id=task_id, connection_id=connection_id, now=now, running=False):
+        if job is None or not matches_review_job(
+            job, task_id=task_id, connection_id=connection_id, now=now, running=False
+        ):
             return {'status': 'blocked'}
         # The row is already locked; the canonical service commits the claim.
         # Redelivery sees running/attempt 1 and cannot claim it again.
@@ -150,7 +154,9 @@ def run_remote_preflight_review(*, job_id: int, task_id: str, connection_id: int
         source = review_remote_source_candidate(source_path)
         now = datetime.now(UTC)
         job = _job(job_id)
-        if job is None or not matches_review_job(job, task_id=task_id, connection_id=connection_id, now=now, running=True):
+        if job is None or not matches_review_job(
+            job, task_id=task_id, connection_id=connection_id, now=now, running=True
+        ):
             raise _deny()
         target = _target_for_job(job, now=now)
         evidence = resolve_remote_worker_review(source, target, worker_identity=worker_identity, now=now)

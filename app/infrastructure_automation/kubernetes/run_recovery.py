@@ -77,9 +77,7 @@ def _stale_reason(run: JobExecution, now: datetime) -> str:
         run.heartbeat_at or run.started_at or run.queued_at, now, 'JOB_RUNNING_STALE_SECONDS', 7200
     ):
         return 'worker_heartbeat_stale'
-    if run.status == 'cancel_requested' and _expired(
-        run.cancel_requested_at, now, 'JOB_CANCEL_GRACE_SECONDS', 120
-    ):
+    if run.status == 'cancel_requested' and _expired(run.cancel_requested_at, now, 'JOB_CANCEL_GRACE_SECONDS', 120):
         return 'cancellation_outcome_unconfirmed'
     raise _deny()
 
@@ -109,8 +107,10 @@ def _historical_fingerprint(plan: JobExecution, adoption: AutomationRunReservati
 
 
 def _require_claims(
-    rows: list[AutomationRunTargetClaim], adoption: AutomationRunReservationAdoption,
-    plan_fingerprint: str, connection_id: int,
+    rows: list[AutomationRunTargetClaim],
+    adoption: AutomationRunReservationAdoption,
+    plan_fingerprint: str,
+    connection_id: int,
 ) -> None:
     keys = {row.resource_key for row in rows}
     if (
@@ -155,8 +155,10 @@ def _require_run(
         or not run.celery_task_id
         or not isinstance(payload, dict)
         or not matches_review_run_envelope(
-            payload, reservation_id=adoption.reservation_id,
-            plan_job_public_id=plan.public_id, plan_fingerprint=fingerprint,
+            payload,
+            reservation_id=adoption.reservation_id,
+            plan_job_public_id=plan.public_id,
+            plan_fingerprint=fingerprint,
         )
         or payload_fingerprint(payload) != run.parameter_fingerprint
     ):
@@ -167,8 +169,9 @@ def _lock_adopted_run(reservation_id: str, owner_id: int) -> tuple[JobExecution,
     # Resolve identity, then use Plan -> claims -> child lock order, matching
     # adoption/review release. Historical evidence remains usable after expiry.
     adoption = db.session.execute(
-        select(AutomationRunReservationAdoption)
-        .where(AutomationRunReservationAdoption.reservation_id == reservation_id)
+        select(AutomationRunReservationAdoption).where(
+            AutomationRunReservationAdoption.reservation_id == reservation_id
+        )
     ).scalar_one_or_none()
     if adoption is None or adoption.adopted_by_user_id == owner_id:
         raise _deny()
@@ -195,8 +198,14 @@ def _lock_adopted_run(reservation_id: str, owner_id: int) -> tuple[JobExecution,
 
 
 def _hold_record(
-    *, reservation_id: str, owner_id: int, plan: JobExecution, run: JobExecution,
-    fingerprint: str, reason: str, recorded_at: datetime,
+    *,
+    reservation_id: str,
+    owner_id: int,
+    plan: JobExecution,
+    run: JobExecution,
+    fingerprint: str,
+    reason: str,
+    recorded_at: datetime,
 ) -> dict[str, Any]:
     return {
         'schema_version': 1,
@@ -217,9 +226,17 @@ def _hold_record(
 
 
 def _recovery_audits(run_public_id: str) -> list[AuditEvent]:
-    return list(AuditEvent.query.filter_by(
-        target_type='job_execution', target_id=run_public_id, action=_ACTION,
-    ).order_by(AuditEvent.id).limit(2).populate_existing().all())
+    return list(
+        AuditEvent.query.filter_by(
+            target_type='job_execution',
+            target_id=run_public_id,
+            action=_ACTION,
+        )
+        .order_by(AuditEvent.id)
+        .limit(2)
+        .populate_existing()
+        .all()
+    )
 
 
 def _recorded_at(value: object) -> datetime:
@@ -243,7 +260,8 @@ def review_current_recovery_hold(*, reservation_id: str, owner_id: int) -> dict[
     if (
         not local_security_review_enabled()
         or not _uuid(reservation_id)
-        or type(owner_id) is not int or owner_id <= 0
+        or type(owner_id) is not int
+        or owner_id <= 0
         or not lock_explicit_permissions(owner_id, _PERMISSIONS)
     ):
         raise _deny()
@@ -257,8 +275,13 @@ def review_current_recovery_hold(*, reservation_id: str, owner_id: int) -> dict[
         raise _deny()
     reason = _stale_reason(run, recorded_at)
     expected = _hold_record(
-        reservation_id=reservation_id, owner_id=owner_id, plan=plan, run=run,
-        fingerprint=fingerprint, reason=reason, recorded_at=recorded_at,
+        reservation_id=reservation_id,
+        owner_id=owner_id,
+        plan=plan,
+        run=run,
+        fingerprint=fingerprint,
+        reason=reason,
+        recorded_at=recorded_at,
     )
     if payload_fingerprint(record) != payload_fingerprint(expected):
         raise _deny()
@@ -299,19 +322,26 @@ def record_run_recovery_hold(*, reservation_id: str, owner_id: int) -> dict:
         if _recovery_audits(run.public_id):
             raise _deny()
         evidence = _hold_record(
-            reservation_id=reservation_id, owner_id=owner_id, plan=plan, run=run,
-            fingerprint=fingerprint, reason=reason, recorded_at=now,
+            reservation_id=reservation_id,
+            owner_id=owner_id,
+            plan=plan,
+            run=run,
+            fingerprint=fingerprint,
+            reason=reason,
+            recorded_at=now,
         )
         run.result_summary_json = {**(previous or {}), 'recovery_hold': evidence}
         run.progress_message = 'Recovery required; worker outcome unverified; targets retained'
-        db.session.add(AuditEvent(
-            actor_user_id=owner_id,
-            target_type='job_execution',
-            target_id=run.public_id,
-            action=_ACTION,
-            summary='Independent recovery hold recorded; worker outcome remains unverified.',
-            metadata_json=evidence,
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=owner_id,
+                target_type='job_execution',
+                target_id=run.public_id,
+                action=_ACTION,
+                summary='Independent recovery hold recorded; worker outcome remains unverified.',
+                metadata_json=evidence,
+            )
+        )
         db.session.commit()
         committed = True
         return evidence

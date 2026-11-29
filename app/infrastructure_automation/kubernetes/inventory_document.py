@@ -65,9 +65,8 @@ def build_inventory_document(
 ) -> dict[str, Any]:
     """Build non-executable inventory; only local preparation may opt in before runtime admission."""
     source_only = allow_source_only_preparation is True and is_source_only_inventory_preparation(connection)
-    if (
-        connection.environment not in ('development', 'testing', 'laboratory', 'sandbox')
-        or (connection.enabled is not True and not source_only)
+    if connection.environment not in ('development', 'testing', 'laboratory', 'sandbox') or (
+        connection.enabled is not True and not source_only
     ):
         raise ValueError('A disposable non-production Ansible connection is required.')
     if committed_source_state(connection.metadata_json) != 'checked':
@@ -93,11 +92,7 @@ def build_inventory_document(
         or sum(host['role'] == 'worker' for host in hosts) != 2
         or len({host['name'] for host in hosts}) != 3
         or len({host['address'] for host in hosts}) != 3
-        or any(
-            IPv4Network(f"{host['address']}/32").overlaps(network)
-            for host in hosts
-            for network in (pod, service)
-        )
+        or any(IPv4Network(f'{host["address"]}/32').overlaps(network) for host in hosts for network in (pod, service))
     ):
         raise ValueError('The fixed pilot topology or network intent is unqualified.')
     return {

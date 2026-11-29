@@ -77,7 +77,8 @@ def _child(root: Path, mode: str) -> None:
                 result = data['res']
                 facts = result['ansible_facts']
                 if (
-                    alias not in _ALIASES or alias in seen
+                    alias not in _ALIASES
+                    or alias in seen
                     or data['task_action'] not in ('setup', 'ansible.builtin.setup')
                     or result['changed'] is not False
                     or not isinstance(facts.get('ansible_kernel'), str)
@@ -174,8 +175,16 @@ class NativeRunnerCallbackTests(unittest.TestCase):
             )
             with patch.dict(os.environ, {_MARKER: 'synthetic-parent-only'}):
                 result = subprocess.run(
-                    [sys.executable, '-I', '-c', bootstrap, str(Path.cwd()), str(Path(__file__).resolve()),
-                     str(root), mode],
+                    [
+                        sys.executable,
+                        '-I',
+                        '-c',
+                        bootstrap,
+                        str(Path.cwd()),
+                        str(Path(__file__).resolve()),
+                        str(root),
+                        mode,
+                    ],
                     env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
