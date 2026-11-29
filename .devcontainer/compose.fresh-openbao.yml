@@ -1,0 +1,40 @@
+# #5574: only for explicitly new, isolated DevContainer targets.
+# Never append to the ordinary kaori-dev project.
+services:
+  db:
+    ports: !reset []
+    env_file:
+      - ${KAORI_FRESH_DB_ENV_FILE:?Supply fresh dedicated storage credentials}
+    environment:
+      KAORI_SECRET_STORE_FRESH: "1"
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_PG_TLS_DIR:?Supply fresh PostgreSQL TLS directory}
+        target: /run/kaori-fresh-pg-tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./deploy/server/secret-store:/opt/kaori-secret-store:ro
+      - ./.devcontainer/postgres-init/02-kaori-secret-store-fresh.sh:/docker-entrypoint-initdb.d/02-kaori-secret-store-fresh.sh:ro
+  redis:
+    ports: !reset []
+  workspace:
+    ports: !override
+      - "127.0.0.1:${KAORI_FRESH_WEB_PORT:?Supply an alternate local web port}:5000"
+    environment:
+      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply fresh public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  kaori_postgres_data:
+    external: true
+    name: ${KAORI_FRESH_PROJECT:?Supply fresh project}_kaori_postgres_data
