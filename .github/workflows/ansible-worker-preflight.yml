@@ -10,6 +10,8 @@ on:
       - kaori/issue-5530-native-runner-settings
       - kaori/issue-5545-native-runner-lifecycle
       - kaori/issue-5550-isolated-execution-watchdog
+      - kaori/issue-5552-supervised-native-facts
+      - kaori/issue-5532-report-credential-ownership-review
   pull_request:
     branches:
       - kaori/staging
@@ -32,6 +34,8 @@ on:
       - tests/integrations/test_automation_inventory_store_5257.py
       - tests/integrations/test_automation_inventory_receipt_5257.py
       - tests/integrations/test_native_runner_callback_5515.py
+      - app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py
+      - tests/integrations/test_report_s3_credential_material_5532.py
 
 permissions:
   contents: read
@@ -84,6 +88,12 @@ jobs:
             tests/integrations/test_automation_inventory_receipt_5257.py \
             tests/integrations/test_remote_runner_execution_5545.py \
             tests/integrations/test_remote_execution_watchdog_5550.py
+      - name: Qualify candidate atomic Report credential schema
+        run: |
+          python -m ruff check app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
+          python -m ruff format --diff app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
+          python -m pyright app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py
+          python -m pytest -q -p no:cacheprovider tests/integrations/test_report_s3_credential_material_5532.py
       - name: Validate Celery and Flask CLI registration
         run: |
           python - <<'PY'
@@ -367,3 +377,59 @@ jobs:
             cid=''
             echo "Disposable namespace watchdog $mode PASS"
           done
+
+      - name: Qualify actual missing-root denial under watchdog in worker image
+        run: |
+          set -eu
+          cid=$(docker create --network none --read-only --shm-size=128m \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit=64 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/native.py,readonly" \
+            --entrypoint python kaori-automation-worker:preflight \
+            -c "import runpy; runpy.run_path('/qa/native.py')['_watchdog_facts_probe'](expect_missing_root=True)")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          output=$(timeout --kill-after=2s 85s docker start -a "$cid") || true
+          printf '%s\n' "$output"
+          test "$output" = 'supervised-native-missing-root-denied'
+          test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = 'exited 0 0'
+
+  native-linux-facts:
+    name: Actual supervised facts on disposable Linux VM
+    needs: focused-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned local qualification toolchain
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements/dev.txt
+          python -m pip install --disable-pip-version-check -r requirements/automation-worker.txt
+      - name: Require actual complete Linux facts in disposable networkless namespace
+        run: |
+          set -eu
+          # Hosted ephemeral VM only. Root prepares namespaces and private tmpfs,
+          # then drops identity, capabilities and privilege elevation BEFORE
+          # loading repository Python. No provider/SSH or production credentials.
+          python_bin="$(command -v python)"
+          uid_num="$(id -u)"
+          gid_num="$(id -g)"
+          test "$uid_num" != 0
+          output=$(timeout --kill-after=5s 90s sudo -n unshare \
+            --mount --pid --net --fork --kill-child=SIGKILL --mount-proc \
+            /bin/sh -eu -c '
+              umount /dev/shm
+              mount -t tmpfs -o rw,nosuid,nodev,mode=1777,size=128m tmpfs /dev/shm
+              exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+                --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+                env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/tmp \
+                "$3" -I -c "import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); runpy.run_path(str(Path.cwd() / \"tests/integrations/test_native_runner_callback_5515.py\"))[\"_watchdog_facts_probe\"]()"
+            ' sh "$uid_num" "$gid_num" "$python_bin")
+          printf '%s\n' "$output"
+          test "$output" = 'supervised-native-facts-qualified'

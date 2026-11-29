@@ -105,6 +105,9 @@ this is not encryption or guaranteed memory zeroization. Synthetic negative
 fixtures cover missing, partial, malformed, extra and wrong-schema fields
 even with legacy ENV present. No provider read, version qualification,
 consumer wiring or source selector is added; executable QA pending.
+The existing scoped pilot preflight now also verifies this separate
+synthetic credential schema (lint, format, typing and regression).
+No worker or Report provider access is exercised by these tests.
 
 A synthetic pair fixture, independent provider authorization, Archive
 compatibility review, Report worker/web readiness and recovery evidence
