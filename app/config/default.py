@@ -142,6 +142,13 @@ class Config:
         '',
     )
 
+    DATABASE_URL_SOURCE = _env_str('DATABASE_URL_SOURCE', 'env')
+    DATABASE_OPENBAO_VERSION = _env_optional_str('DATABASE_OPENBAO_VERSION')
+    DATABASE_MATERIAL_FILE = _env_optional_str('DATABASE_MATERIAL_FILE')
+    REDIS_CONNECTION_SOURCE = _env_str('REDIS_CONNECTION_SOURCE', 'env')
+    REDIS_OPENBAO_VERSION = _env_optional_str('REDIS_OPENBAO_VERSION')
+    REDIS_MATERIAL_FILE = _env_optional_str('REDIS_MATERIAL_FILE')
+
     SQLALCHEMY_DATABASE_URI = _env_str(
         'DATABASE_URL',
     )
@@ -154,12 +161,12 @@ class Config:
 
     CELERY_BROKER_URL = _env_str(
         'CELERY_BROKER_URL',
-        REDIS_URL or 'redis://redis:6379/1',
+        (REDIS_URL or 'redis://redis:6379/1') if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     CELERY_RESULT_BACKEND = _env_str(
         'CELERY_RESULT_BACKEND',
-        REDIS_URL or 'redis://redis:6379/3',
+        (REDIS_URL or 'redis://redis:6379/3') if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     CELERY_RESULT_EXPIRES_SECONDS = _env_int(
@@ -493,7 +500,7 @@ class Config:
 
     RATELIMIT_STORAGE_URI = _env_str(
         'RATELIMIT_STORAGE_URI',
-        'memory://',
+        'memory://' if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     # Explicit environment authorization; never activate lockout on deployment.
