@@ -12,7 +12,10 @@ from sqlalchemy import select, text
 
 from app.infrastructure_automation import remote_credential_rehearsal as service
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
-from app.infrastructure_automation.remote_credential_transition import RemoteCredentialTransitionReview, _ReplacementMember
+from app.infrastructure_automation.remote_credential_transition import (
+    RemoteCredentialTransitionReview,
+    _ReplacementMember,
+)
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.notification import Notification
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
@@ -37,9 +40,7 @@ def postgres_rehearsal(monkeypatch):
         unique = uuid4().hex
         members = []
         with session.begin():
-            users = [
-                User(username=f'qa-{unique}-{i}', email=f'{unique}-{i}@example.invalid') for i in range(4)
-            ]
+            users = [User(username=f'qa-{unique}-{i}', email=f'{unique}-{i}@example.invalid') for i in range(4)]
             provider = IntegrationInstance(
                 integration_type='secrets_pki',
                 provider_key='openbao',
@@ -48,8 +49,13 @@ def postgres_rehearsal(monkeypatch):
                 enabled=False,
             )
             session.add_all([*users, provider])
-            if session.execute(select(Permission).where(Permission.key == CREDENTIAL_USE_PERMISSION)).scalar_one_or_none() is None:
-                session.add(Permission(key=CREDENTIAL_USE_PERMISSION, module='secrets_pki', action='use_automation_credential'))
+            permission = session.execute(
+                select(Permission).where(Permission.key == CREDENTIAL_USE_PERMISSION)
+            ).scalar_one_or_none()
+            if permission is None:
+                session.add(
+                    Permission(key=CREDENTIAL_USE_PERMISSION, module='secrets_pki', action='use_automation_credential')
+                )
             session.flush()
             actor, requester, checker, old_checker = (user.id for user in users)
             provider_id = provider.id
