@@ -217,3 +217,15 @@ def test_activity_audit_register_uses_canonical_pagination_and_literal_search() 
     assert 'noscript_submit=true' in content and 'noscript_submit=true' in administrative
     assert 'Apply Filters' in card and 'Apply Filters' in administrative
     assert 'No Activity Register records match' in content
+
+
+def test_activity_actor_options_use_committed_recent_label_and_keep_selected_key() -> None:
+    queries = read('app/platform_operations/notifications/queries.py')
+    activity = queries.split('def get_notification_activity_context(', 1)[1].split('def get_notification_activity_detail(', 1)[0]
+    assert 'func.row_number()' in activity
+    assert 'partition_by=Notification.actor_key' in activity
+    assert 'order_by=(Notification.created_at.desc(), Notification.id.desc())' in activity
+    assert 'or_(Notification.created_at >= cutoff, Notification.actor_key == normalized_actor_key)' in activity
+    assert 'ranked_actors.c.actor_rank == 1' in activity
+    assert 'Selected actor (no hot evidence)' in activity
+    assert 'func.max(Notification.actor_label)' not in activity
