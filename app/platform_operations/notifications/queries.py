@@ -468,10 +468,12 @@ def get_notification_activity_context(
         .label('actor_rank'),
     ).filter(Notification.actor_key.is_not(None), Notification.actor_label.is_not(None))
     if cutoff is not None:
-        actor_scope = Notification.created_at >= cutoff
         if normalized_actor_key is not None:
-            actor_scope = or_(actor_scope, Notification.actor_key == normalized_actor_key)
-        actor_query = actor_query.filter(actor_scope)
+            actor_query = actor_query.filter(
+                or_(Notification.created_at >= cutoff, Notification.actor_key == normalized_actor_key)
+            )
+        else:
+            actor_query = actor_query.filter(Notification.created_at >= cutoff)
     ranked_actors = actor_query.subquery()
     actor_rows = (
         db.session.query(ranked_actors.c.actor_key, ranked_actors.c.actor_label)
