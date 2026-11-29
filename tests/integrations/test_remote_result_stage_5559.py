@@ -12,7 +12,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select
 
-from app.infrastructure_automation import remote_result_key, remote_result_stage as service
+from app.infrastructure_automation import remote_result_key
+from app.infrastructure_automation import remote_result_stage as service
 from app.infrastructure_automation.remote_result_attempt import RemoteResultAttempt
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied

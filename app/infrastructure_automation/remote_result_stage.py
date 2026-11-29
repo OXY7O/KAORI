@@ -11,7 +11,11 @@ from datetime import UTC, datetime
 
 from app.extensions.db import db
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
-from app.infrastructure_automation.remote_result_attempt import RemoteResultAttempt, _lock_result_attempt, _match_attempt
+from app.infrastructure_automation.remote_result_attempt import (
+    RemoteResultAttempt,
+    _lock_result_attempt,
+    _match_attempt,
+)
 from app.infrastructure_automation.remote_result_key import verify_independently_bound_result
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
@@ -38,9 +42,7 @@ def _stage_authenticated_result(
     wired in this candidate. A savepoint prevents partial staging on error.
     """
     session = db.session()
-    job, binding = _lock_result_attempt(
-        session, job_id=job_id, task_id=task_id, attempt=attempt, now=datetime.now(UTC)
-    )
+    job, binding = _lock_result_attempt(session, job_id=job_id, task_id=task_id, attempt=attempt, now=datetime.now(UTC))
     try:
         with session.begin_nested():
             now = datetime.now(UTC)
