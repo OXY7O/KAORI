@@ -626,9 +626,10 @@ admission before enabling that mode. Because provider updates advance
 authentication_revision, a revision change requires explicit requalification
 of the bound material and an independently reviewed transition procedure;
 do not silently accept an older revision. The candidate resolver implements explicit deployment-owned selection and
-exact native reads for an enabled committed instance; it is not wired to
-login or unsaved/edit validation. Publication, revision transition and
-native delivery/ACL admission remain separate gates.
+exact native reads for an enabled committed instance. LDAP service binds
+and both browser client-secret loaders select it only in explicit OpenBao
+mode. Publication, revision transition and native delivery/ACL admission
+remain separate gates.
 Retain the independent Local Database recovery path throughout qualification.
 
 Candidate selectors (per persisted numeric provider ID, never a shared ENV
@@ -655,3 +656,21 @@ The shared native reader is also used in Archive candidate #5610; both
 draft branches carry the same helper blob to avoid a dependency on an
 unmerged runtime activation. Consolidate and test the shared change before
 either review merge.
+
+### Candidate adapter wiring and lifecycle limits
+
+Explicit per-ID OpenBao selection uses the shared resolver for LDAP service
+bind, validation and directory search and Google/GitHub client-secret use.
+Unknown modes deny rather than fall back. LDAP service connections in this
+mode disable automatic referrals; browser token POSTs reject redirects.
+SSO button availability checks structural selectors only, without a native
+secret fetch. It is not evidence of native readiness. Existing ENV remains
+the default; Local Database, LDAP user bind and strict MFA are unchanged.
+Unsaved edit Test Connection for a selected provider is blocked; validate
+the committed provider instead. New unsaved provider creation remains ENV
+only. Provider edits still advance authentication revision, including
+disable/re-enable; an old bound KV payload then denies. Do not activate
+until an independently admitted revision transition/rollback procedure,
+operator publication, protected delivery, reference presentation and
+native readiness evidence exist. Legacy reference fields remain for
+compatibility; do not remove ENV custody until all consumers qualify.
