@@ -520,6 +520,56 @@ introduced. Local namespace exit cannot attest remote SSH cessation.
 OpenBao provider UAT, immutable inventory and scoped credentials remain
 separate; no ENV cutover or VM operation.
 
+### Supervised native facts projection candidate (#5552)
+
+The disposable watchdog qualified at `9d8f6cb` (workflow 46228267540,
+111 regressions, four native tests, three actual namespace scenarios)
+and merged to temporary holding `4501e73` with identical tree. The
+collector now composes the existing typed facts stream with supervised
+native execution, fixed playbook name and limit. Incomplete facts,
+non-successful outcome or supervisor denial cannot yield a review.
+Only the network-disabled synthetic local fixture calls this primitive.
+It uses the reviewed setup fact selection, without substituting missing
+facts, and requires exact three-host projection, unchanged and false
+full-preflight/execution authority, raw artifact suppression, and
+independent successful namespace exit. Actual qualification pending.
+
+Exact-head workflow 46228905848 on `a80c50e` passed focused lint,
+format, typing, 112 regressions, real localhost JobExecution, all four
+native lifecycle tests and three namespace watchdog cases. The new
+combined facts fixture failed sanitized category 24. Pinned Ansible
+Core 2.19.15 Linux hardware get_mount_facts excludes devices that do
+not start with slash/backslash and do not contain `:/`; a container
+root backed by overlay may therefore omit `/` from ansible_mounts.
+This is a source-supported hypothesis, not the confirmed failing field.
+The corrective QA observes only fixed first-denial categories (missing
+unique root mount, other setup, recap, other event, terminal or native
+supervisor); no fact values, raw events or exception details are logged.
+Positive qualification still requires actual complete facts and all
+prior assertions. No fallback, fabricated capacity or gate weakening.
+
+Exact-head diagnostic workflow 46229725518 at `3e18808` confirmed
+category 26: no unique root mount in actual setup output. All earlier
+static, localhost, four lifecycle and three watchdog gates passed.
+The container is now an explicit negative fixture, requiring exact
+category 26, artifact suppression and clean outer namespace exit.
+Positive qualification remains mandatory in a separate hosted disposable
+Linux VM job with the same pinned Ansible toolchain, actual root mount,
+private PID/mount/network namespaces, private tmpfs, non-root identity,
+no capabilities and no-new-privileges. Root prepares only the local QA
+namespace before dropping privilege; the actual application probe runs
+non-root without network or inherited environment. Both jobs must pass;
+no fabricated mounts or default capacity. The VM positive case is
+not an OCI image attestation, and neither case is remote host UAT.
+Executable requalification pending.
+
+External source remains disabled; this is not an approved remote
+launcher or proof of remote SSH cessation. The worker still requires
+independent runtime/source/target admission, exact OpenBao inventory
+and credentials, isolated runtime transport and an authenticated
+bounded result handoff before canonical JobExecution integration.
+No provider access, ENV relocation or VM mutation is introduced.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

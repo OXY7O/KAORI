@@ -29,6 +29,14 @@ _FAILURES = {
     21: 'local workload start not observed',
     22: 'local lifecycle terminal status mismatch',
     23: 'local workload still alive',
+    24: 'supervised full facts projection denied',
+    25: 'partial facts result contract mismatch',
+    26: 'setup projection denied: no unique root mount',
+    27: 'setup projection denied: other fact or callback contract',
+    28: 'recap rejected by facts stream',
+    29: 'other event rejected by facts stream',
+    30: 'facts stream terminal result rejected',
+    31: 'native execution or supervisor denied before facts finish',
 }
 _ALIASES = ('kaori-1', 'kaori-2', 'kaori-3')
 _PLAYBOOK = """---
@@ -50,6 +58,51 @@ _PLAYBOOK = """---
         local_facts.ansible_facts.ansible_env is not defined or
         'KAORI_QA_PARENT_MARKER' in local_facts.ansible_facts.ansible_env
 """
+
+_FACTS_PLAYBOOK = """---
+- name: Local-only bounded facts projection fixture
+  hosts: kaori_remote_pilot
+  connection: local
+  gather_facts: false
+  become: false
+  strategy: linear
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Inspect selected Linux host facts without infrastructure mutation
+      ansible.builtin.setup:
+        gather_subset:
+          - "!all"
+          - "!min"
+          - distribution
+          - kernel
+          - hardware
+          - network
+          - date_time
+          - user
+          - pkg_mgr
+          - python
+        filter:
+          - ansible_distribution
+          - ansible_distribution_version
+          - ansible_distribution_major_version
+          - ansible_os_family
+          - ansible_kernel
+          - ansible_architecture
+          - ansible_pkg_mgr
+          - ansible_processor_vcpus
+          - ansible_memtotal_mb
+          - ansible_mounts
+          - ansible_default_ipv4
+          - ansible_all_ipv4_addresses
+          - ansible_interfaces
+          - ansible_date_time
+          - ansible_effective_user_id
+          - ansible_python_version
+"""
+
 
 _LIFECYCLE_PLAYBOOK = """---
 - name: Local native lifecycle fixture
@@ -89,7 +142,11 @@ def _child(root: Path, mode: str) -> None:
         RemoteFactsTarget,
         _verify_stats,
     )
-    from app.infrastructure_automation.remote_runner_execution import _run_prepared_native, _run_supervised_native
+    from app.infrastructure_automation.remote_runner_execution import (
+        _collect_supervised_native_facts,
+        _run_prepared_native,
+        _run_supervised_native,
+    )
     from app.infrastructure_automation.source import AutomationPilotDenied
 
     assert os.geteuid() != 0
@@ -100,6 +157,71 @@ def _child(root: Path, mode: str) -> None:
         RemoteFactsTarget(alias, f'00000000-0000-4000-8000-{index:012d}', role)
         for index, (alias, role) in enumerate(zip(_ALIASES, ('control_plane', 'worker', 'worker')), start=1)
     )
+    if mode == 'facts':
+        # Inspect only a fixed failure category in this local-only QA. Never
+        # store or emit actual facts, event names, paths, or exception text.
+        denied_category = 31
+        original_event = RemoteFactsStream.event_handler
+        original_finish = RemoteFactsStream.finish
+
+        def observe_event(stream: RemoteFactsStream, event: object) -> bool:
+            nonlocal denied_category
+            already_denied = stream.cancel_callback()
+            result = original_event(stream, event)
+            if already_denied or not stream.cancel_callback():
+                return result
+            denied_category = 29
+            if isinstance(event, dict) and event.get('event') == 'runner_on_ok':
+                denied_category = 27
+                data = event.get('event_data')
+                res = data.get('res') if isinstance(data, dict) else None
+                facts = res.get('ansible_facts') if isinstance(res, dict) else None
+                mounts = facts.get('ansible_mounts') if isinstance(facts, dict) else None
+                if (
+                    isinstance(mounts, list)
+                    and len([item for item in mounts if isinstance(item, dict) and item.get('mount') == '/']) != 1
+                ):
+                    denied_category = 26
+            elif isinstance(event, dict) and event.get('event') == 'playbook_on_stats':
+                denied_category = 28
+            return result
+
+        def observe_finish(stream: RemoteFactsStream, *, status: object, rc: object):
+            nonlocal denied_category
+            try:
+                return original_finish(stream, status=status, rc=rc)
+            except AutomationPilotDenied:
+                if denied_category == 31:
+                    denied_category = 30
+                raise
+
+        try:
+            with (
+                patch.object(RemoteFactsStream, 'event_handler', observe_event),
+                patch.object(RemoteFactsStream, 'finish', observe_finish),
+            ):
+                review = _collect_supervised_native_facts(
+                    root=root,
+                    project=root / 'project',
+                    inventory=root / 'inventory.ini',
+                    targets=targets,
+                )
+        except AutomationPilotDenied:
+            if denied_category == 26:
+                _check_artifacts(root)
+            raise SystemExit(denied_category) from None
+        summary = review.committed_summary()
+        if (
+            len(review.hosts) != 3
+            or {host.asset_id for host in review.hosts} != {target.asset_id for target in targets}
+            or any(host.effective_user_id != os.geteuid() for host in review.hosts)
+            or summary['changed'] is not False
+            or summary['execution_authorized'] is not False
+            or summary['full_preflight_verified'] is not False
+        ):
+            raise SystemExit(25)
+        _check_artifacts(root)
+        return
     stream = RemoteFactsStream(targets)
     seen: set[str] = set()
     recap = False
@@ -205,17 +327,21 @@ def _child(root: Path, mode: str) -> None:
             raise SystemExit(11)
         if runner.status != 'successful' or type(runner.rc) is not int or runner.rc != 0:
             raise SystemExit(12)
-        artifacts = root / 'artifacts' / 'native-preflight'
-        if not artifacts.is_dir():
-            raise SystemExit(13)
-        if (artifacts / 'stdout').exists():
-            raise SystemExit(14)
-        if (artifacts / 'stderr').exists():
-            raise SystemExit(15)
-        if not (artifacts / 'job_events').is_dir():
-            raise SystemExit(16)
-        if list((artifacts / 'job_events').glob('*.json')):
-            raise SystemExit(17)
+        _check_artifacts(root)
+
+
+def _check_artifacts(root: Path) -> None:
+    artifacts = root / 'artifacts' / 'native-preflight'
+    if not artifacts.is_dir():
+        raise SystemExit(13)
+    if (artifacts / 'stdout').exists():
+        raise SystemExit(14)
+    if (artifacts / 'stderr').exists():
+        raise SystemExit(15)
+    if not (artifacts / 'job_events').is_dir():
+        raise SystemExit(16)
+    if list((artifacts / 'job_events').glob('*.json')):
+        raise SystemExit(17)
 
 
 def _probe(root: Path, mode: str) -> None:
@@ -233,7 +359,7 @@ def _probe(root: Path, mode: str) -> None:
     'Native non-root automation-worker toolchain required',
 )
 class NativeRunnerCallbackTests(unittest.TestCase):
-    def _run_probe(self, mode: str) -> None:
+    def _run_probe(self, mode: str, *, expected_returncode: int = 0) -> None:
         # In CI this runs inside the existing non-root image with --network none.
         # Use only an explicit environment, not Runner envvars merged with parent.
         from app.infrastructure_automation.ephemeral_ssh import _worker_tmpfs_root
@@ -245,7 +371,10 @@ class NativeRunnerCallbackTests(unittest.TestCase):
                 (root / name).mkdir(mode=0o700)
             write_remote_runner_settings(root)
             playbook = _LIFECYCLE_PLAYBOOK if mode in ('cancel', 'timeout') else _PLAYBOOK
-            (root / 'project/local.yml').write_text(playbook, encoding='utf-8')
+            if mode == 'facts':
+                (root / 'project/linux_remote_preflight.yml').write_text(_FACTS_PLAYBOOK, encoding='utf-8')
+            else:
+                (root / 'project/local.yml').write_text(playbook, encoding='utf-8')
             inventory = '[kaori_remote_pilot]\n' + ''.join(
                 f'{alias} ansible_connection=local ansible_host=127.0.0.1\n' for alias in _ALIASES
             )
@@ -286,7 +415,9 @@ class NativeRunnerCallbackTests(unittest.TestCase):
                     check=False,
                 )
             category = _FAILURES.get(result.returncode, 'unclassified probe failure')
-            self.assertEqual(result.returncode, 0, f'Native local callback probe failed ({mode}): {category}')
+            self.assertEqual(
+                result.returncode, expected_returncode, f'Native local callback probe failed ({mode}): {category}'
+            )
 
     def test_native_callback_recap_and_suppression(self) -> None:
         self._run_probe('observe')
@@ -299,3 +430,20 @@ class NativeRunnerCallbackTests(unittest.TestCase):
 
     def test_native_local_task_timeout(self) -> None:
         self._run_probe('timeout')
+
+
+def _watchdog_facts_probe(*, expect_missing_root: bool = False) -> None:
+    from app.infrastructure_automation.remote_execution_watchdog import _run_isolated_watchdog
+
+    def workload() -> int:
+        try:
+            NativeRunnerCallbackTests()._run_probe('facts', expected_returncode=26 if expect_missing_root else 0)
+        except AssertionError as exc:
+            # The existing assertion contains only the fixed failure category.
+            print(str(exc), flush=True)
+            return 1
+        marker = 'supervised-native-missing-root-denied' if expect_missing_root else 'supervised-native-facts-qualified'
+        print(marker, flush=True)
+        return 0
+
+    _run_isolated_watchdog(workload)

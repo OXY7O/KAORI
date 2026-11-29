@@ -86,3 +86,21 @@ def test_supervisor_rejects_existing_children_before_invoking_runner(monkeypatch
     with pytest.raises(AutomationPilotDenied):
         service._run_supervised_native(lambda: calls.append('run'))
     assert not calls
+
+
+def test_supervised_facts_denies_incomplete_native_success(monkeypatch):
+    from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+
+    targets = tuple(
+        RemoteFactsTarget(f'kaori-{index}', f'00000000-0000-4000-8000-{index:012d}', role)
+        for index, role in enumerate(('control_plane', 'worker', 'worker'), start=1)
+    )
+    monkeypatch.setattr(service, '_run_supervised_native', lambda run: run())
+    monkeypatch.setattr(service, '_run_prepared_native', lambda **kwargs: service.NativeRunnerOutcome('successful', 0))
+    with pytest.raises(AutomationPilotDenied):
+        service._collect_supervised_native_facts(
+            root=Path('/fixture'),
+            project=Path('/fixture/project'),
+            inventory=Path('/fixture/inventory'),
+            targets=targets,
+        )

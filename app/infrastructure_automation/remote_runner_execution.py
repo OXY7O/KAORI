@@ -17,6 +17,8 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+from app.infrastructure_automation.remote_preflight_facts import RemoteFactsReview, RemoteFactsStream, RemoteFactsTarget
+from app.infrastructure_automation.remote_preflight_source import REMOTE_GROUP, REMOTE_PLAYBOOK
 from app.infrastructure_automation.remote_runner_settings import (
     remote_runner_settings,
     require_effective_runner_settings,
@@ -149,3 +151,35 @@ def _run_supervised_native(run: Callable[[], NativeRunnerOutcome]) -> NativeRunn
         return outcome
     except Exception:
         raise AutomationPilotDenied('Native supervised execution did not qualify') from None
+
+
+def _collect_supervised_native_facts(
+    *,
+    root: Path,
+    project: Path,
+    inventory: Path,
+    targets: tuple[RemoteFactsTarget, ...],
+) -> RemoteFactsReview:
+    """Compose native supervision and partial facts; no transport admission.
+
+    Currently only the isolated network-disabled QA may call this function.
+    Future callers must independently admit source, target, credential and
+    runtime, and replace the environment before invoking this primitive.
+    """
+    stream = RemoteFactsStream(targets)
+    try:
+        outcome = _run_supervised_native(
+            lambda: _run_prepared_native(
+                root=root,
+                project=project,
+                inventory=inventory,
+                playbook=Path(REMOTE_PLAYBOOK).name,
+                limit=REMOTE_GROUP,
+                on_event=stream.event_handler,
+                cancel=stream.cancel_callback,
+            )
+        )
+        return stream.finish(status=outcome.status, rc=outcome.rc)
+    except Exception:
+        stream.request_cancel()
+        raise AutomationPilotDenied('Supervised native facts did not qualify') from None
