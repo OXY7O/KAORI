@@ -131,6 +131,8 @@ def redact_operational_metadata(metadata: dict[str, Any] | None) -> dict[str, An
     """One non-mutating, nested-safe projection for persistence, display and archival."""
     if metadata is None:
         return None
+    if not isinstance(metadata, dict):
+        return {}
     return _redact_operational_value(metadata)
 
 
