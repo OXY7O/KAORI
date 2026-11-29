@@ -67,7 +67,10 @@ class GitHubOAuthAdapter:
                 },
                 headers=headers,
                 timeout=request_timeout_seconds(provider),
+                allow_redirects=False,
             )
+            if 300 <= token_response.status_code < 400:
+                raise SsoProviderError('Identity provider token endpoint returned an unexpected redirect.')
             token_response.raise_for_status()
             access_token = token_response.json().get('access_token')
             if not access_token:
