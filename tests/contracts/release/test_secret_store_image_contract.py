@@ -1,5 +1,6 @@
 """Source-level OpenBao 2.7.3 candidate entrypoint contract (#5202)."""
 
+import json
 from pathlib import Path
 
 import yaml
@@ -61,3 +62,31 @@ def test_report_openbao_opt_in_mounts_only_actual_report_consumers() -> None:
     assert len(sources) == 3
     assert environments[0] == environments[1] == environments[2]
     assert 'compose.report-openbao.yml' not in (ROOT / '.devcontainer/devcontainer.json').read_text(encoding='utf-8')
+
+
+def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
+    config = json.loads((ROOT / '.vscode/launch.json').read_text(encoding='utf-8'))
+    assert {launch['name'] for launch in config['configurations']} == {
+        'KAORI: Flask Debug',
+        'KAORI: Flask Auto Reload',
+    }
+    for launch in config['configurations']:
+        assert launch['envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
+        assert launch['env']['FLASK_SKIP_DOTENV'] == '1'
+        assert not any(key.startswith(('REPORT_', 'ARCHIVE_')) for key in launch['env'])
+    assert '!.vscode/compose-debug.env' in (ROOT / '.gitignore').read_text(encoding='utf-8').splitlines()
+    env_file = ROOT / '.vscode/compose-debug.env'
+    assert all(not line.strip() or line.lstrip().startswith('#') for line in env_file.read_text().splitlines())
+
+
+def test_report_openbao_devcontainer_reuses_canonical_startup() -> None:
+    default_path = ROOT / '.devcontainer/devcontainer.json'
+    opt_in_path = ROOT / '.devcontainer/report-openbao/devcontainer.json'
+    default = json.loads(default_path.read_text(encoding='utf-8'))
+    opt_in = json.loads(opt_in_path.read_text(encoding='utf-8'))
+    assert opt_in.pop('name') == 'KAORI Development (Report OpenBao)'
+    default.pop('name')
+    default_files = [(default_path.parent / path).resolve() for path in default.pop('dockerComposeFile')]
+    opt_in_files = [(opt_in_path.parent / path).resolve() for path in opt_in.pop('dockerComposeFile')]
+    assert opt_in_files == [*default_files, ROOT / '.devcontainer/compose.report-openbao.yml']
+    assert opt_in == default
