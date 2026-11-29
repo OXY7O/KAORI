@@ -153,3 +153,35 @@ Verify Storage, report generation/download and independent Archive restore.
 Repeat the debug launch and readiness check in the existing ENV mode on a
 disposable target; do not switch the accepted primary runtime back just for
 a test. A configuration file is not evidence of successful VS Code recreation.
+
+### Configuration bootstrap qualification (#5603)
+
+The application loader is independent of Flask's `FLASK_SKIP_DOTENV`.
+Its default `KAORI_CONFIG_ENV_MODE=dotenv` retains OS > .env.<APP_ENV> >
+.env precedence, including file access failures. Explicit process mode
+(`KAORI_CONFIG_ENV_MODE=process`) skips both application dotenv reads;
+unsupported modes fail before reading either file. This is a bootstrap
+selector, not a credential source selector or an OpenBao fallback.
+
+The candidate mode is intentionally not enabled in shared .env, default
+Compose, launch.json, production deployment or the Report overlay yet.
+Qualify first in a disposable target with the complete Compose-injected
+environment and Flask dotenv loading disabled. Compare effective
+configuration in both modes without printing values (including any
+environment-specific dotenv settings); do not activate process mode if
+a required value is absent or different. Test both launch modes, actual
+non-root consumers, readiness and independent Archive behavior. Only
+after acceptance may the bounded Report overlay explicitly select it.
+Do not set the bootstrap selector in shared .env or grant runtime
+additional filesystem access to compensate for missing configuration.
+
+During final G2 re-admission, UID 1000 could not open the Windows-backed
+shared .env (observed owner 0:0, mode 0600). Native Windows and container
+root reads passed. Targeted ownership correction to 1000:1000, retaining
+0600, restored non-root and Windows access; the cause of the ownership
+transition was not established. After any host-side selector update,
+check file metadata and actual non-root OpenRead on all three consumers
+before recreation/admission. Never widen mode, recursively chown the
+worktree, run Flask as root or suppress permission errors. Ownership
+durability and native opt-in startup remain separately qualified in
+#5594/#5603; successful manual correction is not durable evidence.
