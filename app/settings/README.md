@@ -169,3 +169,7 @@ The existing curated catalog is not a live feature inventory or complete release
 ### Timezone length and lookup boundary (#5518)
 
 The shared timezone kernel bounds normalized names to the existing 100-character account timezone column and handles filesystem lookup errors alongside invalid IANA keys. Invalid names remain rejected by preference writes and normalize to UTC only on the existing read fallback path. No schema or preference policy change. Exact-candidate runtime qualification remains pending.
+
+### Concurrent timezone save candidate (#5518)
+
+Candidate transaction change: both valid explicit timezone saves and potentially mutating automatic sync refresh the authenticated account's timezone mode/value with the same row lock. Automatic sync rechecks mode and value after refresh, and explicit save assigns the requested mode/value after refresh. No-op sync retains request-owned transaction cleanup. Before admission, qualify both transaction orderings with separate PostgreSQL connections and a stale authenticated principal, rollback/error cleanup, and concurrent regional preference changes. Mocked refresh tests are not concurrency evidence. Preserve existing CSRF, audit and notification boundaries.
