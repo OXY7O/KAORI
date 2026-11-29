@@ -35,11 +35,7 @@ def stage_remote_runner_settings(root: Path) -> None:
         if not root.is_absolute() or root.resolve(strict=True) != root:
             raise ValueError
         info = root.lstat()
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or stat.S_IMODE(info.st_mode) != 0o700
-            or info.st_uid != os.geteuid()
-        ):
+        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
             raise ValueError
         directory = root / 'env'
         directory.mkdir(mode=0o700)
