@@ -416,8 +416,8 @@ class NativeRunnerCallbackTests(unittest.TestCase):
                 )
             category = _FAILURES.get(result.returncode, 'unclassified probe failure')
             self.assertEqual(
-            result.returncode, expected_returncode, f'Native local callback probe failed ({mode}): {category}'
-        )
+                result.returncode, expected_returncode, f'Native local callback probe failed ({mode}): {category}'
+            )
 
     def test_native_callback_recap_and_suppression(self) -> None:
         self._run_probe('observe')
