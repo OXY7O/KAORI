@@ -1,0 +1,145 @@
+"""Rollback-only local rehearsal of canonical credential replacement (#5562).
+
+No commit path, task, route, CLI, provider access or execution authority.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from app.extensions.db import db
+from app.infrastructure_automation.credential_grants import _latest_revision
+from app.infrastructure_automation.remote_credential_readback import _review_replacement_readback
+from app.infrastructure_automation.remote_credential_transition import review_remote_credential_transition
+from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.source import AutomationPilotDenied
+from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.platform_operations.notifications.service import stage_operational_activity
+
+
+def _deny() -> AutomationPilotDenied:
+    return AutomationPilotDenied('Remote credential replacement rehearsal unavailable or unqualified')
+
+
+def rehearse_remote_credential_replacement(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    worker_identity: str,
+    runtime_identity: str,
+) -> str:
+    """Rehearse SQL, mandatory audit and readback, then always roll back.
+
+    Requires explicit local review boundary and freshly resolved predecessor
+    scope. Never discard a caller-owned transaction or infer runtime authority.
+    """
+    session = db.session()
+    if session.in_transaction() or session.new or session.dirty or session.deleted:
+        raise _deny()
+    try:
+        begin_security_review_transaction()
+        review = review_remote_credential_transition(
+            connection_id=connection_id,
+            maker_id=maker_id,
+            checker_id=checker_id,
+            request_fingerprint=request_fingerprint,
+            worker_identity=worker_identity,
+            runtime_identity=runtime_identity,
+        )
+        if review is None or len(review.members) != 3 or review.execution_authorized or review.mutation_authorized:
+            raise _deny()
+        now = datetime.now(UTC)
+        if now >= review.expires_at:
+            raise _deny()
+        policy_ids = {
+            identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)
+        }
+        if len(policy_ids) != 6:
+            raise _deny()
+        staged: list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] = []
+        for member in sorted(review.members, key=lambda item: item.assignment_id):
+            local = session.get(
+                ScopeAccessPolicy, member.local_policy_id, populate_existing=True, with_for_update=True
+            )
+            remote = session.get(
+                ScopeAccessPolicy, member.remote_policy_id, populate_existing=True, with_for_update=True
+            )
+            if local is None or remote is None:
+                raise _deny()
+            prior_local, prior_remote = _latest_revision(local.id), _latest_revision(remote.id)
+            if (
+                prior_local is None
+                or prior_remote is None
+                or local.current_revision != member.local_revision
+                or remote.current_revision != member.remote_revision
+                or prior_local.revision_number != member.local_revision
+                or prior_remote.revision_number != member.remote_revision
+                or prior_local.lifecycle_status != 'active'
+                or prior_remote.lifecycle_status != 'draft'
+                or prior_local.credential_evidence_ref is None
+                or checker_id in (maker_id, prior_remote.requested_by_user_id)
+                or not prior_local.effective_from <= now < prior_local.effective_until
+                or not prior_remote.effective_from <= now < prior_remote.effective_until
+                or now >= member.expires_at
+            ):
+                raise _deny()
+            revoked = ScopeAccessPolicyRevision(
+                policy_id=local.id,
+                revision_number=member.local_revision + 1,
+                lifecycle_status='revoked',
+                effective_from=prior_local.effective_from,
+                effective_until=prior_local.effective_until,
+                requested_by_user_id=checker_id,
+                approved_by_user_id=prior_local.approved_by_user_id,
+                approved_at=prior_local.approved_at,
+                change_reason='revocation',
+            )
+            active = ScopeAccessPolicyRevision(
+                policy_id=remote.id,
+                revision_number=member.remote_revision + 1,
+                lifecycle_status='active',
+                effective_from=prior_remote.effective_from,
+                effective_until=prior_remote.effective_until,
+                requested_by_user_id=prior_remote.requested_by_user_id,
+                approved_by_user_id=checker_id,
+                approved_at=now,
+                change_reason=prior_remote.change_reason,
+                credential_evidence_ref=prior_local.credential_evidence_ref,
+            )
+            staged.extend(((local, revoked), (remote, active)))
+        for policy, revision in staged:
+            session.add(revision)
+            policy.current_revision = revision.revision_number
+        session.flush()
+        for policy, revision in staged:
+            revoked = revision.lifecycle_status == 'revoked'
+            stage_operational_activity(
+                user_id=checker_id,
+                event_type='access_scope_grant_revoked' if revoked else 'access_scope_grant_approved',
+                status='success',
+                title='Scoped Grant Revoked' if revoked else 'Scoped Grant Approved',
+                message='Rollback-only credential replacement rehearsal; no execution permission.',
+                metadata={
+                    'actor_user_id': checker_id,
+                    'policy_ref': policy.id,
+                    'policy_revision': revision.revision_number,
+                    'permission_key': policy.permission_key,
+                    'scope_level': policy.scope_level,
+                    'integration_instance_id': policy.integration_instance_id,
+                    'execution_authorized': False,
+                },
+                delivery_policy='audit_only',
+            )
+        session.flush()
+        result = _review_replacement_readback(
+            review=review, actor_id=maker_id, checker_id=checker_id, connection_id=connection_id
+        )
+        if result is None or result.execution_authorized or result.mutation_authorized:
+            raise _deny()
+        return result.fingerprint
+    except Exception:
+        raise _deny() from None
+    finally:
+        session.rollback()

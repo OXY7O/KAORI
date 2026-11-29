@@ -744,6 +744,23 @@ Synthetic regression pending; no actual revision writes, provider
 access, execution or operation activation. External #10 remains
 independently unaccepted.
 
+### Rollback-only replacement rehearsal (#5562)
+
+Initial readback qualified at `1216fb2` (46239991189:
+395 focused cases, seven actual PostgreSQL cases and four jobs)
+and merged to holding `a28b07c` with identical tree.
+The local rehearsal owns its transaction, stages six canonical
+append-only revisions and six existing Activity Audit entries,
+calls the post-replacement reader, and always rolls back. No
+commit path, CLI, route or task. Caller-owned transactions are
+rejected without rollback. The disposable PostgreSQL fixture
+uses real revision/pointer/audit persistence but substitutes
+the independent authority readers; it checks success, audit
+failure and readback denial all leave the original committed
+state intact. This does not qualify an admitted commit owner,
+source acceptance, provider material or actual runtime. External
+source review remains separate. Executable qualification pending.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
