@@ -30,6 +30,9 @@ independent human custody, then:
 Bootstrap records the UUID only after canonical registration verifies.
 Resume checks the existing PostgreSQL schema/TLS, current migration heads,
 runtime ACL and exact registered provider before named workers start.
+Fresh, start, resume, upgrade and restore run the canonical frontend preparation
+and verify CSS/vendor assets through the isolated Node builder. This is a
+readiness gate, not an application migration; no generated CSS is committed.
 The Flask development process remains an explicit developer action
 (run as vscode). Worker startup is not proof of actual queue/readiness.
 

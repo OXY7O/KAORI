@@ -15,10 +15,17 @@ Do not copy existing .env or secrets. For example, from the existing repo:
 
 ```bash
 git fetch origin kaori/review/staging-uat
-git worktree add --detach "$HOME/kaori-fresh-01" origin/kaori/review/staging-uat
+git clone --single-branch --branch kaori/review/staging-uat https://github.com/OXY7O/KAORI.git "$HOME/kaori-fresh-01"
 cd "$HOME/kaori-fresh-01"
+git switch --detach HEAD
 bash scripts/devcontainer/lifecycle.sh fresh kaori-dev-fresh-01 5500
 ```
+
+The isolated installer invokes the existing frontend dependency/asset preparation
+and verification through a non-root Node builder before first-run bootstrap.
+Only frontend inputs/outputs and the target dependency volume are mounted;
+no application ENV, database or OpenBao credentials enter that service.
+Generated output.css remains ignored. Expect FRONTEND_ASSETS=PASS.
 
 The installer refuses reused state, project volumes/networks or existing
 local ENV/secrets. It creates an independent PostgreSQL data volume and
