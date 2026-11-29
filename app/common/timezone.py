@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 DEFAULT_TIMEZONE = 'UTC'
+MAX_TIMEZONE_NAME_LENGTH = 100
 DEFAULT_TIMEZONE_MODE = 'manual'
 DEFAULT_LOCALE = 'en-US'
 DEFAULT_DATE_FORMAT = 'day_month_year'
@@ -80,9 +81,12 @@ def time_format_choices() -> list[tuple[str, str]]:
 def normalize_timezone_name(value: str | None) -> str:
     timezone_name = (value or DEFAULT_TIMEZONE).strip() or DEFAULT_TIMEZONE
 
+    if len(timezone_name) > MAX_TIMEZONE_NAME_LENGTH:
+        return DEFAULT_TIMEZONE
+
     try:
         ZoneInfo(timezone_name)
-    except (ValueError, ZoneInfoNotFoundError):
+    except (OSError, ValueError, ZoneInfoNotFoundError):
         return DEFAULT_TIMEZONE
 
     return timezone_name
@@ -90,12 +94,12 @@ def normalize_timezone_name(value: str | None) -> str:
 
 def is_valid_timezone_name(value: str | None) -> bool:
     timezone_name = (value or '').strip()
-    if not timezone_name:
+    if not timezone_name or len(timezone_name) > MAX_TIMEZONE_NAME_LENGTH:
         return False
 
     try:
         ZoneInfo(timezone_name)
-    except (ValueError, ZoneInfoNotFoundError):
+    except (OSError, ValueError, ZoneInfoNotFoundError):
         return False
 
     return True
