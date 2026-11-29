@@ -279,7 +279,7 @@ def main() -> int:
         'Credential security context drifted',
         errors,
     )
-    require('loading_bar.render(' not in account_page, 'Account Settings must not render a loading bar', errors)
+    require('loading_bar.render(' not in account_page, 'Account page shell must not render a loading bar', errors)
     require(
         re.search(r'id="account-settings-loading"\s+class="htmx-indicator sr-only"', account_page) is not None,
         'Account nonvisual HTMX status missing',
