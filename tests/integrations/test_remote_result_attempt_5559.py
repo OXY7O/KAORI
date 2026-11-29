@@ -143,16 +143,12 @@ def test_postgres_lock_and_committed_state_recheck():
                 session.execute(text("SET LOCAL lock_timeout = '500ms'"))
                 attempted.set()
                 with pytest.raises(OperationalError) as error:
-                    service._lock_result_attempt(
-                        session, job_id=job_id, task_id=task_id, attempt=attempt, now=now
-                    )
+                    service._lock_result_attempt(session, job_id=job_id, task_id=task_id, attempt=attempt, now=now)
                 assert error.value.orig.pgcode == '55P03'
                 session.rollback()
 
         with Session(engine) as session, session.begin():
-            row, _ = service._lock_result_attempt(
-                session, job_id=job_id, task_id=task_id, attempt=attempt, now=now
-            )
+            row, _ = service._lock_result_attempt(session, job_id=job_id, task_id=task_id, attempt=attempt, now=now)
             with ThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(contender)
                 assert attempted.wait(5)
