@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.s3_credential_material import qualify_s3_pair
 
 SCHEMA = 'kaori.secrets.kv2.report_s3_credentials.v1'
 
@@ -21,10 +21,6 @@ class ReportS3CredentialMaterial:
     secret_access_key: str = field(repr=False)
 
 
-def _qualified_field(value: object, *, maximum: int) -> bool:
-    return type(value) is str and 1 <= len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
-
-
 def qualify_report_s3_credential_payload(payload: object) -> ReportS3CredentialMaterial:
     """Reject incomplete or ambiguous pairs; never consult ENV or SDK discovery.
 
@@ -32,12 +28,10 @@ def qualify_report_s3_credential_payload(payload: object) -> ReportS3CredentialM
     The separately admitted caller must verify exact current native version,
     provider identity, scoped read custody and explicit source ownership.
     """
-    if (
-        type(payload) is not dict
-        or set(payload) != {'schema', 'access_key_id', 'secret_access_key'}
-        or payload['schema'] != SCHEMA
-        or not _qualified_field(payload['access_key_id'], maximum=256)
-        or not _qualified_field(payload['secret_access_key'], maximum=1024)
-    ):
-        raise SecretProviderError('Exact Report S3 credential material could not be qualified.')
-    return ReportS3CredentialMaterial(payload['access_key_id'], payload['secret_access_key'])
+    return ReportS3CredentialMaterial(
+        *qualify_s3_pair(
+            payload,
+            schema=SCHEMA,
+            error_message='Exact Report S3 credential material could not be qualified.',
+        )
+    )

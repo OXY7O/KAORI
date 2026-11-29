@@ -382,3 +382,64 @@ does not authorize changing any ENV, provider, database or deployment.
 ## DevContainer implementation update (#5532)
 
 The local-only candidate implements Report credential consumption and explicit operator publish/compare in [REPORT_RUNTIME.md](../../deploy/server/secret-store/REPORT_RUNTIME.md). The preceding baseline remains historical; no actual values were moved by this source change. Other ENV, independent bootstrap and production authority remain unchanged. Human UAT and official admission are pending.
+
+## Next bounded runtime slice: independent Archive S3 (#5609)
+
+Report operator-assisted relocation and rollback were accepted on
+2026-11-30 WIB (see [rotation evidence](../../deploy/server/secret-store/REPORT_SECRETID_ROTATION.md)).
+The Archive pair remains ENV-owned. The candidate
+`kaori.secrets.kv2.archive_s3_credentials.v1` uses the same exact atomic
+pair validation bounds as Report, with independent schema and type.
+Report and Archive payloads reject each other's schema; this is not
+native authorization or proof of independent provider scope.
+
+Archive current and historical S3 reads use the current storage profile
+pair through `build_artifact_storage_for_backend`; durable locators
+contain only non-secret destination settings. Report's current
+`require_archive_independence` guard requires the Archive OS ENV pair
+when Archive S3 is relevant. Before any Archive ENV removal, reconcile
+that guard without cross-domain credential access or circular lookup.
+Trace all Archive retention, recovery and historical read consumers,
+including worker queue assignments. Do not resolve provider material
+during non-secret locator construction or local-only operations.
+
+The candidate also resolves the independent Archive pair only for actual
+Archive S3 backend construction (including historical S3 reads). Non-secret
+locators and local operations do not resolve provider material. Historical
+bucket, endpoint, region, prefix and addressing-style differences deny before any
+credential acquisition; a different target needs separate qualification.
+
+Candidate process selectors: `ARCHIVE_S3_CREDENTIAL_SOURCE=openbao`,
+`ARCHIVE_OPENBAO_PROVIDER_ID`, `ARCHIVE_OPENBAO_VERSION`,
+`ARCHIVE_OPENBAO_ROLE_ID`, `ARCHIVE_OPENBAO_SECRET_ID_FILE`. Proposed
+native scope: `kaori-config/{data,metadata}/archive-storage/s3`, dedicated
+`kaori-archive-approle` mount and `kaori-archive-storage-read` policy.
+No provider publication, policy creation, Compose activation or actual
+migration has occurred. The default ENV behavior remains unchanged.
+Report's independence guard now validates an explicit independent Archive
+source declaration without retrieving Archive material. This is structural
+admission only, not proof of native access or actual Archive readiness.
+Do not blank Archive ENV in accepted primary Report consumers before
+native Archive verification and complete consumer coverage.
+The new provider primitive is extracted from the existing Report contract;
+Report delegation/consolidation requires exact existing regression tests.
+The actual consumer/queue map and operator publication/compare are pending.
+
+The candidate operator command follows the existing Report workflow:
+`flask --app run:app archive-credentials-store --action plan`,
+`publish`, `compare`, and `verify-runtime`. Publication reads only the
+explicit independent Archive ENV pair, never the inherited Report pair.
+Publication is create-only CAS 0 at version 1, with exact readback;
+comparison is read-only. Use independently scoped short-lived non-root
+tokens (TTL <= 3600s, no default or identity policy). Native policy names
+are `kaori-archive-storage-publish` (lookup-self read, exact metadata
+read, exact data create/read) and `kaori-archive-storage-compare`
+(lookup-self read, exact metadata/data read only). Runtime policy is
+separate, with exact metadata/data read and lookup-self read, <=300s TTL.
+Verify actual native ACLs and cross-scope denials before use; policy
+names alone do not prove native authorization. Tokens are prompted
+without echo. Do not create policies or publish against the primary
+provider before the scoped candidate and operator procedure are reviewed.
+Retain explicit independent Archive ENV for rollback until all Archive
+consumers and historical destinations are qualified. No active source
+selection or legacy ENV removal is authorized by this candidate.
