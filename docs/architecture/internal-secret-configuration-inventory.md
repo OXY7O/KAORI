@@ -406,7 +406,7 @@ during non-secret locator construction or local-only operations.
 The candidate also resolves the independent Archive pair only for actual
 Archive S3 backend construction (including historical S3 reads). Non-secret
 locators and local operations do not resolve provider material. Historical
-bucket, endpoint, region and addressing-style differences deny before any
+bucket, endpoint, region, prefix and addressing-style differences deny before any
 credential acquisition; a different target needs separate qualification.
 
 Candidate process selectors: `ARCHIVE_S3_CREDENTIAL_SOURCE=openbao`,
@@ -416,9 +416,30 @@ native scope: `kaori-config/{data,metadata}/archive-storage/s3`, dedicated
 `kaori-archive-approle` mount and `kaori-archive-storage-read` policy.
 No provider publication, policy creation, Compose activation or actual
 migration has occurred. The default ENV behavior remains unchanged.
-Report's existing independence guard is intentionally retained pending
-independent Archive qualification and a cross-source admission contract;
-do not blank Archive ENV in the accepted primary Report consumers yet.
+Report's independence guard now validates an explicit independent Archive
+source declaration without retrieving Archive material. This is structural
+admission only, not proof of native access or actual Archive readiness.
+Do not blank Archive ENV in accepted primary Report consumers before
+native Archive verification and complete consumer coverage.
 The new provider primitive is extracted from the existing Report contract;
 Report delegation/consolidation requires exact existing regression tests.
 The actual consumer/queue map and operator publication/compare are pending.
+
+The candidate operator command follows the existing Report workflow:
+`flask --app run:app archive-credentials-store --action plan`,
+`publish`, `compare`, and `verify-runtime`. Publication reads only the
+explicit independent Archive ENV pair, never the inherited Report pair.
+Publication is create-only CAS 0 at version 1, with exact readback;
+comparison is read-only. Use independently scoped short-lived non-root
+tokens (TTL <= 3600s, no default or identity policy). Native policy names
+are `kaori-archive-storage-publish` (lookup-self read, exact metadata
+read, exact data create/read) and `kaori-archive-storage-compare`
+(lookup-self read, exact metadata/data read only). Runtime policy is
+separate, with exact metadata/data read and lookup-self read, <=300s TTL.
+Verify actual native ACLs and cross-scope denials before use; policy
+names alone do not prove native authorization. Tokens are prompted
+without echo. Do not create policies or publish against the primary
+provider before the scoped candidate and operator procedure are reviewed.
+Retain explicit independent Archive ENV for rollback until all Archive
+consumers and historical destinations are qualified. No active source
+selection or legacy ENV removal is authorized by this candidate.
