@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 from sqlalchemy import select
 
@@ -68,7 +68,7 @@ def _time(value: object) -> datetime | None:
     return result if result.utcoffset() == timedelta(0) and result.isoformat() == value else None
 
 
-def _actor(value: object) -> bool:
+def _actor(value: object) -> TypeGuard[int]:
     return type(value) is int and value > 0
 
 
@@ -120,17 +120,21 @@ def _current_plan(
         or connection.environment not in ('development', 'testing', 'laboratory', 'sandbox')
     ):
         raise _deny()
-    assignments = list(db.session.execute(
-        select(AutomationInventoryAssignment)
-        .where(
-            AutomationInventoryAssignment.integration_instance_id == connection_id,
-            AutomationInventoryAssignment.enabled.is_(True),
+    assignments = list(
+        db.session.execute(
+            select(AutomationInventoryAssignment)
+            .where(
+                AutomationInventoryAssignment.integration_instance_id == connection_id,
+                AutomationInventoryAssignment.enabled.is_(True),
+            )
+            .order_by(AutomationInventoryAssignment.host_id)
+            .limit(4)
+            .with_for_update(of=AutomationInventoryAssignment)
+            .execution_options(populate_existing=True)
         )
-        .order_by(AutomationInventoryAssignment.host_id)
-        .limit(4)
-        .with_for_update(of=AutomationInventoryAssignment)
-        .execution_options(populate_existing=True)
-    ).scalars().all())
+        .scalars()
+        .all()
+    )
     if len(assignments) != 3:
         raise _deny()
     for assignment in assignments:
@@ -261,7 +265,8 @@ def acknowledge_kubespray_plan(
                 # A revoked or acknowledged Plan must never be reactivated.
                 raise _deny()
             if (previous.action, existing.get('status')) not in (
-                (_ACK, 'acknowledged_pending_run_admission'), (_REVOKE, 'revoked'),
+                (_ACK, 'acknowledged_pending_run_admission'),
+                (_REVOKE, 'revoked'),
             ):
                 raise _deny()
             if existing['status'] == 'acknowledged_pending_run_admission':
@@ -278,14 +283,16 @@ def acknowledge_kubespray_plan(
         record = _approval_record(
             fresh_job, fresh, checker_id=checker_id, window=window, now=fresh_now, expiry=fresh_expiry
         )
-        db.session.add(AuditEvent(
-            actor_user_id=checker_id,
-            target_type=_TARGET,
-            target_id=str(connection_id),
-            action=_ACK,
-            summary='Independent Kubespray Plan acknowledgement; Run admission remains blocked.',
-            metadata_json=record,
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=checker_id,
+                target_type=_TARGET,
+                target_id=str(connection_id),
+                action=_ACK,
+                summary='Independent Kubespray Plan acknowledgement; Run admission remains blocked.',
+                metadata_json=record,
+            )
+        )
         db.session.commit()
         committed = True
         return record
@@ -312,7 +319,9 @@ def review_current_plan_acknowledgement(
         approved, starts, ends = (_time(record.get(key)) for key in ('approved_at', 'window_start', 'window_end'))
         checker_id = record.get('approved_by')
         if (
-            approved is None or starts is None or ends is None
+            approved is None
+            or starts is None
+            or ends is None
             or not _actor(checker_id)
             or not approved <= now < expiry
             or not starts <= now < ends
@@ -320,9 +329,12 @@ def review_current_plan_acknowledgement(
         ):
             return None
         rebuilt = _approval_record(
-            job, summary, checker_id=checker_id,
+            job,
+            summary,
+            checker_id=checker_id,
             window=PlanWindow(starts, ends, str(record.get('change_reference') or '')),
-            now=approved, expiry=expiry,
+            now=approved,
+            expiry=expiry,
         )
         if payload_fingerprint(rebuilt) != payload_fingerprint(record):
             return None
@@ -340,35 +352,47 @@ def revoke_plan_acknowledgement(*, connection_id: int, plan_fingerprint: str, ac
     try:
         begin_security_review_transaction()
         if (
-            type(connection_id) is not int or connection_id <= 0 or not _actor(actor_id)
-            or not isinstance(plan_fingerprint, str) or _HEX.fullmatch(plan_fingerprint) is None
+            type(connection_id) is not int
+            or connection_id <= 0
+            or not _actor(actor_id)
+            or not isinstance(plan_fingerprint, str)
+            or _HEX.fullmatch(plan_fingerprint) is None
             or not lock_explicit_permissions(actor_id, _PERMISSIONS)
         ):
             raise _deny()
         connection = db.session.get(IntegrationInstance, connection_id, with_for_update=True, populate_existing=True)
-        if connection is None or connection.integration_type != 'configuration_automation' or connection.provider_key != 'ansible':
+        if (
+            connection is None
+            or connection.integration_type != 'configuration_automation'
+            or connection.provider_key != 'ansible'
+        ):
             raise _deny()
         row = _latest_ack(connection_id)
         if row is None or row.action != _ACK or not isinstance(row.metadata_json, dict):
             raise _deny()
         record = row.metadata_json
-        if record.get('plan_fingerprint') != plan_fingerprint or record.get('status') != 'acknowledged_pending_run_admission':
+        if (
+            record.get('plan_fingerprint') != plan_fingerprint
+            or record.get('status') != 'acknowledged_pending_run_admission'
+        ):
             raise _deny()
         if actor_id not in (record.get('requested_by'), record.get('approved_by')):
             raise _deny()
-        db.session.add(AuditEvent(
-            actor_user_id=actor_id,
-            target_type=_TARGET,
-            target_id=str(connection_id),
-            action=_REVOKE,
-            summary='Kubespray Plan acknowledgement revoked.',
-            metadata_json={
-                **record,
-                'status': 'revoked',
-                'revoked_by': actor_id,
-                'revoked_at': datetime.now(UTC).isoformat(),
-            },
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=actor_id,
+                target_type=_TARGET,
+                target_id=str(connection_id),
+                action=_REVOKE,
+                summary='Kubespray Plan acknowledgement revoked.',
+                metadata_json={
+                    **record,
+                    'status': 'revoked',
+                    'revoked_by': actor_id,
+                    'revoked_at': datetime.now(UTC).isoformat(),
+                },
+            )
+        )
         db.session.commit()
         committed = True
     finally:

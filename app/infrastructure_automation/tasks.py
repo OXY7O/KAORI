@@ -213,9 +213,7 @@ def _qualify_dispatched_plan(
     acks_late=True,
     reject_on_worker_lost=True,
 )
-def materialize_remote_preflight_review(
-    self: Any, *, connection_id: int, job_execution_id: int
-) -> dict[str, str]:
+def materialize_remote_preflight_review(self: Any, *, connection_id: int, job_execution_id: int) -> dict[str, str]:
     """Review-only job; no material access, Runner or SSH transport."""
     task_id = self.request.id
     worker = self.request.hostname

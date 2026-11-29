@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - kaori/issue-4799-ansible-localhost-worker-pilot
+      - kaori/issue-5515-native-runner-callback-qa
   pull_request:
     branches:
       - kaori/staging
@@ -17,6 +18,8 @@ on:
       - app/infrastructure_automation/tasks.py
       - app/infrastructure_automation/cli.py
       - tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+      - app/infrastructure_automation/remote_preflight_facts.py
+      - tests/integrations/test_native_runner_callback_5515.py
 
 permissions:
   contents: read
@@ -43,14 +46,17 @@ jobs:
             app/infrastructure_automation \
             app/commands/__init__.py \
             app/config/default.py \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_native_runner_callback_5515.py
       - name: Ruff format
         run: |
-          python -m ruff format --check \
+          # --diff is read-only and fails when formatting differs, with exact repair evidence.
+          python -m ruff format --diff \
             app/infrastructure_automation \
             app/commands/__init__.py \
             app/config/default.py \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_native_runner_callback_5515.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests
@@ -307,3 +313,11 @@ jobs:
           assert version('ansible-runner') == '2.4.3'
           print('Pinned image dependencies and non-root identity PASS')
           "
+      - name: Qualify native local-only Runner callbacks in isolated image
+        run: |
+          docker run --rm --network none --read-only --shm-size=128m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/test_native_runner_callback_5515.py,readonly" \
+            --entrypoint python kaori-automation-worker:preflight \
+            -c "import sys, unittest; suite = unittest.defaultTestLoader.discover('/qa', pattern='test_native_runner_callback_5515.py'); result = unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 2 and not result.skipped else 1)"

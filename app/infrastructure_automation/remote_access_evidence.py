@@ -67,21 +67,23 @@ def review_remote_access_evidence(
     if expires_at <= now:
         return None
     fingerprint = sha256(
-        canonical_statement({
-            'schema': 'kaori.automation.remote_access_evidence.v2',
-            'actor_id': actor_user_id,
-            'connection_id': connection_id,
-            'assignment_id': assignment_id,
-            'policy_id': grant.policy_id,
-            'policy_revision': grant.revision,
-            'remote_draft_policy_id': draft.policy_id,
-            'remote_draft_revision': draft.revision,
-            'credential_evidence_ref': grant.evidence.evidence_ref,
-            'host_revision': target.host_revision,
-            'reference_fingerprint': target.reference_fingerprint,
-            'trust_revision': trust.target.revision_number,
-            'trust_evidence_ref': trust.evidence_ref,
-            'expires_at': expires_at.isoformat(),
-        })
+        canonical_statement(
+            {
+                'schema': 'kaori.automation.remote_access_evidence.v2',
+                'actor_id': actor_user_id,
+                'connection_id': connection_id,
+                'assignment_id': assignment_id,
+                'policy_id': grant.policy_id,
+                'policy_revision': grant.revision,
+                'remote_draft_policy_id': draft.policy_id,
+                'remote_draft_revision': draft.revision,
+                'credential_evidence_ref': grant.evidence.evidence_ref,
+                'host_revision': target.host_revision,
+                'reference_fingerprint': target.reference_fingerprint,
+                'trust_revision': trust.target.revision_number,
+                'trust_evidence_ref': trust.evidence_ref,
+                'expires_at': expires_at.isoformat(),
+            }
+        )
     ).hexdigest()
     return RemoteAccessEvidence(fingerprint, expires_at)

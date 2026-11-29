@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeGuard
 
 _NONPRODUCTION = frozenset({'development', 'testing', 'laboratory', 'sandbox'})
 
 
-def _id(value: object) -> bool:
+def _id(value: object) -> TypeGuard[int]:
     return type(value) is int and value > 0
 
 
@@ -44,7 +44,8 @@ def canonical_pilot_target(connection: Any, *, cluster_id: str) -> tuple[int, in
     if not isinstance(bindings, list):
         return None
     primary = [
-        item for item in bindings
+        item
+        for item in bindings
         if getattr(item, 'asset_type', None) == 'kubernetes_cluster'
         and getattr(item, 'binding_role', None) == 'primary'
     ]

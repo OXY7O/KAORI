@@ -153,16 +153,18 @@ def _qualified_nodes(intent: PilotVerificationIntent) -> dict[str, ExpectedPilot
 
 def verification_intent_fingerprint(intent: PilotVerificationIntent) -> str:
     nodes = _qualified_nodes(intent)
-    return digest({
-        'schema': 'kaori.kubespray.verification_intent.v1',
-        'plan_fingerprint': intent.plan_fingerprint,
-        'cluster_id': intent.cluster_id,
-        'namespace_uid': intent.namespace_uid,
-        'nodes': [
-            {'asset_id': node.asset_id, 'name': node.name, 'address': node.address, 'role': node.role}
-            for node in sorted(nodes.values(), key=lambda item: item.asset_id)
-        ],
-    })
+    return digest(
+        {
+            'schema': 'kaori.kubespray.verification_intent.v1',
+            'plan_fingerprint': intent.plan_fingerprint,
+            'cluster_id': intent.cluster_id,
+            'namespace_uid': intent.namespace_uid,
+            'nodes': [
+                {'asset_id': node.asset_id, 'name': node.name, 'address': node.address, 'role': node.role}
+                for node in sorted(nodes.values(), key=lambda item: item.asset_id)
+            ],
+        }
+    )
 
 
 def _conditions(value: object) -> dict[str, str]:
@@ -216,10 +218,12 @@ def _node_identity(nodes: Any, expected: dict[str, ExpectedPilotNode]) -> str:
         identities.append({'asset_id': target.asset_id, 'node_uid': uid, 'role': target.role})
     if seen != set(expected) or len({item['node_uid'] for item in identities}) != 3:
         raise _deny()
-    return digest({
-        'schema': 'kaori.kubespray.native_node_identity.v1',
-        'nodes': sorted(identities, key=lambda item: item['asset_id']),
-    })
+    return digest(
+        {
+            'schema': 'kaori.kubespray.native_node_identity.v1',
+            'nodes': sorted(identities, key=lambda item: item['asset_id']),
+        }
+    )
 
 
 def _node_runtime(nodes: Any, expected: dict[str, ExpectedPilotNode]) -> str:
@@ -239,7 +243,9 @@ def _node_runtime(nodes: Any, expected: dict[str, ExpectedPilotNode]) -> str:
         ):
             raise _deny()
         material.append({'asset_id': target.asset_id, 'kubelet': kubelet, 'runtime': runtime})
-    return digest({'schema': 'kaori.kubespray.node_runtime.v1', 'nodes': sorted(material, key=lambda row: row['asset_id'])})
+    return digest(
+        {'schema': 'kaori.kubespray.node_runtime.v1', 'nodes': sorted(material, key=lambda row: row['asset_id'])}
+    )
 
 
 def _namespace_uid(core: Any) -> str:
@@ -254,8 +260,12 @@ def _namespace_uid(core: Any) -> str:
 
 def _require_ready_endpoint(api_client: Any, path: str) -> None:
     response = api_client.call_api(
-        path, 'GET', response_types_map={200: 'str'}, auth_settings=['BearerToken'],
-        _return_http_data_only=True, _request_timeout=_TIMEOUT,
+        path,
+        'GET',
+        response_types_map={200: 'str'},
+        auth_settings=['BearerToken'],
+        _return_http_data_only=True,
+        _request_timeout=_TIMEOUT,
     )
     if not isinstance(response, str) or len(response) > 16 or response.strip() != 'ok':
         raise _deny()
@@ -398,25 +408,25 @@ def _dns_slice_endpoints(
         address = IPv4Address(endpoint.addresses[0])
         if str(address) != endpoint.addresses[0] or not any(address in network for network in _PRIVATE):
             raise _deny()
-        _dns_target_pod(
-            core, name=target.name, uid=target.uid, node_name=endpoint.node_name, address=str(address)
+        _dns_target_pod(core, name=target.name, uid=target.uid, node_name=endpoint.node_name, address=str(address))
+        records.append(
+            {
+                'pod_uid': target.uid,
+                'pod_name': target.name,
+                'address': str(address),
+                'node_asset_id': expected[endpoint.node_name].asset_id,
+            }
         )
-        records.append({
-            'pod_uid': target.uid,
-            'pod_name': target.name,
-            'address': str(address),
-            'node_asset_id': expected[endpoint.node_name].asset_id,
-        })
     return records
 
 
-def _dns_endpoint_identity(
-    core: Any, discovery: Any, expected: dict[str, ExpectedPilotNode], desired: int
-) -> str:
+def _dns_endpoint_identity(core: Any, discovery: Any, expected: dict[str, ExpectedPilotNode], desired: int) -> str:
     service_uid = _dns_service_identity(core)
     slices = discovery.list_namespaced_endpoint_slice(
-        'kube-system', label_selector='kubernetes.io/service-name=kube-dns',
-        limit=9, _request_timeout=_TIMEOUT,
+        'kube-system',
+        label_selector='kubernetes.io/service-name=kube-dns',
+        limit=9,
+        _request_timeout=_TIMEOUT,
     )
     if (
         getattr(getattr(slices, 'metadata', None), '_continue', None)
@@ -431,9 +441,7 @@ def _dns_endpoint_identity(
         raise _deny()
     if sum(len(item.endpoints) for item in slices.items) != desired:
         raise _deny()
-    endpoints = [
-        record for item in slices.items for record in _dns_slice_endpoints(core, item, service_uid, expected)
-    ]
+    endpoints = [record for item in slices.items for record in _dns_slice_endpoints(core, item, service_uid, expected)]
     if (
         len(endpoints) != desired
         or len({record['pod_uid'] for record in endpoints}) != desired
@@ -441,15 +449,18 @@ def _dns_endpoint_identity(
         or len({record['address'] for record in endpoints}) != desired
     ):
         raise _deny()
-    return digest({
-        'schema': 'kaori.kubespray.dns_endpoints.v2',
-        'service_uid': service_uid,
-        'endpoints': sorted(endpoints, key=lambda record: record['pod_uid']),
-    })
+    return digest(
+        {
+            'schema': 'kaori.kubespray.dns_endpoints.v2',
+            'service_uid': service_uid,
+            'endpoints': sorted(endpoints, key=lambda record: record['pod_uid']),
+        }
+    )
 
 
 def observe_independent_pilot_api(
-    connection: KubernetesConnection, intent: PilotVerificationIntent,
+    connection: KubernetesConnection,
+    intent: PilotVerificationIntent,
 ) -> PilotReadback:
     """Observe existing independently authorized canonical Kubernetes connection.
 
@@ -508,22 +519,32 @@ def observe_independent_pilot_api(
             raise _deny()
         for component in _CORE_COMPONENTS:
             _core_component(core, component, cp)
-        if _dns_ready(apps) != desired_dns or _dns_endpoint_identity(core, discovery, expected, desired_dns) != dns_endpoints:
+        if (
+            _dns_ready(apps) != desired_dns
+            or _dns_endpoint_identity(core, discovery, expected, desired_dns) != dns_endpoints
+        ):
             raise _deny()
         _require_ready_endpoint(core.api_client, '/readyz')
         _require_ready_endpoint(core.api_client, '/readyz/etcd')
         if canonical_pilot_target(connection, cluster_id=intent.cluster_id) != target:
             raise _deny()
-        cluster_fingerprint = digest({
-            'schema': 'kaori.kubespray.native_cluster_identity.v2',
-            'cluster_id': connection.cluster_id,
-            'namespace_uid': uid,
-            'kubernetes_connection_id': target[0],
-            'integration_instance_id': target[1],
-            'primary_binding_id': target[2],
-        })
+        cluster_fingerprint = digest(
+            {
+                'schema': 'kaori.kubespray.native_cluster_identity.v2',
+                'cluster_id': connection.cluster_id,
+                'namespace_uid': uid,
+                'kubernetes_connection_id': target[0],
+                'integration_instance_id': target[1],
+                'primary_binding_id': target[2],
+            }
+        )
         return PilotReadback(
-            cluster_fingerprint, nodes, intent.plan_fingerprint, datetime.now(UTC), runtime, dns_endpoints,
+            cluster_fingerprint,
+            nodes,
+            intent.plan_fingerprint,
+            datetime.now(UTC),
+            runtime,
+            dns_endpoints,
             verification_intent_fingerprint(intent),
         )
     except Exception:

@@ -69,14 +69,21 @@ def _paths(selection: NativeCredentialSelection) -> tuple[str, str, str]:
     ):
         raise _deny()
     # Candidate dedicated policy identity, no default or inherited policy.
-    policy = 'kaori-ssh-read-' + sha256(canonical_statement({
-        'provider': selected.provider_key,
-        'deployment_ref': selected.deployment_ref,
-        'namespace': credential.provider_namespace,
-        'mount': credential.mount,
-        'path_sha256': credential.path_sha256,
-        'version': credential.version,
-    })).hexdigest()
+    policy = (
+        'kaori-ssh-read-'
+        + sha256(
+            canonical_statement(
+                {
+                    'provider': selected.provider_key,
+                    'deployment_ref': selected.deployment_ref,
+                    'namespace': credential.provider_namespace,
+                    'mount': credential.mount,
+                    'path_sha256': credential.path_sha256,
+                    'version': credential.version,
+                }
+            )
+        ).hexdigest()
+    )
     return f'{credential.mount}/metadata/{selection.path}', f'{credential.mount}/data/{selection.path}', policy
 
 
@@ -87,9 +94,7 @@ def _current(selection: NativeCredentialSelection, deadline: datetime) -> dateti
         or deadline.utcoffset() is None
         or now >= deadline
         or deadline > selection.deployment.expires_at
-        or provider_credential_version_statement(
-            selection.selector, issued_at=now, expires_at=deadline
-        ) is None
+        or provider_credential_version_statement(selection.selector, issued_at=now, expires_at=deadline) is None
         or resolve_deployment_authority(selection.deployment.scope, now=now) != selection.deployment
     ):
         raise _deny()
@@ -97,8 +102,13 @@ def _current(selection: NativeCredentialSelection, deadline: datetime) -> dateti
 
 
 def _qualify_token(
-    transport: KV2HTTPTransport, token: str, *, policy: str, deadline: datetime,
-    metadata_path: str, data_path: str,
+    transport: KV2HTTPTransport,
+    token: str,
+    *,
+    policy: str,
+    deadline: datetime,
+    metadata_path: str,
+    data_path: str,
 ) -> None:
     if (
         not isinstance(token, str)
@@ -121,7 +131,9 @@ def _qualify_token(
     ):
         raise _deny()
     code, capabilities = transport._request(
-        '/v1/sys/capabilities-self', method='POST', token=token,
+        '/v1/sys/capabilities-self',
+        method='POST',
+        token=token,
         payload={'paths': [metadata_path, data_path]},
     )
     if code != 200:
@@ -152,8 +164,9 @@ def _read_exact_native_ssh_credential(
         root = _transport(selection.deployment.transit, root=True)
         transport = _transport(selection.deployment.transit)
         _active_cluster(root, selection.deployment.transit)
-        _qualify_token(transport, token, policy=policy, deadline=deadline,
-                       metadata_path=metadata_path, data_path=data_path)
+        _qualify_token(
+            transport, token, policy=policy, deadline=deadline, metadata_path=metadata_path, data_path=data_path
+        )
         code, before = transport._request('/v1/' + metadata_path, token=token)
         if code != 200:
             raise _deny()
@@ -169,8 +182,9 @@ def _read_exact_native_ssh_credential(
         if code != 200:
             raise _deny()
         _active_cluster(root, selection.deployment.transit)
-        _qualify_token(transport, token, policy=policy, deadline=deadline,
-                       metadata_path=metadata_path, data_path=data_path)
+        _qualify_token(
+            transport, token, policy=policy, deadline=deadline, metadata_path=metadata_path, data_path=data_path
+        )
         now = _current(selection, deadline)
         return qualify_exact_ssh_version(
             selection.selector, metadata_before=before, data_response=response, metadata_after=after, now=now

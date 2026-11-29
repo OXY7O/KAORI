@@ -57,12 +57,18 @@ class EphemeralSSHFiles:
     @property
     def ssh_args(self) -> str:
         """Explicit candidate SSH args; override Runner defaults, not append to them."""
-        return shlex.join((
-            '-F', str(self.config),
-            '-o', 'ControlMaster=no',
-            '-o', 'ControlPath=none',
-            '-o', 'ControlPersist=no',
-        ))
+        return shlex.join(
+            (
+                '-F',
+                str(self.config),
+                '-o',
+                'ControlMaster=no',
+                '-o',
+                'ControlPath=none',
+                '-o',
+                'ControlPersist=no',
+            )
+        )
 
 
 def _deny() -> EphemeralSSHError:
@@ -164,48 +170,52 @@ def _prepare(root: Path, targets: tuple[SSHMaterialTarget, ...]) -> EphemeralSSH
         del private
         endpoint = target.address if target.port == 22 else f'[{target.address}]:{target.port}'
         known_lines.append(f'{endpoint} {target.host_key}')
-        configs.extend((
-            f'Host {target.alias}',
-            f'    HostName {target.address}',
-            f'    Port {target.port}',
-            f'    User {target.credential.username}',
-            f'    IdentityFile "{key_path}"',
-            '    ProxyCommand none',
+        configs.extend(
+            (
+                f'Host {target.alias}',
+                f'    HostName {target.address}',
+                f'    Port {target.port}',
+                f'    User {target.credential.username}',
+                f'    IdentityFile "{key_path}"',
+                '    ProxyCommand none',
+                '    ProxyJump none',
+            )
+        )
+    configs.extend(
+        (
+            'Host *',
+            '    BatchMode yes',
+            '    StrictHostKeyChecking yes',
+            f'    UserKnownHostsFile "{known_hosts}"',
+            '    GlobalKnownHostsFile /dev/null',
+            '    CheckHostIP yes',
+            '    VerifyHostKeyDNS no',
+            '    UpdateHostKeys no',
+            '    HostKeyAlgorithms ssh-ed25519',
+            '    PubkeyAcceptedAlgorithms ssh-ed25519',
+            '    IdentitiesOnly yes',
+            '    IdentityAgent none',
+            '    PreferredAuthentications publickey',
+            '    PasswordAuthentication no',
+            '    KbdInteractiveAuthentication no',
+            '    GSSAPIAuthentication no',
+            '    HostbasedAuthentication no',
+            # Unknown aliases cannot use the candidate SSH config for transport.
+            '    ProxyCommand /bin/false',
             '    ProxyJump none',
-        ))
-    configs.extend((
-        'Host *',
-        '    BatchMode yes',
-        '    StrictHostKeyChecking yes',
-        f'    UserKnownHostsFile "{known_hosts}"',
-        '    GlobalKnownHostsFile /dev/null',
-        '    CheckHostIP yes',
-        '    VerifyHostKeyDNS no',
-        '    UpdateHostKeys no',
-        '    HostKeyAlgorithms ssh-ed25519',
-        '    PubkeyAcceptedAlgorithms ssh-ed25519',
-        '    IdentitiesOnly yes',
-        '    IdentityAgent none',
-        '    PreferredAuthentications publickey',
-        '    PasswordAuthentication no',
-        '    KbdInteractiveAuthentication no',
-        '    GSSAPIAuthentication no',
-        '    HostbasedAuthentication no',
-        # Unknown aliases cannot use the candidate SSH config for transport.
-        '    ProxyCommand /bin/false',
-        '    ProxyJump none',
-        '    ControlMaster no',
-        '    ControlPath none',
-        '    ControlPersist no',
-        '    ClearAllForwardings yes',
-        '    ForwardAgent no',
-        '    ForwardX11 no',
-        '    PermitLocalCommand no',
-        '    CanonicalizeHostname no',
-        '    RequestTTY no',
-        '    ConnectTimeout 10',
-        '    ConnectionAttempts 1',
-    ))
+            '    ControlMaster no',
+            '    ControlPath none',
+            '    ControlPersist no',
+            '    ClearAllForwardings yes',
+            '    ForwardAgent no',
+            '    ForwardX11 no',
+            '    PermitLocalCommand no',
+            '    CanonicalizeHostname no',
+            '    RequestTTY no',
+            '    ConnectTimeout 10',
+            '    ConnectionAttempts 1',
+        )
+    )
     _write_private_file(known_hosts, ('\n'.join(known_lines) + '\n').encode('ascii'))
     _write_private_file(config, ('\n'.join(configs) + '\n').encode('ascii'))
     # No host/user/key variables or provider inputs are interpolated into

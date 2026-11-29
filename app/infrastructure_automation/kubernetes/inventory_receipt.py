@@ -54,20 +54,21 @@ def _provider_origin(provider: IntegrationInstance, receipt: dict[str, Any]) -> 
     if provider.provider_key == 'openbao' and provider.adapter_key == 'openbao_http_v1':
         if not local_provider_enabled():
             return None
-        row = OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id)).filter_by(
-            integration_instance_id=provider.id
-        ).one_or_none()
+        row = (
+            OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id))
+            .filter_by(integration_instance_id=provider.id)
+            .one_or_none()
+        )
         if row is None or row.cluster_id != receipt.get('cluster_id'):
             return None
         return str(row.endpoint)
     if provider.provider_key == 'vault' and provider.adapter_key == 'vault_http_v1':
-        row = VaultInstance.query.options(defer(VaultInstance.secret_id)).filter_by(
-            integration_instance_id=provider.id
-        ).one_or_none()
-        if (
-            row is None or not row.verify_ssl or row.namespace
-            or receipt.get('mount') not in (row.kv2_mounts or ())
-        ):
+        row = (
+            VaultInstance.query.options(defer(VaultInstance.secret_id))
+            .filter_by(integration_instance_id=provider.id)
+            .one_or_none()
+        )
+        if row is None or not row.verify_ssl or row.namespace or receipt.get('mount') not in (row.kv2_mounts or ()):
             return None
         return str(row.endpoint)
     return None
@@ -75,18 +76,23 @@ def _provider_origin(provider: IntegrationInstance, receipt: dict[str, Any]) -> 
 
 def _qualified_receipt_shape(receipt: dict[str, Any], connection_id: int) -> bool:
     return (
-        type(connection_id) is int and connection_id > 0
-        and type(receipt.get('schema_version')) is int and receipt['schema_version'] == 1
-        and type(receipt.get('version')) is int and receipt['version'] == 1
+        type(connection_id) is int
+        and connection_id > 0
+        and type(receipt.get('schema_version')) is int
+        and receipt['schema_version'] == 1
+        and type(receipt.get('version')) is int
+        and receipt['version'] == 1
         and receipt.get('execution_authorized') is False
-        and type(receipt.get('provider_id')) is int and receipt['provider_id'] > 0
+        and type(receipt.get('provider_id')) is int
+        and receipt['provider_id'] > 0
         and receipt.get('provider_key') in ('openbao', 'vault')
         and receipt.get('ansible_inventory_parser') in ('verified', 'not_checked')
         and (
             receipt.get('ansible_inventory_parser') == 'not_checked'
             or receipt.get('ansible_core_version') == ANSIBLE_CORE_VERSION
         )
-        and type(receipt.get('fingerprint')) is str and len(receipt['fingerprint']) == 64
+        and type(receipt.get('fingerprint')) is str
+        and len(receipt['fingerprint']) == 64
         and all(c in '0123456789abcdef' for c in receipt['fingerprint'])
     )
 
@@ -116,8 +122,13 @@ def _observed_qualified(value: object, now: datetime | None) -> bool:
 
 
 def review_inventory_receipt(
-    receipt: object, *, connection_id: int, inventory: dict[str, Any] | None,
-    provider_id: int | None, provider_key: str | None, endpoint: str | None,
+    receipt: object,
+    *,
+    connection_id: int,
+    inventory: dict[str, Any] | None,
+    provider_id: int | None,
+    provider_key: str | None,
+    endpoint: str | None,
     now: datetime | None = None,
 ) -> InventoryReceiptReview:
     """Check historical source alignment, never remote provider currentness or Run."""
@@ -126,8 +137,10 @@ def review_inventory_receipt(
     if not isinstance(receipt, dict) or not _qualified_receipt_shape(receipt, connection_id):
         return _blocked('unqualified', 'Stored inventory evidence must be requalified.')
     if (
-        provider_id != receipt['provider_id'] or provider_key != receipt['provider_key']
-        or not isinstance(endpoint, str) or not endpoint
+        provider_id != receipt['provider_id']
+        or provider_key != receipt['provider_key']
+        or not isinstance(endpoint, str)
+        or not endpoint
         or hashlib.sha256(endpoint.encode('utf-8')).hexdigest() != receipt.get('provider_origin_sha256')
     ):
         return _blocked('provider_changed', 'Registered provider identity or origin changed; recheck KV v2.')
@@ -136,24 +149,34 @@ def review_inventory_receipt(
     if inventory is None or not _source_matches(receipt, inventory, connection_id):
         return _blocked('source_changed', 'Current source, network or host intent changed; recheck KV v2.')
     reference = InventoryStoreReference(
-        receipt['provider_id'], receipt['provider_key'], str(receipt.get('cluster_id') or ''),
-        str(receipt.get('mount') or ''), connection_id, receipt['fingerprint'],
+        receipt['provider_id'],
+        receipt['provider_key'],
+        str(receipt.get('cluster_id') or ''),
+        str(receipt.get('mount') or ''),
+        connection_id,
+        receipt['fingerprint'],
     )
     if (
-        not reference.cluster_id or not reference.mount
+        not reference.cluster_id
+        or not reference.mount
         or digest(stored_document(reference, inventory)) != reference.fingerprint
     ):
         return _blocked('source_changed', 'Provider inventory document no longer matches the recorded readback.')
     provider_label = 'OpenBao' if provider_key == 'openbao' else 'HashiCorp Vault'
     if receipt['ansible_inventory_parser'] != 'verified':
         return InventoryReceiptReview(
-            'parser_unchecked', 'Stored readback aligns with committed intent; native Ansible parser check is pending.',
-            provider_label=provider_label, fingerprint=reference.fingerprint, observed_at=receipt['observed_at'],
+            'parser_unchecked',
+            'Stored readback aligns with committed intent; native Ansible parser check is pending.',
+            provider_label=provider_label,
+            fingerprint=reference.fingerprint,
+            observed_at=receipt['observed_at'],
         )
     return InventoryReceiptReview(
         'historical_aligned',
         'Last provider readback and Ansible parser matched this committed intent. Remote currentness and Run trust remain unverified.',
-        provider_label=provider_label, fingerprint=reference.fingerprint, observed_at=receipt['observed_at'],
+        provider_label=provider_label,
+        fingerprint=reference.fingerprint,
+        observed_at=receipt['observed_at'],
         parser_verified=True,
     )
 
@@ -164,7 +187,12 @@ def committed_inventory_receipt_review(connection: IntegrationInstance) -> Inven
     receipt = metadata.get('local_inventory_store_receipt')
     if receipt is None:
         return review_inventory_receipt(
-            None, connection_id=connection.id, inventory=None, provider_id=None, provider_key=None, endpoint=None,
+            None,
+            connection_id=connection.id,
+            inventory=None,
+            provider_id=None,
+            provider_key=None,
+            endpoint=None,
         )
     if not isinstance(receipt, dict) or type(receipt.get('provider_id')) is not int:
         return _blocked('unqualified', 'Stored inventory evidence must be requalified.')
@@ -174,6 +202,9 @@ def committed_inventory_receipt_review(connection: IntegrationInstance) -> Inven
     endpoint = _provider_origin(provider, receipt)
     if endpoint is None:
         return _blocked('provider_changed', 'Registered provider scope is no longer qualified.')
+    pod_cidr, service_cidr = receipt.get('pod_cidr'), receipt.get('service_cidr')
+    if not isinstance(pod_cidr, str) or not isinstance(service_cidr, str):
+        return _blocked('unqualified', 'Stored inventory evidence must be requalified.')
     try:
         assignments = (
             AutomationInventoryAssignment.query.options(joinedload(AutomationInventoryAssignment.host))
@@ -183,12 +214,19 @@ def committed_inventory_receipt_review(connection: IntegrationInstance) -> Inven
             .all()
         )
         inventory = build_inventory_document(
-            connection, assignments, pod_cidr=receipt.get('pod_cidr'), service_cidr=receipt.get('service_cidr'),
+            connection,
+            assignments,
+            pod_cidr=pod_cidr,
+            service_cidr=service_cidr,
             allow_source_only_preparation=True,
         )
     except (ValueError, TypeError, KeyError):
         inventory = None
     return review_inventory_receipt(
-        receipt, connection_id=connection.id, inventory=inventory, provider_id=provider.id,
-        provider_key=provider.provider_key, endpoint=endpoint,
+        receipt,
+        connection_id=connection.id,
+        inventory=inventory,
+        provider_id=provider.id,
+        provider_key=provider.provider_key,
+        endpoint=endpoint,
     )

@@ -15,7 +15,11 @@ from app.infrastructure_automation.credential_scope_target import exact_credenti
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.infrastructure_automation.ssh_trust_authority import ConsoleEvidence, console_target, resolve_console_evidence
 from app.infrastructure_automation.ssh_trust_candidate import trust_revision_candidate_matches
-from app.models.automation import AutomationHostAccessBinding, AutomationHostTrustRevision, AutomationInventoryAssignment
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+)
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 from app.platform_operations.notifications.service import stage_operational_activity
@@ -249,9 +253,7 @@ def review_current_console_trust(
     return evidence
 
 
-def activate_host_console_trust(
-    *, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int
-) -> int:
+def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int) -> int:
     """Append local active trust only from exact independently signed console evidence.
 
     The internal caller supplies authenticated verifier identity. No public
@@ -267,8 +269,12 @@ def activate_host_console_trust(
         if policy is None or target is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
         evidence = review_console_trust_activation(
-            policy, target, requester_id=requester_id, verifier_id=verifier_id,
-            expected_revision=expected_revision, now=datetime.now(UTC),
+            policy,
+            target,
+            requester_id=requester_id,
+            verifier_id=verifier_id,
+            expected_revision=expected_revision,
+            now=datetime.now(UTC),
         )
         if evidence is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
@@ -276,26 +282,25 @@ def activate_host_console_trust(
         now = datetime.now(UTC)
         if not evidence.verified_at <= now < evidence.expires_at:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
-        record = AutomationHostTrustRevision(
-            assignment_id=selected.assignment_id,
-            revision_number=selected.revision_number,
-            lifecycle_status='active',
-            host_revision=selected.host_revision,
-            reference_fingerprint=selected.reference_fingerprint,
-            address=selected.address,
-            ssh_port=selected.ssh_port,
-            algorithm='ssh-ed25519',
-            public_key=evidence.public_key,
-            host_key_digest=selected.host_key_digest,
-            source_kind='independent_console',
-            evidence_ref=evidence.evidence_ref,
-            requested_by_user_id=selected.requested_by_user_id,
-            verified_by_user_id=selected.verified_by_user_id,
-            verified_at=evidence.verified_at,
-            effective_until=evidence.expires_at,
-            recorded_by_user_id=verifier_id,
-            recorded_at=now,
-        )
+        record = AutomationHostTrustRevision()
+        record.assignment_id = selected.assignment_id
+        record.revision_number = selected.revision_number
+        record.lifecycle_status = 'active'
+        record.host_revision = selected.host_revision
+        record.reference_fingerprint = selected.reference_fingerprint
+        record.address = selected.address
+        record.ssh_port = selected.ssh_port
+        record.algorithm = 'ssh-ed25519'
+        record.public_key = evidence.public_key
+        record.host_key_digest = selected.host_key_digest
+        record.source_kind = 'independent_console'
+        record.evidence_ref = evidence.evidence_ref
+        record.requested_by_user_id = selected.requested_by_user_id
+        record.verified_by_user_id = selected.verified_by_user_id
+        record.verified_at = evidence.verified_at
+        record.effective_until = evidence.expires_at
+        record.recorded_by_user_id = verifier_id
+        record.recorded_at = now
         db.session.add(record)
         db.session.flush()
         stage_operational_activity(

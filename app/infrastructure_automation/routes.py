@@ -43,7 +43,11 @@ def index() -> ResponseReturnValue:
     can_inventory = bool(current_user.has_permission('inventory.view'))
     try:
         if tab in roadmap_tabs:
-            context = {'total_connections': automation_connection_count(), 'selected_connection_id': None, 'details': None}
+            context = {
+                'total_connections': automation_connection_count(),
+                'selected_connection_id': None,
+                'details': None,
+            }
         elif tab in {'overview', 'profiles'}:
             context = build_automation_overview(can_jobs=can_jobs, can_inventory=can_inventory)
         else:

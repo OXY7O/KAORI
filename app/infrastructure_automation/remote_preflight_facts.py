@@ -15,7 +15,7 @@ from app.infrastructure_automation.source import AutomationPilotDenied
 
 _ALIAS = re.compile(r'kaori-[1-9][0-9]{0,18}')
 _TEXT = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,127}')
-_GIB = 1024 ** 3
+_GIB = 1024**3
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +167,9 @@ def _normalize(target: RemoteFactsTarget, facts: dict[str, Any]) -> RemoteLinuxF
 
 
 def _observe_setup(
-    event: dict[str, Any], expected: dict[str, RemoteFactsTarget], observed: dict[str, RemoteLinuxFacts],
+    event: dict[str, Any],
+    expected: dict[str, RemoteFactsTarget],
+    observed: dict[str, RemoteLinuxFacts],
 ) -> None:
     data = event.get('event_data')
     if not isinstance(data, dict):
@@ -262,8 +264,10 @@ class RemoteFactsStream:
             elif kind == 'runner_on_start':
                 data = event.get('event_data')
                 if (
-                    self._recap or not isinstance(data, dict)
-                    or not isinstance(data.get('host'), str) or data['host'] not in self._expected
+                    self._recap
+                    or not isinstance(data, dict)
+                    or not isinstance(data.get('host'), str)
+                    or data['host'] not in self._expected
                 ):
                     raise _deny()
             elif kind == 'playbook_on_stats':
@@ -272,7 +276,9 @@ class RemoteFactsStream:
                 _verify_stats(event.get('event_data'), set(self._expected))
                 self._recap = True
             elif kind.startswith(('runner_', 'playbook_on_no_hosts')) or kind in (
-                'error', 'playbook_on_include', 'playbook_on_handler_task_start',
+                'error',
+                'playbook_on_include',
+                'playbook_on_handler_task_start',
             ):
                 raise _deny()
         except (AutomationPilotDenied, TypeError, ValueError, KeyError, AttributeError):
@@ -283,8 +289,12 @@ class RemoteFactsStream:
     def finish(self, *, status: object, rc: object) -> RemoteFactsReview:
         """Return partial facts once, only after a qualified successful recap."""
         if (
-            self._finished or self._denied or not self._recap
-            or status != 'successful' or type(rc) is not int or rc != 0
+            self._finished
+            or self._denied
+            or not self._recap
+            or status != 'successful'
+            or type(rc) is not int
+            or rc != 0
             or set(self._observed) != set(self._expected)
         ):
             self._reject()

@@ -22,7 +22,10 @@ from app.infrastructure_automation.kubernetes.inventory_parser import verify_ans
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import validate_auth_mount
-from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient, _verify_inspection_authority
+from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
+    OpenBaoClient,
+    _verify_inspection_authority,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import local_provider_enabled
 from app.integrations.secrets_management.secrets_pki.providers.vault.client import VaultClient
@@ -58,12 +61,8 @@ def _require_scope(intent: LocalInventoryStoreIntent) -> None:
         raise SecretProviderError('Explicit independently approved local inventory store scope is required.')
 
 
-def _source(
-    intent: LocalInventoryStoreIntent, *, lock: bool = False
-) -> tuple[IntegrationInstance, dict[str, Any]]:
-    connection = db.session.get(
-        IntegrationInstance, intent.connection_id, populate_existing=True, with_for_update=lock
-    )
+def _source(intent: LocalInventoryStoreIntent, *, lock: bool = False) -> tuple[IntegrationInstance, dict[str, Any]]:
+    connection = db.session.get(IntegrationInstance, intent.connection_id, populate_existing=True, with_for_update=lock)
     if connection is None:
         raise SecretProviderError('Ansible connection is unavailable.')
     assignments = (
@@ -74,7 +73,10 @@ def _source(
         .all()
     )
     return connection, build_inventory_document(
-        connection, assignments, pod_cidr=intent.pod_cidr, service_cidr=intent.service_cidr,
+        connection,
+        assignments,
+        pod_cidr=intent.pod_cidr,
+        service_cidr=intent.service_cidr,
         allow_source_only_preparation=True,
     )
 
@@ -82,14 +84,19 @@ def _source(
 def _provider(intent: LocalInventoryStoreIntent) -> tuple[str, KV2HTTPTransport]:
     identity = db.session.get(IntegrationInstance, intent.provider_id, populate_existing=True)
     if (
-        identity is None or identity.integration_type != 'secrets_pki' or not identity.enabled
+        identity is None
+        or identity.integration_type != 'secrets_pki'
+        or not identity.enabled
         or identity.lifecycle_status != 'active'
     ):
         raise SecretProviderError('The exact registered provider is not active.')
     if identity.provider_key == 'openbao' and identity.adapter_key == 'openbao_http_v1':
-        row = OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id)).filter_by(
-            integration_instance_id=identity.id
-        ).populate_existing().one_or_none()
+        row = (
+            OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id))
+            .filter_by(integration_instance_id=identity.id)
+            .populate_existing()
+            .one_or_none()
+        )
         if row is None or row.cluster_id != intent.cluster_id:
             raise SecretProviderError('OpenBao cluster identity does not match.')
         if row.ownership == 'internal' and (
@@ -100,9 +107,12 @@ def _provider(intent: LocalInventoryStoreIntent) -> tuple[str, KV2HTTPTransport]
             raise SecretProviderError('Internal OpenBao deployment ownership changed.')
         provider, endpoint, namespace = OpenBaoClient, row.endpoint, ''
     elif identity.provider_key == 'vault' and identity.adapter_key == 'vault_http_v1':
-        vault = VaultInstance.query.options(defer(VaultInstance.secret_id)).filter_by(
-            integration_instance_id=identity.id
-        ).populate_existing().one_or_none()
+        vault = (
+            VaultInstance.query.options(defer(VaultInstance.secret_id))
+            .filter_by(integration_instance_id=identity.id)
+            .populate_existing()
+            .one_or_none()
+        )
         if vault is None or not vault.verify_ssl or intent.mount not in (vault.kv2_mounts or ()) or vault.namespace:
             raise SecretProviderError('An approved root-namespace Vault KV v2 mount is required.')
         provider, endpoint, namespace = VaultClient, vault.endpoint, ''
@@ -128,26 +138,39 @@ def _cluster(transport: KV2HTTPTransport, provider_key: str, cluster_id: str) ->
         return
     status, data = transport._request('/v1/sys/health')
     if (
-        status != 200 or data.get('initialized') is not True or data.get('sealed') is not False
-        or data.get('standby') is not False or data.get('performance_standby', False) is not False
+        status != 200
+        or data.get('initialized') is not True
+        or data.get('sealed') is not False
+        or data.get('standby') is not False
+        or data.get('performance_standby', False) is not False
         or data.get('cluster_id') != cluster_id
     ):
         raise SecretProviderError('Vault active cluster identity is unqualified.')
 
 
-def _reference(intent: LocalInventoryStoreIntent, provider_key: str, inventory: dict[str, Any]) -> InventoryStoreReference:
+def _reference(
+    intent: LocalInventoryStoreIntent, provider_key: str, inventory: dict[str, Any]
+) -> InventoryStoreReference:
     candidate = InventoryStoreReference(
         intent.provider_id, provider_key, intent.cluster_id, intent.mount, intent.connection_id, ''
     )
     return InventoryStoreReference(
-        candidate.provider_id, candidate.provider_key, candidate.cluster_id, candidate.mount,
-        candidate.connection_id, digest(stored_document(candidate, inventory))
+        candidate.provider_id,
+        candidate.provider_key,
+        candidate.cluster_id,
+        candidate.mount,
+        candidate.connection_id,
+        digest(stored_document(candidate, inventory)),
     )
 
 
 def _commit_receipt(
-    intent: LocalInventoryStoreIntent, reference: InventoryStoreReference, endpoint: str, *, publish: bool,
-    parser_verified: bool = False
+    intent: LocalInventoryStoreIntent,
+    reference: InventoryStoreReference,
+    endpoint: str,
+    *,
+    publish: bool,
+    parser_verified: bool = False,
 ) -> dict[str, Any]:
     _require_scope(intent)
     # Existing host enrollment/source writers serialize on the canonical connection row.
@@ -182,8 +205,13 @@ def _commit_receipt(
         status='success',
         title='Local inventory store observed',
         message='Exact immutable KV v2 configuration and inventory readback observed.',
-        metadata={'integration_instance_id': connection.id, 'provider_id': reference.provider_id,
-                  'fingerprint': reference.fingerprint, 'version': 1, 'publish_requested': publish},
+        metadata={
+            'integration_instance_id': connection.id,
+            'provider_id': reference.provider_id,
+            'fingerprint': reference.fingerprint,
+            'version': 1,
+            'publish_requested': publish,
+        },
         delivery_policy='audit_only',
     )
     db.session.commit()
@@ -196,8 +224,11 @@ def observe_inventory_store(
     _require_scope(intent)
     if publish and check_ansible:
         raise SecretProviderError('Inventory parser verification is read-only; publish first.')
-    if not isinstance(token, str) or not 1 <= len(token) <= 4096 or not token.isascii() or any(
-        not 33 <= ord(char) <= 126 for char in token
+    if (
+        not isinstance(token, str)
+        or not 1 <= len(token) <= 4096
+        or not token.isascii()
+        or any(not 33 <= ord(char) <= 126 for char in token)
     ):
         raise SecretProviderError('A transient scoped operator token is required.')
     try:
@@ -212,9 +243,7 @@ def observe_inventory_store(
         _verify_inspection_authority(transport, token, max_ttl=3600)
         if check_ansible:
             verify_ansible_inventory(inventory)
-        return _commit_receipt(
-            intent, reference, transport.endpoint, publish=publish, parser_verified=check_ansible
-        )
+        return _commit_receipt(intent, reference, transport.endpoint, publish=publish, parser_verified=check_ansible)
     except Exception:
         db.session.rollback()
         raise

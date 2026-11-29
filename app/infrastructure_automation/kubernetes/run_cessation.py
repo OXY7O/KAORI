@@ -71,7 +71,12 @@ def _time(value: object) -> datetime | None:
 
 
 def _selector(
-    plan: JobExecution, run: JobExecution, fingerprint: str, *, reservation_id: str, actor_id: int,
+    plan: JobExecution,
+    run: JobExecution,
+    fingerprint: str,
+    *,
+    reservation_id: str,
+    actor_id: int,
 ) -> dict[str, Any] | None:
     # Caller supplies only canonical rows from the adopted-Run lock path.
     summary = plan.result_summary_json
@@ -83,10 +88,15 @@ def _selector(
         or not _actor(run.requested_by_user_id)
         or actor_id == run.requested_by_user_id
         or run.status not in ('running', 'cancel_requested')
-        or type(run.attempt_count) is not int or run.attempt_count != 1
-        or start is None or not _aware(start)
-        or heartbeat is None or not _aware(heartbeat) or heartbeat < start
-        or type(task) is not str or not 1 <= len(task) <= 64
+        or type(run.attempt_count) is not int
+        or run.attempt_count != 1
+        or start is None
+        or not _aware(start)
+        or heartbeat is None
+        or not _aware(heartbeat)
+        or heartbeat < start
+        or type(task) is not str
+        or not 1 <= len(task) <= 64
         or not _digest(fingerprint)
         or not _digest(run.parameter_fingerprint)
         or not isinstance(summary, dict)
@@ -136,8 +146,17 @@ def _verify_claim(selector: dict[str, Any], *, now: datetime) -> RunCessationCla
         if not isinstance(payload, dict) or not isinstance(signature, str) or _SIGNATURE.fullmatch(signature) is None:
             return None
         if set(payload) != {
-            'schema', 'state', 'selector', 'issuer_id', 'runtime_instance_ref', 'dispatch_provenance_ref',
-            'cessation_evidence_ref', 'ceased_at', 'observed_at', 'issued_at', 'expires_at',
+            'schema',
+            'state',
+            'selector',
+            'issuer_id',
+            'runtime_instance_ref',
+            'dispatch_provenance_ref',
+            'cessation_evidence_ref',
+            'ceased_at',
+            'observed_at',
+            'issued_at',
+            'expires_at',
         }:
             return None
         if (
@@ -146,9 +165,14 @@ def _verify_claim(selector: dict[str, Any], *, now: datetime) -> RunCessationCla
             or canonical_statement({'selector': payload['selector']}) != canonical_statement({'selector': selector})
             or not _actor(payload['issuer_id'])
             or payload['issuer_id'] in (selector['requested_by'], selector['observer_id'])
-            or any(not _digest(payload[field]) for field in (
-                'runtime_instance_ref', 'dispatch_provenance_ref', 'cessation_evidence_ref',
-            ))
+            or any(
+                not _digest(payload[field])
+                for field in (
+                    'runtime_instance_ref',
+                    'dispatch_provenance_ref',
+                    'cessation_evidence_ref',
+                )
+            )
         ):
             return None
         heartbeat = _time(selector['last_heartbeat_at'])
@@ -156,7 +180,11 @@ def _verify_claim(selector: dict[str, Any], *, now: datetime) -> RunCessationCla
             _time(payload[field]) for field in ('ceased_at', 'observed_at', 'issued_at', 'expires_at')
         )
         if (
-            heartbeat is None or ceased is None or observed is None or issued is None or expires is None
+            heartbeat is None
+            or ceased is None
+            or observed is None
+            or issued is None
+            or expires is None
             or not heartbeat <= ceased <= observed <= issued <= now < expires
             or now >= observed + timedelta(seconds=60)
             or not timedelta(0) < expires - issued <= timedelta(minutes=5)

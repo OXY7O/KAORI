@@ -167,8 +167,10 @@ def update_host_for_connection(
     if intent.environment != connection.environment or role not in _INVENTORY_ROLES:
         raise AutomationInventoryDenied('Host environment or Kubernetes role is not approved.')
     require_unreserved_inventory(
-        connection_resource(connection.id), host_resource(host.id),
-        endpoint_resource(host.address), endpoint_resource(intent.address),
+        connection_resource(connection.id),
+        host_resource(host.id),
+        endpoint_resource(host.address),
+        endpoint_resource(intent.address),
     )
     other_name = AutomationHostAsset.query.filter_by(environment=intent.environment, name=intent.name).first()
     other_address = AutomationHostAsset.query.filter_by(environment=intent.environment, address=intent.address).first()

@@ -71,7 +71,12 @@ def verify_or_publish(
             reference.path, method='POST', token=token, payload={'options': {'cas': 0}, 'data': {'document': expected}}
         )
         native = written.get('data')
-        if status != 200 or not isinstance(native, dict) or type(native.get('version')) is not int or native['version'] != 1:
+        if (
+            status != 200
+            or not isinstance(native, dict)
+            or type(native.get('version')) is not int
+            or native['version'] != 1
+        ):
             raise SecretProviderError('Immutable inventory publication was not confirmed; review the exact path.')
         status, body = transport._request(reference.path, token=token)
     if status != 200 or not _exact_readback(body, expected):
