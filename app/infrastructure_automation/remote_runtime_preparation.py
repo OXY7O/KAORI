@@ -9,6 +9,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
+from typing import TypedDict
+
+from sqlalchemy import text
 
 from app.extensions.db import db
 from app.infrastructure_automation.remote_activation_request import (
@@ -24,6 +27,13 @@ from app.infrastructure_automation.remote_runtime_measurement import (
     resolve_remote_runtime_measurement,
 )
 from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
+
+
+class _AcknowledgementScope(TypedDict):
+    connection_id: int
+    maker_id: int
+    checker_id: int
+    request_fingerprint: str
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -55,10 +65,17 @@ def resolve_current_runtime_preparation(
     """
     try:
         session = db.session()
-        if not session.in_transaction() or session.new or session.dirty or session.deleted:
+        if (
+            not session.in_transaction()
+            or session.new
+            or session.dirty
+            or session.deleted
+            or session.get_bind().dialect.name != 'postgresql'
+            or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
+        ):
             return None
         now = datetime.now(UTC)
-        ack_scope = {
+        ack_scope: _AcknowledgementScope = {
             'connection_id': connection_id,
             'maker_id': maker_id,
             'checker_id': checker_id,
@@ -88,12 +105,8 @@ def resolve_current_runtime_preparation(
             return None
         final_now = datetime.now(UTC)
         final_ack = review_current_activation_acknowledgement(**ack_scope, now=final_now)
-        final_request = review_current_activation_request(
-            connection_id=connection_id, actor_id=maker_id, now=final_now
-        )
-        final_scope = _review_source_only_runtime_scope(
-            connection_id=connection_id, actor_id=maker_id, now=final_now
-        )
+        final_request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=final_now)
+        final_scope = _review_source_only_runtime_scope(connection_id=connection_id, actor_id=maker_id, now=final_now)
         if (
             final_ack != ack
             or final_request != request
@@ -101,6 +114,14 @@ def resolve_current_runtime_preparation(
             or _selector(final_scope.intent) != _selector(scope.intent)
             or final_scope.targets != scope.targets
         ):
+            return None
+        final_measurement = resolve_remote_runtime_measurement(
+            **ack_scope,
+            worker_identity=worker_identity,
+            runtime_identity=runtime_identity,
+            now=datetime.now(UTC),
+        )
+        if final_measurement != measurement:
             return None
         expires = min(deadline, final_scope.intent.expires_at, measurement.expires_at)
         if expires <= datetime.now(UTC):

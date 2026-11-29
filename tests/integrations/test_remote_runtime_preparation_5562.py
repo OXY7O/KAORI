@@ -51,7 +51,14 @@ def preparation(monkeypatch):
         service,
         'db',
         SimpleNamespace(
-            session=lambda: SimpleNamespace(in_transaction=lambda: True, new=set(), dirty=set(), deleted=set())
+            session=lambda: SimpleNamespace(
+                in_transaction=lambda: True,
+                new=set(),
+                dirty=set(),
+                deleted=set(),
+                get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+                execute=lambda statement: SimpleNamespace(scalar_one=lambda: 'read committed'),
+            )
         ),
     )
     monkeypatch.setattr(service, 'review_current_activation_request', lambda **kwargs: state.request)
@@ -79,9 +86,7 @@ def test_missing_current_prerequisite_denies(preparation, missing):
 
 
 def test_source_only_fingerprint_drift_denies(preparation):
-    preparation.scope = replace(
-        preparation.scope, intent=replace(preparation.scope.intent, access_fingerprint='9' * 64)
-    )
+    preparation.scope = replace(preparation.scope, intent=replace(preparation.scope.intent, access_fingerprint='9' * 64))
     assert service.resolve_current_runtime_preparation(**_SCOPE) is None
 
 
@@ -105,4 +110,17 @@ def test_revoked_ack_during_final_readback_denies(preparation, monkeypatch):
 
 def test_expired_measurement_denies(preparation):
     preparation.measurement = replace(preparation.measurement, expires_at=datetime.now(UTC))
+    assert service.resolve_current_runtime_preparation(**_SCOPE) is None
+
+
+def test_changed_measurement_during_final_readback_denies(preparation, monkeypatch):
+    replies = iter((preparation.measurement, replace(preparation.measurement, fingerprint='9' * 64)))
+    monkeypatch.setattr(service, 'resolve_remote_runtime_measurement', lambda **kwargs: next(replies))
+    assert service.resolve_current_runtime_preparation(**_SCOPE) is None
+
+
+def test_non_postgresql_transaction_denied(preparation, monkeypatch):
+    session = service.db.session()
+    session.get_bind = lambda: SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
+    monkeypatch.setattr(service.db, 'session', lambda: session)
     assert service.resolve_current_runtime_preparation(**_SCOPE) is None
