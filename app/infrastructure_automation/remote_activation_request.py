@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
@@ -41,7 +41,7 @@ def _deny() -> RemoteActivationRequestDenied:
     return RemoteActivationRequestDenied('Remote activation request is unavailable or unqualified.')
 
 
-def _actor(value: object) -> bool:
+def _actor(value: object) -> TypeGuard[int]:
     return type(value) is int and value > 0
 
 

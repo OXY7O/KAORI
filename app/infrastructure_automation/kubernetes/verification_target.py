@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeGuard
 
 _NONPRODUCTION = frozenset({'development', 'testing', 'laboratory', 'sandbox'})
 
 
-def _id(value: object) -> bool:
+def _id(value: object) -> TypeGuard[int]:
     return type(value) is int and value > 0
 
 

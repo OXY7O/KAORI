@@ -202,6 +202,9 @@ def committed_inventory_receipt_review(connection: IntegrationInstance) -> Inven
     endpoint = _provider_origin(provider, receipt)
     if endpoint is None:
         return _blocked('provider_changed', 'Registered provider scope is no longer qualified.')
+    pod_cidr, service_cidr = receipt.get('pod_cidr'), receipt.get('service_cidr')
+    if not isinstance(pod_cidr, str) or not isinstance(service_cidr, str):
+        return _blocked('unqualified', 'Stored inventory evidence must be requalified.')
     try:
         assignments = (
             AutomationInventoryAssignment.query.options(joinedload(AutomationInventoryAssignment.host))
@@ -213,8 +216,8 @@ def committed_inventory_receipt_review(connection: IntegrationInstance) -> Inven
         inventory = build_inventory_document(
             connection,
             assignments,
-            pod_cidr=receipt.get('pod_cidr'),
-            service_cidr=receipt.get('service_cidr'),
+            pod_cidr=pod_cidr,
+            service_cidr=service_cidr,
             allow_source_only_preparation=True,
         )
     except (ValueError, TypeError, KeyError):

@@ -335,18 +335,17 @@ def approve_automation_credential_grant(*, policy_id: str, approver_user_id: int
         if policy is None or current is None:
             raise ScopedGrantRejected('Credential grant approval is unavailable.')
         approved_at = datetime.now(UTC)
-        revision = ScopeAccessPolicyRevision(
-            policy_id=policy.id,
-            revision_number=expected_revision + 1,
-            lifecycle_status='active',
-            effective_from=current.effective_from,
-            effective_until=current.effective_until,
-            requested_by_user_id=current.requested_by_user_id,
-            approved_by_user_id=approver_user_id,
-            approved_at=approved_at,
-            change_reason=current.change_reason,
-            credential_evidence_ref=evidence.evidence_ref,
-        )
+        revision = ScopeAccessPolicyRevision()
+        revision.policy_id = policy.id
+        revision.revision_number = expected_revision + 1
+        revision.lifecycle_status = 'active'
+        revision.effective_from = current.effective_from
+        revision.effective_until = current.effective_until
+        revision.requested_by_user_id = current.requested_by_user_id
+        revision.approved_by_user_id = approver_user_id
+        revision.approved_at = approved_at
+        revision.change_reason = current.change_reason
+        revision.credential_evidence_ref = evidence.evidence_ref
         if approved_at >= current.effective_until or approved_at >= evidence.expires_at:
             raise ScopedGrantRejected('Credential grant approval is unavailable.')
         db.session.add(revision)

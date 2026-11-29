@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 from sqlalchemy import select
 
@@ -68,7 +68,7 @@ def _time(value: object) -> datetime | None:
     return result if result.utcoffset() == timedelta(0) and result.isoformat() == value else None
 
 
-def _actor(value: object) -> bool:
+def _actor(value: object) -> TypeGuard[int]:
     return type(value) is int and value > 0
 
 

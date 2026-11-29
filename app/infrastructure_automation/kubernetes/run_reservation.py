@@ -145,20 +145,18 @@ def reserve_review_targets(*, connection_id: int, plan_fingerprint: str, actor_i
         if current != approval:
             raise _deny()
         reservation_id = str(uuid4())
-        db.session.add_all(
-            [
-                AutomationRunTargetClaim(
-                    reservation_id=reservation_id,
-                    plan_job_id=job.id,
-                    resource_key=key,
-                    active_resource_key=key,
-                    plan_fingerprint=plan_fingerprint,
-                    reserved_by_user_id=actor_id,
-                    reserved_at=now,
-                )
-                for key in keys
-            ]
-        )
+        claims: list[AutomationRunTargetClaim] = []
+        for key in keys:
+            claim = AutomationRunTargetClaim()
+            claim.reservation_id = reservation_id
+            claim.plan_job_id = job.id
+            claim.resource_key = key
+            claim.active_resource_key = key
+            claim.plan_fingerprint = plan_fingerprint
+            claim.reserved_by_user_id = actor_id
+            claim.reserved_at = now
+            claims.append(claim)
+        db.session.add_all(claims)
         db.session.add(
             AuditEvent(
                 actor_user_id=actor_id,
@@ -380,15 +378,13 @@ def stage_run_reservation_adoption(
     _require_staged_child(
         child, plan, reservation_id=reservation_id, plan_fingerprint=plan_fingerprint, actor_id=actor_id
     )
-    db.session.add(
-        AutomationRunReservationAdoption(
-            reservation_id=reservation_id,
-            plan_job_id=plan.id,
-            run_job_id=child.id,
-            adopted_by_user_id=actor_id,
-            adopted_at=datetime.now(UTC),
-        )
-    )
+    adoption = AutomationRunReservationAdoption()
+    adoption.reservation_id = reservation_id
+    adoption.plan_job_id = plan.id
+    adoption.run_job_id = child.id
+    adoption.adopted_by_user_id = actor_id
+    adoption.adopted_at = datetime.now(UTC)
+    db.session.add(adoption)
     db.session.add(
         AuditEvent(
             actor_user_id=actor_id,
