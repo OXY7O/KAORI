@@ -403,6 +403,22 @@ Trace all Archive retention, recovery and historical read consumers,
 including worker queue assignments. Do not resolve provider material
 during non-secret locator construction or local-only operations.
 
-This increment is payload-only; no provider publication, AppRole,
-source selector, runtime wiring, or actual migration. The next bounded
-implementation must qualify exact independent scope and consumer map.
+The candidate also resolves the independent Archive pair only for actual
+Archive S3 backend construction (including historical S3 reads). Non-secret
+locators and local operations do not resolve provider material. Historical
+bucket, endpoint, region and addressing-style differences deny before any
+credential acquisition; a different target needs separate qualification.
+
+Candidate process selectors: `ARCHIVE_S3_CREDENTIAL_SOURCE=openbao`,
+`ARCHIVE_OPENBAO_PROVIDER_ID`, `ARCHIVE_OPENBAO_VERSION`,
+`ARCHIVE_OPENBAO_ROLE_ID`, `ARCHIVE_OPENBAO_SECRET_ID_FILE`. Proposed
+native scope: `kaori-config/{data,metadata}/archive-storage/s3`, dedicated
+`kaori-archive-approle` mount and `kaori-archive-storage-read` policy.
+No provider publication, policy creation, Compose activation or actual
+migration has occurred. The default ENV behavior remains unchanged.
+Report's existing independence guard is intentionally retained pending
+independent Archive qualification and a cross-source admission contract;
+do not blank Archive ENV in the accepted primary Report consumers yet.
+The new provider primitive is extracted from the existing Report contract;
+Report delegation/consolidation requires exact existing regression tests.
+The actual consumer/queue map and operator publication/compare are pending.
