@@ -17,9 +17,9 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     _verify_inspection_authority,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_s3 import (
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
     protected_secret_id,
-    read_exact_pair,
+    read_exact_material,
     registered_target,
     runtime_token,
 )
@@ -89,7 +89,7 @@ def resolve_runtime_credentials() -> ArchiveS3CredentialMaterial:
         _require_current_cluster(client, cluster_id=row.cluster_id)
         token = client.login()
         runtime_token(client, token, policy=RUNTIME_POLICY)
-        result = read_exact_pair(
+        result = read_exact_material(
             client,
             token,
             version,
@@ -159,7 +159,7 @@ def publish_or_compare(token: str, *, publish: bool) -> None:
                 raise _deny()
         elif status != 200:
             raise _deny()
-        actual = read_exact_pair(
+        actual = read_exact_material(
             client,
             token,
             version,
