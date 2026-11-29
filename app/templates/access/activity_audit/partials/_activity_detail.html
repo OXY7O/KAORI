@@ -266,6 +266,9 @@
                     </section>
                 </div>
             </section>
+            {% if item.metadata_projection_limited %}
+                <p class="text-xs leading-5 text-content-muted" role="note">Stored metadata is unavailable in this view because it exceeds the safe read boundary or is malformed. Related source links are withheld. The stored record is unchanged.</p>
+            {% endif %}
             {% if item.additional_evidence %}
                 {% call view_more.render(
                     'Additional Evidence',
