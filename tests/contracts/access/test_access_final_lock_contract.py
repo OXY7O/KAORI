@@ -217,3 +217,52 @@ def test_activity_audit_register_uses_canonical_pagination_and_literal_search() 
     assert 'noscript_submit=true' in content and 'noscript_submit=true' in administrative
     assert 'Apply Filters' in card and 'Apply Filters' in administrative
     assert 'No Activity Register records match' in content
+
+
+def test_activity_audit_unknown_authentication_action_does_not_become_sign_in() -> None:
+    from app.platform_operations.notifications.event_catalog import build_event_context
+
+    unknown = build_event_context('authentication', {'access_action': 'unrecognized'}, 'User signed in')
+    assert unknown['target_type'] == 'Authentication Evidence'
+    assert unknown['event_icon'] == 'history'
+    historical = build_event_context('authentication', {}, 'User signed in')
+    assert historical['event_icon'] == 'log-in'
+    known = build_event_context('authentication', {'access_action': 'session_expired'}, 'Session expired')
+    assert known['target_type'] == 'Security Control'
+
+
+def test_activity_audit_malformed_metadata_and_actor_snapshot_are_not_inferred() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from app.models.notification import Notification
+    from app.platform_operations.notifications.metadata import redact_operational_metadata
+    from app.platform_operations.notifications.presentation import _serialize_notification
+
+    for malformed in ([], ['unexpected'], 'not an object', 42, True):
+        assert redact_operational_metadata(cast(Any, malformed)) == {}
+    notification = cast(
+        Notification,
+        SimpleNamespace(
+            id=1, user_id=None, actor_key='legacy:unknown', actor_label='Recorded label',
+            actor_snapshot_json=['invalid'], metadata_json=['invalid'], created_at=datetime.now(UTC),
+            event_type='authentication', category_key='access', status='info',
+            title='Historical event', message='Recorded', detail=None, action_url=None, is_read=False,
+        ),
+    )
+    result = _serialize_notification(notification, include_metadata=True)
+    assert result['actor_type'] == 'unknown'
+    assert result['user_label'] == 'Recorded label'
+    assert result['user_role'] == 'Not Recorded'
+    assert result['user_auth_source'] == 'Not Recorded'
+
+
+def test_activity_audit_sensitive_evidence_candidate_cache_and_copy() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    index = read('app/templates/access/activity_audit/index.html')
+    detail = read('app/templates/access/activity_audit/partials/_activity_detail.html')
+    assert '@bp.after_request' in routes
+    assert "response.headers['Cache-Control'] = 'no-store, max-age=0'" in routes
+    assert 'hx-history="false"' in index
+    assert 'Normalized Recorded Outcome' in detail
