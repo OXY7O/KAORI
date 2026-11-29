@@ -40,8 +40,16 @@ and restore only confirmed generated files from HEAD before upgrading.
 Do not reset unrelated tracked changes or commit generated drift. The runtime
 cache is reproducible and not part of the recovery checkpoint. The committed
 vendor snapshot is reconciled separately via the maintainer vendoring flow.
-The Flask development process remains an explicit developer action
-(run as vscode). Worker startup is not proof of actual queue/readiness.
+The supported local web entrypoint is now:
+
+    bash scripts/devcontainer/lifecycle.sh web kaori-dev-fresh-01
+
+It checks native identity/unseal, canonical registration, schema/TLS and
+running named workers, then verifies frontend assets before starting Flask as
+vscode. Stop with Ctrl+C before backup/upgrade. Raw Compose exec remains a
+trusted developer debugging escape hatch, not deployment admission. Worker
+startup is not proof of actual queue execution. Native sealed/unavailable
+status is explicit and blocks resume before the frontend builder.
 
 For a stopped target at its recorded source:
 
@@ -110,6 +118,7 @@ name and alternate port.
     bash scripts/devcontainer/lifecycle.sh restore kaori-dev-fresh-02 /absolute/private/checkpoint
 
 Prepare creates new independent PostgreSQL roles/TLS and empty storage,
+including a project/logical-volume-labeled empty instance volume,
 but does not start OpenBao, app schema bootstrap or workers. Restore checks
 fixed filenames and checksum manifest, source/provider identity, stopped
 source, empty destination databases and local instance volume. It restores
@@ -126,7 +135,10 @@ Review the retained private application ENV and provision the approved
 non-DB configuration/credentials and external artifacts independently before
 resume. Original administrator/password remains authoritative; the new
 generated ADMIN_PASSWORD is not the restored login. A duplicate provider UUID
-must not be active alongside the original. Check external access and
+must not be active alongside the original. Installed/recovery lifecycle actions
+use a host-local lock and check known same-UUID target receipts in both
+directions. This does not fence older scripts, raw Docker commands, or remote
+hosts; operator exclusion remains mandatory. Check external access and
 reconcile jobs before starting workers.
 
 ## Consolidated review checklist
@@ -150,3 +162,23 @@ does not integrate OpenBao into server deploy.sh/backup.sh/restore.sh yet;
 existing server app-only deployment/rollback remains authoritative and must
 not be misrepresented as paired OpenBao recovery. Official CI/security,
 hosted staging, immutable release and production admission remain pending.
+
+
+## Consolidated acceptance and cleanup
+
+Human local UAT at a5bac0bb: fresh bootstrap/login/rendering (manual repair),
+existing restart/unseal and registration, upgrade schema/ACL, paired checkpoint
+and independent recovery with original login, dashboard, light/dark, OpenBao
+connection, activity history and Jobs UI accepted. Actual job execution,
+mandatory initial administrator replacement on virgin source, registration
+rotation, Report/Archive external storage, revised admission/volume behavior
+and official executable checks remain separate gates.
+
+Inventory disposable containers, ignored local build output and historical
+work branches by exact project/commit; no global Docker prune or Git clean.
+Retain canonical tests, lifecycle scripts, protected checkpoints, original
+Shamir custody, audit evidence and the accepted recovery target. Retire test
+credentials and remove only explicitly approved disposable environments after
+final acceptance. Do not relabel or recreate accepted existing volumes merely
+to silence the historical Compose warning. Reconcile committed vendor snapshot
+against the current package lock before official admission.

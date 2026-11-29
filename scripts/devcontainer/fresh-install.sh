@@ -120,6 +120,12 @@ done
 '
 echo 'PASS: dedicated PostgreSQL schema and verify-full TLS'
 if [[ "$mode" = recovery ]]; then
+  # Restore writes this volume before Compose starts workspace. Record the
+  # same project/logical-volume ownership expected by Compose.
+  docker_local volume create \
+    --label "com.docker.compose.project=$project" \
+    --label "com.docker.compose.volume=kaori_instance_data" \
+    "${project}_kaori_instance_data" >/dev/null
   : > "$state/recovery-prepared"
   echo 'RECOVERY_TARGET_PREPARED=PASS; application schema and provider records remain empty.'
   exit 0
