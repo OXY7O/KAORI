@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 from flask import current_app
 
-from app.artifact_storage import openbao_credentials
 from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.local import LocalArtifactStorage
 from app.artifact_storage.s3 import S3ArtifactStorage
@@ -49,7 +49,7 @@ def build_storage_profile(profile_name: str) -> StorageProfile:
     if backend not in {'local', 's3'}:
         raise RuntimeError(f'Unsupported {profile_name} storage backend: {backend}.')
 
-    provider_owned = prefix == 'ARCHIVE' and openbao_credentials.credential_source() == 'openbao'
+    provider_owned = prefix == 'ARCHIVE' and os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env') == 'openbao'
     return StorageProfile(
         name=profile_name.lower(),
         backend=backend,
@@ -110,7 +110,7 @@ def build_artifact_storage_for_backend(
 
     access_key_id, secret_access_key = profile.s3_access_key_id, profile.s3_secret_access_key
     if profile.name == 'archive':
-        source = openbao_credentials.credential_source()
+        source = os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
         if source == 'openbao':
             # Never send the independently scoped pair to a historical
             # destination that differs from the admitted current target.
@@ -121,7 +121,9 @@ def build_artifact_storage_for_backend(
                 profile.s3_force_path_style,
             ):
                 raise RuntimeError('Historical Archive S3 destination requires independent qualification.')
-            pair = openbao_credentials.resolve_runtime_credentials()
+            from app.artifact_storage.openbao_credentials import resolve_runtime_credentials
+
+            pair = resolve_runtime_credentials()
             access_key_id, secret_access_key = pair.access_key_id, pair.secret_access_key
         elif source != 'env':
             raise RuntimeError('Unsupported Archive S3 credential source.')
