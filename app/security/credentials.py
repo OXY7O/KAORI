@@ -7,7 +7,7 @@ import os
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
-from flask import current_app, has_app_context
+from flask import Flask, current_app, has_app_context
 from sqlalchemy import Text
 from sqlalchemy.types import TypeDecorator
 
@@ -18,11 +18,42 @@ class CredentialEncryptionError(RuntimeError):
     """Raised when KAORI cannot encrypt or decrypt an integration credential."""
 
 
+_KEYRING_EXTENSION = 'kaori_integration_keyring'
+
+
+def init_integration_keyring(app: Flask) -> None:
+    source = app.config.get('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env')
+    if source == 'env':
+        return
+    from app.security.integration_keyring_material import select_protected_keyring
+
+    app.extensions[_KEYRING_EXTENSION] = select_protected_keyring(app.config)
+
+
 def _configured_secrets() -> tuple[str, ...]:
     if has_app_context():
+        source = current_app.config.get('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env')
+        if source != 'env':
+            from app.security.integration_keyring_material import IntegrationKeyring
+
+            material = current_app.extensions.get(_KEYRING_EXTENSION)
+            if source != 'protected-file' or not isinstance(material, IntegrationKeyring):
+                raise CredentialEncryptionError('Integration encryption keyring is unavailable or unqualified.')
+            if (
+                current_app.config.get('INTEGRATION_CREDENTIAL_KEY') not in (None, '')
+                or current_app.config.get('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') not in (None, '')
+            ):
+                raise CredentialEncryptionError('Mixed integration encryption keyring sources are not permitted.')
+            return (material.current, *material.previous)
         configured = str(current_app.config.get('INTEGRATION_CREDENTIAL_KEY') or '').strip()
         previous_raw = str(current_app.config.get('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') or '')
     else:
+        source = os.getenv('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env')
+        if source != 'env':
+            from app.security.integration_keyring_material import select_protected_keyring
+
+            material = select_protected_keyring(os.environ)
+            return (material.current, *material.previous)
         configured = (os.getenv('INTEGRATION_CREDENTIAL_KEY') or '').strip()
         previous_raw = os.getenv('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') or ''
 
