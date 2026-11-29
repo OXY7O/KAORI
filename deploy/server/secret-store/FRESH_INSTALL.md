@@ -107,3 +107,18 @@ Actual fresh host execution, PostgreSQL negative TLS matrix, native init/
 unseal, audit, post-unseal bootstrap, restart/recovery, UI and worker checks
 remain required. No official CI or staging admission is established by
 this candidate.
+
+
+## Initial administrator replacement acceptance (#5581)
+
+On a genuinely virgin reviewed target, use its generated initial credential
+without a CLI reset. The restricted Change Initial Password surface must
+appear before any workspace access, including direct protected navigation.
+Reject wrong current password, weak/reused replacement and mismatched
+confirmation; the bootstrap flag must remain set until the canonical password
+transaction and audit commit succeed. Verify successful replacement, old
+password rejection, new-password login, light/dark, keyboard focus and
+password visibility. Public liveness/readiness probes remain independent of
+the restricted browser session. Existing upgraded/recovered accounts are
+not retroactively marked. Keep the new password in operator custody, not
+Git, screenshots, shell history or issue comments.

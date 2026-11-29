@@ -137,7 +137,9 @@ def register_initial_password_gate(app: Flask) -> None:
 
     @app.before_request
     def enforce_initial_password():
-        if request.endpoint in {'static', 'settings.initial_password', 'auth.logout'}:
+        # Public process probes must not consult a browser session or become
+        # credential-change redirects. They expose no protected workspace data.
+        if request.endpoint in {'static', 'health.live', 'health.ready', 'settings.initial_password', 'auth.logout'}:
             return None
         if not current_user.is_authenticated or getattr(current_user, 'must_change_password', False) is not True:
             return None
@@ -146,4 +148,6 @@ def register_initial_password_gate(app: Flask) -> None:
             return '', 403, {'HX-Redirect': target, 'Cache-Control': 'no-store'}
         if request.method not in {'GET', 'HEAD'} or request.is_json or request.accept_mimetypes.best == 'application/json':
             return jsonify({'status': 'password_change_required'}), 403, {'Cache-Control': 'no-store'}
-        return redirect(target)
+        response = redirect(target)
+        response.headers['Cache-Control'] = 'no-store, max-age=0'
+        return response
