@@ -9,7 +9,7 @@ from app.models.notification import Notification
 from app.models.notification_channel import NotificationDelivery
 from app.models.tenant import Tenant
 from app.models.tenant_audit import TenantAuditEvidence
-from app.platform_operations.notifications.metadata import redact_operational_metadata
+from app.platform_operations.notifications.metadata import project_operational_metadata
 
 
 def _source_identifier(value: object) -> str | None:
@@ -51,7 +51,9 @@ def build_related_source_links(
     raw = notification.metadata_json
     if not isinstance(raw, dict):
         return []
-    metadata = redact_operational_metadata(raw) or {}
+    metadata, limited = project_operational_metadata(raw)
+    if limited:
+        return []
     links: list[dict[str, str]] = []
     if can_view_jobs:
         job_id = _source_identifier(_exact_source_reference(raw, metadata, 'job_public_id', limit=64))
