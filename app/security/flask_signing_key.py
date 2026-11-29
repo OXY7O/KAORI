@@ -33,12 +33,12 @@ def qualify_signing_payload(payload: object) -> str:
     return key
 
 
-def select_startup_signing_key(config: Mapping[str, object]) -> str:
+def select_startup_signing_key(config: Mapping[str, object]) -> object:
     """Preserve literal key bytes and reject mixed sources."""
     source = config.get('SECRET_KEY_SOURCE', 'env')
     legacy = config.get('SECRET_KEY')
     if source == 'env':
-        return legacy  # type: ignore[return-value]
+        return legacy
     if source != 'protected-file' or legacy not in (None, ''):
         raise _deny()
     try:
