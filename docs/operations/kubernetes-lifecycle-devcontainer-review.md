@@ -610,6 +610,27 @@ and scope under locks, then consume once. A signed receipt does
 not prove live runtime or remote cessation; the existing review
 job remains review-only. No admission or operation activation.
 
+### Result attempt transaction guard candidate (#5559)
+
+Independent key receipt qualified at `8410332` (46232293301,
+138 worker regression cases plus 16 Report cases and all four
+scoped jobs) and merged to holding `3edb8f2` with identical tree.
+The private result attempt guard reserves a distinct unregistered
+`automation_remote_preflight_facts` operation identity, exact
+immutable parameter/attempt binding and a caller-owned read-committed
+PostgreSQL row lock. It rejects review/apply jobs, wrong actor/task,
+non-running or repeated attempts, cancellation, missing deadline,
+existing result and changed payload. It does not authorize creation
+or dispatch, authenticate runtime evidence, stage a result, mutate
+a job, or commit. A dedicated disposable PostgreSQL fixture checks
+lock contention and rejection of a fixture-written terminal row;
+this is not yet actual atomic result/audit consumption. The future
+transaction owner must revalidate current canonical authority, key,
+binding and time under lock and prevent generic lifecycle bypass
+before operation registration. No implicit extension of 60-second
+measurement freshness to match 60-second Runner/75-second watchdog.
+Executable qualification pending.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
