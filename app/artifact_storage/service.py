@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 from flask import current_app
 
+from app.artifact_storage import openbao_credentials
 from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.local import LocalArtifactStorage
 from app.artifact_storage.s3 import S3ArtifactStorage
@@ -20,8 +21,8 @@ class StorageProfile:
     s3_bucket: str
     s3_region: str
     s3_endpoint_url: str | None
-    s3_access_key_id: str | None
-    s3_secret_access_key: str | None
+    s3_access_key_id: str | None = field(repr=False)
+    s3_secret_access_key: str | None = field(repr=False)
     s3_prefix: str
     s3_force_path_style: bool
 
@@ -48,6 +49,7 @@ def build_storage_profile(profile_name: str) -> StorageProfile:
     if backend not in {'local', 's3'}:
         raise RuntimeError(f'Unsupported {profile_name} storage backend: {backend}.')
 
+    provider_owned = prefix == 'ARCHIVE' and openbao_credentials.credential_source() == 'openbao'
     return StorageProfile(
         name=profile_name.lower(),
         backend=backend,
@@ -62,8 +64,8 @@ def build_storage_profile(profile_name: str) -> StorageProfile:
         s3_bucket=str(current_app.config.get(f'{prefix}_S3_BUCKET', '') or '').strip(),
         s3_region=str(current_app.config.get(f'{prefix}_S3_REGION', 'us-east-1') or 'us-east-1').strip(),
         s3_endpoint_url=current_app.config.get(f'{prefix}_S3_ENDPOINT_URL'),
-        s3_access_key_id=current_app.config.get(f'{prefix}_S3_ACCESS_KEY_ID'),
-        s3_secret_access_key=current_app.config.get(f'{prefix}_S3_SECRET_ACCESS_KEY'),
+        s3_access_key_id=None if provider_owned else current_app.config.get(f'{prefix}_S3_ACCESS_KEY_ID'),
+        s3_secret_access_key=None if provider_owned else current_app.config.get(f'{prefix}_S3_SECRET_ACCESS_KEY'),
         s3_prefix=str(current_app.config.get(f'{prefix}_S3_PREFIX', '') or '').strip().strip('/'),
         s3_force_path_style=parse_bool_config(current_app.config.get(f'{prefix}_S3_FORCE_PATH_STYLE', False)),
     )
@@ -106,13 +108,31 @@ def build_artifact_storage_for_backend(
         locator['s3_force_path_style'] if 's3_force_path_style' in locator else profile.s3_force_path_style
     )
 
+    access_key_id, secret_access_key = profile.s3_access_key_id, profile.s3_secret_access_key
+    if profile.name == 'archive':
+        source = openbao_credentials.credential_source()
+        if source == 'openbao':
+            # Never send the independently scoped pair to a historical
+            # destination that differs from the admitted current target.
+            if (bucket, region, endpoint_url, force_path_style) != (
+                profile.s3_bucket,
+                profile.s3_region,
+                profile.s3_endpoint_url,
+                profile.s3_force_path_style,
+            ):
+                raise RuntimeError('Historical Archive S3 destination requires independent qualification.')
+            pair = openbao_credentials.resolve_runtime_credentials()
+            access_key_id, secret_access_key = pair.access_key_id, pair.secret_access_key
+        elif source != 'env':
+            raise RuntimeError('Unsupported Archive S3 credential source.')
+
     return S3ArtifactStorage(
         bucket=str(bucket or ''),
         cache_dir=profile.download_cache,
         region=str(region or 'us-east-1'),
         endpoint_url=str(endpoint_url) if endpoint_url else None,
-        access_key_id=profile.s3_access_key_id,
-        secret_access_key=profile.s3_secret_access_key,
+        access_key_id=access_key_id,
+        secret_access_key=secret_access_key,
         prefix=str(s3_prefix or ''),
         force_path_style=parse_bool_config(force_path_style),
     )
