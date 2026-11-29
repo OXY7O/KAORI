@@ -1,4 +1,4 @@
-"""Opt-in resolver candidate; not wired to login or provider onboarding (#5611)."""
+"""Opt-in service credential resolver candidate (#5611)."""
 
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ def resolve_service_credential(scope: IdentityCredentialScope) -> IdentityServic
     """Require exact committed scope, pinned native version and dedicated role.
 
     This candidate is deliberately not a caller-facing authorization API.
-    Future adapter wiring must separately admit its operation and lifecycle.
+    The adapter and existing authentication proof fence separately admit use.
     """
     try:
         if _current_scope(scope.provider_id) != scope:
