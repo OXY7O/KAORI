@@ -27,7 +27,11 @@ from app.access.identity_providers.forms import (
     configuration_from_form,
     populate_form,
 )
-from app.access.identity_providers.notifications import IdentityProviderFeedbackSource, identity_provider_feedback
+from app.access.identity_providers.notifications import (
+    IdentityProviderEvidenceError,
+    IdentityProviderFeedbackSource,
+    identity_provider_feedback,
+)
 from app.access.identity_providers.provisioning import (
     IdentityProjectionError,
     assign_projection_role_choices,
@@ -55,7 +59,7 @@ from app.access.identity_providers.service import (
 from app.access.rbac.decorators import permission_required
 from app.common.admin_audit import record_admin_event
 from app.models import IdentityProvider, User
-from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy
+from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy, queue_operational_feedback
 
 bp = Blueprint('identity_providers', __name__, url_prefix='/access/identity-providers')
 
@@ -121,10 +125,10 @@ def create():
             )
             return render_template('access/identity_providers/form.html', **_form_context(form, None))
         try:
-            provider = create_identity_provider(configuration_from_form(form))
+            _, feedback = create_identity_provider(configuration_from_form(form), actor=actor)
         except IntegrityError:
             form.key.errors = [*form.key.errors, 'Provider key already exists.']
-        except SQLAlchemyError:
+        except (SQLAlchemyError, IdentityProviderEvidenceError):
             rollback_identity_provider_transaction()
             current_app.logger.exception('Failed to create identity provider configuration.')
             form.key.errors = [*form.key.errors, 'The provider could not be saved. Please retry.']
@@ -136,17 +140,7 @@ def create():
                 message='No provider configuration was saved.',
             )
         else:
-            identity_provider_feedback(
-                actor=actor,
-                event_type='identity_provider_created',
-                status='success',
-                title='Identity provider created',
-                message=f'{provider.display_name} configuration was created.',
-                source=IdentityProviderFeedbackSource(
-                    provider_id=provider.id,
-                    provider_key=provider.provider_key,
-                ),
-            )
+            queue_operational_feedback(feedback)
             return redirect(url_for('identity_providers.index'))
     return render_template('access/identity_providers/form.html', **_form_context(form, None))
 
@@ -169,9 +163,8 @@ def edit(provider_id: int):
         if role_error:
             form.default_role_id.errors = [*form.default_role_id.errors, role_error]
             return render_template('access/identity_providers/form.html', **_form_context(form, provider))
-        revoked_identity_count = 0
         try:
-            _, revoked_identity_count = update_identity_provider(provider, configuration_from_form(form))
+            _, _, feedback = update_identity_provider(provider, configuration_from_form(form), actor=actor)
         except ProviderIdentityRebindError as exc:
             if form.provider_key.data != provider.provider_key:
                 form.provider_key.errors = [*form.provider_key.errors, str(exc)]
@@ -179,7 +172,7 @@ def edit(provider_id: int):
                 form.key.errors = [*form.key.errors, str(exc)]
         except IntegrityError:
             form.key.errors = [*form.key.errors, 'Provider key already exists.']
-        except SQLAlchemyError:
+        except (SQLAlchemyError, IdentityProviderEvidenceError):
             rollback_identity_provider_transaction()
             current_app.logger.exception('Failed to update identity provider id %s.', provider.id)
             form.key.errors = [*form.key.errors, 'The provider changes could not be saved. Please retry.']
@@ -195,22 +188,7 @@ def edit(provider_id: int):
                 ),
             )
         else:
-            identity_provider_feedback(
-                actor=actor,
-                event_type='identity_provider_updated',
-                status='success',
-                title='Identity provider updated',
-                message=(
-                    f'{provider.display_name} authentication is disabled. '
-                    f'{revoked_identity_count} linked account session generation(s) invalidated.'
-                    if not provider.enabled
-                    else f'{provider.display_name} configuration was updated.'
-                ),
-                source=IdentityProviderFeedbackSource(
-                    provider_id=provider.id,
-                    provider_key=provider.provider_key,
-                ),
-            )
+            queue_operational_feedback(feedback)
             return redirect(url_for('identity_providers.index'))
     return render_template('access/identity_providers/form.html', **_form_context(form, provider))
 
