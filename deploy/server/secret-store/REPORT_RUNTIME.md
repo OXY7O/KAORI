@@ -93,7 +93,19 @@ qualified non-root user. Both checked-in Flask debug configurations inherit
 Compose runtime, use the intentionally empty `.vscode/compose-debug.env`, and
 set `FLASK_SKIP_DOTENV=1`. Do not point debugpy at shared `.env`. For a direct
 DevContainer Flask launch, use the same flag. ENV mode still comes from Compose,
-not a second dotenv load. On each consumer under its actual runtime UID run:
+not a second dotenv load. Workspace Python settings also select the empty
+ENV file, disable Python terminal ENV injection and retain terminal inheritance.
+After updating these settings, stop debugging, close existing integrated
+terminals, reload the attached VS Code window (not Reopen/Rebuild Container),
+and create a fresh terminal. Existing terminal environments are not repaired
+by changing launch.json. Check the new terminal and actual port-5000 listener
+and its reload child against Compose before exercising Verify Storage. If
+legacy ENV persists, stop debugging and inspect effective remote/workspace
+settings, terminal profiles and shell startup; do not print secret values or
+work around the boundary by hardcoding Report selectors. Use the already
+qualified direct Compose-inherited launch until debugging is accepted.
+
+On each consumer under its actual runtime UID run:
 
     flask --app run:app report-credentials-store --action verify-runtime
 
