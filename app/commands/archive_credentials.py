@@ -9,7 +9,6 @@ from app.artifact_storage.openbao_credentials import (
     METADATA_PATH,
     PUBLISH_POLICY,
     RUNTIME_POLICY,
-
     publish_or_compare,
     resolve_runtime_credentials,
     selector,
