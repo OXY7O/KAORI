@@ -12,6 +12,7 @@ from app.commands.integrations import refresh_integration_runtime_command
 from app.commands.internal_pki import import_internal_pki, prepare_internal_pki
 from app.commands.openbao import collect_openbao_inventory, register_internal_openbao
 from app.commands.rbac import seed_rbac
+from app.commands.report_credentials import report_credentials_store
 from app.commands.reports import run_report_schedules
 from app.commands.retention import archive_retention
 from app.commands.secret_store import bootstrap_secret_store, qualify_openbao, secret_store_status, verify_secret_store
@@ -26,6 +27,7 @@ def register_commands(app: Flask) -> None:
     app.cli.add_command(recover_login_protection_command)
     app.cli.add_command(seed_rbac)
     app.cli.add_command(run_report_schedules)
+    app.cli.add_command(report_credentials_store)
     app.cli.add_command(archive_retention)
     app.cli.add_command(refresh_integration_runtime_command)
     app.cli.add_command(import_internal_pki)

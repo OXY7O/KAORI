@@ -771,6 +771,11 @@ class Config:
     # S3-compatible backend: leave endpoint empty for AWS S3; set it for MinIO.
     REPORT_S3_BUCKET = _env_str('REPORT_S3_BUCKET', '')
     REPORT_S3_REGION = _env_str('REPORT_S3_REGION', 'us-east-1')
+    REPORT_S3_CREDENTIAL_SOURCE = _env_str('REPORT_S3_CREDENTIAL_SOURCE', 'env')
+    REPORT_OPENBAO_PROVIDER_ID = _env_optional_str('REPORT_OPENBAO_PROVIDER_ID')
+    REPORT_OPENBAO_VERSION = _env_optional_str('REPORT_OPENBAO_VERSION')
+    REPORT_OPENBAO_ROLE_ID = _env_optional_str('REPORT_OPENBAO_ROLE_ID')
+    REPORT_OPENBAO_SECRET_ID_FILE = _env_optional_str('REPORT_OPENBAO_SECRET_ID_FILE')
     REPORT_S3_ACCESS_KEY_ID = _env_optional_str('REPORT_S3_ACCESS_KEY_ID')
     REPORT_S3_SECRET_ACCESS_KEY = _env_optional_str('REPORT_S3_SECRET_ACCESS_KEY')
     REPORT_S3_ENDPOINT_URL = _env_optional_str('REPORT_S3_ENDPOINT_URL')
