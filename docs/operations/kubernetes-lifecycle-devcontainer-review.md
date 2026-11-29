@@ -654,6 +654,24 @@ admission remain outstanding. No result is full preflight, runtime
 attestation, remote cessation or mutation permission.
 Executable qualification pending.
 
+### Concurrent signed-result consumption QA (#5559)
+
+Private atomic staging qualified at `c486b9c` (46234263180:
+156 focused tests, five actual PostgreSQL cases, 32 lifecycle
+fence cases, 16 Report cases and all four scoped jobs) and merged
+to temporary holding `6d88e3d` with identical tree. The new
+PostgreSQL fixture requires actual concurrent signed-result staging
+on independent database sessions. It confirms the second transaction
+is blocked by the first via PostgreSQL `pg_blocking_pids`. If the
+first commits, the second must reject the terminal attempt; if the
+first rolls back, the second must accept. Both cases must leave
+exactly one partial result and one audit-only activity. Receipt and
+authority remain synthetic; no runtime admission or final current
+canonical authority resolver is introduced. Executable qualification
+pending. #5562 owns the separate source-only-to-admitted runtime
+transition and preserves fingerprint-domain separation; no manual
+connection enable or upstream source repin.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from queue import Queue
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from sqlalchemy import select
+from flask import current_app
+from sqlalchemy import select, text
 
 from app.infrastructure_automation import remote_result_key
 from app.infrastructure_automation import remote_result_stage as service
@@ -152,3 +156,51 @@ def test_postgres_result_stage_atomic_rollback(postgres_stage, monkeypatch, fail
         assert job.result_summary_json is None
         assert job.active_deduplication_key
         assert events == []
+
+
+@pytest.mark.parametrize('first_commit', [True, False])
+def test_postgres_concurrent_signed_result_consumption(postgres_stage, first_commit):
+    from app.extensions.db import db
+
+    session, kwargs, _, _ = postgres_stage
+    app = current_app._get_current_object()
+    backend_pid = Queue(maxsize=1)
+
+    def contender():
+        with app.app_context():
+            other = db.session()
+            with other.begin():
+                other.execute(text("SET LOCAL lock_timeout = '10s'"))
+                backend_pid.put(other.execute(text('SELECT pg_backend_pid()')).scalar_one())
+                try:
+                    service._stage_authenticated_result(**kwargs)
+                except AutomationPilotDenied:
+                    return 'denied'
+            return 'accepted'
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with session.begin():
+            winner_pid = session.execute(text('SELECT pg_backend_pid()')).scalar_one()
+            fingerprint = service._stage_authenticated_result(**kwargs)
+            future = executor.submit(contender)
+            waiting_pid = backend_pid.get(timeout=5)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                blockers = session.execute(text('SELECT pg_blocking_pids(:pid)'), {'pid': waiting_pid}).scalar_one()
+                if winner_pid in blockers:
+                    break
+                sleep(0.02)
+            else:
+                pytest.fail('Competing PostgreSQL transaction did not wait on the first transaction')
+            assert not future.done()
+            if not first_commit:
+                session.rollback()
+        assert future.result(timeout=12) == ('denied' if first_commit else 'accepted')
+
+    with session.begin():
+        job, events = _state(session, kwargs['job_id'])
+        assert job.status == 'partially_succeeded'
+        assert job.result_summary_json['result_fingerprint'] == fingerprint
+        assert job.active_deduplication_key is None
+        assert len(events) == 1
+        assert not events[0].deck_visible
