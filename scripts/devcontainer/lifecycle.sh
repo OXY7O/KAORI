@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# Consolidated local lifecycle entrypoint (#5577). Never target production.
+set -euo pipefail
+umask 077
+source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|prepare-recovery|inspect|bootstrap|start|resume|backup|upgrade|restore PROJECT [ARG]'
+action="$1"
+fresh_context "$2"
+shift 2
+case "$action" in
+  fresh|prepare-recovery)
+    [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
+    options=()
+    if [[ "$action" = prepare-recovery ]]; then options=(--prepare-recovery); fi
+    exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
+    ;;
+esac
+[[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" ]] ||
+  abort 'target state or checkout identity mismatch'
+command -v flock >/dev/null || abort 'flock required for exclusive lifecycle command'
+exec 9>"$state/lifecycle.lock"
+flock -n 9 || abort 'another lifecycle command is active'
+compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
+workers=(inventory-worker registry-security-worker maintenance-worker runtime-worker validation-worker
+  analytics-worker reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker beat)
+writers=(workspace "${workers[@]}" db-first-run db-bootstrap secret-store)
+source_sha=$(git -C "$root" rev-parse HEAD)
+
+require_clean() {
+  git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+    abort 'tracked source must be clean; commit/review changes before lifecycle operation'
+}
+
+require_installed() {
+  [[ -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
+    abort 'complete first bootstrap/registration before existing-state operation'
+  installed_sha=$(cat "$state/installed-source")
+  cluster_id=$(cat "$state/cluster-id")
+  [[ "$installed_sha" =~ ^[0-9a-f]{40}$ &&
+     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'invalid installed source or cluster receipt'
+}
+
+require_same_source() {
+  require_installed
+  require_clean
+  [[ "$source_sha" = "$installed_sha" ]] || abort 'source changed; use explicit upgrade or exact recovery source'
+}
+
+query() {
+  "${compose[@]}" exec -T db psql -X -w -U postgres -d "$1" -At -v ON_ERROR_STOP=1 -c "$2"
+}
+
+verify_storage() {
+  "${compose[@]}" exec -T db psql -X -w -v ON_ERROR_STOP=1 -U postgres \
+    -d kaori_secret_store -f /opt/kaori-secret-store/verify-storage-schema.sql
+  "${compose[@]}" exec -T db sh -ec '
+    export PGPASSWORD="$KAORI_SECRET_STORE_PASSWORD" PGSSLMODE=verify-full
+    export PGSSLROOTCERT="$PGDATA/kaori-secret-store-tls/ca.crt"
+    psql -X -w -v ON_ERROR_STOP=1 -h db -U kaori_secret_store -d kaori_secret_store \
+      -f /opt/kaori-secret-store/verify-storage-transport.sql
+  '
+}
+
+verify_app() {
+  # Reuse canonical migration-head/runtime admission check without its
+  # unbounded wait loop. Never print a connection URL or raw exception.
+  "${compose[@]}" exec -T -u vscode workspace python -c '
+from scripts.wait_for_db import _current_migration_heads, _database_url, _expected_migration_heads, _runtime_database_admitted
+try:
+    url = _database_url()
+    assert _current_migration_heads(url) == _expected_migration_heads()
+    assert _runtime_database_admitted(url)
+except Exception:
+    raise SystemExit("ABORT: schema/head or runtime boundary not qualified") from None
+print("PASS: current application schema and runtime ACL")
+'
+}
+
+verify_registration() {
+  "${compose[@]}" exec -T -u vscode workspace flask --app run:app \
+    verify-internal-openbao-registration --cluster-id "$cluster_id"
+}
+
+confirm() {
+  local answer
+  read -r -p "$1 [type $project]: " answer
+  [[ "$answer" = "$project" ]] || abort 'operator confirmation did not match target'
+}
+
+ensure_quiescent() {
+  local running
+  running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' \
+    --filter "label=com.docker.compose.project=$project")
+  while IFS= read -r service; do
+    case "$service" in ''|db|redis) ;; *) abort 'unexpected running writer or one-shot service' ;; esac
+  done <<< "$running"
+  [[ "$(query postgres "SELECT count(*) FROM pg_stat_activity WHERE datname IN ('kaori','kaori_secret_store')")" = 0 ]] ||
+    abort 'database sessions remain; exclusive checkpoint not established'
+}
+
+stop_writers() {
+  # Caller must drain pending jobs, disconnect editors and stop web first.
+  # Stop Beat before workers; retain all data and do not remove containers.
+  "${compose[@]}" stop beat
+  "${compose[@]}" stop "${writers[@]}"
+  ensure_quiescent
+}
+
+checkpoint() {
+  local backup_dir
+  ensure_quiescent
+  verify_storage >&2
+  # Identity is an application reference only, verified against the native
+  # provider at resume. Never select provider encrypted KV rows to the console.
+  [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
+    abort 'recorded cluster differs from canonical application identity'
+  mkdir -p "$state/backups"
+  backup_dir=$(mktemp -d "$state/backups/checkpoint.XXXXXXXX")
+  printf '%s\n' "$installed_sha" > "$backup_dir/source-sha"
+  printf '%s\n' "$cluster_id" > "$backup_dir/cluster-id"
+  printf '%s\n' "$project" > "$backup_dir/source-project"
+  printf '%s\n' "$image" > "$backup_dir/provider-image"
+  # The protected source ENV is retained for independent operator recovery.
+  # Restore imports only encryption/session keys, never source DB URL or
+  # provider endpoint configuration into a new target automatically.
+  cp "$root/.env" "$backup_dir/application.env"
+  chmod 0600 "$backup_dir/application.env"
+  "${compose[@]}" exec -T db pg_dump -U postgres -d kaori \
+    --format=custom --no-owner --no-acl > "$backup_dir/kaori.dump"
+  "${compose[@]}" exec -T db pg_dump -U postgres -d kaori_secret_store \
+    --format=custom --data-only --table=public.openbao_kv_store --no-owner --no-acl \
+    > "$backup_dir/openbao.dump"
+  "${compose[@]}" exec -T db pg_restore --list < "$backup_dir/kaori.dump" >/dev/null
+  "${compose[@]}" exec -T db pg_restore --list < "$backup_dir/openbao.dump" >/dev/null
+  # Preserve local persistent artifacts, not transient worker/broker state.
+  docker_local volume inspect "${project}_kaori_instance_data" >/dev/null
+  docker_local run --rm --network none \
+    --mount "type=volume,source=${project}_kaori_instance_data,target=/data,readonly" \
+    python:3.12-alpine tar -C /data -cf - . > "$backup_dir/instance.tar"
+  ensure_quiescent
+  (cd "$backup_dir"; sha256sum application.env kaori.dump openbao.dump instance.tar \
+    source-sha cluster-id source-project provider-image > SHA256SUMS)
+  printf '%s\n' "$backup_dir" > "$state/latest-checkpoint"
+  printf '%s\n' "$backup_dir"
+}
+
+validate_backup() {
+  backup=$(cd -- "$1" && pwd -P)
+  [[ -d "$backup" && ! -L "$1" ]] || abort 'backup must be an operator-owned checkpoint directory'
+  local file
+  for file in application.env kaori.dump openbao.dump instance.tar source-sha \
+    cluster-id source-project provider-image SHA256SUMS; do
+    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" ]] ||
+      abort 'checkpoint is incomplete or contains a symlink'
+  done
+  (cd "$backup"; sha256sum application.env kaori.dump openbao.dump instance.tar \
+    source-sha cluster-id source-project provider-image | cmp -s - SHA256SUMS) ||
+    abort 'checkpoint checksum mismatch'
+  [[ "$(cat "$backup/provider-image")" = "$image" && "$(cat "$backup/source-sha")" = "$source_sha" ]] ||
+    abort 'restore requires exact source and pinned provider image'
+  source_project=$(cat "$backup/source-project")
+  cluster_id=$(cat "$backup/cluster-id")
+  [[ "$source_project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$source_project" != "$project" &&
+     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'invalid or same-target recovery identity'
+  [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")" ]] ||
+    abort 'stop the source target before restoring its provider identity'
+}
+
+restore_keys() {
+  # Keep the new target DB authentication and port. Preserve exact key
+  # assignments from the checkpoint without printing or passing values in argv.
+  local key tmp
+  tmp=$(mktemp "$root/.env.recover.XXXXXXXX")
+  grep -Ev '^(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS)=' \
+    "$root/.env" > "$tmp"
+  for key in SECRET_KEY INTEGRATION_CREDENTIAL_KEY INTEGRATION_CREDENTIAL_PREVIOUS_KEYS; do
+    [[ "$(grep -c "^$key=" "$backup/application.env" || true)" -le 1 ]] ||
+      abort 'duplicate recovery key assignment'
+    if [[ "$key" != INTEGRATION_CREDENTIAL_PREVIOUS_KEYS ]]; then
+      grep -q "^$key=." "$backup/application.env" || abort 'required recovery key missing'
+    fi
+    grep "^$key=" "$backup/application.env" >> "$tmp" || [[ "$key" = INTEGRATION_CREDENTIAL_PREVIOUS_KEYS ]]
+  done
+  chmod 0600 "$tmp"
+  mv -- "$tmp" "$root/.env"
+}
+
+case "$action" in
+  inspect)
+    [[ $# -eq 0 ]] || abort 'inspect takes no additional arguments'
+    "${compose[@]}" ps -a
+    ;;
+  bootstrap)
+    [[ $# -eq 1 && "$(cat "$state/install-mode")" = fresh && -f "$state/installed-source" ]] ||
+      abort 'bootstrap requires a completed fresh pre-init target and native cluster UUID'
+    require_clean
+    [[ "$(cat "$state/installed-source")" = "$source_sha" ]] || abort 'source differs from installed target'
+    cluster_id="$1"
+    if [[ -f "$state/cluster-id" ]]; then
+      [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster identity changed'
+      verify_registration
+    else
+      "${compose[@]}" exec -u vscode workspace flask --app run:app \
+        bootstrap-secret-store --apply --cluster-id "$cluster_id"
+      verify_registration
+      printf '%s\n' "$cluster_id" > "$state/cluster-id"
+    fi
+    ;;
+  start)
+    [[ $# -eq 0 ]] || abort 'start takes no additional arguments'
+    require_same_source
+    # Start existing DB/provider/workspace only; never run init or migrations.
+    "${compose[@]}" up -d --no-recreate --wait db redis
+    verify_storage
+    "${compose[@]}" up -d --no-deps --no-recreate workspace secret-store
+    echo 'EXISTING_STARTED: inspect native seal status; unseal if required, then resume.'
+    ;;
+  resume)
+    [[ $# -eq 0 ]] || abort 'resume takes no additional arguments'
+    require_same_source
+    verify_storage
+    verify_app
+    verify_registration
+    confirm 'Confirm external configuration, job state, source identity and intended worker activation'
+    "${compose[@]}" up -d --no-deps --no-recreate "${workers[@]}"
+    echo 'WORKERS_STARTED: actual UI, queue and provider UAT still required.'
+    ;;
+  backup)
+    [[ $# -eq 0 ]] || abort 'backup takes no additional arguments'
+    require_same_source
+    verify_registration
+    confirm 'Confirm job drain, external writer exclusion and protected checkpoint custody'
+    stop_writers
+    checkpoint
+    ;;
+  upgrade)
+    [[ $# -eq 1 && "$1" = "$source_sha" ]] || abort 'upgrade requires exact checked-out reviewed target SHA'
+    require_installed
+    require_clean
+    [[ "$source_sha" != "$installed_sha" ]] || abort 'same source; use existing-state path'
+    git -C "$root" merge-base --is-ancestor "$installed_sha" "$source_sha" ||
+      abort 'upgrade source must descend from recorded installation'
+    confirm 'Confirm job drain, reviewed app upgrade and retained paired checkpoint'
+    stop_writers
+    backup=$(checkpoint)
+    printf 'Pre-upgrade paired checkpoint: %s\n' "$backup"
+    "${compose[@]}" run --rm --no-deps db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
+    "${compose[@]}" up -d --no-deps --build workspace
+    verify_app
+    printf '%s\n' "$source_sha" > "$state/installed-source"
+    echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
+    ;;
+  restore)
+    [[ $# -eq 1 && -f "$state/recovery-prepared" && ! -e "$state/installed-source" &&
+       "$(cat "$state/install-mode")" = recovery ]] || abort 'restore requires separately prepared empty recovery target'
+    require_clean
+    [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
+    validate_backup "$1"
+    confirm 'Confirm isolated recovery, original Shamir custody and trusted private checkpoint'
+    ensure_quiescent
+    verify_storage
+    [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','information_schema') AND nspname NOT LIKE 'pg_%'")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'")" = 0 &&
+       "$(query kaori_secret_store "SELECT count(*) FROM public.openbao_kv_store")" = 0 ]] ||
+      abort 'recovery databases are not empty; refuse overwrite'
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/kaori.dump" >/dev/null
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/openbao.dump" >/dev/null
+    # Do not reuse source runtime or DB role passwords. Restore application
+    # encryption roots and native encrypted provider rows into new roles.
+    restore_keys
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
+      --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
+      --data-only --no-owner --no-acl --single-transaction --exit-on-error < "$backup/openbao.dump"
+    "${compose[@]}" exec -T db env PGAPPNAME=kaori-devcontainer-runtime-grants \
+      psql -X -U postgres -d kaori -v ON_ERROR_STOP=1 -c 'SET ROLE kaori_migrator' -f - \
+      < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
+    # Restore local persistent instance data only to an empty volume.
+    docker_local run --rm -i --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+root = pathlib.Path("/data")
+if any(root.iterdir()):
+    raise SystemExit("ABORT: recovery instance volume not empty")
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        if member.name.lstrip("./").split("/")[0] in ("celery-beat",):
+            continue
+        if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+        archive.extract(member, path=root, filter="data")
+' < "$backup/instance.tar"
+    verify_storage
+    [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
+      abort 'restored canonical identity does not match checkpoint'
+    "${compose[@]}" up -d --no-deps workspace
+    verify_app
+    printf '%s\n' "$source_sha" > "$state/installed-source"
+    printf '%s\n' "$cluster_id" > "$state/cluster-id"
+    : > "$state/recovery-restored"
+    "${compose[@]}" up -d --no-deps secret-store
+    echo 'PAIRED_RESTORE=PASS (DB/schema/instance only); native unseal with ORIGINAL shares and verify before resume.'
+    ;;
+  *) abort 'unsupported lifecycle operation' ;;
+esac

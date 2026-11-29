@@ -1,0 +1,129 @@
+# Consolidated local deployment lifecycle (#5577)
+
+Scope: isolated DevContainer review lane, not governed production deployment.
+Use [FRESH_INSTALL.md](FRESH_INSTALL.md) for the first target. Every operation
+uses the same explicit checkout/project and private credentials. Source,
+cluster UUID and pinned OpenBao image are distinct identities. No reset,
+implicit migration, implicit role rotation, or existing-volume deletion.
+
+## Four scenarios
+
+| Scenario | Entrypoint | Admission boundary |
+| --- | --- | --- |
+| Fresh | lifecycle.sh fresh PROJECT PORT | New project, DB, TLS and app admin; native init/unseal; bootstrap then resume |
+| Existing | lifecycle.sh start PROJECT; resume PROJECT | Same source, existing DB, same provider UUID, unseal if needed |
+| Upgrade | lifecycle.sh upgrade PROJECT TARGET_SHA | Reviewed descendant app source, quiesced paired checkpoint, existing migrator, no admin reset |
+| Recovery | lifecycle.sh prepare-recovery PROJECT PORT; restore PROJECT CHECKPOINT | Independent empty target, exact checkpoint source/image, original recovery shares |
+
+Use the shell wrapper from the Linux checkout. Do not invoke the normal
+VS Code Reopen in Container flow for an isolated target. The original
+kaori-dev is never selected by this wrapper.
+
+## Fresh and existing
+
+After fresh pre-init, use native OpenBao status and init/unseal under
+independent human custody, then:
+
+    bash scripts/devcontainer/lifecycle.sh bootstrap kaori-dev-fresh-01 "$CLUSTER_ID"
+    bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-01
+
+Bootstrap records the UUID only after canonical registration verifies.
+Resume checks the existing PostgreSQL schema/TLS, current migration heads,
+runtime ACL and exact registered provider before named workers start.
+The Flask development process remains an explicit developer action
+(run as vscode). Worker startup is not proof of actual queue/readiness.
+
+For a stopped target at its recorded source:
+
+    bash scripts/devcontainer/lifecycle.sh start kaori-dev-fresh-01
+    # Native status and unseal with retained original shares if sealed.
+    bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-01
+
+No native init or fresh role/schema provisioning occurs. Expired or changed
+registration credentials block resume; rotate under separate approved
+credential lifecycle. No fallback to root or other provider.
+
+## Upgrade and checkpoint
+
+Drain queues, stop the web process, disconnect other editors/external writers,
+review the exact target source, and select a clean descendant commit in the
+same target checkout. Do not modify the checkout while processes are active.
+The operator owns exclusive local Docker access for the whole lifecycle.
+
+    bash scripts/devcontainer/lifecycle.sh upgrade kaori-dev-fresh-01 "$(git rev-parse HEAD)"
+
+The command stops Beat, workers, workspace and OpenBao, checks for remaining
+sessions, captures paired PostgreSQL archives and private recovery evidence,
+then invokes the existing db-bootstrap --upgrade-only path. No fresh admin.
+The provider version remains pinned; provider/schema upgrades, dependency
+compatibility and image transition require separate admission. If migration
+fails, preserve the checkpoint and stopped state; do not downgrade in place.
+
+For an independent checkpoint at the current installed source:
+
+    bash scripts/devcontainer/lifecycle.sh backup kaori-dev-fresh-01
+
+The target remains quiesced. Checkpoint includes app database, encrypted
+OpenBao storage rows, local instance volume, protected application ENV and
+source/provider identity, with checksums and private file modes. It is NOT
+encrypted offsite backup. Never upload it to Git or share its contents.
+Use approved separate custody for original Shamir shares, recovery/root
+authority, audit trail, external S3 artifacts/configuration, and nonlocal
+runtime/deployment secrets. Native TLS leaf material is regenerated only for
+the independent recovery target. No Redis/broker replay; outstanding jobs
+must be reconciled explicitly. Local instance archive excludes Beat state
+on restore; custom local paths outside the instance volume need independent
+backup. Retention and offsite backup are separate operations.
+
+## Recovery rehearsal
+
+Use a trusted private checkpoint with exact recorded source and provider
+image. Stop ALL source project containers before recovery; never run cloned
+provider identities in parallel. Make a new Linux checkout of the recorded
+source SHA, not the source target's local ENV/secrets. Use a unique target
+name and alternate port.
+
+    bash scripts/devcontainer/lifecycle.sh prepare-recovery kaori-dev-fresh-02 5501
+    bash scripts/devcontainer/lifecycle.sh restore kaori-dev-fresh-02 /absolute/private/checkpoint
+
+Prepare creates new independent PostgreSQL roles/TLS and empty storage,
+but does not start OpenBao, app schema bootstrap or workers. Restore checks
+fixed filenames and checksum manifest, source/provider identity, stopped
+source, empty destination databases and local instance volume. It restores
+the app archive with migrator ownership, encrypted OpenBao records with
+dedicated ownership, existing application encryption/session keys and local
+instance artifacts. It reapplies canonical runtime grants and verifies the
+same schema head; no migration, fresh admin creation or destructive clean.
+The two DB restores are independent transactions; partial failure requires
+inspection and a new isolated target, not repeat against populated state.
+
+Use original Shamir shares to unseal recovered OpenBao; NEVER initialize a
+new cluster. Verify recorded native UUID via resume before worker activation.
+Review the retained private application ENV and provision the approved
+non-DB configuration/credentials and external artifacts independently before
+resume. Original administrator/password remains authoritative; the new
+generated ADMIN_PASSWORD is not the restored login. A duplicate provider UUID
+must not be active alongside the original. Check external access and
+reconcile jobs before starting workers.
+
+## Consolidated review checklist
+
+| Gate | Fresh | Existing | Upgrade | Recovery |
+| --- | --- | --- | --- | --- |
+| Target/volume isolation | New | Same | Same | New |
+| App schema and role ACL | Bootstrap | Verify | Migrator | Restore/verify |
+| OpenBao TLS/schema | Prepare/verify | Verify | Verify | Prepare/verify |
+| Native cluster UUID | New | Same | Same | Same as checkpoint |
+| App admin | New | Preserved | Preserved | Preserved |
+| KV and inventory evidence | Publish | Compare | Compare | Compare |
+| AppRole access and audit | Verify | Verify | Verify | Verify |
+| Report generation/download, Verify Storage, Archive | UAT | UAT | UAT | UAT |
+| External storage, encryption custody, queued job reconciliation | Review | Review | Review | Review |
+
+Before release: exercise negative TLS, sealed/unavailable state, partial
+failure, checksum/target mismatch, expired credentials, root retirement,
+audit delivery and restore of external storage. The current local adapter
+does not integrate OpenBao into server deploy.sh/backup.sh/restore.sh yet;
+existing server app-only deployment/rollback remains authoritative and must
+not be misrepresented as paired OpenBao recovery. Official CI/security,
+hosted staging, immutable release and production admission remain pending.

@@ -40,3 +40,21 @@ def test_fresh_postgres_reuses_guarded_storage_schema_and_transport() -> None:
     assert 'verify-storage-transport.sql' in installer
     assert 'PGSSLMODE=disable' in installer
     assert 'FRESH_OPENBAO_PREINIT=PASS' in installer
+
+
+def test_four_scenario_lifecycle_preserves_native_and_migration_boundaries() -> None:
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
+    installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    assert 'recovery-prepared' in installer
+    assert 'verify-internal-openbao-registration' in lifecycle
+    assert 'db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only' in lifecycle
+    assert 'pg_dump -U postgres -d kaori_secret_store' in lifecycle
+    assert 'pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner' in lifecycle
+    assert 'source target before restoring its provider identity' in lifecycle
+    assert 'recovery databases are not empty' in lifecycle
+    assert 'checkpoint checksum mismatch' in lifecycle
+    assert '--single-transaction --exit-on-error' in lifecycle
+    assert 'grant_postgres_runtime.sql' in lifecycle
+    assert 'bao operator init' not in lifecycle
+    assert '--clean' not in lifecycle
+    assert 'volume rm' not in lifecycle
