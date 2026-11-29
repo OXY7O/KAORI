@@ -534,6 +534,20 @@ facts, and requires exact three-host projection, unchanged and false
 full-preflight/execution authority, raw artifact suppression, and
 independent successful namespace exit. Actual qualification pending.
 
+Exact-head workflow 46228905848 on `a80c50e` passed focused lint,
+format, typing, 112 regressions, real localhost JobExecution, all four
+native lifecycle tests and three namespace watchdog cases. The new
+combined facts fixture failed sanitized category 24. Pinned Ansible
+Core 2.19.15 Linux hardware get_mount_facts excludes devices that do
+not start with slash/backslash and do not contain `:/`; a container
+root backed by overlay may therefore omit `/` from ansible_mounts.
+This is a source-supported hypothesis, not the confirmed failing field.
+The corrective QA observes only fixed first-denial categories (missing
+unique root mount, other setup, recap, other event, terminal or native
+supervisor); no fact values, raw events or exception details are logged.
+Positive qualification still requires actual complete facts and all
+prior assertions. No fallback, fabricated capacity or gate weakening.
+
 External source remains disabled; this is not an approved remote
 launcher or proof of remote SSH cessation. The worker still requires
 independent runtime/source/target admission, exact OpenBao inventory

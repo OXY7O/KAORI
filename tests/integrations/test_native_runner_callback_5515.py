@@ -31,6 +31,12 @@ _FAILURES = {
     23: 'local workload still alive',
     24: 'supervised full facts projection denied',
     25: 'partial facts result contract mismatch',
+    26: 'setup projection denied: no unique root mount',
+    27: 'setup projection denied: other fact or callback contract',
+    28: 'recap rejected by facts stream',
+    29: 'other event rejected by facts stream',
+    30: 'facts stream terminal result rejected',
+    31: 'native execution or supervisor denied before facts finish',
 }
 _ALIASES = ('kaori-1', 'kaori-2', 'kaori-3')
 _PLAYBOOK = """---
@@ -152,15 +158,55 @@ def _child(root: Path, mode: str) -> None:
         for index, (alias, role) in enumerate(zip(_ALIASES, ('control_plane', 'worker', 'worker')), start=1)
     )
     if mode == 'facts':
+        # Inspect only a fixed failure category in this local-only QA. Never
+        # store or emit actual facts, event names, paths, or exception text.
+        denied_category = 31
+        original_event = RemoteFactsStream.event_handler
+        original_finish = RemoteFactsStream.finish
+
+        def observe_event(stream: RemoteFactsStream, event: object) -> bool:
+            nonlocal denied_category
+            already_denied = stream.cancel_callback()
+            result = original_event(stream, event)
+            if already_denied or not stream.cancel_callback():
+                return result
+            denied_category = 29
+            if isinstance(event, dict) and event.get('event') == 'runner_on_ok':
+                denied_category = 27
+                data = event.get('event_data')
+                res = data.get('res') if isinstance(data, dict) else None
+                facts = res.get('ansible_facts') if isinstance(res, dict) else None
+                mounts = facts.get('ansible_mounts') if isinstance(facts, dict) else None
+                if isinstance(mounts, list) and len(
+                    [item for item in mounts if isinstance(item, dict) and item.get('mount') == '/']
+                ) != 1:
+                    denied_category = 26
+            elif isinstance(event, dict) and event.get('event') == 'playbook_on_stats':
+                denied_category = 28
+            return result
+
+        def observe_finish(stream: RemoteFactsStream, *, status: object, rc: object):
+            nonlocal denied_category
+            try:
+                return original_finish(stream, status=status, rc=rc)
+            except AutomationPilotDenied:
+                if denied_category == 31:
+                    denied_category = 30
+                raise
+
         try:
-            review = _collect_supervised_native_facts(
-                root=root,
-                project=root / 'project',
-                inventory=root / 'inventory.ini',
-                targets=targets,
-            )
+            with (
+                patch.object(RemoteFactsStream, 'event_handler', observe_event),
+                patch.object(RemoteFactsStream, 'finish', observe_finish),
+            ):
+                review = _collect_supervised_native_facts(
+                    root=root,
+                    project=root / 'project',
+                    inventory=root / 'inventory.ini',
+                    targets=targets,
+                )
         except AutomationPilotDenied:
-            raise SystemExit(24) from None
+            raise SystemExit(denied_category) from None
         summary = review.committed_summary()
         if (
             len(review.hosts) != 3
