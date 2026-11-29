@@ -22,3 +22,15 @@ def test_secret_store_candidate_overrides_dev_command_and_preserves_private_moun
     assert mounts['/openbao/config']['read_only'] is True
     assert mounts['/openbao/config']['bind']['create_host_path'] is False
     assert mounts['/openbao/audit']['bind']['create_host_path'] is False
+
+
+def test_devcontainer_secret_store_matches_server_private_profile() -> None:
+    server = yaml.safe_load(
+        (ROOT / 'deploy/server/secret-store/compose.secret-store.yml').read_text(encoding='utf-8')
+    )['services']['secret-store']
+    dev = yaml.safe_load(
+        (ROOT / '.devcontainer/compose.secret-store.yml').read_text(encoding='utf-8')
+    )['services']['secret-store']
+    assert dev == {**server, 'depends_on': {'db': {'condition': 'service_healthy'}}, 'networks': ['default']}
+    assert 'ports' not in dev
+    assert 'env_file' in dev and len(dev['env_file']) == 1
