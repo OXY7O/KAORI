@@ -10,6 +10,7 @@ on:
       - kaori/issue-5530-native-runner-settings
       - kaori/issue-5545-native-runner-lifecycle
       - kaori/issue-5550-isolated-execution-watchdog
+      - kaori/issue-5552-supervised-native-facts
   pull_request:
     branches:
       - kaori/staging
@@ -367,3 +368,18 @@ jobs:
             cid=''
             echo "Disposable namespace watchdog $mode PASS"
           done
+
+      - name: Qualify actual supervised facts projection under watchdog
+        run: |
+          set -eu
+          cid=$(docker create --network none --read-only --shm-size=128m \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit=64 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/native.py,readonly" \
+            --entrypoint python kaori-automation-worker:preflight \
+            -c "import runpy; runpy.run_path('/qa/native.py')['_watchdog_facts_probe']()")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          output=$(timeout --kill-after=2s 85s docker start -a "$cid") || true
+          printf '%s\n' "$output"
+          test "$output" = 'supervised-native-facts-qualified'
+          test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = 'exited 0 0'

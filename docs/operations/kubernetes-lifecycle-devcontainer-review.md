@@ -520,6 +520,27 @@ introduced. Local namespace exit cannot attest remote SSH cessation.
 OpenBao provider UAT, immutable inventory and scoped credentials remain
 separate; no ENV cutover or VM operation.
 
+### Supervised native facts projection candidate (#5552)
+
+The disposable watchdog qualified at `9d8f6cb` (workflow 46228267540,
+111 regressions, four native tests, three actual namespace scenarios)
+and merged to temporary holding `4501e73` with identical tree. The
+collector now composes the existing typed facts stream with supervised
+native execution, fixed playbook name and limit. Incomplete facts,
+non-successful outcome or supervisor denial cannot yield a review.
+Only the network-disabled synthetic local fixture calls this primitive.
+It uses the reviewed setup fact selection, without substituting missing
+facts, and requires exact three-host projection, unchanged and false
+full-preflight/execution authority, raw artifact suppression, and
+independent successful namespace exit. Actual qualification pending.
+
+External source remains disabled; this is not an approved remote
+launcher or proof of remote SSH cessation. The worker still requires
+independent runtime/source/target admission, exact OpenBao inventory
+and credentials, isolated runtime transport and an authenticated
+bounded result handoff before canonical JobExecution integration.
+No provider access, ENV relocation or VM mutation is introduced.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
