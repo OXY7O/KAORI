@@ -42,7 +42,7 @@
                             <div class="min-w-0">
                                 <h4 id="activity-outcome-heading"
                                     class="text-sm font-semibold text-content-primary">{{ 'Failure Summary' if item.status == 'error' else 'Attention Summary' }}</h4>
-                                <p class="mt-1 text-xs leading-5 text-content-muted">Recorded outcome and available evidence.</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">Normalized outcome and available evidence.</p>
                             </div>
                         </div>
                         {% if item.failure_type and item.failure_type != 'Operational Failure' %}
@@ -51,7 +51,7 @@
                     </header>
                     <div class="space-y-4 p-4">
                         <div class="min-w-0">
-                            <p class="text-xs font-semibold text-content-secondary">Recorded Outcome</p>
+                            <p class="text-xs font-semibold text-content-secondary">Normalized Recorded Outcome</p>
                             <p data-activity-recorded-outcome-text
                                class="mt-2 min-w-0 rounded-lg bg-surface-elevated px-3 py-2.5 whitespace-pre-wrap break-words text-sm leading-6 text-content-primary [overflow-wrap:anywhere]">{{ item.failure_summary }}</p>
                         </div>
