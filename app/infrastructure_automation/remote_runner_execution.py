@@ -68,7 +68,11 @@ def _run_prepared_native(
         require_effective_runner_settings(runner.config)
         runner.run()
         status, rc = runner.status, runner.rc
-        if type(status) is not str or status not in ('successful', 'failed', 'canceled', 'timeout') or type(rc) is not int:
+        if (
+            type(status) is not str
+            or status not in ('successful', 'failed', 'canceled', 'timeout')
+            or type(rc) is not int
+        ):
             raise AutomationPilotDenied('Native Runner terminal result is unqualified')
         return NativeRunnerOutcome(status, rc)
     except Exception:

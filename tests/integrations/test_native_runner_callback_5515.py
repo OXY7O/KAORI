@@ -165,7 +165,9 @@ def _child(root: Path, mode: str) -> None:
             cancel=(
                 (lambda: mode == 'cancel' and marker.is_file())
                 if lifecycle
-                else stream.cancel_callback if mode == 'deny' else lambda: invalid
+                else stream.cancel_callback
+                if mode == 'deny'
+                else lambda: invalid
             ),
         )
     except AutomationPilotDenied:
@@ -289,7 +291,6 @@ class NativeRunnerCallbackTests(unittest.TestCase):
 
     def test_native_incomplete_facts_fail_closed(self) -> None:
         self._run_probe('deny')
-
 
     def test_native_local_task_cancellation(self) -> None:
         self._run_probe('cancel')
