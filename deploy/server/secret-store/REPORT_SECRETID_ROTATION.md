@@ -1,0 +1,110 @@
+# Report runtime SecretID delivery and rotation (#5595)
+
+Authority: #5532, [REPORT_RUNTIME.md](REPORT_RUNTIME.md), #5206 and #5594.
+Primary DevContainer only; not production or a general secret rotation engine.
+Report and Archive functional UAT was accepted on 2026-11-29 with the temporary
+direct Flask launch. This procedure is a qualification candidate, not executed
+rotation evidence.
+
+## Ownership and readiness
+
+- Native OpenBao remains the issuer, audit authority and revocation authority.
+  Use the existing dedicated kaori-report-approle mount, kaori-report-runtime
+  role, exact read-only Report policy, finite 24h SecretID TTL, 5m batch token
+  TTL and no default policy. Verify current native settings rather than
+  assuming they remain unchanged. Do not grant issuance to application runtime.
+- A separately authorized non-root operator uses the exact role SecretID
+  creation and accessor lookup/destruction paths. Confirm native capabilities
+  and token TTL before use. Keep issuer authentication and recovery material
+  independently held; never use the runtime SecretID to issue successors.
+- Keep three distinct SecretIDs (workspace, reports-worker, maintenance-worker)
+  in an owner-only Linux-host directory outside the repository and shared
+  instance volume. Each file is a regular non-symlink, mode 0600, owned by
+  actual consumer UID. CA is public, separate and read-only.
+- Keep a protected operator-only receipt of generation, consumer, issuance
+  and expiry UTC, native accessor, scope and qualification status. No SecretID,
+  token or credential pair in the receipt or committed evidence. Accessors
+  remain private operator metadata. Publish only expiry/qualification status.
+- Begin replacement with at least 6h remaining on old generation (proposed
+  operational margin for 24h TTL; validate against measured recreation/UAT).
+  Stop if safe overlap cannot be achieved. Do not extend TTL or disable expiry
+  to make qualification pass.
+
+## Overlapping replacement
+
+1. Record existing native role settings, expiry/accessors and current consumer
+   admission. Confirm native store unsealed, TLS, exact provider ID/version,
+   separate Archive pair, working rollback custody and approved host Compose
+   input access. Confirm all current SecretIDs are valid before relying on them
+   as rollback. Keep existing generation intact.
+2. Under separate issuer custody generate three new SecretIDs via native
+   AppRole issuance. Transfer provider responses directly into protected
+   per-consumer generation-specific files; extract SecretID and accessor
+   without terminal output, command arguments, shell history, or app ENV.
+   Validate new distinct accessors, native expiry and owner/mode. Do not use
+   in-place writes to the mounted live generation. Replacing a bind-mounted
+   single file via rename alone can leave existing containers on the old inode.
+3. Pause Beat, stop web launch and drain report/maintenance work (active,
+   reserved, scheduled). Persist the new absolute SecretID file paths in the
+   approved local interpolation input (only paths, no SecretID values). Keep
+   the same in-container mount path and logical selectors. Validate the full
+   previously admitted Compose model via config --quiet. On Windows preserve
+   the qualified native host path syntax and PostgreSQL ENV access.
+4. Selectively recreate workspace, reports-worker, maintenance-worker with
+   the complete admitted Compose model, no-deps, no-build, pull never and
+   force-recreate. Do not reset db/Redis, remove orphans or recreate unrelated
+   workers. Confirm actual new mount sources against the intended generation
+   without printing protected file contents; verify file mode and actual UID.
+5. Under each actual consumer UID run the existing
+   flask --app run:app report-credentials-store --action verify-runtime.
+   Confirm all three configuration fingerprints are identical and unchanged
+   from the pre-rotation value (when no logical selector changed). Resume Beat
+   only after worker admission; launch actual Flask with Compose-authoritative
+   configuration, verify process boundary, queue readiness, strong Verify
+   Storage, Report generation/download, historical download, independent
+   Archive verification/recovery and disposable artifact cleanup.
+6. While both generations are valid, qualify controlled rollback to the old
+   paths using the same drain, selective recreation and verification gates.
+   Switch back to the new generation and repeat runtime and functional
+   acceptance. If overlap is insufficient, stop and obtain a fresh authorized
+   replacement; do not retire the rollback generation to finish the test.
+7. Record new generation acceptance, rollback evidence and expiry. Only after
+   successful Human UAT and confirmed rollback, destroy the old SecretIDs by
+   their native accessors and verify old
+   accessors no longer resolve. Do not destroy KV data or change Report version.
+   Previously issued batch tokens are not necessarily revoked by SecretID
+   destruction; allow their bounded TTL to elapse before final retirement
+   evidence. Remove old protected files through operator custody only after
+   confirming no container uses them. Retain metadata-only receipt.
+8. Verify periodic readiness and repeat the startup admission after a planned
+   recreation. Test expiry/denied/revoked SecretID behavior only in disposable
+   fixtures, with no fallback to ENV/ambient credentials. No deliberate outage
+   of the accepted primary environment.
+
+## Failure / rollback
+
+Before retirement, stop affected consumers, restore approved old generation
+paths (only if native validity is confirmed), validate Compose, recreate
+selectively and repeat full runtime admission. If old generation has expired
+or been revoked, issue a new authorized generation or follow the independently
+approved ENV rollback in REPORT_RUNTIME.md; do not extend lifetime or restore
+destroyed material. Never mix credential sources or Report/Archive pairs.
+Resume normal operation only after fresh readiness and functional verification.
+
+## Automation admission
+
+Persistent protected paths and operator-assisted rotation are the first
+bounded lifecycle. An unattended issuer is not yet authorized or qualified:
+it requires its own renewable/short-lived workload identity, least-privilege
+native issue/revoke ACL, protected host delivery and expiry alerting, bounded
+retry/overlap, atomic receipt and selective recreation with drain, operator
+acceptance and safe rollback. Do not use an unrestricted token, root token,
+or grant runtime role self-issuance to implement automation. A scheduler or
+timer alone is not a rotation system. Keep legacy Report ENV rollback custody
+until persistent startup, rotation, and rollback pass and all actual consumers
+are accounted for; removal remains separately gated.
+
+Record per-consumer issuance/mount/verification status, unchanged fingerprint,
+expiry, old-accessor retirement, functional UAT and rollback evidence in #5595
+without provider credentials. Developer Check, Full Admission and promotion
+remain on HOLD until maintainer authorizes the official lane.
