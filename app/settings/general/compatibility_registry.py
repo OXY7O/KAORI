@@ -3,15 +3,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from app.common.pagination import build_pagination_window
+
 PAGE_SIZE = 5
 SUPPORT_FILTERS = frozenset({'all', 'includes-current', 'extended-only'})
-
-
-def _page_number(raw: str | None) -> int:
-    try:
-        return max(1, int(raw or '1'))
-    except (TypeError, ValueError):
-        return 1
 
 
 def build_compatibility_registry(
@@ -48,17 +43,19 @@ def build_compatibility_registry(
         )
     )
     total = len(products)
-    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-    current_page = min(_page_number(page), pages)
-    offset = (current_page - 1) * PAGE_SIZE
+    window = build_pagination_window(total_items=total, page=page, allowed_per_page=(PAGE_SIZE,))
+    pages = window.total_pages
+    current_page = window.page
+    offset = window.offset
     listed = products[offset : offset + PAGE_SIZE]
     selected = next((item for item in listed if item['key'] == selected_key), listed[0] if listed else None)
 
     qualifications = tuple(selected.get('profiles', ())) if selected else ()
     qualification_total = len(qualifications)
-    qualification_pages = max(1, (qualification_total + PAGE_SIZE - 1) // PAGE_SIZE)
-    current_profile_page = min(_page_number(profile_page), qualification_pages)
-    profile_offset = (current_profile_page - 1) * PAGE_SIZE
+    profile_window = build_pagination_window(total_items=qualification_total, page=profile_page, allowed_per_page=(PAGE_SIZE,))
+    qualification_pages = profile_window.total_pages
+    current_profile_page = profile_window.page
+    profile_offset = profile_window.offset
 
     return {
         'search': query,
@@ -66,15 +63,15 @@ def build_compatibility_registry(
         'page': current_page,
         'pages': pages,
         'total': total,
-        'start': offset + 1 if total else 0,
-        'end': min(offset + PAGE_SIZE, total),
+        'start': window.start_item,
+        'end': window.end_item,
         'items': listed,
         'selected': selected,
         'profile_page': current_profile_page,
         'profile_pages': qualification_pages,
         'profile_total': qualification_total,
         'profiles': qualifications[profile_offset : profile_offset + PAGE_SIZE],
-        'profile_start': profile_offset + 1 if qualification_total else 0,
-        'profile_end': min(profile_offset + PAGE_SIZE, qualification_total),
+        'profile_start': profile_window.start_item,
+        'profile_end': profile_window.end_item,
         'page_size': PAGE_SIZE,
     }
