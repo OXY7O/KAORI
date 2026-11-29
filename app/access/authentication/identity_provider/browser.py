@@ -9,6 +9,11 @@ from hmac import compare_digest
 from math import isfinite
 from typing import Protocol, runtime_checkable
 
+from app.access.authentication.identity_provider.credential_source import (
+    IdentityCredentialUnavailable,
+    credential_source,
+    provider_owned_secret,
+)
 from app.models import IdentityProvider
 
 
@@ -120,6 +125,14 @@ def sso_flow_is_valid(
 
 
 def load_client_secret(provider: IdentityProvider) -> str:
+    source = credential_source(provider)
+    if source == 'openbao':
+        try:
+            return provider_owned_secret(provider)
+        except IdentityCredentialUnavailable:
+            raise SsoProviderError('Identity provider service credential is unavailable.') from None
+    if source != 'env':
+        raise SsoProviderError('Unsupported identity provider credential source.')
     env_name = str((provider.configuration_json or {}).get('client_secret_env') or '').strip()
     if not env_name:
         raise SsoProviderError('Client secret environment-variable name is not configured.')
