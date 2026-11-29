@@ -329,6 +329,7 @@ def test_browser_timezone_json_post_accepts_valid_session_csrf() -> None:
             'app.settings.routes.current_user',
             SimpleNamespace(_get_current_object=lambda: user),
         ),
+        patch('app.settings.general.actions.db.session.refresh'),
         patch('app.settings.general.actions.db.session.commit') as commit,
     ):
         # Generate the real Flask-WTF token in the same request/session.
@@ -412,6 +413,7 @@ def test_browser_timezone_json_http_csrf_boundary(token_kind: str, expected_stat
                 'app.settings.routes.current_user',
                 SimpleNamespace(_get_current_object=lambda: user),
             ),
+            patch('app.settings.general.actions.db.session.refresh'),
             patch('app.settings.general.actions.db.session.commit') as commit,
         ):
             response = client.post(
@@ -514,3 +516,47 @@ def test_general_preference_forms_share_canonical_choices_and_error_references()
     for reference in ('timezone-mode-errors', 'timezone-value-errors'):
         assert f'aria-describedby="{reference}"' in timezone
         assert f'id="{reference}"' in timezone
+
+
+def test_timezone_sync_rechecks_committed_manual_preference_after_lock() -> None:
+    app = _settings_app()
+    user = SimpleNamespace(timezone_mode='automatic', timezone='Asia/Jakarta')
+
+    def refresh(*args: object, **kwargs: object) -> None:
+        user.timezone_mode = 'manual'
+        user.timezone = 'Asia/Jayapura'
+
+    with (
+        app.test_request_context('/settings/general/browser-timezone', method='POST'),
+        patch('app.settings.general.actions.db.session.refresh', side_effect=refresh) as locked_refresh,
+        patch('app.settings.general.actions.db.session.commit') as commit,
+    ):
+        status, timezone = sync_browser_timezone_preference(user=user, browser_timezone='Asia/Makassar')
+    locked_refresh.assert_called_once_with(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
+    assert (status, timezone) == ('ignored', 'Asia/Jayapura')
+    assert user.timezone_mode == 'manual'
+    commit.assert_not_called()
+
+
+def test_explicit_timezone_save_refreshes_before_assigning_requested_value() -> None:
+    app = _settings_app()
+    user = SimpleNamespace(id=71, timezone_mode='automatic', timezone='Asia/Jakarta')
+
+    def refresh(*args: object, **kwargs: object) -> None:
+        user.timezone = 'Asia/Makassar'
+
+    with (
+        app.test_request_context(
+            '/settings/general?tab=time-locale',
+            method='POST',
+            data={'timezone_mode': 'manual', 'timezone': 'Asia/Jakarta', 'submit_timezone': 'Save'},
+        ),
+        patch('app.settings.general.actions.db.session.refresh', side_effect=refresh) as locked_refresh,
+        patch('app.settings.general.actions.db.session.commit') as commit,
+        patch('app.settings.general.actions.record_operational_activity', return_value={}),
+    ):
+        result = save_timezone_preference(user=user, form=TimezonePreferenceForm(), is_htmx=True)
+    locked_refresh.assert_called_once_with(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
+    assert result.saved
+    assert (user.timezone_mode, user.timezone) == ('manual', 'Asia/Jakarta')
+    commit.assert_called_once()
