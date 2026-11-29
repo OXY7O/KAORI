@@ -56,6 +56,14 @@ class SourceOnlyActivationIntent:
     execution_authorized: bool = False
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _SourceOnlyRuntimeScope:
+    """Locked preparation evidence, never a runtime review target or permit."""
+
+    intent: SourceOnlyActivationIntent
+    targets: tuple[RemoteFactsTarget, ...]
+
+
 def review_remote_preflight_target(*, actor_id: int, connection_id: int, now: datetime) -> RemoteTargetReview | None:
     """Return only qualified exact target evidence to existing review callers."""
     _, target = diagnose_remote_preflight_target(actor_id=actor_id, connection_id=connection_id, now=now)
@@ -85,12 +93,25 @@ def review_source_only_activation_intent(
         now=now,
         allow_source_only_diagnostics=True,
     )
-    return evidence if isinstance(evidence, SourceOnlyActivationIntent) else None
+    return evidence.intent if isinstance(evidence, _SourceOnlyRuntimeScope) else None
+
+
+def _review_source_only_runtime_scope(
+    *, actor_id: int, connection_id: int, now: datetime
+) -> _SourceOnlyRuntimeScope | None:
+    """Internal exact member scope; no change to the enabled runtime gate."""
+    _, evidence = _evaluate_remote_preflight_target(
+        actor_id=actor_id,
+        connection_id=connection_id,
+        now=now,
+        allow_source_only_diagnostics=True,
+    )
+    return evidence if isinstance(evidence, _SourceOnlyRuntimeScope) else None
 
 
 def _evaluate_remote_preflight_target(
     *, actor_id: int, connection_id: int, now: datetime, allow_source_only_diagnostics: bool
-) -> tuple[str, RemoteTargetReview | SourceOnlyActivationIntent | None]:
+) -> tuple[str, RemoteTargetReview | _SourceOnlyRuntimeScope | None]:
     """Evaluate shared locked evidence without granting runtime or execution admission."""
     if (
         type(actor_id) is not int
@@ -181,7 +202,7 @@ def _evaluate_remote_preflight_target(
         )
     ).hexdigest()
     if source_only:
-        return 'runtime_activation_required', SourceOnlyActivationIntent(
+        intent = SourceOnlyActivationIntent(
             connection_id=connection_id,
             actor_id=actor_id,
             source_sha=source_sha,
@@ -191,6 +212,7 @@ def _evaluate_remote_preflight_target(
             access_fingerprint=fingerprint,
             expires_at=min(expiries),
         )
+        return 'runtime_activation_required', _SourceOnlyRuntimeScope(intent, tuple(targets))
     return 'historical_target_qualified', RemoteTargetReview(
         connection_id=connection_id,
         actor_id=actor_id,
