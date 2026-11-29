@@ -113,10 +113,13 @@ class Config:
         'development',
     )
 
+    SECRET_KEY_SOURCE = _env_str('SECRET_KEY_SOURCE', 'env')
     SECRET_KEY = _env_str(
         'SECRET_KEY',
-        'change-me',
+        'change-me' if SECRET_KEY_SOURCE == 'env' else '',
     )
+    FLASK_OPENBAO_VERSION = _env_optional_str('FLASK_OPENBAO_VERSION')
+    FLASK_SIGNING_KEY_FILE = _env_optional_str('FLASK_SIGNING_KEY_FILE')
 
     # ProxyFix remains disabled outside the production configuration unless
     # a deployment explicitly opts in. Defining the full contract here keeps
