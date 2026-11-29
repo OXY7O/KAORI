@@ -207,6 +207,8 @@ def _child(root: Path, mode: str) -> None:
                     targets=targets,
                 )
         except AutomationPilotDenied:
+            if denied_category == 26:
+                _check_artifacts(root)
             raise SystemExit(denied_category) from None
         summary = review.committed_summary()
         if (
@@ -357,7 +359,7 @@ def _probe(root: Path, mode: str) -> None:
     'Native non-root automation-worker toolchain required',
 )
 class NativeRunnerCallbackTests(unittest.TestCase):
-    def _run_probe(self, mode: str) -> None:
+    def _run_probe(self, mode: str, *, expected_returncode: int = 0) -> None:
         # In CI this runs inside the existing non-root image with --network none.
         # Use only an explicit environment, not Runner envvars merged with parent.
         from app.infrastructure_automation.ephemeral_ssh import _worker_tmpfs_root
@@ -413,7 +415,9 @@ class NativeRunnerCallbackTests(unittest.TestCase):
                     check=False,
                 )
             category = _FAILURES.get(result.returncode, 'unclassified probe failure')
-            self.assertEqual(result.returncode, 0, f'Native local callback probe failed ({mode}): {category}')
+            self.assertEqual(
+            result.returncode, expected_returncode, f'Native local callback probe failed ({mode}): {category}'
+        )
 
     def test_native_callback_recap_and_suppression(self) -> None:
         self._run_probe('observe')
@@ -428,17 +432,18 @@ class NativeRunnerCallbackTests(unittest.TestCase):
         self._run_probe('timeout')
 
 
-def _watchdog_facts_probe() -> None:
+def _watchdog_facts_probe(*, expect_missing_root: bool = False) -> None:
     from app.infrastructure_automation.remote_execution_watchdog import _run_isolated_watchdog
 
     def workload() -> int:
         try:
-            NativeRunnerCallbackTests()._run_probe('facts')
+            NativeRunnerCallbackTests()._run_probe('facts', expected_returncode=26 if expect_missing_root else 0)
         except AssertionError as exc:
             # The existing assertion contains only the fixed failure category.
             print(str(exc), flush=True)
             return 1
-        print('supervised-native-facts-qualified', flush=True)
+        marker = 'supervised-native-missing-root-denied' if expect_missing_root else 'supervised-native-facts-qualified'
+        print(marker, flush=True)
         return 0
 
     _run_isolated_watchdog(workload)

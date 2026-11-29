@@ -548,6 +548,21 @@ supervisor); no fact values, raw events or exception details are logged.
 Positive qualification still requires actual complete facts and all
 prior assertions. No fallback, fabricated capacity or gate weakening.
 
+Exact-head diagnostic workflow 46229725518 at `3e18808` confirmed
+category 26: no unique root mount in actual setup output. All earlier
+static, localhost, four lifecycle and three watchdog gates passed.
+The container is now an explicit negative fixture, requiring exact
+category 26, artifact suppression and clean outer namespace exit.
+Positive qualification remains mandatory in a separate hosted disposable
+Linux VM job with the same pinned Ansible toolchain, actual root mount,
+private PID/mount/network namespaces, private tmpfs, non-root identity,
+no capabilities and no-new-privileges. Root prepares only the local QA
+namespace before dropping privilege; the actual application probe runs
+non-root without network or inherited environment. Both jobs must pass;
+no fabricated mounts or default capacity. The VM positive case is
+not an OCI image attestation, and neither case is remote host UAT.
+Executable requalification pending.
+
 External source remains disabled; this is not an approved remote
 launcher or proof of remote SSH cessation. The worker still requires
 independent runtime/source/target admission, exact OpenBao inventory
