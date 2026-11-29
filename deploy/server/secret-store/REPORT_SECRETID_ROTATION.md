@@ -3,8 +3,8 @@
 Authority: #5532, [REPORT_RUNTIME.md](REPORT_RUNTIME.md), #5206 and #5594.
 Primary DevContainer only; not production or a general secret rotation engine.
 Report and Archive functional UAT was accepted on 2026-11-29 with the temporary
-direct Flask launch. This procedure is a qualification candidate, not executed
-rotation evidence.
+direct Flask launch. The bounded operator-assisted lifecycle was executed and accepted on
+2026-11-30 WIB; see the evidence and remaining admission gates below.
 
 ## Ownership and readiness
 
@@ -108,3 +108,60 @@ Record per-consumer issuance/mount/verification status, unchanged fingerprint,
 expiry, old-accessor retirement, functional UAT and rollback evidence in #5595
 without provider credentials. Developer Check, Full Admission and promotion
 remain on HOLD until maintainer authorizes the official lane.
+
+## Accepted operator-assisted qualification — 2026-11-30 WIB
+
+Scope: primary DevContainer, review checkpoint `800e11dff`, no promotion.
+Native OpenBao AppRole remains authoritative. Report provider ID 12, exact
+KV v2 version 1, shared readiness fingerprint `d1e835659c048ae0` unchanged.
+These are maintainer-supplied executed runtime and human UAT results, not
+source-only or official CI admission.
+
+| Gate | Accepted evidence |
+| --- | --- |
+| Native role and independent operator authority | 24h SecretID TTL, <=300s batch tokens, exact read-only Report policy, no default policy; distinct G1/G2 accessors and protected metadata receipts; scoped temporary recovery/issuance/retirement tokens revoked |
+| Protected delivery and persistent Compose | Three separate UID 1000 mode 0600 files per generation, read-only binds, independent CA; six native Windows Compose files including two generated VS Code overlays; full-model equivalence and persistent selector switches |
+| Initial G2 cutover | Beat paused, target workers drained, selective recreation 3/3, runtime verification 3/3; initial functional Human UAT 11/11 |
+| Controlled G1 rollback | Fresh native overlap and receipt mapping, selective recreation and runtime admission 3/3, Human UAT 11/11 |
+| Final G2 re-admission | Persistent switch/model equivalence, selective recreation 3/3, targeted .env ownership recovery, worker ping 2/2, final runtime checks 3/3; operator acceptance and explicit RETIRE-G1 confirmation |
+| Native G1 retirement | Zero G1 mount references in current Docker daemon, exact three accessors destroyed and absent, G2 native validity 3/3 |
+| Residual TTL and cleanup | Bounded batch lifetime elapsed; exact three retired SecretID files unlinked, public CA and G2/metadata receipts retained; post-cleanup runtime 3/3 |
+| Final operational acceptance | 10/10 Human Acceptance: 15 running containers, PostgreSQL/Redis healthy, fresh connected Report readiness, successful Verify Storage |
+
+Evidence: [G2 initial acceptance](https://github.com/OXY7O/KAORI/issues/5595#issuecomment-7263273028),
+[G1 rollback acceptance](https://github.com/OXY7O/KAORI/issues/5595#issuecomment-7263432221),
+[ownership recovery](https://github.com/OXY7O/KAORI/issues/5595#issuecomment-7263553687),
+[native retirement](https://github.com/OXY7O/KAORI/issues/5595#issuecomment-7263679185),
+[post-cleanup](https://github.com/OXY7O/KAORI/issues/5595#issuecomment-7263809167)
+and [final acceptance](https://github.com/OXY7O/KAORI/issues/5595#issuecomment-7263816673).
+Protected receipts remain with the operator, outside Git. G1 is no longer a
+rollback option. Residual token expiration was inferred from the bounded
+native TTL plus elapsed time, not individual batch-token enumeration.
+Unlink is not forensic secure erasure. Temporary policy definitions remain
+in OpenBao; their temporary operator tokens were revoked.
+
+At acceptance, active G2 expiration was approximately 2026-11-30 15:03 UTC
+(22:03 WIB). Start the next rotation before 09:03 UTC (16:03 WIB) to retain
+the proposed six-hour overlap, using live native expiry checks; this date
+is historical evidence, not an evergreen schedule or a guarantee that G2
+is still valid. If overlap is insufficient, stop and recover through the
+approved independent authority. No unattended rotation is enabled.
+
+### Remaining qualification and improvement
+
+- #5594: native opt-in VS Code startup and disposable default ENV regression.
+- #5603: explicit process-only bootstrap and ownership durability. The final
+  G2 switch exposed a root-owned 0600 shared .env; UID 1000 reads failed
+  before OpenBao authentication. Narrow ownership correction restored access.
+  Do not widen permissions or assume the correction persists after host writes.
+- #5604: trusted metadata-only expiry observation and warning; no runtime
+  authority expansion or readiness-as-expiry inference.
+- #5605: independently qualified unattended issuer/retirement authority;
+  no activation without separate custody, delivery and recovery acceptance.
+- #5606: disposable expiry/revocation/denial qualification.
+- #5593: actual outbound failure notification UAT remains gated on an approved
+  matching channel. #5532: legacy ENV removal remains separately gated.
+
+The operator-assisted lifecycle is accepted; this does not satisfy every
+remaining #5595 acceptance item, official Developer Check, Full Admission,
+staging or production promotion. CI remains HOLD.
