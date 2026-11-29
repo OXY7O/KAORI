@@ -222,8 +222,10 @@ def sync_browser_timezone():
         return jsonify({'status': 'invalid_csrf'}), 400
 
     user = cast(User, current_user._get_current_object())
-    payload = request.get_json(silent=True) or {}
-    browser_timezone = str(payload.get('timezone') or '').strip()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get('timezone'), str):
+        return jsonify({'status': 'invalid_payload'}), 400
+    browser_timezone = payload['timezone'].strip()
     status, timezone = sync_browser_timezone_preference(user=user, browser_timezone=browser_timezone)
     return jsonify({'status': status, 'timezone': timezone}), 400 if status == 'invalid_timezone' else 200
 
