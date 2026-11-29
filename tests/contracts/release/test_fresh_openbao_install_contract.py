@@ -88,4 +88,20 @@ def test_isolated_frontend_uses_canonical_build_without_application_secrets() ->
     assert 'git -C "$root" diff --quiet -- app/static/css app/static/vendor app/static/fonts' in common
     assert 'prepare_frontend' in (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
-    assert lifecycle.count('    prepare_frontend\n') == 4
+    assert lifecycle.count('    prepare_frontend\n') == 5
+
+
+def test_native_admission_and_recovery_volume_hygiene() -> None:
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
+    installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    resume = lifecycle.split('  resume)\n', 1)[1].split('  web)\n', 1)[0]
+    assert resume.index('verify_native_ready') < resume.index('prepare_frontend')
+    assert resume.index('verify_registration') < resume.index('prepare_frontend')
+    assert 'OpenBao is sealed; unseal using original shares' in lifecycle
+    assert 'same-cluster peer target' in lifecycle
+    assert 'flock -n 8' in lifecycle
+    web = lifecycle.split('  web)\n', 1)[1].split('  backup)\n', 1)[0]
+    assert web.index('verify_registration') < web.index('flask --app run:app run')
+    assert 'complete resume first' in web
+    assert 'com.docker.compose.volume=kaori_instance_data' in installer
+    assert 'docker_local volume inspect "${project}_kaori_instance_data"' in lifecycle

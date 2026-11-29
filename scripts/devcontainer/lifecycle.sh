@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|prepare-recovery|inspect|bootstrap|rotate-registration|start|resume|backup|upgrade|restore PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|prepare-recovery|inspect|bootstrap|rotate-registration|start|resume|web|backup|upgrade|restore PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -18,6 +18,10 @@ esac
 [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" ]] ||
   abort 'target state or checkout identity mismatch'
 command -v flock >/dev/null || abort 'flock required for exclusive lifecycle command'
+# Serialize reviewed installed/recovery actions across this host's targets.
+# Raw Docker and older checkout scripts are not covered by this local lock.
+exec 8>"$HOME/.kaori-dev/fresh/lifecycle.lock"
+flock -n 8 || abort 'another local lifecycle action is active'
 exec 9>"$state/lifecycle.lock"
 flock -n 9 || abort 'another lifecycle command is active'
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
@@ -78,7 +82,42 @@ print("PASS: current application schema and runtime ACL")
 '
 }
 
+verify_peer_inactive() {
+  # Detect known same-UUID peers, in either recovery direction. This is
+  # local Docker/receipt admission, not a distributed fencing guarantee.
+  local receipt peer
+  for receipt in "$HOME"/.kaori-dev/fresh/kaori-dev-fresh-*/cluster-id; do
+    [[ -f "$receipt" && ! -L "$receipt" ]] || continue
+    [[ "$(cat "$receipt")" = "$cluster_id" ]] || continue
+    peer=$(basename "$(dirname "$receipt")")
+    [[ "$peer" != "$project" ]] || continue
+    [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$peer")" ]] ||
+      abort "same-cluster peer target $peer is running; stop it before activating $project"
+  done
+}
+
+verify_native_ready() {
+  local status rc
+  status=$("${compose[@]}" exec -T secret-store env \
+    BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+    bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+  if grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' <<< "$status"; then
+    abort 'OpenBao is not initialized; never initialize a recovered target'
+  fi
+  if [[ "$rc" = 2 ]] && grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$status"; then
+    abort 'OpenBao is sealed; unseal using original shares, then retry'
+  fi
+  [[ "$rc" = 0 ]] &&
+    grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$status" &&
+    grep -Eq '"sealed"[[:space:]]*:[[:space:]]*false' <<< "$status" ||
+    abort 'OpenBao native TLS/status unavailable or unqualified'
+  grep -Eq "\"cluster_id\"[[:space:]]*:[[:space:]]*\"$cluster_id\"" <<< "$status" ||
+    abort 'OpenBao native cluster identity differs from expected receipt'
+}
+
 verify_registration() {
+  verify_peer_inactive
+  verify_native_ready
   "${compose[@]}" exec -T -u vscode workspace flask --app run:app \
     verify-internal-openbao-registration --cluster-id "$cluster_id"
 }
@@ -201,6 +240,10 @@ case "$action" in
     require_clean
     [[ "$(cat "$state/installed-source")" = "$source_sha" ]] || abort 'source differs from installed target'
     cluster_id="$1"
+    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+      abort 'invalid native cluster UUID'
+    verify_peer_inactive
+    verify_native_ready
     if [[ -f "$state/cluster-id" ]]; then
       [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster identity changed'
       verify_registration
@@ -214,6 +257,8 @@ case "$action" in
   rotate-registration)
     [[ $# -eq 0 ]] || abort 'rotation takes no additional arguments'
     require_same_source
+    verify_peer_inactive
+    verify_native_ready
     confirm 'Confirm exclusive native recovery authority and exact registration replacement'
     "${compose[@]}" exec -u vscode workspace flask --app run:app \
       rotate-internal-openbao-registration --cluster-id "$cluster_id"
@@ -222,6 +267,7 @@ case "$action" in
   start)
     [[ $# -eq 0 ]] || abort 'start takes no additional arguments'
     require_same_source
+    verify_peer_inactive
     # Start existing DB/provider/workspace only; never run init or migrations.
     "${compose[@]}" up -d --no-recreate --wait db redis
     verify_storage
@@ -237,10 +283,12 @@ case "$action" in
       [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")" ]] ||
         abort 'original recovered provider target is active'
     fi
+    verify_peer_inactive
+    verify_native_ready
     verify_storage
-    prepare_frontend
     verify_app
     verify_registration
+    prepare_frontend
     confirm 'Confirm external configuration, job state, source identity and intended worker activation'
     if [[ -f "$state/worker-recreate-pending" ]]; then
       "${compose[@]}" up -d --no-deps --build --force-recreate "${workers[@]}"
@@ -250,6 +298,22 @@ case "$action" in
     fi
     echo 'WORKERS_STARTED: actual UI, queue and provider UAT still required.'
     ;;
+  web)
+    [[ $# -eq 0 ]] || abort 'web takes no additional arguments'
+    require_same_source
+    verify_registration
+    verify_storage
+    verify_app
+    for worker in "${workers[@]}"; do
+      [[ -n "$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$worker")" ]] ||
+        abort "worker $worker is not running; complete resume first"
+    done
+    prepare_frontend
+    echo 'WEB_ADMISSION=PASS; local development server only.'
+    "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000
+    ;;
+
   backup)
     [[ $# -eq 0 ]] || abort 'backup takes no additional arguments'
     require_same_source
@@ -297,6 +361,7 @@ case "$action" in
     require_clean
     [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
     validate_backup "$1"
+    verify_peer_inactive
     confirm 'Confirm isolated recovery, original Shamir custody and trusted private checkpoint'
     ensure_quiescent
     verify_storage
@@ -319,6 +384,8 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
         if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
             raise SystemExit("ABORT: unsupported instance archive member")
 ' < "$backup/instance.tar"
+    # Prepare owns this explicitly created volume; refuse implicit creation.
+    docker_local volume inspect "${project}_kaori_instance_data" >/dev/null
     docker_local run --rm --network none \
       --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
       python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
