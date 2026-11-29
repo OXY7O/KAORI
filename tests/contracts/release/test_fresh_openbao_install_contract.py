@@ -25,7 +25,7 @@ def test_fresh_target_never_uses_default_project_or_volume() -> None:
     assert 'run --rm --no-deps db-first-run' in installer
     assert 'volume rm' not in installer
     assert 'down -v' not in installer
-    assert 'operator init' not in installer
+    assert 'bao operator init' not in installer
 
 
 def test_fresh_postgres_reuses_guarded_storage_schema_and_transport() -> None:

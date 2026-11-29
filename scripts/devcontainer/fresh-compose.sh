@@ -18,14 +18,29 @@ esac
 if [[ "$1" = config && ( $# -ne 2 || "$2" != --quiet ) ]]; then
   abort 'config is allowed only with --quiet; resolved ENV contains credentials'
 fi
-# This operator wrapper is not a security sandbox, but disallow accidental
-# project/compose replacement and orphan/volume deletion flags.
-for argument in "$@"; do
-  case "$argument" in
-    --project-name*|-p|--project-directory*|--file*|-f|--env-file*|--remove-orphans|--volumes|-v|--renew-anon-volumes)
-      abort 'target override or destructive Compose option refused' ;;
-  esac
-done
+# Global target flags are excluded by the command allowlist. Only inspect
+# Compose-level mutation flags here; psql -v/-f and other exec arguments
+# belong to the container command, not the host Compose CLI.
+if [[ "$1" = up || "$1" = run ]]; then
+  for argument in "$@"; do
+    case "$argument" in
+      --remove-orphans|--renew-anon-volumes)
+        abort 'destructive Compose option refused' ;;
+    esac
+  done
+fi
+
+profile=()
+if [[ "$1" = ps || "$1" = logs || "$1" = exec ]]; then
+  profile=(--profile operator-bootstrap)
+elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
+  for argument in "$@"; do
+    if [[ "$argument" = secret-store ]]; then
+      profile=(--profile operator-bootstrap)
+      break
+    fi
+  done
+fi
 
 KAORI_FRESH_PROJECT="$project" \
 KAORI_FRESH_WEB_PORT="$port" \
@@ -43,4 +58,4 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/secrets/devcontainer/compose.host-overrides.yml" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
-  "$@"
+  "${profile[@]}" "$@"

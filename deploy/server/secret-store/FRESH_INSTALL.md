@@ -10,6 +10,7 @@ as the ordinary checkout. The existing `kaori-dev` project remains untouched.
 From a Linux/WSL host with Docker Compose v2, Git, OpenSSL, UID/GID 1000 and
 adequate disk/CPU, select a new checkout on the Linux filesystem, a unique
 `kaori-dev-fresh-*` project name, and an unused alternate loopback port.
+Compose must support the existing `!override`/`!reset` merge tags (v2.24.4+).
 Do not copy existing .env or secrets. For example, from the existing repo:
 
 ```bash
