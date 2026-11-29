@@ -132,3 +132,30 @@ Explicitly permissioned hot `AuditEvent` rows for automatic Job and Tenant inven
 ### Exact committed generated-report delivery correlation — #1220
 
 The existing Notification Channels Delivery Activity view can show an **Open Report** source link in its Evidence cell, **only** if the viewer has `reports.view`, the persisted delivery has `event_type=report.generated` and `asset_type=report`, the event key is **exactly** `report.generated:<report_id>`, and a matching hot `Report` record is still committed. This reuses the already authorized `reports.generated_report_detail` route. Unknown/mismatched event keys, non-report delivery, archived/missing reports, and readers lacking Reports permission have no source link. No delivery retry, fan-out, or report artifact generation is recast as an authored Activity Audit event. Automation Decision links remain withheld until a specific record-level deep-link and its permission boundary are established. Security/UI/UAT gates still HOLD.
+
+
+## 2026-11-29 — Activity Audit follow-up review (#5533–#5536)
+
+Baseline: `3cbcf7a60d28d83416dfe671886237479ebac0b9`; registry candidate holding `ba17d477371384490ade2ddeff5cf64253a44168`. Retain the approved source-linked architecture. This is a partial current producer inventory, not complete runtime coverage.
+
+| Reviewed producer | Committed authority / transaction | Visibility / permission boundary | Evidence still required |
+| --- | --- | --- | --- |
+| `app/settings/account/actions.py` password mutation | Locked account, password/generation change, `stage_operational_activity` and one commit | Notification `account_security`, exact account as recipient; system-wide register requires activity_audit.view | Persistence failure and rollback; no credentials in stored data |
+| `app/access/authentication/audit.py::stage_session_expiry` | Builds audit-only Notification with system actor, reason and target user; caller owns commit | Notification authentication warning is not failed credentials or a human actor | Caller transaction/revocation, expired-generation tests |
+| `app/access/authentication/audit.py::record_identity_budget_observation` | Direct audit-only Notification; explicit commit; anonymous actor and policy mode | Authentication evidence; monitor versus enforced distinct | Test threshold and direct-write redaction; not Account proof budget |
+| `app/infrastructure_automation/credential_grants.py` approval | Revision and staged Notification before commit; rechecks evidence; rollback if not committed | Notification `access_scope_grant_approved`; source scope and execution_authorized=false remain authoritative | PostgreSQL rollback, grant approval permission and stale evidence |
+| `app/infrastructure_automation/kubernetes/run_reservation.py` target reservation | Claims + AuditEvent in one commit; rollback on failure | Separate AuditEvent; not admitted by current automatic-job/tenant-sync prefixes; does not authorize Run | Source-specific authorization and correlation decision before adding projection |
+| `app/infrastructure_automation/kubernetes/verification_evidence.py` partial verification | Job result_summary_json + AuditEvent staged/flushed; caller owns transaction | Separate job-owned evidence; not admitted by existing administrative source allowlist; unresolved Run is not success | Verify caller commit, rollback, target/readback provenance |
+| `app/platform_operations/jobs/audit.py::record_automatic_job_event` | AuditEvent, explicit or caller-owned commit | Separate Administrative Evidence Automatic Jobs allowlist and jobs.view | Confirm each action/target type and archive boundary |
+
+Shared `stage_operational_activity` explicitly propagates persistence errors and sets `commit=False` on persist_notification; best-effort feedback is not a substitute for a mandated transactional event. No producer migration or audit record rewrite in this review.
+
+### Remaining work / evidence boundaries
+
+- AA-01/02: historical admin_scope/admin_page and separate endpoint intentionally retained; connector code search is default-branch only, not exhaustive holding-branch/bookmark evidence. Retire only after consumer discovery and compatibility decision.
+- AA-09: actor options still group the entire hot store and choose lexicographic max label. Evaluate representative PostgreSQL cardinality/EXPLAIN and approved searchable selector; preserve selected exact actor and historical labels. Do not silently cap and hide actors.
+- AA-11: local canonical registry synchronization adopted; cross-tab overlap must be verified separately.
+- AA-13–19/21: draft #5540 contains narrow display/cache/metadata changes. Verify malformed snapshots, all supported current and historical events, redaction budget, source-link destination permissions and exact identifiers, multiline representation and normalized vs recorded text. No universal sanitizer claim.
+- AA-20/22: remaining producer-by-producer inventory includes MFA/Bot Protection/lockout lifecycle, Users/RBAC/IdP, Secrets & PKI, Integrations, Source Control, Harbor, Kubernetes/Native handoff, Intelligence/Reports/Data Lifecycle and background execution failure/rollback paths. Existing matrix is not evidence of coverage for new producers. Review owner-specific transaction expectations and direct-write paths before implementation.
+- AA-23/24: keep separate hot-source views, existing exact links and archive bundle handoff; no new raw union, duplicate bridge, source allowlist expansion, or per-record archive lookup without source admission.
+- AA-25: execute existing Access Final Lock verifier, Developer Check, access/auth/notification contract suites, permissioned GET/HTMX/history/no-JS tests, concurrent filter/navigation requests, large-page and literal search SQL checks, actor-scale EXPLAIN, exact-candidate light/dark/responsive modal QA, and operator UAT. Verify archive integrity with the existing Data Lifecycle controls. No executable or Human PASS in this review.
