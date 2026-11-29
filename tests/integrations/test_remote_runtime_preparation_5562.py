@@ -86,7 +86,9 @@ def test_missing_current_prerequisite_denies(preparation, missing):
 
 
 def test_source_only_fingerprint_drift_denies(preparation):
-    preparation.scope = replace(preparation.scope, intent=replace(preparation.scope.intent, access_fingerprint='9' * 64))
+    preparation.scope = replace(
+        preparation.scope, intent=replace(preparation.scope.intent, access_fingerprint='9' * 64)
+    )
     assert service.resolve_current_runtime_preparation(**_SCOPE) is None
 
 
