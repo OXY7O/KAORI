@@ -68,3 +68,21 @@ def test_nonterminal_or_invalid_result_denied(candidate, status, rc):
     runner.status, runner.rc = status, rc
     with pytest.raises(AutomationPilotDenied):
         _run()
+
+
+def test_supervisor_rejects_root_before_invoking_runner(monkeypatch):
+    monkeypatch.setattr(service.os, 'geteuid', lambda: 0)
+    calls = []
+    with pytest.raises(AutomationPilotDenied):
+        service._run_supervised_native(lambda: calls.append('run'))
+    assert not calls
+
+
+def test_supervisor_rejects_existing_children_before_invoking_runner(monkeypatch):
+    monkeypatch.setattr(service.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(service.signal, 'getsignal', lambda signum: service.signal.SIG_DFL)
+    monkeypatch.setattr(service, '_owned_children', lambda: [123])
+    calls = []
+    with pytest.raises(AutomationPilotDenied):
+        service._run_supervised_native(lambda: calls.append('run'))
+    assert not calls

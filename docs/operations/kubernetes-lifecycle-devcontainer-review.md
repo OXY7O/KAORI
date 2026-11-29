@@ -479,6 +479,18 @@ cessation. This is a bounded local test, not arbitrary process-tree or
 remote descendant proof; independent runtime admission and the actual
 OpenBao-backed remote launcher remain outstanding.
 
+Exact-head CI `46225026310` on `fbe50c35` passed callback/recap and
+incomplete-facts rejection but failed cancellation and timeout with the
+same sanitized category: local workload still alive after terminal
+status/rc. Pinned Runner 2.4.3 signals only its pexpect child process group.
+The candidate adds a dedicated single-threaded Linux child subreaper
+boundary with bounded reaping and pidfd signals restricted to its own
+unreaped children, including adopted descendants. Existing workload
+identity assertions remain unchanged. Normal success with forced cleanup
+is denied. This requires an outer per-execution isolation/watchdog; it is
+not safe in a shared Celery/Flask process and does not establish remote
+cessation. Requalification of actual native tests is required.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

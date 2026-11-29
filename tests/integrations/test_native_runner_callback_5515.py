@@ -89,7 +89,7 @@ def _child(root: Path, mode: str) -> None:
         RemoteFactsTarget,
         _verify_stats,
     )
-    from app.infrastructure_automation.remote_runner_execution import _run_prepared_native
+    from app.infrastructure_automation.remote_runner_execution import _run_prepared_native, _run_supervised_native
     from app.infrastructure_automation.source import AutomationPilotDenied
 
     assert os.geteuid() != 0
@@ -155,20 +155,22 @@ def _child(root: Path, mode: str) -> None:
     lifecycle = mode in ('cancel', 'timeout')
     marker = root / 'tmp/native-workload-started'
     try:
-        runner = _run_prepared_native(
-            root=root,
-            project=root / 'project',
-            inventory=root / 'inventory.ini',
-            playbook='local.yml',
-            limit=_ALIASES[0] if lifecycle else 'kaori_remote_pilot',
-            on_event=(lambda event: False) if lifecycle else event_handler,
-            cancel=(
-                (lambda: mode == 'cancel' and marker.is_file())
-                if lifecycle
-                else stream.cancel_callback
-                if mode == 'deny'
-                else lambda: invalid
-            ),
+        runner = _run_supervised_native(
+            lambda: _run_prepared_native(
+                root=root,
+                project=root / 'project',
+                inventory=root / 'inventory.ini',
+                playbook='local.yml',
+                limit=_ALIASES[0] if lifecycle else 'kaori_remote_pilot',
+                on_event=(lambda event: False) if lifecycle else event_handler,
+                cancel=(
+                    (lambda: mode == 'cancel' and marker.is_file())
+                    if lifecycle
+                    else stream.cancel_callback
+                    if mode == 'deny'
+                    else lambda: invalid
+                ),
+            )
         )
     except AutomationPilotDenied:
         raise SystemExit(20) from None
