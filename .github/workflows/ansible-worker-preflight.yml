@@ -11,6 +11,7 @@ on:
       - kaori/issue-5545-native-runner-lifecycle
       - kaori/issue-5550-isolated-execution-watchdog
       - kaori/issue-5552-supervised-native-facts
+      - kaori/issue-5532-report-credential-ownership-review
   pull_request:
     branches:
       - kaori/staging
@@ -33,6 +34,8 @@ on:
       - tests/integrations/test_automation_inventory_store_5257.py
       - tests/integrations/test_automation_inventory_receipt_5257.py
       - tests/integrations/test_native_runner_callback_5515.py
+      - app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py
+      - tests/integrations/test_report_s3_credential_material_5532.py
 
 permissions:
   contents: read
@@ -85,6 +88,12 @@ jobs:
             tests/integrations/test_automation_inventory_receipt_5257.py \
             tests/integrations/test_remote_runner_execution_5545.py \
             tests/integrations/test_remote_execution_watchdog_5550.py
+      - name: Qualify candidate atomic Report credential schema
+        run: |
+          python -m ruff check app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
+          python -m ruff format --diff app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
+          python -m pyright app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py
+          python -m pytest -q -p no:cacheprovider tests/integrations/test_report_s3_credential_material_5532.py
       - name: Validate Celery and Flask CLI registration
         run: |
           python - <<'PY'
