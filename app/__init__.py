@@ -46,6 +46,9 @@ def create_app(config_name: str | None = None) -> Flask:
         raise ValueError(f'Invalid APP_ENV: {environment}. Must be one of: {choices}')
 
     app.config.from_object(CONFIG_MAP[environment])
+    from app.security.credentials import init_integration_keyring
+
+    init_integration_keyring(app)
     _apply_proxy_fix(app)
     _initialize_extensions(app)
 
