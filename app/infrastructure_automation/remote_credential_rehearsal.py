@@ -60,9 +60,7 @@ def rehearse_remote_credential_replacement(
             raise _deny()
         staged: list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] = []
         for member in sorted(review.members, key=lambda item: item.assignment_id):
-            local = session.get(
-                ScopeAccessPolicy, member.local_policy_id, populate_existing=True, with_for_update=True
-            )
+            local = session.get(ScopeAccessPolicy, member.local_policy_id, populate_existing=True, with_for_update=True)
             remote = session.get(
                 ScopeAccessPolicy, member.remote_policy_id, populate_existing=True, with_for_update=True
             )

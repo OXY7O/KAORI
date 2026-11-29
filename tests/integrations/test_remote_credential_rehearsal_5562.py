@@ -93,9 +93,7 @@ def postgres_rehearsal(monkeypatch):
                                 **common,
                             )
                         )
-                members.append(
-                    _ReplacementMember(str(uuid4()), i + 1, ids[0], 2, ids[1], 1, str(i + 1) * 64, expiry)
-                )
+                members.append(_ReplacementMember(str(uuid4()), i + 1, ids[0], 2, ids[1], 1, str(i + 1) * 64, expiry))
         review = RemoteCredentialTransitionReview('d' * 64, 'e' * 64, tuple(members), expiry)
         kwargs = {
             'connection_id': provider_id,
@@ -149,8 +147,7 @@ def test_postgres_rehearsal_rolls_back_all_six_revisions_and_audit(postgres_rehe
         assert len(staged[1]) == len(before[1]) + 6
         assert staged[2] == before[2] + 6
         assert all(
-            (member.local_policy_id, 3, 'revoked') in staged[1]
-            and (member.remote_policy_id, 2, 'active') in staged[1]
+            (member.local_policy_id, 3, 'revoked') in staged[1] and (member.remote_policy_id, 2, 'active') in staged[1]
             for member in review.members
         )
         if failure == 'readback':
