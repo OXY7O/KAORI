@@ -24,7 +24,6 @@ from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
 
 
-
 def _deny() -> SecretProviderError:
     return SecretProviderError('Exact internal OpenBao credential scope is unqualified.')
 
