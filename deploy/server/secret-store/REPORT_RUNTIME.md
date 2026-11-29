@@ -39,25 +39,70 @@ path "kaori-config/data/report-storage/s3" {
 
 Use non-renewable short-lived service or batch tokens (TTL <=300 seconds),
 no default/inherited identity policy. Verify native token lookup and
-actual ACL; policy names alone cannot prove global scope. Keep SecretID in
-an owner-only regular file under ignored local secrets, no symlink, owned
-by the actual workspace UID. Never place it in CLI arguments or app ENV.
+actual ACL; policy names alone cannot prove global scope. Keep each SecretID in an owner-only regular file outside the worktree
+and shared instance volume, no symlink, owned by the actual consumer UID.
+Never place it in CLI arguments or app ENV.
 
-    REPORT_OPENBAO_ROLE_ID=<dedicated runtime role ID>
-    REPORT_OPENBAO_SECRET_ID_FILE=/workspace/kaori/secrets/devcontainer/secret-store/report-secret-id
-    REPORT_S3_CREDENTIAL_SOURCE=openbao
+### Explicit DevContainer consumer cutover
 
-Restart affected consumers and run:
+The opt-in `.devcontainer/compose.report-openbao.yml` overlays only workspace,
+reports-worker and maintenance-worker. The latter owns the default Report
+storage readiness, verification and integrity queue. Confirm that the actual
+Report generation and storage health queue routing matches these workers;
+custom queue assignments require separate qualification. The default VS Code
+startup remains unchanged; a later recreation without this overlay is not
+a persistent cutover. Do not set the shared .env source to openbao or remove
+legacy credentials yet. The overlay blanks the legacy Report pair only for
+the three selected services and retains explicit independent Archive credentials.
+
+Use a protected Linux-host directory outside the Git/OneDrive worktree. Create
+three distinct SecretIDs on the same scoped runtime AppRole and keep them in
+separate owner-only files (`0600`), each owned by the actual container runtime
+UID; provision them through an approved hidden-input operator procedure.
+Workspace normally runs its application as the VS Code remoteUser, not PID 1;
+verify actual web UID, and execute the runtime check as that user. Do not relax
+file permissions, add a root exception, or put SecretIDs in the shared instance
+volume. The public CA is a separate read-only bind. The same container paths,
+RoleID and exact version are used across the three services to preserve
+shared readiness/job fingerprints.
+
+From the Docker host with readable canonical Compose input files and the
+approved non-secret selectors exported:
+
+    export REPORT_OPENBAO_PROVIDER_ID=<canonical IntegrationInstance ID>
+    export REPORT_OPENBAO_VERSION=1
+    export REPORT_OPENBAO_ROLE_ID=<dedicated runtime RoleID>
+    export INTEGRATION_OPENBAO_ALLOWED_ORIGINS=<approved origin allowlist>
+    export KAORI_REPORT_OPENBAO_CA_FILE=<absolute public CA path>
+    export KAORI_REPORT_OPENBAO_WEB_SECRET_ID_FILE=<absolute web SecretID file>
+    export KAORI_REPORT_OPENBAO_WORKER_SECRET_ID_FILE=<absolute reports-worker SecretID file>
+    export KAORI_REPORT_OPENBAO_MAINTENANCE_SECRET_ID_FILE=<absolute maintenance-worker SecretID file>
+
+    docker compose -p kaori-dev -f compose.yml -f .devcontainer/compose.devcontainer.yml \
+      -f secrets/devcontainer/compose.host-overrides.yml \
+      -f .devcontainer/compose.report-openbao.yml config --quiet
+
+After draining affected jobs and stopping the web process, use the same
+Compose arguments with `up -d --no-deps --no-build --pull never workspace reports-worker maintenance-worker`.
+Do not include db/Redis or remove orphans. If protected PostgreSQL ENV is
+unreadable on WSL/NTFS, stop at config validation; do not weaken its mode or
+reset the database. Correct host access through the existing deployment
+boundary before recreating consumers. Reattach VS Code without rebuilding
+or dropping the explicit overlay, and start the web process with its actual
+qualified non-root user. On each consumer under its actual runtime UID run:
 
     flask --app run:app report-credentials-store --action verify-runtime
 
+Check the mounted SecretID owner/mode and identical readiness fingerprints.
 Verify Reports Storage readiness, generation, download, worker Verify Storage
 and Archive restore. Actual S3 operations resolve the current pinned version;
 no fallback to ENV or ambient SDK credentials. UI settings are not readiness.
 Test stale/denied/sealed conditions only in disposable fixtures.
 
-After acceptance, retain protected independent rollback custody, remove only
-the two legacy Report keys from active local ENV, restart and verify again.
+After acceptance, retain protected independent rollback custody. Remove the
+two legacy Report keys from active local ENV only after all actual consumers
+are accounted for and the persistent deployment path is admitted. Restart and
+verify again; do not remove them while the default launch still uses ENV.
 Rotation requires new native version, selector update and requalification.
 Rollback: stop consumers, restore full independent legacy pair, explicitly
 set source to env, restart and requalify. No production cutover.
