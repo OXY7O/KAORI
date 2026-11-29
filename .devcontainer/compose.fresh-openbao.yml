@@ -1,5 +1,23 @@
 # #5574: only for explicitly new, isolated DevContainer targets.
 # Never append to the ordinary kaori-dev project.
+# Runtime artifacts are generated into the target's private host state, not
+# the tracked vendor/font directories. Consumers only receive read access.
+x-frontend-runtime-volumes: &frontend-runtime-volumes
+  - &frontend-vendor
+    type: bind
+    source: ${KAORI_FRESH_FRONTEND_DIR:?Supply isolated frontend directory}/vendor
+    target: /workspace/kaori/app/static/vendor
+    read_only: true
+    bind:
+      create_host_path: false
+  - &frontend-fonts
+    type: bind
+    source: ${KAORI_FRESH_FRONTEND_DIR:?Supply isolated frontend directory}/fonts
+    target: /workspace/kaori/app/static/fonts
+    read_only: true
+    bind:
+      create_host_path: false
+
 services:
   frontend-assets:
     # VS Code feature/hooks are not invoked by the isolated Compose lifecycle.
@@ -9,7 +27,13 @@ services:
     working_dir: /workspace/kaori
     environment:
       HOME: /tmp
-    command: ["bash", "-ec", "bash .devcontainer/ensure-frontend.sh && npm run verify-frontend"]
+    command:
+      - bash
+      - -ec
+      - |
+        mkdir -p app/static/vendor/cytoscape
+        cp -R /seed/cytoscape/. app/static/vendor/cytoscape/
+        bash .devcontainer/ensure-frontend.sh && npm run verify-frontend
     volumes:
       - ./package.json:/workspace/kaori/package.json:ro
       - ./package-lock.json:/workspace/kaori/package-lock.json:ro
@@ -20,8 +44,11 @@ services:
       - ./app/templates:/workspace/kaori/app/templates:ro
       - ./app/static/js:/workspace/kaori/app/static/js:ro
       - ./app/static/css:/workspace/kaori/app/static/css
-      - ./app/static/vendor:/workspace/kaori/app/static/vendor
-      - ./app/static/fonts:/workspace/kaori/app/static/fonts
+      - ./app/static/vendor/cytoscape:/seed/cytoscape:ro
+      - <<: *frontend-vendor
+        read_only: false
+      - <<: *frontend-fonts
+        read_only: false
       - kaori_node_modules:/workspace/kaori/node_modules
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -53,12 +80,37 @@ services:
       INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
       INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
     volumes:
+      - *frontend-vendor
+      - *frontend-fonts
       - type: bind
         source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply fresh public CA}
         target: /run/kaori/openbao-ca.crt
         read_only: true
         bind:
           create_host_path: false
+
+  inventory-worker:
+    volumes: *frontend-runtime-volumes
+  registry-security-worker:
+    volumes: *frontend-runtime-volumes
+  maintenance-worker:
+    volumes: *frontend-runtime-volumes
+  runtime-worker:
+    volumes: *frontend-runtime-volumes
+  validation-worker:
+    volumes: *frontend-runtime-volumes
+  analytics-worker:
+    volumes: *frontend-runtime-volumes
+  reports-worker:
+    volumes: *frontend-runtime-volumes
+  forecasting-worker:
+    volumes: *frontend-runtime-volumes
+  resolver-execution-worker:
+    volumes: *frontend-runtime-volumes
+  resolver-maintenance-worker:
+    volumes: *frontend-runtime-volumes
+  beat:
+    volumes: *frontend-runtime-volumes
 
 volumes:
   kaori_postgres_data:

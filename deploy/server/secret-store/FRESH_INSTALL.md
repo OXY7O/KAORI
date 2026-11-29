@@ -25,7 +25,12 @@ The isolated installer invokes the existing frontend dependency/asset preparatio
 and verification through a non-root Node builder before first-run bootstrap.
 Only frontend inputs/outputs and the target dependency volume are mounted;
 no application ENV, database or OpenBao credentials enter that service.
-Generated output.css remains ignored. Expect FRONTEND_ASSETS=PASS.
+Generated output.css remains ignored. Generated vendor/font assets are kept
+in the private target's frontend directory outside the checkout and mounted
+read-only into workspace and workers. The lockfile governs the generated
+runtime assets; the committed vendor snapshot requires separate maintainer
+reconciliation if it differs. Deployment must never rewrite tracked assets.
+Expect FRONTEND_ASSETS=PASS.
 
 The installer refuses reused state, project volumes/networks or existing
 local ENV/secrets. It creates an independent PostgreSQL data volume and
