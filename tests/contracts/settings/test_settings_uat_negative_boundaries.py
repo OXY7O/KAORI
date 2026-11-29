@@ -458,3 +458,37 @@ def test_browser_timezone_json_http_requires_authenticated_session() -> None:
     assert response.status_code in {302, 401}
     assert user.timezone == 'Asia/Jakarta'
     commit.assert_not_called()
+
+
+@pytest.mark.parametrize('payload', [['UTC'], 'UTC', 42, True, {}, {'timezone': []}, {'timezone': 42}])
+def test_browser_timezone_rejects_non_object_or_non_string_payload(payload: object) -> None:
+    app = _settings_app()
+    app.config['WTF_CSRF_ENABLED'] = True
+    user = SimpleNamespace(timezone_mode='automatic', timezone='Asia/Jakarta')
+    with (
+        app.test_request_context('/settings/general/browser-timezone', method='POST', json=payload),
+        patch('app.settings.routes.current_user', SimpleNamespace(_get_current_object=lambda: user)),
+        patch('app.settings.routes.sync_browser_timezone_preference') as sync,
+    ):
+        request.environ['HTTP_X_CSRFTOKEN'] = generate_csrf()
+        response, status = sync_browser_timezone.__wrapped__()
+    assert status == 400
+    assert response.get_json() == {'status': 'invalid_payload'}
+    assert user.timezone == 'Asia/Jakarta'
+    sync.assert_not_called()
+
+
+@pytest.mark.parametrize('value', ['/UTC', '../UTC', 'Asia/../UTC', 'Not/A-Timezone'])
+def test_invalid_iana_path_is_rejected_by_shared_kernel(value: str) -> None:
+    from app.common.timezone import is_valid_timezone_name, normalize_timezone_name
+
+    assert not is_valid_timezone_name(value)
+    assert normalize_timezone_name(value) == 'UTC'
+
+
+def test_timezone_pending_guard_is_document_scoped() -> None:
+    root = Path(__file__).resolve().parents[3]
+    script = (root / 'app/static/js/user_timezone_sync.js').read_text(encoding='utf-8')
+    assert 'let syncPending = false' in script
+    assert 'if (syncPending) return' in script
+    assert 'sessionStorage' not in script
