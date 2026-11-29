@@ -1,5 +1,8 @@
 """Synthetic compatibility of the existing enc:v1 key history (#5615)."""
 
+import json
+from pathlib import Path
+
 import pytest
 from flask import Flask
 
@@ -96,3 +99,61 @@ def test_legacy_ciphertext_compatible_in_both_contexts(
         monkeypatch.setenv('INTEGRATION_CREDENTIAL_KEY', material.current)
         monkeypatch.setenv('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS', ','.join(material.previous))
         verify()
+
+
+def _delivery(tmp_path: Path) -> dict[str, str]:
+    path = tmp_path / 'keyring.json'
+    path.write_text(json.dumps({'version': 1, 'material': _payload()}), encoding='utf-8')
+    path.chmod(0o600)
+    return {
+        'INTEGRATION_CREDENTIAL_KEY_SOURCE': 'protected-file',
+        'INTEGRATION_OPENBAO_VERSION': '1',
+        'INTEGRATION_KEYRING_FILE': str(path),
+    }
+
+
+@pytest.mark.parametrize('app_context', [False, True])
+def test_protected_delivery_decrypts_historical_ciphertext(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_context: bool
+) -> None:
+    ciphertexts = [
+        'enc:v1:' + credentials._fernet_for(key).encrypt(b'synthetic-historical').decode('ascii')
+        for key in (_CURRENT, *_PREVIOUS)
+    ]
+    selectors = _delivery(tmp_path)
+    for name in ('INTEGRATION_CREDENTIAL_KEY', 'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS'):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in selectors.items():
+        monkeypatch.setenv(name, value)
+
+    def verify() -> None:
+        for ciphertext in ciphertexts:
+            assert credentials.decrypt_credential(ciphertext) == 'synthetic-historical'
+        new = credentials.encrypt_credential('synthetic-new')
+        assert new is not None
+        assert credentials._fernet_for(_CURRENT).decrypt(new[len('enc:v1:') :].encode()) == b'synthetic-new'
+
+    if app_context:
+        app = Flask(__name__)
+        app.config.update(selectors)
+        credentials.init_integration_keyring(app)
+        with app.app_context():
+            verify()
+    else:
+        verify()
+
+
+def test_protected_delivery_rejects_legacy_history_and_missing_snapshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    selectors = _delivery(tmp_path)
+    for name, value in selectors.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv('INTEGRATION_CREDENTIAL_KEY', raising=False)
+    monkeypatch.setenv('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS', 'synthetic-old')
+    with pytest.raises(credentials.CredentialEncryptionError):
+        credentials.encrypt_credential('synthetic-new')
+    app = Flask(__name__)
+    app.config.update(selectors)
+    with app.app_context(), pytest.raises(credentials.CredentialEncryptionError):
+        credentials.encrypt_credential('synthetic-new')
