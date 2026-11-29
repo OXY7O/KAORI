@@ -1,6 +1,7 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/info_tip.html" as info_tip %}
+{% import "components/loading_bar.html" as loading_bar %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
 <div class="space-y-4" data-authentication-activity-layout="full-width">
@@ -19,6 +20,8 @@
                                             [
                                             'Summary counts describe only the displayed page, after filters.',
                                             'Recorded source and context describe authentication evidence, not active sessions.',
+                                            "Recorded IP may identify a trusted proxy or container-network hop, not the user's device.",
+                                            'Credentials and secrets are excluded.',
                                             'Open Activity Audit for broader evidence when your permissions allow.'
                                             ],
                                             placement='right',
@@ -109,32 +112,37 @@
     <section class="{{ table_ui.block_classes() }}"
              data-authentication-event-feed="primary"
              aria-labelledby="personal-event-history-title">
-        <header class="{{ table_ui.block_header_classes() }}">
-            <div class="flex min-w-0 items-start gap-3">
-                <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true">
-                    <i data-lucide="history" class="h-5 w-5"></i>
-                </span>
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <h3 id="personal-event-history-title" class="{{ table_ui.block_title_classes() }}">Personal Event History</h3>
-                        {% if activity_page.capped %}
-                            {{ table_label.metadata_label(activity_page.total ~ '+ matching records', 'list-filter') }}
-                        {% else %}
-                            {{ table_label.result_count(activity_page.total) }}
-                        {% endif %}
+        <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="flex min-w-0 items-start gap-3">
+                    <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true">
+                        <i data-lucide="history" class="h-5 w-5"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h3 id="personal-event-history-title" class="{{ table_ui.block_title_classes() }}">Personal Event History</h3>
+                            {% if activity_page.capped %}
+                                {{ table_label.metadata_label(activity_page.total ~ '+ matching records', 'list-filter') }}
+                            {% else %}
+                                {{ table_label.result_count(activity_page.total) }}
+                            {% endif %}
+                        </div>
+                        <p class="{{ table_ui.block_description_classes() }}">Newest first · recorded authentication evidence</p>
                     </div>
-                    <p class="{{ table_ui.block_description_classes() }}">Newest first · recorded authentication evidence</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    {% if activity_page.status != 'all' or activity_page.time_range != 'all' %}
+                        {{ registry_ui.clear_filters_link('settings.account', 'account-authentication-page',
+                            'personal-activity-loading', activity_page.per_page, table_ui.action_classes(),
+                            query_params={'tab': 'activity'}) }}
+                    {% endif %}
                 </div>
             </div>
-            {% if activity_page.status != 'all' or activity_page.time_range != 'all' %}
-                {{ registry_ui.clear_filters_link('settings.account', 'account-authentication-page',
-                    'account-settings-loading', activity_page.per_page, table_ui.action_classes(),
-                    query_params={'tab': 'activity'}, lead=false) }}
-            {% endif %}
+            {{ loading_bar.render('personal-activity-loading', label='Refreshing Personal Event History') }}
         </header>
         <div class="{{ table_ui.inventory_filter_bar_classes() }}">
             {% call registry_ui.filter_form('settings.account', 'account-authentication-page',
-                'account-settings-loading', activity_page.per_page,
+                'personal-activity-loading', activity_page.per_page,
                 marker_name='data-personal-activity-filters', aria_label='Personal history filters') %}
                 <input type="hidden" name="tab" value="activity">
                 <div>
@@ -260,24 +268,12 @@
             {% set empty_state_description = 'Change or clear the filters to review other recorded events.' if activity_page.status != 'all' or activity_page.time_range != 'all' else 'Authentication events will appear here after they are recorded.' %}
             {% include "components/states/_empty_state.html" %}
         {% endif %}
-        {{ registry_ui.footer('settings.account', 'account-authentication-page', 'account-settings-loading',
+        {{ registry_ui.footer('settings.account', 'account-authentication-page', 'personal-activity-loading',
             activity_page.pagination, {'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range},
             activity_page.per_page_options, resource_label='Records', control_name='personal-activity',
             noscript_submit=true) }}
         {% if activity_page.capped %}
             <p class="border-t border-outline-subtle px-5 py-3 text-xs text-content-muted sm:px-6">Showing the latest 1,000 matching records. Narrow the time or status filter to review a smaller sample.</p>
         {% endif %}
-        <footer class="border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
-                data-authentication-evidence-boundary="inline">
-            <div class="flex items-start gap-2.5">
-                <i data-lucide="shield-check"
-                   class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary"
-                   aria-hidden="true"></i>
-                <p class="text-xs leading-5 text-content-muted">
-                    <span class="font-semibold text-content-secondary">Authentication Evidence.</span>
-                    Recorded IP may identify a trusted proxy or container-network hop, not the user's device. Credentials and secrets are excluded.
-                </p>
-            </div>
-        </footer>
     </section>
 </div>
