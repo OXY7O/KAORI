@@ -16,6 +16,7 @@ from app.access.authentication.identity_provider.configuration import (
     apply_identity_provider_configuration,
     identity_provider_configuration_complete,
 )
+from app.access.identity_providers.notifications import IdentityProviderEvidenceError, stage_identity_provider_mutation
 from app.access.rbac.policy import is_local_break_glass, role_is_access_admin_level, role_is_delegable_by_actor
 from app.access.rbac.service import assignable_roles_for_actor
 from app.common.pagination import PER_PAGE_OPTIONS, build_pagination_window, normalize_per_page, positive_int
@@ -246,16 +247,23 @@ def provider_default_role_assignment_error(
     return 'The selected JIT default role exceeds your delegation boundary.'
 
 
-def create_identity_provider(configuration: IdentityProviderConfiguration) -> IdentityProvider:
+def create_identity_provider(
+    configuration: IdentityProviderConfiguration, *, actor: User
+) -> tuple[IdentityProvider, dict[str, Any]]:
     provider = IdentityProvider()
-    apply_identity_provider_configuration(provider, configuration)
-    db.session.add(provider)
     try:
+        apply_identity_provider_configuration(provider, configuration)
+        db.session.add(provider)
+        # Materialize the provider identity and defaults before staging evidence.
+        db.session.flush()
+        feedback = stage_identity_provider_mutation(
+            actor=actor, provider=provider, created=True, previous_enabled=None
+        )
         db.session.commit()
-    except SQLAlchemyError:
+    except (SQLAlchemyError, IdentityProviderEvidenceError):
         db.session.rollback()
         raise
-    return provider
+    return provider, feedback
 
 
 class ProviderIdentityRebindError(ValueError):
@@ -302,7 +310,9 @@ def revoke_disabled_provider_session_generations(provider: IdentityProvider) -> 
 def update_identity_provider(
     provider: IdentityProvider,
     configuration: IdentityProviderConfiguration,
-) -> tuple[IdentityProvider, int]:
+    *,
+    actor: User,
+) -> tuple[IdentityProvider, int, dict[str, Any]]:
     revoked_identity_count = 0
     try:
         # Serialize enabled-state transitions on the provider row. A plain
@@ -322,11 +332,18 @@ def update_identity_provider(
         provider.authentication_revision += 1
         if was_enabled and not provider.enabled:
             revoked_identity_count = revoke_disabled_provider_session_generations(provider)
+        feedback = stage_identity_provider_mutation(
+            actor=actor,
+            provider=provider,
+            created=False,
+            previous_enabled=was_enabled,
+            revoked_identity_count=revoked_identity_count,
+        )
         db.session.commit()
-    except (SQLAlchemyError, ProviderIdentityRebindError):
+    except (SQLAlchemyError, ProviderIdentityRebindError, IdentityProviderEvidenceError):
         db.session.rollback()
         raise
-    return provider, revoked_identity_count
+    return provider, revoked_identity_count, feedback
 
 
 def commit_identity_projection() -> None:
