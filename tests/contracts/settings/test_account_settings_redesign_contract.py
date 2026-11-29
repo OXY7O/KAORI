@@ -95,7 +95,7 @@ def test_profile_workspace_is_full_width_without_right_information_column() -> N
     assert 'bg-kaori-soft/30' in profile
 
 
-def test_authentication_activity_is_full_width_with_inline_evidence_boundary() -> None:
+def test_authentication_activity_is_full_width_with_guide_evidence_boundary() -> None:
     page = read('app/templates/settings/account/partials/_page_content.html')
     activity = read('app/templates/settings/account/partials/_recent_login_activity.html')
 
@@ -148,8 +148,8 @@ def test_authentication_activity_is_full_width_with_inline_evidence_boundary() -
     assert "table_label.status_indicator_label('Failed', 'critical')" in activity
     assert "category='access', search=current_user.username" in activity
 
-    assert 'data-authentication-evidence-boundary="inline"' in activity
-    assert 'Authentication Evidence' in activity
+    assert 'data-authentication-evidence-boundary="inline"' not in activity
+    assert 'Recent authentication evidence' in activity
     assert 'Event Summary' in activity
     assert 'activity_summary.total' in activity
     assert 'activity_page.per_page' in activity
@@ -333,7 +333,9 @@ def test_personal_activity_uses_shared_get_filter_and_pagination() -> None:
     assert 'table_ui.title_cell(' in activity
     assert 'components/states/_empty_state.html' in activity
     assert 'Apply Filters' in activity.split('<noscript>', 1)[1].split('</noscript>', 1)[0]
-    assert "query_params={'tab': 'activity'}, lead=false" in activity
+    assert "query_params={'tab': 'activity'}" in activity
+    assert activity.count("'personal-activity-loading'") == 4
+    assert "loading_bar.render('personal-activity-loading'" in activity
     assert "{% if activity_page.status != 'all' or activity_page.time_range != 'all' %}" in activity
     assert 'name="tab" value="activity"' in activity
     assert 'name="status"' in activity and 'name="time_range"' in activity

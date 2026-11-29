@@ -88,7 +88,7 @@ def test_settings_query_tabs_delegate_to_shared_htmx_tab_authority() -> None:
     assert "hx_indicator='#account-settings-loading'" in account
     assert "hx_sync='#account-authentication-page:replace'" in account
 
-    # Superseding UAT-1: no Settings loading bars anywhere in Account/General.
+    # UAT-1 remains authoritative except the operator-approved personal history registry.
     for section, status_id, partials in (
         (
             'general',
@@ -98,7 +98,7 @@ def test_settings_query_tabs_delegate_to_shared_htmx_tab_authority() -> None:
         (
             'account',
             'account-settings-loading',
-            ('_profile_cards.html', '_recent_login_activity.html', '_change_password.html'),
+            ('_profile_cards.html', '_change_password.html', '_mfa.html', '_mfa_replacement.html', '_credential_information.html'),
         ),
     ):
         page = read(f'app/templates/settings/{section}/partials/_page_content.html')
@@ -109,6 +109,10 @@ def test_settings_query_tabs_delegate_to_shared_htmx_tab_authority() -> None:
             source = read(f'app/templates/settings/{section}/partials/{partial}')
             assert 'components/loading_bar.html' not in source
             assert 'loading_bar.render(' not in source
+
+    activity = read('app/templates/settings/account/partials/_recent_login_activity.html')
+    assert activity.count("loading_bar.render('personal-activity-loading'") == 1
+    assert activity.count("'personal-activity-loading'") == 4
 
     assert "workspace_tabs = read('app/templates/components/workspace_tabs.html')" in verifier
     assert 'render_query_tabs' in verifier

@@ -4,7 +4,7 @@
 {% set last_auth_label = last_auth_source|replace('_', ' ')|title %}
 <div id="account-authentication-page" class="space-y-6">
     {% include "settings/account/partials/_hero.html" %}
-    {# Shared nonvisual HTMX pending announcement: no Settings loading bar or extra tab geometry. #}
+    {# Shared nonvisual HTMX pending announcement for Account tabs and mutations; personal history owns its registry loading bar. #}
     <span id="account-settings-loading"
           class="htmx-indicator sr-only"
           role="status"

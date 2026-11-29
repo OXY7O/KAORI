@@ -259,8 +259,9 @@ def main() -> int:
     require('components/table.html' in activity, 'Authentication Activity must use shared table', errors)
     require('components/table_label.html' in activity, 'Authentication Activity must use shared status labels', errors)
     require(
-        'data-authentication-evidence-boundary="inline"' in activity,
-        'Authentication evidence boundary missing',
+        'trusted proxy or container-network hop' in activity and 'Credentials and secrets are excluded' in activity
+        and 'data-authentication-evidence-boundary="inline"' not in activity,
+        'Authentication evidence Guide boundary missing or redundant footer present',
         errors,
     )
     require(
@@ -278,16 +279,22 @@ def main() -> int:
         'Credential security context drifted',
         errors,
     )
-    require('loading_bar.render(' not in account_page, 'Account Settings must not render a loading bar', errors)
+    require('loading_bar.render(' not in account_page, 'Account page shell must not render a loading bar', errors)
     require(
         re.search(r'id="account-settings-loading"\s+class="htmx-indicator sr-only"', account_page) is not None,
         'Account nonvisual HTMX status missing',
         errors,
     )
-    for relative in ('_profile_cards.html', '_recent_login_activity.html', '_change_password.html'):
+    for relative in ('_profile_cards.html', '_change_password.html', '_mfa.html', '_mfa_replacement.html', '_credential_information.html'):
         source = read('app/templates/settings/account/partials/' + relative)
         require('components/loading_bar.html' not in source, f'{relative}: visual loading bar prohibited', errors)
         require('loading_bar.render(' not in source, f'{relative}: loading track prohibited', errors)
+    require(
+        activity.count("loading_bar.render('personal-activity-loading'") == 1
+        and activity.count("'personal-activity-loading'") == 4,
+        'Personal history must use one shared loading bar for registry requests',
+        errors,
+    )
     for required in (
         "hx_target='#account-authentication-page'",
         "hx_indicator='#account-settings-loading'",

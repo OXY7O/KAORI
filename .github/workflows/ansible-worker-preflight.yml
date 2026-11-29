@@ -46,14 +46,17 @@ jobs:
             app/infrastructure_automation \
             app/commands/__init__.py \
             app/config/default.py \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_native_runner_callback_5515.py
       - name: Ruff format
         run: |
-          python -m ruff format --check \
+          # --diff is read-only and fails when formatting differs, with exact repair evidence.
+          python -m ruff format --diff \
             app/infrastructure_automation \
             app/commands/__init__.py \
             app/config/default.py \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_native_runner_callback_5515.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests

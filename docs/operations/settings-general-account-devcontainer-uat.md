@@ -1042,3 +1042,7 @@ Operator visual UAT identified redundant filter actions. Verify independent stat
 
 ### Canonical Personal Event History table adoption (#5490)
 Supersedes fixed five-row and custom Reset visual expectations. Verify standard shared table header/result count, filter layout, Clear Filters only when active, empty state, Showing start–end of total, Rows 5/10/25/50 (default 5), Previous/numeric/Next, filter/Rows page reset and preservation, cap disclosure and summary/Hero page agreement. Execute existing Account matrix and native no-JS fallback including Apply Rows; confirm exact-user isolation and bounded queries. No new executable or human PASS claimed.
+
+
+### Personal history header and evidence footer (#5490)
+Operator UAT requests no redundant Authentication Evidence footer and canonical header loading feedback. Verify shared loading track below title/actions during delayed filter, Rows, Clear Filters and pagination requests, absent at idle; conditional Clear Filters standard action position, preserved Rows and page reset; Guide retains proxy/secret caveats. Nonvisual Account tab/mutation status and all other Settings loading restrictions remain unchanged. No new runtime PASS claimed.
