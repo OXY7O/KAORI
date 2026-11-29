@@ -65,6 +65,10 @@ def test_report_openbao_opt_in_mounts_only_actual_report_consumers() -> None:
 
 
 def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
+    settings = json.loads((ROOT / '.vscode/settings.json').read_text(encoding='utf-8'))
+    assert settings['python.envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
+    assert settings['python.terminal.useEnvFile'] is False
+    assert settings['terminal.integrated.inheritEnv'] is True
     config = json.loads((ROOT / '.vscode/launch.json').read_text(encoding='utf-8'))
     assert {launch['name'] for launch in config['configurations']} == {
         'KAORI: Flask Debug',
