@@ -257,7 +257,9 @@ def _serialize_notification(
         return redact_operational_text(value, limit=255) if isinstance(value, str) else ''
 
     actor_type = snapshot_text('type').lower() or 'unknown'
-    user_label = snapshot_text('label') or redact_operational_text(notification.actor_label, limit=255) or 'Not Recorded'
+    user_label = (
+        redact_operational_text(notification.actor_label, limit=255) or snapshot_text('label') or 'Not Recorded'
+    )
     actor_email = snapshot_text('email') or None
     actor_role = snapshot_text('role') or 'Not Recorded'
     actor_auth_source = snapshot_text('auth_source') or 'not_recorded'
