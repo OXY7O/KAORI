@@ -16,6 +16,7 @@ on:
       - kaori/issue-5557-runtime-result-key
       - kaori/issue-5559-remote-result-consumption
       - kaori/issue-5559-atomic-result-stage
+      - kaori/issue-5559-concurrent-result-consumption
   pull_request:
     branches:
       - kaori/staging
