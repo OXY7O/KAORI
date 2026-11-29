@@ -249,12 +249,18 @@ def _serialize_notification(
 ) -> dict[str, Any]:
     metadata = redact_operational_metadata(notification.metadata_json) or {}
     created_at = _normalize_created_at(notification.created_at)
-    actor_snapshot = notification.actor_snapshot_json or {}
-    actor_type = str(actor_snapshot.get('type') or 'system').strip().lower()
-    user_label = str(notification.actor_label or actor_snapshot.get('label') or 'KAORI System').strip()
-    actor_email = str(actor_snapshot.get('email') or '').strip() or None
-    actor_role = str(actor_snapshot.get('role') or 'System Runtime').strip()
-    actor_auth_source = str(actor_snapshot.get('auth_source') or 'internal').strip()
+    raw_snapshot = notification.actor_snapshot_json
+    actor_snapshot = raw_snapshot if isinstance(raw_snapshot, dict) else {}
+
+    def snapshot_text(key: str) -> str:
+        value = actor_snapshot.get(key)
+        return redact_operational_text(value, limit=255) if isinstance(value, str) else ''
+
+    actor_type = snapshot_text('type').lower() or 'unknown'
+    user_label = snapshot_text('label') or redact_operational_text(notification.actor_label, limit=255) or 'Not Recorded'
+    actor_email = snapshot_text('email') or None
+    actor_role = snapshot_text('role') or 'Not Recorded'
+    actor_auth_source = snapshot_text('auth_source') or 'not_recorded'
     event_context = build_event_context(
         notification.event_type,
         metadata,
