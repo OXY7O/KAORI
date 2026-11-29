@@ -213,7 +213,7 @@ def test_compatibility_workspace_keeps_policy_contract_qualification_and_readine
     assert "compatibility_registry.search or compatibility_registry.support != 'all'" in results
     assert "target='#general-settings-page'" in results
     assert "sync='#general-settings-page:replace'" in results
-    assert results.count('hx-sync="#general-settings-page:replace"') == results.count('hx-get=') - 1
+    assert results.count('hx-sync="#general-settings-page:replace"') == results.count('hx-get=')
     assert 'table_ui.filter_input_classes()' in registry
     assert 'table_ui.filter_select_classes()' in registry
     assert 'pagination_ui.navigation_classes()' in results
