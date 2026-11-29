@@ -412,11 +412,23 @@ Do not strengthen legacy key derivation or rotate as part of relocation.
 Synthetic regression fixtures exercise ciphertext created by the
 existing algorithm using each historic key and the current key, in both
 Flask and non-Flask contexts. This is not actual database decryption
-evidence. Source selection, native ACL, exact-version pre-delivery and
-process startup wiring are intentionally not enabled. Reuse the separately
-qualified protected startup delivery pattern (#5613); preserve independent
+evidence. Explicit protected-file source selection and process startup wiring are
+candidate code only, not deployed. Native ACL and exact-version pre-delivery
+remain unqualified. Reuse the shared protected startup reader (#5613/#5617);
+preserve independent
 recovery custody of the entire keyring and pair the native version with
 database recovery evidence (#5577). Complete the ORM/CLI/migration/worker
 consumer map before cutover. Verify historical ciphertext and paired
 restore in isolation; no automatic fallback, destructive key retirement,
 ciphertext rewrite or live key rotation. Existing ENV remains authoritative.
+
+Candidate selectors: INTEGRATION_CREDENTIAL_KEY_SOURCE=protected-file,
+INTEGRATION_OPENBAO_VERSION and INTEGRATION_KEYRING_FILE. Both effective
+legacy key inputs must be absent or empty. App startup admits the complete
+keyring before extension initialization and retains a repr-hidden snapshot
+in app.extensions. Non-Flask consumers read the pinned protected envelope
+on demand. Require immutable read-only deployment delivery across all
+consumers; the shared reader's 32768-byte envelope bound is an additional
+compatibility gate. No provider requests or new key derivation at startup.
+Unknown sources and missing snapshots fail closed. This is not native
+provenance evidence or memory zeroization.
