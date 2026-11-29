@@ -159,3 +159,22 @@ Shared `stage_operational_activity` explicitly propagates persistence errors and
 - AA-20/22: remaining producer-by-producer inventory includes MFA/Bot Protection/lockout lifecycle, Users/RBAC/IdP, Secrets & PKI, Integrations, Source Control, Harbor, Kubernetes/Native handoff, Intelligence/Reports/Data Lifecycle and background execution failure/rollback paths. Existing matrix is not evidence of coverage for new producers. Review owner-specific transaction expectations and direct-write paths before implementation.
 - AA-23/24: keep separate hot-source views, existing exact links and archive bundle handoff; no new raw union, duplicate bridge, source allowlist expansion, or per-record archive lookup without source admission.
 - AA-25: execute existing Access Final Lock verifier, Developer Check, access/auth/notification contract suites, permissioned GET/HTMX/history/no-JS tests, concurrent filter/navigation requests, large-page and literal search SQL checks, actor-scale EXPLAIN, exact-candidate light/dark/responsive modal QA, and operator UAT. Verify archive integrity with the existing Data Lifecycle controls. No executable or Human PASS in this review.
+
+
+### 2026-11-29 — Archive authority reconciliation (#5536, AA-24)
+
+At holding SHA `4a703aa771c70095264737359a4b3a84432e748c`, the historical 2026-10-11 finding that no AuditEvent archive domain was present is superseded by the registered `audit_event` adapter under #2890. This is a source review, not proof of an archived artifact.
+
+| Boundary | Current committed source |
+| --- | --- |
+| Domain registration | `app/platform_operations/data_lifecycle/retention/domains/__init__.py` registers `AuditEventArchiveDomain` |
+| Retention policy | Adapter defaults paused, proposed 365-day source retention and 3650-day archive retention; explicit persisted policy and manual archive-only admission required |
+| Projection | Minimal bounded source ID/action/target/summary/UTC timestamp and actor FK; no free-form metadata or reconstructed actor snapshot |
+| Hot cleanup | `cleanup_supported = False`; adapter explicitly raises; shared execution also rejects cleanup |
+| Policy mutation/run | Data Lifecycle manage permission plus active Local Database super-admin governance for audit_event |
+| Verification | Source-specific governance check; verify existing artifact through Data Lifecycle |
+| Download/export | Shared download service rejects audit_event bundle export, even with general export permission |
+| Record-level lookup | Not admitted; #2891 source/retention/export review and #2892 verified compaction/lookup remain open |
+| Activity Audit UI | Separate permissioned hot registers only. Existing missing-job archive link is bundle-level job_execution history, not an AuditEvent archive lookup or proof of an archived record. |
+
+All four existing destinations were inspected: Jobs requires `jobs.view`; Tenant detail requires `tenant.view` or `tenant.manage`; Notification Channels requires `integrations.manage` and filters the committed journal by exact `NotificationDelivery.event_key == event_key`; Data Lifecycle index requires `platform_operations.view_data_lifecycle` and archive download has its own export permission and source prohibition. These match existing link admission checks. Actual negative HTTP, archive verification, legal hold, artifact checksum, and cross-store correlation tests remain pending. Do not enable archive policy, run cleanup, add links or expand export authority on the strength of source review.
