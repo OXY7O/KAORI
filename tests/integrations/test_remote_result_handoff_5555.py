@@ -80,8 +80,15 @@ def test_signed_exact_partial_result():
 
 @pytest.mark.parametrize(
     'field',
-    ['job_public_id', 'attempt_nonce', 'parameter_fingerprint', 'source_review_fingerprint',
-     'worker_review_fingerprint', 'target_review_fingerprint', 'runtime_evidence_fingerprint'],
+    [
+        'job_public_id',
+        'attempt_nonce',
+        'parameter_fingerprint',
+        'source_review_fingerprint',
+        'worker_review_fingerprint',
+        'target_review_fingerprint',
+        'runtime_evidence_fingerprint',
+    ],
 )
 def test_signed_foreign_scope_denied(field):
     key = Ed25519PrivateKey.generate()

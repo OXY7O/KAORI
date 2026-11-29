@@ -151,9 +151,7 @@ def verify_remote_result_handoff(
     try:
         if type(wire) is not bytes or not 0 < len(wire) <= _MAX_BYTES:
             raise _deny()
-        if any(
-            not isinstance(value, datetime) or value.utcoffset() is None for value in (not_before, not_after, now)
-        ):
+        if any(not isinstance(value, datetime) or value.utcoffset() is None for value in (not_before, not_after, now)):
             raise _deny()
         envelope = json.loads(wire)
         if type(envelope) is not dict or set(envelope) != {'payload', 'signature'}:
@@ -165,7 +163,8 @@ def verify_remote_result_handoff(
             type(payload) is not dict
             or set(payload) != {'schema', 'binding', 'issued_at', 'expires_at', 'facts'}
             or payload['schema'] != _SCHEMA
-            or canonical_statement({'binding': payload['binding']}) != canonical_statement({'binding': _binding(binding)})
+            or canonical_statement({'binding': payload['binding']})
+            != canonical_statement({'binding': _binding(binding)})
             or type(signature) is not str
             or _SIGNATURE.fullmatch(signature) is None
         ):

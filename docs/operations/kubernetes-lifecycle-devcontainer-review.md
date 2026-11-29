@@ -586,6 +586,9 @@ introduced. The independently admitted caller still owns trusted key
 selection, runtime identity, current scope, job locking and one-time
 consumption; repeated verification alone does not prevent replay.
 Signature verification is not remote SSH cessation or runtime proof.
+Initial scoped workflow 46231144329 failed formatting only; exact Ruff
+repair synchronized with the qualified Report credential holding
+`a7889dc`, preserving all four jobs and the 16 Report regression cases.
 Synthetic qualification pending.
 
 ## 4. End-to-end acceptance boundary
