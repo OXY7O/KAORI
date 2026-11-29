@@ -382,3 +382,44 @@ does not authorize changing any ENV, provider, database or deployment.
 ## DevContainer implementation update (#5532)
 
 The local-only candidate implements Report credential consumption and explicit operator publish/compare in [REPORT_RUNTIME.md](../../deploy/server/secret-store/REPORT_RUNTIME.md). The preceding baseline remains historical; no actual values were moved by this source change. Other ENV, independent bootstrap and production authority remain unchanged. Human UAT and official admission are pending.
+
+
+## Flask signing key relocation candidate (#5617)
+
+The application factory loads the literal Flask SECRET_KEY before extension
+initialization. Session and remember-cookie signatures depend on that key;
+server-owned session generations, expiry and provider revocation remain
+independent admission checks. Relocation is not rotation, session renewal
+or a change to signing algorithms. Complete signed-proof and CSRF call-site
+inventory is still required before activation.
+
+Candidate KV v2 scope:
+`kaori-config/{data,metadata}/application/flask-signing-key`.
+Schema `kaori.secrets.kv2.flask_signing_key.v1` contains exactly
+`schema` and `key`. Selected protected-file mode requires 32–4096
+printable characters, not all whitespace; literal surrounding whitespace
+is preserved because legacy Flask ENV is not trimmed. Length is a
+compatibility gate, not an entropy measurement. Legacy ENV and the
+existing development/test defaults remain unchanged in ENV mode.
+
+Use explicit `SECRET_KEY_SOURCE=protected-file`,
+`FLASK_OPENBAO_VERSION` and `FLASK_SIGNING_KEY_FILE` only after native
+pre-delivery qualification. The shared protected startup reader checks
+an absolute regular file, owner UID, mode 0600, bounded JSON, duplicate
+fields and matching envelope version. The selected source rejects a
+nonempty effective legacy key; the legacy default is suppressed only
+outside ENV mode. TestingConfig's independent test key is not silently
+overridden. No provider requests occur at app initialization.
+A matching local envelope version does not prove native provenance.
+Protected parent and read-only mount are deployment admission gates.
+
+Synthetic tests cover cross-instance Flask session signatures, remember
+cookies and generic signed proof compatibility. These do not qualify
+actual KAORI session replay, CSRF, provider onboarding proof or recovery.
+Perform exact material comparison without logging secret or digest,
+native scoped publication/pre-delivery, complete process mapping,
+coordinated restart and actual Local Database break-glass, session and
+signed-proof regression. Retain independent recovery custody; never
+enable key fallback or retire legacy material before separate acceptance.
+Shared startup helper is identical in #5614 and #5618 candidates;
+consolidate and validate both drafts before merging.
