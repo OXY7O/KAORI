@@ -46,15 +46,19 @@ credential lifecycle. No fallback to root or other provider.
 ## Upgrade and checkpoint
 
 Drain queues, stop the web process, disconnect other editors/external writers,
-review the exact target source, and select a clean descendant commit in the
-same target checkout. Do not modify the checkout while processes are active.
+fetch the reviewed descendant commit, and retain the currently installed clean
+detached worktree until the command has stopped writers and taken its checkpoint.
+The command switches only this isolated detached checkout to the explicit SHA.
 The operator owns exclusive local Docker access for the whole lifecycle.
 
-    bash scripts/devcontainer/lifecycle.sh upgrade kaori-dev-fresh-01 "$(git rev-parse HEAD)"
+    bash scripts/devcontainer/lifecycle.sh upgrade kaori-dev-fresh-01 "$TARGET_SHA"
 
 The command stops Beat, workers, workspace and OpenBao, checks for remaining
 sessions, captures paired PostgreSQL archives and private recovery evidence,
-then invokes the existing db-bootstrap --upgrade-only path. No fresh admin.
+then switches to the reviewed descendant, builds the candidate migrator,
+and invokes the existing db-bootstrap --upgrade-only path. No fresh admin.
+The workspace is recreated; resume rebuilds/recreates workers after provider
+qualification. An incomplete upgrade marker blocks normal start/resume.
 The provider version remains pinned; provider/schema upgrades, dependency
 compatibility and image transition require separate admission. If migration
 fails, preserve the checkpoint and stopped state; do not downgrade in place.

@@ -32,6 +32,7 @@ require_clean() {
 }
 
 require_installed() {
+  [[ ! -e "$state/upgrade-pending" ]] || abort 'incomplete upgrade; inspect paired checkpoint before recovery'
   [[ -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
     abort 'complete first bootstrap/registration before existing-state operation'
   installed_sha=$(cat "$state/installed-source")
@@ -147,11 +148,13 @@ checkpoint() {
 
 validate_backup() {
   backup=$(cd -- "$1" && pwd -P)
-  [[ -d "$backup" && ! -L "$1" ]] || abort 'backup must be an operator-owned checkpoint directory'
+  [[ -d "$backup" && ! -L "$1" && "$(stat -c %u "$backup")" = "$(id -u)" &&
+     "$(stat -c %a "$backup")" = 700 ]] || abort 'backup must be an owner-only checkpoint directory'
   local file
   for file in application.env kaori.dump openbao.dump instance.tar source-sha \
     cluster-id source-project provider-image SHA256SUMS; do
-    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" ]] ||
+    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" &&
+       "$(stat -c %u "$backup/$file")" = "$(id -u)" && "$(stat -c %a "$backup/$file")" = 600 ]] ||
       abort 'checkpoint is incomplete or contains a symlink'
   done
   (cd "$backup"; sha256sum application.env kaori.dump openbao.dump instance.tar \
@@ -220,11 +223,21 @@ case "$action" in
   resume)
     [[ $# -eq 0 ]] || abort 'resume takes no additional arguments'
     require_same_source
+    if [[ -f "$state/recovery-source-project" ]]; then
+      recovery_source=$(cat "$state/recovery-source-project")
+      [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")" ]] ||
+        abort 'original recovered provider target is active'
+    fi
     verify_storage
     verify_app
     verify_registration
     confirm 'Confirm external configuration, job state, source identity and intended worker activation'
-    "${compose[@]}" up -d --no-deps --no-recreate "${workers[@]}"
+    if [[ -f "$state/worker-recreate-pending" ]]; then
+      "${compose[@]}" up -d --no-deps --build --force-recreate "${workers[@]}"
+      rm -f -- "$state/worker-recreate-pending"
+    else
+      "${compose[@]}" up -d --no-deps --no-recreate "${workers[@]}"
+    fi
     echo 'WORKERS_STARTED: actual UI, queue and provider UAT still required.'
     ;;
   backup)
@@ -236,20 +249,35 @@ case "$action" in
     checkpoint
     ;;
   upgrade)
-    [[ $# -eq 1 && "$1" = "$source_sha" ]] || abort 'upgrade requires exact checked-out reviewed target SHA'
-    require_installed
-    require_clean
-    [[ "$source_sha" != "$installed_sha" ]] || abort 'same source; use existing-state path'
-    git -C "$root" merge-base --is-ancestor "$installed_sha" "$source_sha" ||
+    [[ $# -eq 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || abort 'upgrade requires exact reviewed target SHA'
+    require_same_source
+    target_sha="$1"
+    [[ "$target_sha" != "$installed_sha" ]] || abort 'same source; use existing-state path'
+    if git -C "$root" symbolic-ref -q HEAD >/dev/null; then
+      abort 'upgrade requires the isolated detached worktree; no branch checkout mutation'
+    fi
+    git -C "$root" cat-file -e "$target_sha^{commit}" ||
+      abort 'target source is unavailable; fetch reviewed source first'
+    git -C "$root" merge-base --is-ancestor "$installed_sha" "$target_sha" ||
       abort 'upgrade source must descend from recorded installation'
+    verify_storage
+    verify_app
+    verify_registration
     confirm 'Confirm job drain, reviewed app upgrade and retained paired checkpoint'
     stop_writers
-    backup=$(checkpoint)
+    # Do not use a command substitution: failures inside checkpoint must
+    # propagate under errexit before any migration or source transition.
+    checkpoint
+    backup=$(cat "$state/latest-checkpoint")
     printf 'Pre-upgrade paired checkpoint: %s\n' "$backup"
-    "${compose[@]}" run --rm --no-deps db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
-    "${compose[@]}" up -d --no-deps --build workspace
+    printf '%s\n' "$target_sha" > "$state/upgrade-pending"
+    git -C "$root" switch --detach "$target_sha"
+    "${compose[@]}" run --rm --no-deps --build db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
+    "${compose[@]}" up -d --no-deps --build --force-recreate workspace
     verify_app
-    printf '%s\n' "$source_sha" > "$state/installed-source"
+    printf '%s\n' "$target_sha" > "$state/installed-source"
+    : > "$state/worker-recreate-pending"
+    rm -f -- "$state/upgrade-pending"
     echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
     ;;
   restore)
@@ -270,6 +298,19 @@ case "$action" in
       abort 'recovery databases are not empty; refuse overwrite'
     "${compose[@]}" exec -T db pg_restore --list < "$backup/kaori.dump" >/dev/null
     "${compose[@]}" exec -T db pg_restore --list < "$backup/openbao.dump" >/dev/null
+    # Inspect the entire local archive before database mutation; reject
+    # symlinks, hardlinks, devices and traversal rather than following them.
+    docker_local run --rm -i --network none python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+' < "$backup/instance.tar"
+    docker_local run --rm --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
     # Do not reuse source runtime or DB role passwords. Restore application
     # encryption roots and native encrypted provider rows into new roles.
     restore_keys
@@ -303,6 +344,7 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
     verify_app
     printf '%s\n' "$source_sha" > "$state/installed-source"
     printf '%s\n' "$cluster_id" > "$state/cluster-id"
+    printf '%s\n' "$source_project" > "$state/recovery-source-project"
     : > "$state/recovery-restored"
     "${compose[@]}" up -d --no-deps secret-store
     echo 'PAIRED_RESTORE=PASS (DB/schema/instance only); native unseal with ORIGINAL shares and verify before resume.'

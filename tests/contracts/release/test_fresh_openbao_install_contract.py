@@ -48,6 +48,9 @@ def test_four_scenario_lifecycle_preserves_native_and_migration_boundaries() -> 
     assert 'recovery-prepared' in installer
     assert 'verify-internal-openbao-registration' in lifecycle
     assert 'db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only' in lifecycle
+    assert 'git -C "$root" switch --detach "$target_sha"' in lifecycle
+    assert 'upgrade-pending' in lifecycle
+    assert 'worker-recreate-pending' in lifecycle
     assert 'pg_dump -U postgres -d kaori_secret_store' in lifecycle
     assert 'pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner' in lifecycle
     assert 'source target before restoring its provider identity' in lifecycle
