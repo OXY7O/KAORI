@@ -382,3 +382,27 @@ does not authorize changing any ENV, provider, database or deployment.
 ## DevContainer implementation update (#5532)
 
 The local-only candidate implements Report credential consumption and explicit operator publish/compare in [REPORT_RUNTIME.md](../../deploy/server/secret-store/REPORT_RUNTIME.md). The preceding baseline remains historical; no actual values were moved by this source change. Other ENV, independent bootstrap and production authority remain unchanged. Human UAT and official admission are pending.
+
+## Next bounded runtime slice: independent Archive S3 (#5609)
+
+Report operator-assisted relocation and rollback were accepted on
+2026-11-30 WIB (see [rotation evidence](../../deploy/server/secret-store/REPORT_SECRETID_ROTATION.md)).
+The Archive pair remains ENV-owned. The candidate
+`kaori.secrets.kv2.archive_s3_credentials.v1` uses the same exact atomic
+pair validation bounds as Report, with independent schema and type.
+Report and Archive payloads reject each other's schema; this is not
+native authorization or proof of independent provider scope.
+
+Archive current and historical S3 reads use the current storage profile
+pair through `build_artifact_storage_for_backend`; durable locators
+contain only non-secret destination settings. Report's current
+`require_archive_independence` guard requires the Archive OS ENV pair
+when Archive S3 is relevant. Before any Archive ENV removal, reconcile
+that guard without cross-domain credential access or circular lookup.
+Trace all Archive retention, recovery and historical read consumers,
+including worker queue assignments. Do not resolve provider material
+during non-secret locator construction or local-only operations.
+
+This increment is payload-only; no provider publication, AppRole,
+source selector, runtime wiring, or actual migration. The next bounded
+implementation must qualify exact independent scope and consumer map.
