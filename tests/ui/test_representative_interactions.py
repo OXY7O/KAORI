@@ -828,6 +828,22 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                 if tab == 'activity':
                     expect(page.get_by_role('heading', name='No Authentication Activity Recorded')).to_be_visible()
                     expect(page.locator('[data-authentication-summary="compact-strip"]')).to_be_visible()
+                    history = workspace.locator('[data-authentication-event-feed="primary"]')
+                    loading = history.locator('header #personal-activity-loading')
+                    expect(loading.locator('.kaori-loading-bar-segment')).to_have_count(1)
+                    expect(loading).to_have_attribute('aria-label', 'Refreshing Personal Event History')
+                    expect(history.locator('[data-authentication-evidence-boundary]')).to_have_count(0)
+                    assert 'htmx-request' not in (loading.get_attribute('class') or '')
+                    page.evaluate("""() => {
+                        window.personalHistoryLoadingObserved = false;
+                        document.addEventListener('htmx:beforeSwap', event => {
+                            if (event.detail.target?.id === 'account-authentication-page') {
+                                window.personalHistoryLoadingObserved = Boolean(
+                                    document.querySelector('#personal-activity-loading.htmx-request')
+                                );
+                            }
+                        }, {once: true});
+                    }""")
                     filters = workspace.locator('[data-personal-activity-filters="true"]')
                     expect(filters).to_be_visible()
                     expect(workspace.get_by_role('navigation', name='Records Pagination')).to_be_visible()
@@ -837,13 +853,19 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                     expect(page).to_have_url(re.compile(r'/settings/account\?.*status=error(?:&|$)'))
                     expect(page).to_have_url(re.compile(r'[?&]page=1(?:&|$)'))
                     expect(workspace.get_by_role('heading', name='No Matching Authentication Events')).to_be_visible()
+                    assert page.evaluate('() => window.personalHistoryLoadingObserved') is True
+                    expect(history.locator('header').get_by_role('link', name='Clear Filters')).to_be_visible()
+                    assert 'htmx-request' not in (loading.get_attribute('class') or '')
                     expect(filters.locator('select[name="status"]')).to_have_value('error')
                     expect(workspace.get_by_role('link', name='Clear Filters')).to_be_visible()
                     filters.locator('select[name="time_range"]').select_option('7d')
                     expect(page).to_have_url(re.compile(r'[?&]time_range=7d(?:&|$)'))
                     expect(filters.locator('select[name="status"]')).to_have_value('error')
                     expect(filters.locator('select[name="time_range"]')).to_have_value('7d')
+                    expect(filters).to_have_attribute('hx-indicator', '#personal-activity-loading')
+                    expect(history.get_by_role('link', name='Clear Filters')).to_have_attribute('hx-indicator', '#personal-activity-loading')
                     rows = workspace.get_by_role('combobox', name='Records per page')
+                    expect(rows.locator('..')).to_have_attribute('hx-indicator', '#personal-activity-loading')
                     expect(rows).to_have_value('5')
                     rows.select_option('10')
                     expect(page).to_have_url(re.compile(r'[?&]per_page=10(?:&|$)'))
