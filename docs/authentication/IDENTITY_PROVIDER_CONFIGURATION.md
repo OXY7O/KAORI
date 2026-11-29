@@ -625,6 +625,33 @@ provider-owned mode. Define separate governed onboarding and edit-proof
 admission before enabling that mode. Because provider updates advance
 authentication_revision, a revision change requires explicit requalification
 of the bound material and an independently reviewed transition procedure;
-do not silently accept an older revision. The candidate does not implement
-that lifecycle, native scopes, lookup, publication or runtime selection.
+do not silently accept an older revision. The candidate resolver implements explicit deployment-owned selection and
+exact native reads for an enabled committed instance; it is not wired to
+login or unsaved/edit validation. Publication, revision transition and
+native delivery/ACL admission remain separate gates.
 Retain the independent Local Database recovery path throughout qualification.
+
+Candidate selectors (per persisted numeric provider ID, never a shared ENV
+secret-name map): `KAORI_IDP_<id>_CREDENTIAL_SOURCE=openbao`,
+`KAORI_IDP_<id>_OPENBAO_PROVIDER_ID`, `KAORI_IDP_<id>_OPENBAO_VERSION`,
+`KAORI_IDP_<id>_OPENBAO_ROLE_ID`, `KAORI_IDP_<id>_OPENBAO_SECRET_ID_FILE`.
+The last must be `/run/kaori/identity-openbao/<id>/secret-id`.
+Use independent per-instance AppRoles in candidate mount
+`kaori-identity-approle` with exact policy
+`kaori-identity-<adapter-key>-<id>-read`, bounded nonrenewable token TTL
+<=300s and only exact data/metadata read plus lookup-self. Do not provision
+these native objects until actual ACL and consumer delivery are reviewed.
+The resolver re-reads the enabled committed provider in an independent
+non-writing database session before and after native resolution, compares
+the exact revision and target, and rejects configuration/source changes.
+For LDAP the target binding is the normalized TLS mode followed by a
+colon and the configured trimmed server URI (for example
+`ldaps:ldaps://directory.example.invalid`); the bind DN is the principal.
+Browser bindings use the existing fixed token URL and configured client ID.
+This is not transaction-bound operation admission: the existing final
+authentication proof fence must still be enforced when wiring adapters.
+No implicit ENV fallback, readiness claim, or actual activation is added.
+The shared native reader is also used in Archive candidate #5610; both
+draft branches carry the same helper blob to avoid a dependency on an
+unmerged runtime activation. Consolidate and test the shared change before
+either review merge.
