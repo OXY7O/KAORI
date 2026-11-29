@@ -40,8 +40,17 @@ For a stopped target at its recorded source:
     bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-01
 
 No native init or fresh role/schema provisioning occurs. Expired or changed
-registration credentials block resume; rotate under separate approved
-credential lifecycle. No fallback to root or other provider.
+registration credentials block resume. After native unseal, an explicitly
+approved operator can replace only the existing registration SecretID:
+
+    bash scripts/devcontainer/lifecycle.sh rotate-registration kaori-dev-fresh-01
+
+The hidden transient root input is used only for this exact native operation.
+The replacement is verified and committed under the same canonical ID before
+old SecretID retirement. Retirement not confirmed is reported separately;
+inspect native expiry/accessors and audit before further acceptance. Normal
+resume never uses a root token, and root recovery/retirement custody remains
+independent. Report consumer credential rotation is not part of this command.
 
 ## Upgrade and checkpoint
 

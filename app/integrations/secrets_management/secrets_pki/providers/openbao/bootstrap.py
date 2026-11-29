@@ -7,9 +7,12 @@ material access. A conflicting existing resource blocks the whole plan.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
@@ -26,6 +29,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.service i
     verify_health,
 )
 from app.models.openbao import OpenBaoInstance
+from app.platform_operations.notifications.service import stage_operational_activity
 
 ENDPOINT = 'https://secret-store:8200'
 REGISTRATION_MOUNT = 'kaori-automation-approle'
@@ -167,8 +171,11 @@ def _plan(transport: KV2HTTPTransport, token: str) -> list[tuple[str, dict[str, 
     return pending
 
 
-def _registered(cluster_id: str) -> OpenBaoInstance | None:
-    row = OpenBaoInstance.query.filter_by(internal_slot='bundled').one_or_none()
+def _registered(cluster_id: str, *, lock: bool = False) -> OpenBaoInstance | None:
+    query = OpenBaoInstance.query.filter_by(internal_slot='bundled')
+    if lock:
+        query = query.with_for_update(of=OpenBaoInstance)
+    row = query.one_or_none()
     if row is not None and (
         row.ownership != 'internal'
         or row.cluster_id != cluster_id
@@ -246,3 +253,75 @@ def apply_bootstrap(cluster_id: str, token: str) -> tuple[int, int]:
     verify_connection(values)
     row = register_connection(values, actor_id=None)
     return row.integration_instance_id, len(pending)
+
+
+def _retire_registration_secret(
+    transport: KV2HTTPTransport, token: str, role_path: str, secret_id: str, *, cluster_id: str
+) -> bool:
+    """Best-effort exact retirement; failure must not undo a committed identity."""
+    try:
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        code, _ = transport._request(
+            role_path + '/secret-id/destroy', method='POST', token=token,
+            payload={'secret_id': secret_id},
+        )
+        return code in (200, 204)
+    except Exception:
+        return False
+
+
+def rotate_registration(cluster_id: str, token: str) -> tuple[int, bool]:
+    """Replace the scoped registration SecretID without replacing canonical identity.
+
+    This local operator recovery operation also works when the old SecretID has
+    expired. The new credential is proved before its encrypted DB commit;
+    retirement of the old native SecretID follows the commit.
+    """
+    transport = _transport(cluster_id)
+    authority = _data(transport, token, '/v1/auth/token/lookup-self')
+    if authority is None or authority.get('policies') != ['root'] or _plan(transport, token):
+        raise _deny()
+    role_path = f'/v1/auth/{REGISTRATION_MOUNT}/role/{REGISTRATION_ROLE}'
+    new_secret: str | None = None
+    committed = False
+    try:
+        row = _registered(cluster_id, lock=True)
+        if row is None:
+            raise _deny()
+        previous = connection_values(row)
+        role = _data(transport, token, role_path + '/role-id')
+        if role is None or role.get('role_id') != previous.role_id:
+            raise _deny()
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        code, body = transport._request(role_path + '/secret-id', method='POST', token=token, payload={})
+        data = body.get('data')
+        secret = data.get('secret_id') if code == 200 and isinstance(data, dict) else None
+        if not isinstance(secret, str) or not secret or secret == previous.secret_id:
+            raise _deny()
+        new_secret = secret
+        updated = replace(previous, secret_id=new_secret)
+        _verify_registration_policy(updated)
+        verify_connection(updated)
+        identity = row.integration_instance_id
+        row.secret_id = new_secret
+        row.integration_instance.last_checked_at = datetime.now(UTC)
+        stage_operational_activity(
+            user_id=None,
+            event_type='openbao_registration_secret_rotated',
+            status='success',
+            title='OpenBao registration credential replaced',
+            message='Exact scoped registration verified; canonical identity retained.',
+            metadata={'integration_instance_id': identity, 'provider': 'openbao', 'ownership': 'internal'},
+            delivery_policy='audit_only',
+        )
+        db.session.commit()
+        committed = True
+    except Exception:
+        db.session.rollback()
+        if new_secret is not None and not committed:
+            _retire_registration_secret(transport, token, role_path, new_secret, cluster_id=cluster_id)
+        raise
+    retired = _retire_registration_secret(
+        transport, token, role_path, previous.secret_id, cluster_id=cluster_id,
+    )
+    return identity, retired
