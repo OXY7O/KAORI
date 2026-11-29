@@ -478,7 +478,7 @@ def test_browser_timezone_rejects_non_object_or_non_string_payload(payload: obje
     sync.assert_not_called()
 
 
-@pytest.mark.parametrize('value', ['/UTC', '../UTC', 'Asia/../UTC', 'Not/A-Timezone'])
+@pytest.mark.parametrize('value', ['/UTC', '../UTC', 'Asia/../UTC', 'Not/A-Timezone', 'a' * 101, 'a' * 4096, '\x00'])
 def test_invalid_iana_path_is_rejected_by_shared_kernel(value: str) -> None:
     from app.common.timezone import is_valid_timezone_name, normalize_timezone_name
 
@@ -514,3 +514,14 @@ def test_general_preference_forms_share_canonical_choices_and_error_references()
     for reference in ('timezone-mode-errors', 'timezone-value-errors'):
         assert f'aria-describedby="{reference}"' in timezone
         assert f'id="{reference}"' in timezone
+
+
+def test_timezone_lookup_oserror_is_handled(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.common import timezone
+
+    def unavailable(_name: str) -> None:
+        raise OSError('isolated timezone lookup failure')
+
+    monkeypatch.setattr(timezone, 'ZoneInfo', unavailable)
+    assert not timezone.is_valid_timezone_name('Asia/Jakarta')
+    assert timezone.normalize_timezone_name('Asia/Jakarta') == timezone.DEFAULT_TIMEZONE
