@@ -627,3 +627,47 @@ database admission, Celery queue/broker/result and rate-limit regression,
 paired restore and rollback. Do not blank DATABASE_URL in existing
 Compose or enable either selector yet. Preserve first-run behavior
 and the independently held emergency recovery envelope.
+
+
+## Native startup publication and protected pre-delivery (#5622)
+
+The local operator command `startup-credentials-store` supports exactly
+five scopes: flask-signing, integration-keyring, resolver-signing,
+postgresql-runtime and redis-clients. For each, `--action plan` prints
+only the existing data/metadata paths, exact policy names and delivery
+selectors. Native operations require explicit registered internal
+provider ID and version. Existing ENV mode must still be selected for
+the requested scope, so the command compares actual effective legacy
+configuration, including normalized key history and nested Celery
+consistency. An unset/weak signing key or unsupported connection
+contract denies; never invent replacement material during relocation.
+
+Separate per-scope `kaori-startup-<scope>-publish` and
+`kaori-startup-<scope>-compare` operator policies must be independently
+verified natively. Both allow lookup-self and exact data/metadata read;
+only publish may create at that single data path. No wildcard, list,
+delete, destroy, metadata mutation, root, or identity-policy inheritance.
+Use short-lived non-root tokens (remaining TTL <=3600 seconds), prompted
+without echo. Policy-name checks do not prove native ACL contents.
+Publication uses CAS 0 only when metadata is absent and version is 1;
+otherwise it compares the exact current version without overwriting.
+The shared reader rechecks cluster and current-version metadata before
+and after fetch. Existing different material, stale version, wrong
+policy, or changed effective source denies. No key or URI digest is printed.
+
+`--action stage` uses the compare-only policy, performs exact legacy
+equivalence again and creates a new private directory under /tmp with
+one owner-only 0600 envelope, verified by the shared startup reader.
+The directory is transient operator staging, not durable recovery custody
+or container mount delivery. Only the path is printed. Never print,
+cat, commit, or transfer through logs the envelope itself. Arrange
+independently protected recovery custody and qualified per-consumer
+read-only mounts before activating selectors; clean up transient copies
+under explicit custody after acceptance. If publication succeeds but
+staging or later verification fails, preserve the native version and
+review/compare rather than overwriting it. No automatic mutation retry,
+root-token use in app, or provider I/O during startup is introduced.
+Actual native policy creation and token issuance remain operator-owned.
+This is development-only first relocation, not post-cutover refresh
+or an independent recovery mechanism; retain native CLI recovery.
+Archive and identity provider scope/lifecycle admission remains separate.
