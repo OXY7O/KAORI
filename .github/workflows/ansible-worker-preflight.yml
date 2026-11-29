@@ -8,6 +8,7 @@ on:
       - kaori/issue-4799-ansible-localhost-worker-pilot
       - kaori/issue-5515-native-runner-callback-qa
       - kaori/issue-5530-native-runner-settings
+      - kaori/issue-5545-native-runner-lifecycle
   pull_request:
     branches:
       - kaori/staging
@@ -22,6 +23,8 @@ on:
       - app/infrastructure_automation/remote_preflight_facts.py
       - app/infrastructure_automation/remote_runner_inputs.py
       - app/infrastructure_automation/remote_runner_settings.py
+      - app/infrastructure_automation/remote_runner_execution.py
+      - tests/integrations/test_remote_runner_execution_5545.py
       - tests/integrations/test_remote_runner_inputs_5509.py
       - tests/integrations/test_automation_inventory_store_5257.py
       - tests/integrations/test_automation_inventory_receipt_5257.py
@@ -53,7 +56,8 @@ jobs:
             app/commands/__init__.py \
             app/config/default.py \
             tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
-            tests/integrations/test_native_runner_callback_5515.py
+            tests/integrations/test_native_runner_callback_5515.py \
+            tests/integrations/test_remote_runner_execution_5545.py
       - name: Ruff format
         run: |
           # --diff is read-only and fails when formatting differs, with exact repair evidence.
@@ -62,7 +66,8 @@ jobs:
             app/commands/__init__.py \
             app/config/default.py \
             tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
-            tests/integrations/test_native_runner_callback_5515.py
+            tests/integrations/test_native_runner_callback_5515.py \
+            tests/integrations/test_remote_runner_execution_5545.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests
@@ -71,7 +76,8 @@ jobs:
             tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
             tests/integrations/test_remote_runner_inputs_5509.py \
             tests/integrations/test_automation_inventory_store_5257.py \
-            tests/integrations/test_automation_inventory_receipt_5257.py
+            tests/integrations/test_automation_inventory_receipt_5257.py \
+            tests/integrations/test_remote_runner_execution_5545.py
       - name: Validate Celery and Flask CLI registration
         run: |
           python - <<'PY'
@@ -329,4 +335,4 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/test_native_runner_callback_5515.py,readonly" \
             --entrypoint python kaori-automation-worker:preflight \
-            -c "import sys, unittest; suite = unittest.defaultTestLoader.discover('/qa', pattern='test_native_runner_callback_5515.py'); result = unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 2 and not result.skipped else 1)"
+            -c "import sys, unittest; suite = unittest.defaultTestLoader.discover('/qa', pattern='test_native_runner_callback_5515.py'); result = unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 4 and not result.skipped else 1)"

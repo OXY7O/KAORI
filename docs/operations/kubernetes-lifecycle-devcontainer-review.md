@@ -465,6 +465,32 @@ unseal/recovery custody must remain independently recoverable, while
 component-scoped runtime secret migration requires separate qualification,
 rotation/rollback and explicit cutover. Current ENV authority is unchanged.
 
+### Native driver and local lifecycle qualification (#5545)
+
+The internal native driver initializes the pinned Runner and checks
+effective suppression and timeout settings before starting execution.
+It discards raw callback persistence and returns only terminal status/rc.
+Its sole caller is the existing isolated native QA, not a remote job
+entrypoint. Native cancellation and timeout fixtures start a fixed local
+sleep workload and check its exact PID/start-time identity after the
+terminal result. A surviving workload fails qualification. Container
+termination and workspace cleanup alone are not evidence of Runner
+cessation. This is a bounded local test, not arbitrary process-tree or
+remote descendant proof; independent runtime admission and the actual
+OpenBao-backed remote launcher remain outstanding.
+
+Exact-head CI `46225026310` on `fbe50c35` passed callback/recap and
+incomplete-facts rejection but failed cancellation and timeout with the
+same sanitized category: local workload still alive after terminal
+status/rc. Pinned Runner 2.4.3 signals only its pexpect child process group.
+The candidate adds a dedicated single-threaded Linux child subreaper
+boundary with bounded reaping and pidfd signals restricted to its own
+unreaped children, including adopted descendants. Existing workload
+identity assertions remain unchanged. Normal success with forced cleanup
+is denied. This requires an outer per-execution isolation/watchdog; it is
+not safe in a shared Celery/Flask process and does not establish remote
+cessation. Requalification of actual native tests is required.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |

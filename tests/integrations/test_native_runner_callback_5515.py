@@ -6,6 +6,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import time
 import unittest
 from importlib.metadata import version
 from pathlib import Path
@@ -24,7 +25,10 @@ _FAILURES = {
     17: 'event JSON retained',
     18: 'unexpected probe exception',
     19: 'incomplete-facts rejection',
-    20: 'Runner settings not effective',
+    20: 'native driver denied',
+    21: 'local workload start not observed',
+    22: 'local lifecycle terminal status mismatch',
+    23: 'local workload still alive',
 }
 _ALIASES = ('kaori-1', 'kaori-2', 'kaori-3')
 _PLAYBOOK = """---
@@ -47,19 +51,45 @@ _PLAYBOOK = """---
         'KAORI_QA_PARENT_MARKER' in local_facts.ansible_facts.ansible_env
 """
 
+_LIFECYCLE_PLAYBOOK = """---
+- name: Local native lifecycle fixture
+  hosts: kaori_remote_pilot
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Observe bounded local workload termination
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "-c"
+          - >-
+            import os, time; from pathlib import Path;
+            pid = os.getpid();
+            start = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19];
+            Path(os.environ['TMPDIR'], 'native-workload-started').write_text(f'{pid} {start}');
+            time.sleep(120)
+"""
+
+
+def _local_identity_alive(pid: int, start: str) -> bool:
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    except FileNotFoundError:
+        return False
+    return fields[19] == start and fields[0] != 'Z'
+
 
 def _child(root: Path, mode: str) -> None:
-    import ansible_runner
 
     from app.infrastructure_automation.remote_preflight_facts import (
         RemoteFactsStream,
         RemoteFactsTarget,
         _verify_stats,
     )
-    from app.infrastructure_automation.remote_runner_settings import (
-        remote_runner_settings,
-        require_effective_runner_settings,
-    )
+    from app.infrastructure_automation.remote_runner_execution import _run_prepared_native, _run_supervised_native
     from app.infrastructure_automation.source import AutomationPilotDenied
 
     assert os.geteuid() != 0
@@ -122,24 +152,44 @@ def _child(root: Path, mode: str) -> None:
             invalid = True
         return False
 
-    runner = ansible_runner.run(
-        private_data_dir=str(root),
-        project_dir=str(root / 'project'),
-        playbook='local.yml',
-        inventory=str(root / 'inventory.ini'),
-        limit='kaori_remote_pilot',
-        ident='local-callback-qa',
-        quiet=True,
-        suppress_env_files=True,
-        settings=remote_runner_settings(),
-        event_handler=event_handler,
-        cancel_callback=stream.cancel_callback if mode == 'deny' else lambda: invalid,
-    )
+    lifecycle = mode in ('cancel', 'timeout')
+    marker = root / 'tmp/native-workload-started'
     try:
-        require_effective_runner_settings(runner.config)
+        runner = _run_supervised_native(
+            lambda: _run_prepared_native(
+                root=root,
+                project=root / 'project',
+                inventory=root / 'inventory.ini',
+                playbook='local.yml',
+                limit=_ALIASES[0] if lifecycle else 'kaori_remote_pilot',
+                on_event=(lambda event: False) if lifecycle else event_handler,
+                cancel=(
+                    (lambda: mode == 'cancel' and marker.is_file())
+                    if lifecycle
+                    else stream.cancel_callback
+                    if mode == 'deny'
+                    else lambda: invalid
+                ),
+            )
+        )
     except AutomationPilotDenied:
         raise SystemExit(20) from None
-    if mode == 'deny':
+    if lifecycle:
+        if not marker.is_file():
+            raise SystemExit(21)
+        pid_text, start = marker.read_text().split()
+        pid = int(pid_text)
+        if pid <= 1 or pid == os.getpid() or not start.isdecimal():
+            raise SystemExit(21)
+        expected = 'canceled' if mode == 'cancel' else 'timeout'
+        if runner.status != expected or runner.rc != 254:
+            raise SystemExit(22)
+        deadline = time.monotonic() + 5
+        while _local_identity_alive(pid, start) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if _local_identity_alive(pid, start):
+            raise SystemExit(23)
+    elif mode == 'deny':
         # Deliberately incomplete setup result must never become partial facts.
         # Runner may finish before observing cancellation; this is not cessation proof.
         if not incomplete_setup or not stream.cancel_callback():
@@ -155,7 +205,7 @@ def _child(root: Path, mode: str) -> None:
             raise SystemExit(11)
         if runner.status != 'successful' or type(runner.rc) is not int or runner.rc != 0:
             raise SystemExit(12)
-        artifacts = root / 'artifacts' / 'local-callback-qa'
+        artifacts = root / 'artifacts' / 'native-preflight'
         if not artifacts.is_dir():
             raise SystemExit(13)
         if (artifacts / 'stdout').exists():
@@ -194,7 +244,8 @@ class NativeRunnerCallbackTests(unittest.TestCase):
             for name in ('project', 'home', 'local', 'remote', 'tmp'):
                 (root / name).mkdir(mode=0o700)
             write_remote_runner_settings(root)
-            (root / 'project/local.yml').write_text(_PLAYBOOK, encoding='utf-8')
+            playbook = _LIFECYCLE_PLAYBOOK if mode in ('cancel', 'timeout') else _PLAYBOOK
+            (root / 'project/local.yml').write_text(playbook, encoding='utf-8')
             inventory = '[kaori_remote_pilot]\n' + ''.join(
                 f'{alias} ansible_connection=local ansible_host=127.0.0.1\n' for alias in _ALIASES
             )
@@ -242,3 +293,9 @@ class NativeRunnerCallbackTests(unittest.TestCase):
 
     def test_native_incomplete_facts_fail_closed(self) -> None:
         self._run_probe('deny')
+
+    def test_native_local_task_cancellation(self) -> None:
+        self._run_probe('cancel')
+
+    def test_native_local_task_timeout(self) -> None:
+        self._run_probe('timeout')
