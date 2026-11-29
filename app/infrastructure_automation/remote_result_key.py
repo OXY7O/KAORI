@@ -59,7 +59,8 @@ def _read_receipt(
         or now - measurement.measured_at > timedelta(seconds=60)
     ):
         raise _deny()
-    name = 'result-key-' + sha256(canonical_statement(selector)).hexdigest() + '.json'
+    selector_statement: dict[str, object] = {**selector}
+    name = 'result-key-' + sha256(canonical_statement(selector_statement)).hexdigest() + '.json'
     pin = read_authority_file(_AUTHORITY_DIR, 'runtime-root.pub')
     raw = read_authority_file(_AUTHORITY_DIR, name)
     if pin is None or raw is None:
