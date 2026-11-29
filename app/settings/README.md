@@ -151,3 +151,7 @@ Existing authenticated Account GET, exact current-user scope, committed evidence
 ### Shared local password interaction (#5491)
 
 Login and Local Database Account use the shared form-field password toggle and delegated controller. Each field is independently masked by default; confirmation feedback compares in-memory input values only and never replaces WTForms validation. Existing error associations, autocomplete, CSRF, credential ownership, session rotation and audit semantics remain authoritative. Local form opts out of HTMX history caching; no new persistence or external requests. Exact-candidate login/HTMX, no-JS and provider UAT remain pending.
+
+### Timezone input and sync recovery (#5518)
+
+The authenticated browser-timezone JSON endpoint rejects non-object or non-string payloads with `invalid_payload` (HTTP 400) after the existing CSRF check. The shared IANA kernel rejects invalid path-shaped names without raising. Automatic browser sync uses a document-scoped in-flight guard rather than persistent pending markers; a fresh navigation can recover from an interrupted request. Manual/automatic concurrent database update qualification remains open; no new ENV, migration, audit delivery, or display policy.
