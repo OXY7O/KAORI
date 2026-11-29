@@ -175,7 +175,7 @@ def test_archive_operator_exact_scope_and_cas(archive_app, monkeypatch: pytest.M
     monkeypatch.setattr(openbao_credentials, '_verify_inspection_authority', Mock())
     monkeypatch.setattr(openbao_credentials, '_require_current_cluster', Mock())
     reader = Mock(return_value=ArchiveS3CredentialMaterial('archive-access', 'archive-secret'))
-    monkeypatch.setattr(openbao_credentials, 'read_exact_pair', reader)
+    monkeypatch.setattr(openbao_credentials, 'read_exact_material', reader)
 
     with archive_app.app_context():
         openbao_credentials.publish_or_compare('synthetic-token', publish=publish)
