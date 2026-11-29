@@ -575,3 +575,55 @@ signed-proof regression. Retain independent recovery custody; never
 enable key fallback or retire legacy material before separate acceptance.
 Shared startup helper is identical in #5614 and #5618 candidates;
 consolidate and validate both drafts before merging.
+
+
+## PostgreSQL and Redis client startup delivery candidate (#5620)
+
+Preserve the dedicated restricted `kaori_runtime` login, independent
+migrator and administrator roles (#1427/#1528/#5577). Runtime client
+connection material is not native database/Redis server configuration.
+The independent OpenBao PostgreSQL storage DSN, administrator/bootstrap
+credentials, migration identity, service authentication roots and
+recovery custody must remain independently recoverable. Do not place
+their only copy inside OpenBao. Never rotate passwords in this relocation.
+
+Two separate candidate KV v2 scopes:
+`kaori-config/{data,metadata}/application/postgresql-runtime` with
+schema `kaori.secrets.kv2.postgresql_runtime_connection.v1` and literal
+`DATABASE_URL`; and
+`kaori-config/{data,metadata}/application/redis-clients` with schema
+`kaori.secrets.kv2.redis_client_connections.v1` and all four effective
+`REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`,
+`RATELIMIT_STORAGE_URI` values. Preserve exact URI bytes and database
+indices; compare legacy effective values, not merely host/password.
+The Redis candidate permits explicit null REDIS_URL and memory:// for
+limiter only; development unauthenticated URLs need not be secret.
+The initial URL admission is intentionally bounded; unsupported
+drivers/query parameters and privileged DB users deny, not silently
+transform. No connection test or native ACL proof is implied.
+
+Candidate deployment selectors:
+DATABASE_URL_SOURCE=protected-file, DATABASE_OPENBAO_VERSION,
+DATABASE_MATERIAL_FILE; REDIS_CONNECTION_SOURCE=protected-file,
+REDIS_OPENBAO_VERSION, REDIS_MATERIAL_FILE. ENV remains default.
+Selected inputs must be empty in effective application configuration,
+including the nested CELERY broker/backend. Protected material is read
+before extensions initialize. Both selected scopes must qualify before
+any update; nested Celery settings are copied rather than mutating the
+class-level dictionary. No provider network call at startup. The
+initial selection is development-only and denies TestingConfig and
+production, pending the complete deployment contract.
+
+Current DevContainer Compose injects DATABASE_URL and Redis URLs
+explicitly; PostgreSQL bootstrap/migration and other pre-start scripts
+consume ENV directly. Current server boundary scripts similarly read
+DATABASE_URL and separate KAORI_DB_MIGRATION_URL; Redis server receives
+shared secrets.env and its own password is a service bootstrap root.
+These are remaining blockers, not migrated by Flask configuration
+wiring. Before activation, complete consumer inventory, guarded
+pre-start and health/migration delivery, per-service exposure reduction,
+native publication and provenance, coherent restart, least-privilege
+database admission, Celery queue/broker/result and rate-limit regression,
+paired restore and rollback. Do not blank DATABASE_URL in existing
+Compose or enable either selector yet. Preserve first-run behavior
+and the independently held emergency recovery envelope.
