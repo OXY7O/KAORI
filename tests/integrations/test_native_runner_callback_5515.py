@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -24,8 +25,15 @@ _FAILURES = {
     17: 'event JSON retained',
     18: 'unexpected probe exception',
     19: 'incomplete-facts rejection',
+    20: 'Runner settings not effective',
 }
 _ALIASES = ('kaori-1', 'kaori-2', 'kaori-3')
+_RUNNER_SETTINGS = {
+    'suppress_output_file': True,
+    'suppress_ansible_output': True,
+    'job_timeout': 60,
+    'idle_timeout': 30,
+}
 _PLAYBOOK = """---
 - name: Native callback qualification fixture
   hosts: kaori_remote_pilot
@@ -126,15 +134,17 @@ def _child(root: Path, mode: str) -> None:
         ident='local-callback-qa',
         quiet=True,
         suppress_env_files=True,
-        settings={
-            'suppress_output_file': True,
-            'suppress_ansible_output': True,
-            'job_timeout': 60,
-            'idle_timeout': 30,
-        },
+        settings=dict(_RUNNER_SETTINGS),
         event_handler=event_handler,
         cancel_callback=stream.cancel_callback if mode == 'deny' else lambda: invalid,
     )
+    if (
+        runner.config.suppress_output_file is not True
+        or runner.config.suppress_ansible_output is not True
+        or runner.config.job_timeout != _RUNNER_SETTINGS['job_timeout']
+        or runner.config.idle_timeout != _RUNNER_SETTINGS['idle_timeout']
+    ):
+        raise SystemExit(20)
     if mode == 'deny':
         # Deliberately incomplete setup result must never become partial facts.
         # Runner may finish before observing cancellation; this is not cessation proof.
@@ -186,6 +196,11 @@ class NativeRunnerCallbackTests(unittest.TestCase):
             root = Path(directory)
             for name in ('project', 'home', 'local', 'remote', 'tmp', 'env'):
                 (root / name).mkdir(mode=0o700)
+            # Runner 2.4.3 resets API settings when env/settings is absent.
+            # Supply only fixed nonsecret settings; never serialize envvars or credentials.
+            settings_path = root / 'env/settings'
+            settings_path.write_text(json.dumps(_RUNNER_SETTINGS), encoding='ascii')
+            settings_path.chmod(0o600)
             (root / 'project/local.yml').write_text(_PLAYBOOK, encoding='utf-8')
             inventory = '[kaori_remote_pilot]\n' + ''.join(
                 f'{alias} ansible_connection=local ansible_host=127.0.0.1\n' for alias in _ALIASES

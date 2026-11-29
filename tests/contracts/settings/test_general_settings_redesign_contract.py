@@ -203,13 +203,20 @@ def test_compatibility_workspace_keeps_policy_contract_qualification_and_readine
     assert 'hx-target="#compatibility-registry-results"' in registry
     assert 'hx-swap="outerHTML"' in registry
     assert 'hx-push-url="true"' in registry
-    assert 'hx-sync="#compatibility-registry-results:replace"' in registry
+    assert 'hx-sync="#general-settings-page:replace"' in registry
     assert 'method="get"' in registry
     assert "url_for('settings.general')" in registry
     assert re.search(r'<noscript>\s*<button type="submit"', registry)
     assert '>Apply\n' not in registry
-    assert 'hx-target="#general-settings-page"' in registry
-    assert 'Reset</a>' in registry
+    assert 'Reset</a>' not in registry
+    assert 'registry_ui.clear_filters_action(' in results
+    assert "compatibility_registry.search or compatibility_registry.support != 'all'" in results
+    assert "target='#general-settings-page'" in results
+    assert "sync='#general-settings-page:replace'" in results
+    assert results.count('hx-sync="#general-settings-page:replace"') == results.count('hx-get=')
+    assert 'table_ui.filter_input_classes()' in registry
+    assert 'table_ui.filter_select_classes()' in registry
+    assert 'pagination_ui.navigation_classes()' in results
     assert 'data-compatibility-product-detail=' not in registry
 
     assert "compatibility_registry.page_size ~ ' per page'" in registry
@@ -277,6 +284,7 @@ def test_compatibility_workspace_keeps_policy_contract_qualification_and_readine
     assert 'compatibility_page' in results
 
     assert 'PAGE_SIZE = 5' in projection
+    assert projection.count('build_pagination_window(') == 2
     assert "SUPPORT_FILTERS = frozenset({'all', 'includes-current', 'extended-only'})" in projection
     assert "'profiles': qualifications[profile_offset : profile_offset + PAGE_SIZE]" in projection
     assert "'items': listed" in projection

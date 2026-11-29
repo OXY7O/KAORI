@@ -1100,11 +1100,44 @@ def test_settings_personal_activity_without_javascript_uses_get_fallback(
         context.close()
 
 
+def test_settings_compatibility_registry_htmx_filter_and_clear(
+    configured_page: Page,
+    kaori_authenticated_base_url: str,
+) -> None:
+    page = configured_page
+    _login(page, kaori_authenticated_base_url)
+    response = page.goto(
+        f'{kaori_authenticated_base_url}/settings/general?tab=compatibility-versions',
+        wait_until='domcontentloaded',
+    )
+    assert response is not None and response.ok
+    registry = page.locator('#compatibility-registry')
+    search = registry.locator('input[name="compatibility_search"]')
+    support = registry.locator('select[name="compatibility_support"]')
+    clear = registry.get_by_role('link', name='Clear Filters')
+    expect(clear).to_have_count(0)
+    expect(registry.get_by_role('button', name='Apply Filters')).to_have_count(0)
+    search.fill('Prometheus')
+    expect(page).to_have_url(re.compile(r'[?&]compatibility_search=Prometheus(?:&|$)'))
+    expect(search).to_be_focused()
+    expect(registry.locator('#compatibility-registry-results')).not_to_contain_text('MinIO')
+    expect(clear).to_be_visible()
+    support.select_option('includes-current')
+    expect(page).to_have_url(re.compile(r'[?&]compatibility_support=includes-current(?:&|$)'))
+    expect(search).to_have_value('Prometheus')
+    expect(clear).to_have_attribute('hx-sync', '#general-settings-page:replace')
+    clear.click()
+    expect(page).to_have_url(re.compile(r'/settings/general\?tab=compatibility-versions$'))
+    expect(search).to_have_value('')
+    expect(support).to_have_value('all')
+    expect(clear).to_have_count(0)
+
+
 def test_settings_compatibility_registry_without_javascript_uses_get_fallback(
     configured_page: Page,
     kaori_authenticated_base_url: str,
 ) -> None:
-    """Verify native GET, noscript submit and Reset without HTMX or JS."""
+    """Verify native GET, noscript submit and Clear Filters without HTMX or JS."""
     page = configured_page
     _login(page, kaori_authenticated_base_url)
 
@@ -1126,6 +1159,7 @@ def test_settings_compatibility_registry_without_javascript_uses_get_fallback(
         search = registry.locator('input[name="compatibility_search"]')
         expect(search).to_be_visible()
         expect(registry.get_by_role('button', name='Apply Filters')).to_be_visible()
+        expect(registry.get_by_role('link', name='Clear Filters')).to_have_count(0)
 
         search.fill('Prometheus')
         registry.get_by_role('button', name='Apply Filters').click()
@@ -1133,10 +1167,11 @@ def test_settings_compatibility_registry_without_javascript_uses_get_fallback(
         expect(no_js_page.locator('#compatibility-registry-results')).to_contain_text('Prometheus')
         expect(no_js_page.locator('#compatibility-registry-results')).not_to_contain_text('MinIO')
 
-        no_js_page.locator('#compatibility-registry a[href*="tab=compatibility-versions"]').first.click()
+        registry.get_by_role('link', name='Clear Filters').click()
         expect(no_js_page).to_have_url(re.compile(r'/settings/general[?]tab=compatibility-versions(?:&|$)'))
         expect(no_js_page.locator('#compatibility-registry-results')).to_contain_text('MinIO')
         expect(search).to_have_value('')
+        expect(registry.get_by_role('link', name='Clear Filters')).to_have_count(0)
     finally:
         no_js_context.close()
 

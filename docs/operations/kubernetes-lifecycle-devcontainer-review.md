@@ -430,7 +430,10 @@ with no external network, read-only container root and transient tmpfs.
 The regression checks native setup callbacks, recap, absence of a
 synthetic parent environment marker in the replacement child environment
 and gathered local facts, and suppression of retained event JSON and
-stdout/stderr artifacts after normal completion. A second deliberately
+stdout/stderr artifacts after normal completion. Runner 2.4.3 resets
+API settings if `env/settings` is absent; the fixture writes only fixed
+nonsecret settings into its private tmpfs, keeps `suppress_env_files=True`,
+and checks effective output suppression and job/idle timeouts. A second deliberately
 incomplete setup result must be rejected by the streaming collector.
 This verifies a cancellation request and fail-closed result boundary,
 not process-tree/remote-descendant cessation. Native qualification
