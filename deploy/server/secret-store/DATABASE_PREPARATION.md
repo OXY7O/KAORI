@@ -47,3 +47,12 @@ authorization is implied by this document.
 A successful disposable CI test proves database/role SQL behavior only,
 not actual host isolation, pg_hba.conf, TLS, credentials, provider
 initialization, recovery or operational readiness.
+
+## PostgreSQL 16 existing-state verification
+
+The read-only schema verifier checks the effective privilege vocabulary of the
+running PostgreSQL server. It denies TRUNCATE, REFERENCES and TRIGGER on all
+supported versions and MAINTAIN on PostgreSQL 17 and later. PostgreSQL 16 does
+not recognize MAINTAIN. If an older verifier failed on this privilege after
+successful provisioning, pull the corrected verifier and rerun only
+verify-storage-schema.sql; do not reprovision the database or change grants.
