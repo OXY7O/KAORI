@@ -16,7 +16,8 @@
         prefix='audit-records',
         aria_label='Audit Record Sources',
         hx_target='#activity-audit-records',
-        hx_select='#activity-audit-records') }}
+        hx_select='#activity-audit-records',
+        hx_sync='#activity-audit-records:replace') }}
     {% set embedded = true %}
     {% if selected_audit_tab == 'administrative' %}
         {% include "access/activity_audit/partials/_administrative_evidence.html" %}
