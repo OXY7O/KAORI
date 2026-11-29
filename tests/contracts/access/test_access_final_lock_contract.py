@@ -199,3 +199,21 @@ def test_activity_audit_administrative_view_skips_inactive_register() -> None:
     assert 'abort(403)' in admin_branch
     assert 'HX-History-Restore-Request' in routes
     assert "@bp.get('/administrative-evidence')" in routes
+
+
+def test_activity_audit_register_uses_canonical_pagination_and_literal_search() -> None:
+    queries = read('app/platform_operations/notifications/queries.py')
+    activity = queries.split('def get_notification_activity_context(', 1)[1].split('def get_notification_activity_detail(', 1)[0]
+    card = read('app/templates/access/activity_audit/partials/_activity_table_card.html')
+    content = read('app/templates/access/activity_audit/partials/_activity_table_content.html')
+    administrative = read('app/templates/access/activity_audit/partials/_administrative_evidence.html')
+    assert 'rows, pagination = paginate_query(' in activity
+    assert 'search.strip()[:120]' in activity
+    assert activity.count('icontains(normalized_search, autoescape=True)') == 5
+    assert 'Notification.created_at.desc(), Notification.id.desc()' in activity
+    assert 'registry_ui.filter_form(' in card
+    assert 'registry_ui.clear_filters_link(' in card
+    assert 'registry_ui.footer(' in content
+    assert 'noscript_submit=true' in content and 'noscript_submit=true' in administrative
+    assert 'Apply Filters' in card and 'Apply Filters' in administrative
+    assert 'No Activity Register records match' in content
