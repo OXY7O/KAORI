@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -28,12 +27,6 @@ _FAILURES = {
     20: 'Runner settings not effective',
 }
 _ALIASES = ('kaori-1', 'kaori-2', 'kaori-3')
-_RUNNER_SETTINGS = {
-    'suppress_output_file': True,
-    'suppress_ansible_output': True,
-    'job_timeout': 60,
-    'idle_timeout': 30,
-}
 _PLAYBOOK = """---
 - name: Native callback qualification fixture
   hosts: kaori_remote_pilot
@@ -62,6 +55,10 @@ def _child(root: Path, mode: str) -> None:
         RemoteFactsStream,
         RemoteFactsTarget,
         _verify_stats,
+    )
+    from app.infrastructure_automation.remote_runner_settings import (
+        remote_runner_settings,
+        require_effective_runner_settings,
     )
     from app.infrastructure_automation.source import AutomationPilotDenied
 
@@ -134,17 +131,14 @@ def _child(root: Path, mode: str) -> None:
         ident='local-callback-qa',
         quiet=True,
         suppress_env_files=True,
-        settings=dict(_RUNNER_SETTINGS),
+        settings=remote_runner_settings(),
         event_handler=event_handler,
         cancel_callback=stream.cancel_callback if mode == 'deny' else lambda: invalid,
     )
-    if (
-        runner.config.suppress_output_file is not True
-        or runner.config.suppress_ansible_output is not True
-        or runner.config.job_timeout != _RUNNER_SETTINGS['job_timeout']
-        or runner.config.idle_timeout != _RUNNER_SETTINGS['idle_timeout']
-    ):
-        raise SystemExit(20)
+    try:
+        require_effective_runner_settings(runner.config)
+    except AutomationPilotDenied:
+        raise SystemExit(20) from None
     if mode == 'deny':
         # Deliberately incomplete setup result must never become partial facts.
         # Runner may finish before observing cancellation; this is not cessation proof.
@@ -192,15 +186,14 @@ class NativeRunnerCallbackTests(unittest.TestCase):
     def _run_probe(self, mode: str) -> None:
         # In CI this runs inside the existing non-root image with --network none.
         # Use only an explicit environment, not Runner envvars merged with parent.
-        with TemporaryDirectory(prefix='kaori-native-qa-', dir='/dev/shm') as directory:
+        from app.infrastructure_automation.ephemeral_ssh import _worker_tmpfs_root
+        from app.infrastructure_automation.remote_runner_settings import write_remote_runner_settings
+
+        with TemporaryDirectory(prefix='kaori-native-qa-', dir=_worker_tmpfs_root()) as directory:
             root = Path(directory)
-            for name in ('project', 'home', 'local', 'remote', 'tmp', 'env'):
+            for name in ('project', 'home', 'local', 'remote', 'tmp'):
                 (root / name).mkdir(mode=0o700)
-            # Runner 2.4.3 resets API settings when env/settings is absent.
-            # Supply only fixed nonsecret settings; never serialize envvars or credentials.
-            settings_path = root / 'env/settings'
-            settings_path.write_text(json.dumps(_RUNNER_SETTINGS), encoding='ascii')
-            settings_path.chmod(0o600)
+            write_remote_runner_settings(root)
             (root / 'project/local.yml').write_text(_PLAYBOOK, encoding='utf-8')
             inventory = '[kaori_remote_pilot]\n' + ''.join(
                 f'{alias} ansible_connection=local ansible_host=127.0.0.1\n' for alias in _ALIASES

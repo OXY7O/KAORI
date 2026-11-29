@@ -21,6 +21,7 @@ from app.infrastructure_automation.remote_preflight_source import (
     RemoteSourceSnapshot,
     _read_pinned_blob,
 )
+from app.infrastructure_automation.remote_runner_settings import write_remote_runner_settings
 from app.infrastructure_automation.source import AutomationPilotDenied
 
 
@@ -135,13 +136,16 @@ def prepare_remote_runner_inputs(
             root.chmod(0o700)
             home = root / 'home'
             local = root / 'local'
-            for path in (home, local):
+            tmp = root / 'tmp'
+            for path in (home, local, tmp):
                 path.mkdir(mode=0o700)
                 path.chmod(0o700)
+            write_remote_runner_settings(root)
             env = {
                 'PATH': '/usr/local/bin:/usr/bin:/bin',
                 'HOME': str(home),
                 'LANG': 'C.UTF-8',
+                'TMPDIR': str(tmp),
                 'ANSIBLE_CONFIG': str(source.root / 'ansible/ansible.cfg'),
                 'ANSIBLE_LOCAL_TEMP': str(local),
                 'ANSIBLE_HOST_KEY_CHECKING': 'True',
