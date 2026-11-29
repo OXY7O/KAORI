@@ -18,7 +18,7 @@ from app.infrastructure_automation.remote_result_handoff import (
     _timestamp,
     verify_remote_result_handoff,
 )
-from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence, _AUTHORITY_DIR
+from app.infrastructure_automation.remote_runtime_measurement import _AUTHORITY_DIR, RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
     canonical_statement,
@@ -54,9 +54,7 @@ def _read_receipt(
         or measurement.runtime_activation_authorized is not False
         or measurement.execution_authorized is not False
         or measurement.mutation_authorized is not False
-        or any(
-            value.utcoffset() is None for value in (measurement.measured_at, measurement.expires_at, now)
-        )
+        or any(value.utcoffset() is None for value in (measurement.measured_at, measurement.expires_at, now))
         or not measurement.measured_at <= now < measurement.expires_at
         or now - measurement.measured_at > timedelta(seconds=60)
     ):
