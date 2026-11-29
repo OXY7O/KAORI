@@ -13,6 +13,7 @@ from sqlalchemy.orm import joinedload
 
 from app.common.celery_queue_health import get_cached_celery_topology, get_queue_readiness
 from app.common.job_execution_presentation import present_job_execution
+from app.common.pagination import paginate_query
 from app.extensions.db import db
 from app.models.job import JobExecution, JobExecutionSubscriber
 from app.models.notification import Notification
@@ -414,12 +415,10 @@ def get_notification_activity_context(
     search: str,
     include_summary: bool = True,
 ) -> dict[str, Any]:
-    normalized_page = max(page, 1)
-    normalized_per_page = per_page if per_page in ACTIVITY_PER_PAGE_OPTIONS else ACTIVITY_PER_PAGE_OPTIONS[0]
     normalized_status = status if status in ALLOWED_STATUSES else 'all'
     normalized_category = category if category in _AUDIT_CATEGORY_ORDER else 'all'
     normalized_time_range = time_range if time_range in _ACTIVITY_TIME_RANGES else '7d'
-    normalized_search = search.strip()
+    normalized_search = search.strip()[:120]
     normalized_actor_key = _normalize_actor_filter(actor_key)
 
     filtered_query = Notification.query
@@ -438,24 +437,21 @@ def get_notification_activity_context(
         filtered_query = filtered_query.filter(Notification.created_at >= cutoff)
 
     if normalized_search:
-        pattern = f'%{normalized_search}%'
         filtered_query = filtered_query.filter(
             or_(
-                Notification.title.ilike(pattern),
-                Notification.message.ilike(pattern),
-                Notification.detail.ilike(pattern),
-                Notification.event_type.ilike(pattern),
-                Notification.actor_label.ilike(pattern),
+                Notification.title.icontains(normalized_search, autoescape=True),
+                Notification.message.icontains(normalized_search, autoescape=True),
+                Notification.detail.icontains(normalized_search, autoescape=True),
+                Notification.event_type.icontains(normalized_search, autoescape=True),
+                Notification.actor_label.icontains(normalized_search, autoescape=True),
             )
         )
 
-    pagination = filtered_query.order_by(
-        Notification.created_at.desc(),
-        Notification.id.desc(),
-    ).paginate(
-        page=normalized_page,
-        per_page=normalized_per_page,
-        error_out=False,
+    rows, pagination = paginate_query(
+        filtered_query.order_by(Notification.created_at.desc(), Notification.id.desc()),
+        page=page,
+        per_page=per_page,
+        allowed_per_page=ACTIVITY_PER_PAGE_OPTIONS,
     )
 
     actor_rows = (
@@ -468,7 +464,6 @@ def get_notification_activity_context(
         .order_by(func.max(Notification.actor_label).asc(), Notification.actor_key.asc())
         .all()
     )
-    pagination_total = int(pagination.total or 0)
 
     context: dict[str, Any] = {
         'items': [
@@ -476,7 +471,7 @@ def get_notification_activity_context(
                 notification,
                 include_metadata=False,
             )
-            for notification in pagination.items
+            for notification in rows
         ],
         'filters': {
             'actor_key': normalized_actor_key,
@@ -500,19 +495,7 @@ def get_notification_activity_context(
             ('90d', '90 Days'),
             ('all', 'All Hot Records'),
         ],
-        'pagination': {
-            'page': pagination.page,
-            'per_page': pagination.per_page,
-            'total': pagination_total,
-            'pages': max(int(pagination.pages or 0), 1),
-            'start_item': ((pagination.page - 1) * pagination.per_page + 1) if pagination_total else 0,
-            'end_item': min(pagination.page * pagination.per_page, pagination_total),
-            'has_prev': pagination.has_prev,
-            'has_next': pagination.has_next,
-            'prev_num': pagination.prev_num,
-            'next_num': pagination.next_num,
-            'allowed_per_page': ACTIVITY_PER_PAGE_OPTIONS,
-        },
+        'pagination': pagination,
     }
 
     if include_summary:

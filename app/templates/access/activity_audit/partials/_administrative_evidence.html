@@ -192,7 +192,7 @@
     {% else %}
         {% set empty_state_icon = "file-clock" %}
         {% set empty_state_title = "No Administrative Source Evidence" %}
-        {% set empty_state_description = "No committed hot AuditEvent records exist for this source scope." %}
+        {% set empty_state_description = "No committed hot AuditEvent records match the selected source scope and filters." %}
         {% set empty_state_min_height = "min-h-[260px]" %}
         {% include "components/states/_empty_state.html" %}
     {% endif %}
@@ -213,5 +213,5 @@
         rows_aria_label='Administrative Events per page',
         control_name='administrative-evidence',
         page_param='admin_page',
-        per_page_param='admin_per_page') }}
+        per_page_param='admin_per_page', noscript_submit=true) }}
 </section>
