@@ -1,4 +1,4 @@
-"""Operator-only internal secret store status; no root token or initialization mutation."""
+"""Operator-only local Secret Store status and explicitly authorized bootstrap."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from flask.cli import with_appcontext
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import (
     apply_bootstrap,
+    rotate_registration,
     verify_registered_internal,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
@@ -178,3 +179,25 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
     except Exception:
         raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')
+
+
+@click.command('rotate-internal-openbao-registration', short_help='Replace the exact local registration SecretID.')
+@click.option('--cluster-id', required=True)
+@with_appcontext
+def rotate_internal_openbao_registration(cluster_id: str) -> None:
+    _internal_endpoint()
+    if os.getenv('APP_ENV') != 'development' or current_app.config.get('APP_ENV') != 'development':
+        raise click.ClickException('Explicit local development is required.')
+    click.confirm('Replace the existing scoped registration credential without replacing provider identity?', abort=True)
+    token = click.prompt('Transient native recovery root token', hide_input=True)
+    try:
+        identity, retired = rotate_registration(cluster_id, token)
+    except Exception:
+        raise click.ClickException('Registration rotation blocked; inspect native issuance and stored identity.') from None
+    finally:
+        del token
+    click.echo(f'Registration rotation committed: canonical integration ID {identity}.')
+    if not retired:
+        click.echo('Old SecretID retirement not confirmed; review native expiry/revocation independently.')
+        raise click.ClickException('Rotation committed but retirement remains pending.')
+    click.echo('Old SecretID retirement request accepted; native lifecycle evidence remains required.')

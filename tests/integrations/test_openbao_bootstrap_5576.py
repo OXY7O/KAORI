@@ -52,3 +52,35 @@ def test_existing_registration_missing_objects_fails_closed(monkeypatch):
     with pytest.raises(SecretProviderError):
         bootstrap.apply_bootstrap('fixture', 'token')
     transport._request.assert_not_called()
+
+
+def test_registration_rotation_commits_before_old_native_retirement(monkeypatch):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.service import OpenBaoConnectionInput
+
+    row = Mock(integration_instance_id=12)
+    previous = OpenBaoConnectionInput(
+        'Internal', 'internal', bootstrap.ENDPOINT, 'fixture',
+        bootstrap.REGISTRATION_MOUNT, 'fixture-role', 'old-secret',
+    )
+    transport = Mock()
+    transport._request.return_value = (200, {'data': {'secret_id': 'new-secret'}})
+    monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
+    monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root'], 'role_id': 'fixture-role'})
+    monkeypatch.setattr(bootstrap, '_plan', lambda *args: [])
+    monkeypatch.setattr(bootstrap, '_registered', lambda *args, **kwargs: row)
+    monkeypatch.setattr(bootstrap, 'connection_values', lambda _: previous)
+    monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
+    monkeypatch.setattr(bootstrap, '_verify_registration_policy', Mock())
+    monkeypatch.setattr(bootstrap, 'verify_connection', Mock())
+    monkeypatch.setattr(bootstrap, 'stage_operational_activity', Mock())
+    session = Mock()
+    monkeypatch.setattr(bootstrap, 'db', Mock(session=session))
+
+    def retire(*args, **kwargs):
+        session.commit.assert_called_once()
+        assert row.secret_id == 'new-secret'
+        assert args[-1] == 'old-secret'
+        return True
+
+    monkeypatch.setattr(bootstrap, '_retire_registration_secret', retire)
+    assert bootstrap.rotate_registration('fixture', 'root-fixture') == (12, True)

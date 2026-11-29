@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|prepare-recovery|inspect|bootstrap|start|resume|backup|upgrade|restore PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|prepare-recovery|inspect|bootstrap|rotate-registration|start|resume|backup|upgrade|restore PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -210,6 +210,14 @@ case "$action" in
       verify_registration
       printf '%s\n' "$cluster_id" > "$state/cluster-id"
     fi
+    ;;
+  rotate-registration)
+    [[ $# -eq 0 ]] || abort 'rotation takes no additional arguments'
+    require_same_source
+    confirm 'Confirm exclusive native recovery authority and exact registration replacement'
+    "${compose[@]}" exec -u vscode workspace flask --app run:app \
+      rotate-internal-openbao-registration --cluster-id "$cluster_id"
+    verify_registration
     ;;
   start)
     [[ $# -eq 0 ]] || abort 'start takes no additional arguments'
