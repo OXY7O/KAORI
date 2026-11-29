@@ -491,6 +491,35 @@ is denied. This requires an outer per-execution isolation/watchdog; it is
 not safe in a shared Celery/Flask process and does not establish remote
 cessation. Requalification of actual native tests is required.
 
+### Disposable PID namespace watchdog candidate (#5550)
+
+The native local lifecycle candidate under #5545 was qualified at
+`0298b16` (scoped workflow 46225955129, 109 regressions and four
+actual native tests, zero skips) and merged to temporary review holding
+at `76e1d27` with identical Git tree. That did not establish a hard
+outer deadline if the supervisor itself hangs.
+
+A private outer watchdog now requires non-root, single-threaded PID 1
+with no pre-existing children in a disposable per-execution Linux PID
+namespace. It owns a single forked internal callback, a monotonic bounded
+deadline (75 seconds maximum), fixed exit categories (0 success, 124
+deadline, 125 denial) and rejects success if an adopted child survives.
+Namespace init exit terminates its remaining local descendants, even
+separate sessions. Existing native supervisor remains responsible for
+ordinary Runner cessation. Neither primitive is a remote transport
+permit. The existing worker CI adds local synthetic success, residual
+child and hang cases with fixed start markers and independent container
+runtime exit inspection. Actual qualification is pending.
+
+A future runtime must independently enforce the private PID/mount
+namespace, dedicated tmpfs lifetime, minimal replacement environment,
+outer runtime deadline and teardown if init itself fails. PID 1 is not
+deployment attestation. No Docker socket, privileged launcher, arbitrary
+command input, shared Celery invocation or remote JobExecution is
+introduced. Local namespace exit cannot attest remote SSH cessation.
+OpenBao provider UAT, immutable inventory and scoped credentials remain
+separate; no ENV cutover or VM operation.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
