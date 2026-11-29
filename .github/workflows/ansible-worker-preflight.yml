@@ -11,6 +11,7 @@ on:
       - kaori/issue-5545-native-runner-lifecycle
       - kaori/issue-5550-isolated-execution-watchdog
       - kaori/issue-5552-supervised-native-facts
+      - kaori/issue-5555-signed-facts-handoff
   pull_request:
     branches:
       - kaori/staging
@@ -33,6 +34,8 @@ on:
       - tests/integrations/test_automation_inventory_store_5257.py
       - tests/integrations/test_automation_inventory_receipt_5257.py
       - tests/integrations/test_native_runner_callback_5515.py
+      - app/infrastructure_automation/remote_result_handoff.py
+      - tests/integrations/test_remote_result_handoff_5555.py
 
 permissions:
   contents: read
@@ -62,7 +65,8 @@ jobs:
             tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
             tests/integrations/test_native_runner_callback_5515.py \
             tests/integrations/test_remote_runner_execution_5545.py \
-            tests/integrations/test_remote_execution_watchdog_5550.py
+            tests/integrations/test_remote_execution_watchdog_5550.py \
+            tests/integrations/test_remote_result_handoff_5555.py
       - name: Ruff format
         run: |
           # --diff is read-only and fails when formatting differs, with exact repair evidence.
@@ -73,7 +77,8 @@ jobs:
             tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
             tests/integrations/test_native_runner_callback_5515.py \
             tests/integrations/test_remote_runner_execution_5545.py \
-            tests/integrations/test_remote_execution_watchdog_5550.py
+            tests/integrations/test_remote_execution_watchdog_5550.py \
+            tests/integrations/test_remote_result_handoff_5555.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests
@@ -84,7 +89,8 @@ jobs:
             tests/integrations/test_automation_inventory_store_5257.py \
             tests/integrations/test_automation_inventory_receipt_5257.py \
             tests/integrations/test_remote_runner_execution_5545.py \
-            tests/integrations/test_remote_execution_watchdog_5550.py
+            tests/integrations/test_remote_execution_watchdog_5550.py \
+            tests/integrations/test_remote_result_handoff_5555.py
       - name: Validate Celery and Flask CLI registration
         run: |
           python - <<'PY'

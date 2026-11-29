@@ -1,0 +1,127 @@
+"""Synthetic signature and exact partial result contract; no runtime or provider I/O."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from app.infrastructure_automation.remote_preflight_facts import RemoteFactsReview, RemoteFactsTarget, RemoteLinuxFacts
+from app.infrastructure_automation.remote_result_handoff import (
+    RemoteResultBinding,
+    verify_remote_result_handoff,
+)
+from app.infrastructure_automation.source import AutomationPilotDenied
+from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
+
+_NOW = datetime(2026, 11, 29, tzinfo=UTC)
+_TARGETS = tuple(
+    RemoteFactsTarget(f'kaori-{i}', f'00000000-0000-4000-8000-{i:012d}', role)
+    for i, role in enumerate(('control_plane', 'worker', 'worker'), 1)
+)
+_BINDING = RemoteResultBinding('00000000-0000-4000-8000-000000000010', 'a' * 64, *('b' * 64,) * 5)
+
+
+def _payload():
+    hosts = tuple(
+        RemoteLinuxFacts(
+            target.asset_id,
+            target.role,
+            'Ubuntu',
+            '24.04',
+            '6.8.0',
+            'x86_64',
+            'apt',
+            '3.12.0',
+            2,
+            4096,
+            40,
+            20,
+            1000,
+            True,
+            True,
+        )
+        for target in _TARGETS
+    )
+    return {
+        'schema': 'kaori.automation.remote_facts_handoff.v1',
+        'binding': asdict(_BINDING),
+        'issued_at': _NOW.isoformat(),
+        'expires_at': (_NOW + timedelta(minutes=2)).isoformat(),
+        'facts': RemoteFactsReview(hosts).committed_summary(),
+    }
+
+
+def _wire(key, payload):
+    return canonical_statement({'payload': payload, 'signature': key.sign(canonical_statement(payload)).hex()})
+
+
+def _verify(key, wire, **overrides):
+    kwargs = {
+        'binding': _BINDING,
+        'targets': _TARGETS,
+        'verification_key': key.public_key(),
+        'not_before': _NOW - timedelta(seconds=1),
+        'not_after': _NOW + timedelta(minutes=3),
+        'now': _NOW,
+    }
+    return verify_remote_result_handoff(wire, **{**kwargs, **overrides})
+
+
+def test_signed_exact_partial_result():
+    key = Ed25519PrivateKey.generate()
+    result = _verify(key, _wire(key, _payload()))
+    assert len(result.facts.hosts) == 3
+    assert result.execution_authorized is False
+    assert result.facts.committed_summary()['full_preflight_verified'] is False
+
+
+@pytest.mark.parametrize(
+    'field',
+    ['job_public_id', 'attempt_nonce', 'parameter_fingerprint', 'source_review_fingerprint',
+     'worker_review_fingerprint', 'target_review_fingerprint', 'runtime_evidence_fingerprint'],
+)
+def test_signed_foreign_scope_denied(field):
+    key = Ed25519PrivateKey.generate()
+    value = '00000000-0000-4000-8000-000000000011' if field == 'job_public_id' else 'c' * 64
+    with pytest.raises(AutomationPilotDenied):
+        _verify(key, _wire(key, _payload()), binding=replace(_BINDING, **{field: value}))
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'capacity_sufficient': False},
+        {'cpu_count': True},
+        {'root_available_gib': 41},
+        {'os_supported': False},
+        {'asset_id': '00000000-0000-4000-8000-000000000009'},
+        {'role': 'worker'},
+        {'extra': 'raw'},
+    ],
+)
+def test_signed_invalid_host_denied(change):
+    key = Ed25519PrivateKey.generate()
+    payload = _payload()
+    payload['facts']['hosts'][0].update(change)
+    with pytest.raises(AutomationPilotDenied):
+        _verify(key, _wire(key, payload))
+
+
+def test_signature_time_size_and_authority_denials():
+    key = Ed25519PrivateKey.generate()
+    payload = _payload()
+    wire = _wire(key, payload)
+    with pytest.raises(AutomationPilotDenied):
+        _verify(Ed25519PrivateKey.generate(), wire)
+    with pytest.raises(AutomationPilotDenied):
+        _verify(key, wire, now=_NOW + timedelta(minutes=2))
+    with pytest.raises(AutomationPilotDenied):
+        _verify(key, wire + b' ')
+    with pytest.raises(AutomationPilotDenied):
+        _verify(key, b' ' * 16385)
+    payload['facts']['full_preflight_verified'] = True
+    with pytest.raises(AutomationPilotDenied):
+        _verify(key, _wire(key, payload))
