@@ -422,6 +422,22 @@ callback ordering, artifact/stdout suppression, environment/process
 isolation, termination behavior and native admission remain unqualified.
 No launcher or admitted caller is enabled.
 
+### Native local-only Runner callback QA (#5515)
+
+The existing Ansible Worker Pilot Preflight builds the pinned non-root
+automation-worker image and executes a local-only three-alias fixture
+with no external network, read-only container root and transient tmpfs.
+The regression checks native setup callbacks, recap, absence of a
+synthetic parent environment marker in the replacement child environment
+and gathered local facts, and suppression of retained event JSON and
+stdout/stderr artifacts after normal completion. A second deliberately
+incomplete setup result must be rejected by the streaming collector.
+This verifies a cancellation request and fail-closed result boundary,
+not process-tree/remote-descendant cessation. Native qualification
+requires a successful exact-head workflow result; do not treat the
+test source, skipped cases or workflow scheduling as PASS. No upstream
+source, credentials, SSH transport, canonical job or admission is used.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
