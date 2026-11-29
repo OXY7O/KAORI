@@ -240,3 +240,16 @@ def test_source_only_activation_intent_is_distinct_from_runtime_target(target_re
     ) == ('runtime_activation_required', None)
     connection.enabled = True
     assert target_service.review_source_only_activation_intent(**kwargs) is None
+
+
+def test_private_preparation_scope_preserves_intent_and_member_identity(target_records):
+    connection, assignments, _preview, _receipt, _access, now = target_records
+    connection.enabled = False
+    kwargs = {'actor_id': 7, 'connection_id': 31, 'now': now}
+    scope = target_service._review_source_only_runtime_scope(**kwargs)
+    assert scope is not None
+    assert scope.intent == target_service.review_source_only_activation_intent(**kwargs)
+    assert tuple(item.asset_id for item in scope.targets) == tuple(item.host_id for item in assignments)
+    assert tuple(item.alias for item in scope.targets) == tuple(f'kaori-{item.id}' for item in assignments)
+    assert target_service.review_remote_preflight_target(**kwargs) is None
+    assert connection.enabled is False

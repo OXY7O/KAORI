@@ -672,6 +672,28 @@ pending. #5562 owns the separate source-only-to-admitted runtime
 transition and preserves fingerprint-domain separation; no manual
 connection enable or upstream source repin.
 
+### Locked runtime preparation scope (#5562)
+
+Concurrent result staging qualified at `fd53232` (46234853205:
+seven actual PostgreSQL cases, 156 focused cases, 32 lifecycle
+fence cases and 16 Report cases; four scoped jobs PASS) and
+merged to temporary holding `0f6a0bd` with identical tree.
+The source-only evaluator now retains exact bounded member identity
+in a private preparation scope while preserving the existing public
+activation intent and its fingerprint. The original enabled target
+gate and source-only CLI output are unchanged. A private resolver
+reuses current maker/checker request, acknowledgement, source-only
+target and signed measurement readers under caller-owned transaction
+locks, rechecks the scope after measurement, and derives a separate
+non-authorizing preparation fingerprint and earliest expiry.
+This avoids treating a manually enabled connection or historical
+review target as admission. An independently reviewed admitted
+runtime identity/transition, upstream acceptance, real measured
+worker and scoped credential/material operation still must be
+implemented and accepted. No connection enablement, provider read,
+worker dispatch, result commit or mutation. Synthetic scope regression
+and unchanged activation/currentness tests pending.
+
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
