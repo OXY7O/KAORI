@@ -4,22 +4,7 @@ from flask_wtf import FlaskForm
 from wtforms import HiddenField, RadioField, SelectField, SubmitField
 from wtforms.validators import DataRequired, Optional
 
-from app.common.timezone import timezone_choices
-
-_LOCALE_CHOICES = [
-    ('en-US', 'English (United States)'),
-    ('id-ID', 'Bahasa Indonesia (Indonesia)'),
-]
-_DATE_FORMAT_CHOICES = [
-    ('day_month_year', '17 Jul 2026'),
-    ('year_month_day', '2026-07-17'),
-    ('day_month_numeric', '17/07/2026'),
-    ('month_day_numeric', '07/17/2026'),
-]
-_TIME_FORMAT_CHOICES = [
-    ('24h', '24-hour · 15:04'),
-    ('12h', '12-hour · 03:04 PM'),
-]
+from app.common.timezone import date_format_choices, locale_choices, time_format_choices, timezone_choices
 
 
 class TimezonePreferenceForm(FlaskForm):
@@ -43,17 +28,17 @@ class TimezonePreferenceForm(FlaskForm):
 class RegionalFormatForm(FlaskForm):
     locale = SelectField(
         'Regional locale',
-        choices=_LOCALE_CHOICES,
+        choices=locale_choices(),
         validators=[DataRequired()],
     )
     date_format = SelectField(
         'Date format',
-        choices=_DATE_FORMAT_CHOICES,
+        choices=date_format_choices(),
         validators=[DataRequired()],
     )
     time_format = SelectField(
         'Time format',
-        choices=_TIME_FORMAT_CHOICES,
+        choices=time_format_choices(),
         validators=[DataRequired()],
     )
     submit_regional = SubmitField('Save')

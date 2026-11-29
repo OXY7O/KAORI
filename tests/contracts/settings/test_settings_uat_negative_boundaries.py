@@ -492,3 +492,25 @@ def test_timezone_pending_guard_is_document_scoped() -> None:
     assert 'let syncPending = false' in script
     assert 'if (syncPending) return' in script
     assert 'sessionStorage' not in script
+
+
+def test_general_preference_forms_share_canonical_choices_and_error_references() -> None:
+    from app.common.timezone import date_format_choices, locale_choices, time_format_choices
+
+    app = _settings_app()
+    with app.test_request_context('/settings/general'):
+        form = RegionalFormatForm()
+        assert form.locale.choices == locale_choices()
+        assert form.date_format.choices == date_format_choices()
+        assert form.time_format.choices == time_format_choices()
+
+    root = Path(__file__).resolve().parents[3] / 'app/templates/settings/general/partials'
+    regional = (root / '_regional_format.html').read_text(encoding='utf-8')
+    timezone = (root / '_time_locale.html').read_text(encoding='utf-8')
+    for field in ('locale', 'date_format', 'time_format'):
+        assert f"aria_invalid='true' if regional_form.{field}.errors else 'false'" in regional
+        assert f"aria_describedby=regional_form.{field}.id ~ '-errors'" in regional
+        assert f'id="{{{{ regional_form.{field}.id }}}}-errors"' in regional
+    for reference in ('timezone-mode-errors', 'timezone-value-errors'):
+        assert f'aria-describedby="{reference}"' in timezone
+        assert f'id="{reference}"' in timezone

@@ -155,3 +155,7 @@ Login and Local Database Account use the shared form-field password toggle and d
 ### Timezone input and sync recovery (#5518)
 
 The authenticated browser-timezone JSON endpoint rejects non-object or non-string payloads with `invalid_payload` (HTTP 400) after the existing CSRF check. The shared IANA kernel rejects invalid path-shaped names without raising. Automatic browser sync uses a document-scoped in-flight guard rather than persistent pending markers; a fresh navigation can recover from an interrupted request. Manual/automatic concurrent database update qualification remains open; no new ENV, migration, audit delivery, or display policy.
+
+### General preference field consistency (#5519)
+
+Regional form choices consume the common timezone kernel rather than duplicate option definitions. Time Zone mode/value and Regional Format controls associate server errors with their inputs via aria-invalid, aria-describedby and conditional alert containers. Existing saved preview, submit semantics, CSRF, layout and presentation-only preference boundary remain unchanged. Exact-candidate browser acceptance pending.

@@ -60,13 +60,15 @@
                                aria-hidden="true"></i>
                             Regional Locale
                         </label>
-                        {{ regional_form.locale(class_='mt-3 h-11 w-full rounded-xl border border-outline-default bg-surface-card px-3 text-sm font-semibold text-content-primary outline-none transition focus:border-kaori-primary focus:ring-4 focus:ring-kaori-primary/10') }}
+                        {{ regional_form.locale(class_='mt-3 h-11 w-full rounded-xl border border-outline-default bg-surface-card px-3 text-sm font-semibold text-content-primary outline-none transition focus:border-kaori-primary focus:ring-4 focus:ring-kaori-primary/10', aria_invalid='true' if regional_form.locale.errors else 'false', aria_describedby=regional_form.locale.id ~ '-errors') }}
                         <p class="mt-2 text-xs leading-5 text-content-muted">
                             Formats regional labels and dates; interface language stays unchanged.
                         </p>
-                        {% for error in regional_form.locale.errors %}
-                            <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
-                        {% endfor %}
+                        <div id="{{ regional_form.locale.id }}-errors" {% if regional_form.locale.errors %}role="alert"{% endif %}>
+                            {% for error in regional_form.locale.errors %}
+                                <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
+                            {% endfor %}
+                        </div>
                     </div>
                     <div class="border-t border-outline-subtle py-4 lg:border-t-0 lg:px-5">
                         <label for="{{ regional_form.date_format.id }}"
@@ -76,11 +78,13 @@
                                aria-hidden="true"></i>
                             Date Format
                         </label>
-                        {{ regional_form.date_format(class_='mt-3 h-11 w-full rounded-xl border border-outline-default bg-surface-card px-3 text-sm font-semibold text-content-primary outline-none transition focus:border-kaori-primary focus:ring-4 focus:ring-kaori-primary/10') }}
+                        {{ regional_form.date_format(class_='mt-3 h-11 w-full rounded-xl border border-outline-default bg-surface-card px-3 text-sm font-semibold text-content-primary outline-none transition focus:border-kaori-primary focus:ring-4 focus:ring-kaori-primary/10', aria_invalid='true' if regional_form.date_format.errors else 'false', aria_describedby=regional_form.date_format.id ~ '-errors') }}
                         <p class="mt-2 text-xs leading-5 text-content-muted">Sets the date format across KAORI views and reports.</p>
-                        {% for error in regional_form.date_format.errors %}
-                            <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
-                        {% endfor %}
+                        <div id="{{ regional_form.date_format.id }}-errors" {% if regional_form.date_format.errors %}role="alert"{% endif %}>
+                            {% for error in regional_form.date_format.errors %}
+                                <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
+                            {% endfor %}
+                        </div>
                     </div>
                     <div class="border-t border-outline-subtle py-4 lg:border-t-0 lg:pl-5">
                         <label for="{{ regional_form.time_format.id }}"
@@ -90,13 +94,15 @@
                                aria-hidden="true"></i>
                             Time Format
                         </label>
-                        {{ regional_form.time_format(class_='mt-3 h-11 w-full rounded-xl border border-outline-default bg-surface-card px-3 text-sm font-semibold text-content-primary outline-none transition focus:border-kaori-primary focus:ring-4 focus:ring-kaori-primary/10') }}
+                        {{ regional_form.time_format(class_='mt-3 h-11 w-full rounded-xl border border-outline-default bg-surface-card px-3 text-sm font-semibold text-content-primary outline-none transition focus:border-kaori-primary focus:ring-4 focus:ring-kaori-primary/10', aria_invalid='true' if regional_form.time_format.errors else 'false', aria_describedby=regional_form.time_format.id ~ '-errors') }}
                         <p class="mt-2 text-xs leading-5 text-content-muted">
                             Select 24-hour or 12-hour clock rendering for user-facing timestamps.
                         </p>
-                        {% for error in regional_form.time_format.errors %}
-                            <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
-                        {% endfor %}
+                        <div id="{{ regional_form.time_format.id }}-errors" {% if regional_form.time_format.errors %}role="alert"{% endif %}>
+                            {% for error in regional_form.time_format.errors %}
+                                <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
+                            {% endfor %}
+                        </div>
                     </div>
                 </div>
             </section>
