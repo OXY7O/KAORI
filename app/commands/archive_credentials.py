@@ -37,5 +37,7 @@ def archive_credentials_store(action: str) -> None:
     except click.Abort:
         raise
     except Exception:
-        raise click.ClickException('Archive credential store operation failed; check scoped access and exact version.') from None
+        raise click.ClickException(
+            'Archive credential store operation failed; check scoped access and exact version.'
+        ) from None
     click.echo(f'Archive credential store {action}: PASS (version {version}; material not displayed).')

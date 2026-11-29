@@ -39,10 +39,9 @@ def _configured_secrets() -> tuple[str, ...]:
             material = current_app.extensions.get(_KEYRING_EXTENSION)
             if source != 'protected-file' or not isinstance(material, IntegrationKeyring):
                 raise CredentialEncryptionError('Integration encryption keyring is unavailable or unqualified.')
-            if (
-                current_app.config.get('INTEGRATION_CREDENTIAL_KEY') not in (None, '')
-                or current_app.config.get('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') not in (None, '')
-            ):
+            if current_app.config.get('INTEGRATION_CREDENTIAL_KEY') not in (None, '') or current_app.config.get(
+                'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS'
+            ) not in (None, ''):
                 raise CredentialEncryptionError('Mixed integration encryption keyring sources are not permitted.')
             return (material.current, *material.previous)
         configured = str(current_app.config.get('INTEGRATION_CREDENTIAL_KEY') or '').strip()

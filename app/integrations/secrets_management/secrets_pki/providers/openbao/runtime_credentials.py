@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable
-from typing import TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.orm import defer
@@ -17,11 +16,13 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     _verify_inspection_authority,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
-from app.integrations.secrets_management.secrets_pki.providers.openbao.service import local_provider_enabled, verify_health
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    local_provider_enabled,
+    verify_health,
+)
 from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
 
-Material = TypeVar('Material')
 
 
 def _deny() -> SecretProviderError:
@@ -83,7 +84,7 @@ def metadata_current(client: OpenBaoClient, token: str, version: int, *, metadat
         raise _deny()
 
 
-def read_exact_material(
+def read_exact_material[Material](
     client: OpenBaoClient,
     token: str,
     version: int,

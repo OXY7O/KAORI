@@ -16,7 +16,10 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     _verify_inspection_authority,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
-from app.integrations.secrets_management.secrets_pki.providers.openbao.service import local_provider_enabled, verify_health
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    local_provider_enabled,
+    verify_health,
+)
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
     ReportS3CredentialMaterial,
@@ -192,11 +195,13 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
 
 
 def legacy_material() -> ReportS3CredentialMaterial:
-    return qualify_report_s3_credential_payload({
-        'schema': SCHEMA,
-        'access_key_id': current_app.config.get('REPORT_S3_ACCESS_KEY_ID'),
-        'secret_access_key': current_app.config.get('REPORT_S3_SECRET_ACCESS_KEY'),
-    })
+    return qualify_report_s3_credential_payload(
+        {
+            'schema': SCHEMA,
+            'access_key_id': current_app.config.get('REPORT_S3_ACCESS_KEY_ID'),
+            'secret_access_key': current_app.config.get('REPORT_S3_SECRET_ACCESS_KEY'),
+        }
+    )
 
 
 def publish_or_compare(token: str, *, publish: bool) -> None:
@@ -214,13 +219,25 @@ def publish_or_compare(token: str, *, publish: bool) -> None:
         status, _ = client._request('/v1/' + METADATA_PATH, token=token)
         if status == 404 and publish and version == 1:
             code, response = client._request(
-                '/v1/' + DATA_PATH, method='POST', token=token,
-                payload={'options': {'cas': 0}, 'data': {
-                    'schema': SCHEMA, 'access_key_id': pair.access_key_id, 'secret_access_key': pair.secret_access_key,
-                }},
+                '/v1/' + DATA_PATH,
+                method='POST',
+                token=token,
+                payload={
+                    'options': {'cas': 0},
+                    'data': {
+                        'schema': SCHEMA,
+                        'access_key_id': pair.access_key_id,
+                        'secret_access_key': pair.secret_access_key,
+                    },
+                },
             )
             data = response.get('data')
-            if code != 200 or not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 1:
+            if (
+                code != 200
+                or not isinstance(data, dict)
+                or type(data.get('version')) is not int
+                or data['version'] != 1
+            ):
                 raise _deny()
         elif status != 200:
             raise _deny()

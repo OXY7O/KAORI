@@ -152,9 +152,7 @@ class LdapDirectoryClient:
         if self.transport.start_tls and not connection.start_tls():
             raise ExternalProviderError('LDAP StartTLS negotiation failed.')
 
-    def _bound_connection(
-        self, *, user: str | None, password: str | None, allow_referrals: bool = True
-    ) -> Connection:
+    def _bound_connection(self, *, user: str | None, password: str | None, allow_referrals: bool = True) -> Connection:
         connection = self._new_connection(user=user, password=password)
         if not allow_referrals:
             connection.auto_referrals = False
@@ -262,7 +260,6 @@ class LdapDirectoryClient:
         finally:
             connection.unbind()
 
-
     def reauthenticate_linked_identity(self, distinguished_name: str, password: str, subject: str) -> bool:
         """Strict user bind and stable identity readback on the same secured connection."""
         if not (self.transport.use_ssl or self.transport.start_tls):
@@ -282,13 +279,16 @@ class LdapDirectoryClient:
                 if connection.result.get('description') == 'invalidCredentials':
                     return False
                 raise ExternalProviderError('LDAP reauthentication is unavailable.')
-            if not connection.search(
-                search_base=distinguished_name,
-                search_filter='(objectClass=*)',
-                search_scope=BASE,
-                attributes=[attribute],
-                size_limit=1,
-            ) or len(connection.entries) != 1:
+            if (
+                not connection.search(
+                    search_base=distinguished_name,
+                    search_filter='(objectClass=*)',
+                    search_scope=BASE,
+                    attributes=[attribute],
+                    size_limit=1,
+                )
+                or len(connection.entries) != 1
+            ):
                 raise ExternalProviderError('LDAP stable identity readback is unavailable.')
             return _stable_subject(_attribute_value(connection.entries[0], attribute)) == subject
         except LDAPException as exc:

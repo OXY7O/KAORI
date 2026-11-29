@@ -41,7 +41,11 @@ def _qualified_key(value: object) -> bool:
 def qualify_keyring_payload(payload: object) -> IntegrationKeyring:
     """Accept the exact canonical effective keyring, never a partial history."""
     try:
-        if type(payload) is not dict or set(payload) != {'schema', 'current', 'previous'} or payload['schema'] != SCHEMA:
+        if (
+            type(payload) is not dict
+            or set(payload) != {'schema', 'current', 'previous'}
+            or payload['schema'] != SCHEMA
+        ):
             raise _deny()
         current = payload['current']
         previous = payload['previous']

@@ -4,11 +4,15 @@ import pytest
 
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     SCHEMA as ARCHIVE_SCHEMA,
+)
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     qualify_archive_s3_credential_payload,
 )
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA as REPORT_SCHEMA,
+)
+from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     qualify_report_s3_credential_payload,
 )
 

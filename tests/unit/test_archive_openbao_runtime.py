@@ -62,11 +62,14 @@ def test_archive_openbao_denial_never_constructs_sdk(archive_app, monkeypatch: p
     backend.assert_not_called()
 
 
-@pytest.mark.parametrize('key,value', [
-    ('s3_endpoint_url', 'https://other.example.invalid'),
-    ('s3_bucket', 'other-bucket'),
-    ('s3_prefix', 'other-prefix'),
-])
+@pytest.mark.parametrize(
+    'key,value',
+    [
+        ('s3_endpoint_url', 'https://other.example.invalid'),
+        ('s3_bucket', 'other-bucket'),
+        ('s3_prefix', 'other-prefix'),
+    ],
+)
 def test_archive_historical_target_mismatch_denied(
     archive_app, monkeypatch: pytest.MonkeyPatch, key: str, value: str
 ) -> None:

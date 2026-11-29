@@ -106,11 +106,13 @@ def resolve_runtime_credentials() -> ArchiveS3CredentialMaterial:
 
 def legacy_material() -> ArchiveS3CredentialMaterial:
     """Accept only explicit Archive ENV, never the legacy per-field Report fallback."""
-    return qualify_archive_s3_credential_payload({
-        'schema': SCHEMA,
-        'access_key_id': os.getenv('ARCHIVE_S3_ACCESS_KEY_ID'),
-        'secret_access_key': os.getenv('ARCHIVE_S3_SECRET_ACCESS_KEY'),
-    })
+    return qualify_archive_s3_credential_payload(
+        {
+            'schema': SCHEMA,
+            'access_key_id': os.getenv('ARCHIVE_S3_ACCESS_KEY_ID'),
+            'secret_access_key': os.getenv('ARCHIVE_S3_SECRET_ACCESS_KEY'),
+        }
+    )
 
 
 def publish_or_compare(token: str, *, publish: bool) -> None:
@@ -155,7 +157,12 @@ def publish_or_compare(token: str, *, publish: bool) -> None:
                 },
             )
             data = response.get('data')
-            if code != 200 or not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 1:
+            if (
+                code != 200
+                or not isinstance(data, dict)
+                or type(data.get('version')) is not int
+                or data['version'] != 1
+            ):
                 raise _deny()
         elif status != 200:
             raise _deny()

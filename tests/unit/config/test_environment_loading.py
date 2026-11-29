@@ -18,8 +18,7 @@ def test_default_dotenv_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     _process_env(monkeypatch, values)
     monkeypatch.setattr(environment, 'BASE_DIR', tmp_path)
     (tmp_path / '.env').write_text(
-        'APP_ENV=development\nSYNTHETIC_OS=base\nSYNTHETIC_EMPTY=base\n'
-        'SYNTHETIC_LAYER=base\nSYNTHETIC_BASE=base\n',
+        'APP_ENV=development\nSYNTHETIC_OS=base\nSYNTHETIC_EMPTY=base\nSYNTHETIC_LAYER=base\nSYNTHETIC_BASE=base\n',
         encoding='utf-8',
     )
     (tmp_path / '.env.test').write_text(

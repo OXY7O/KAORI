@@ -64,8 +64,7 @@ def test_exact_independent_scope(monkeypatch: pytest.MonkeyPatch, native: Simple
     assert native.read_exact_material.call_args.kwargs['metadata_path'] == scope.metadata_path
     assert native.runtime_token.call_count == 2
     assert all(
-        call.kwargs['policy'] == f'kaori-identity-{adapter}-17-read'
-        for call in native.runtime_token.call_args_list
+        call.kwargs['policy'] == f'kaori-identity-{adapter}-17-read' for call in native.runtime_token.call_args_list
     )
 
 

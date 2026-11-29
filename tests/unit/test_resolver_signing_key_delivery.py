@@ -62,18 +62,22 @@ def test_protected_delivery_preserves_exact_hmac_and_startup_config(tmp_path: Pa
 @pytest.mark.parametrize('source', ['unknown', 'openbao', ''])
 def test_unknown_source_never_falls_back(source: str) -> None:
     with pytest.raises(ResolverError):
-        credentials.select_startup_signing_key({
-            'RESOLVER_TOKEN_SIGNING_KEY_SOURCE': source,
-            'RESOLVER_TOKEN_SIGNING_KEY': _KEY,
-        })
+        credentials.select_startup_signing_key(
+            {
+                'RESOLVER_TOKEN_SIGNING_KEY_SOURCE': source,
+                'RESOLVER_TOKEN_SIGNING_KEY': _KEY,
+            }
+        )
 
 
 def test_mixed_source_denied_before_file_read(tmp_path: Path) -> None:
     with pytest.raises(ResolverError):
-        credentials.select_startup_signing_key({
-            **_config(tmp_path / 'missing.json'),
-            'RESOLVER_TOKEN_SIGNING_KEY': _KEY,
-        })
+        credentials.select_startup_signing_key(
+            {
+                **_config(tmp_path / 'missing.json'),
+                'RESOLVER_TOKEN_SIGNING_KEY': _KEY,
+            }
+        )
 
 
 @pytest.mark.parametrize('version', ['0', '2', True, '-1', '', '12345678901'])
