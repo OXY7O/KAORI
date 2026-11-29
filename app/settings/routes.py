@@ -376,6 +376,29 @@ def _process_account_mfa_action(
     return mfa_setup_secret, mfa_setup_qr_src, mfa_recovery_codes, mfa_toast
 
 
+@bp.route('/account/initial-password', methods=['GET', 'POST'])
+@login_required
+@limiter.limit(lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'), methods=['POST'])
+def initial_password():
+    """Restricted authenticated credential replacement, before normal workspace access."""
+    user = cast(User, current_user._get_current_object())
+    if not user.must_change_password:
+        return redirect(url_for('welcome.index'))
+    form = ChangePasswordForm()
+    feedback = None
+    if request.method == 'POST':
+        result = process_password_change(user=user, form=form, auth_source=user.auth_source, is_htmx=False)
+        if result.saved:
+            return redirect(url_for('welcome.index'))
+        feedback = result.inline_feedback
+        form = result.form
+    return (
+        render_template('settings/account/initial_password.html', password_form=form, password_feedback=feedback),
+        200,
+        {'Cache-Control': 'no-store, max-age=0', 'Referrer-Policy': 'no-referrer'},
+    )
+
+
 @bp.route('/account', methods=['GET', 'POST'])
 @login_required
 @limiter.limit(

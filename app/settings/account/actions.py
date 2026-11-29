@@ -103,6 +103,7 @@ def _commit_local_password_change(user: User, new_password: str) -> tuple[int, i
         raise AuthSessionError('Current session is no longer admitted.')
 
     locked.set_password(new_password)
+    locked.must_change_password = False
     issued_generation = locked.auth_session_version
     if issued_generation != generation + 1:
         raise AuthSessionError('Credential generation could not be advanced.')
