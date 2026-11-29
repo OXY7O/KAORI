@@ -187,3 +187,15 @@ def test_access_administration_form_actions_reuse_canonical_button_variants() ->
     assert 'formmethod="post"' in provider
     assert 'Test Connection</button>' in provider
     assert 'Save Provider</button>' in provider
+
+
+def test_activity_audit_administrative_view_skips_inactive_register() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    assert routes.count('evidence = build_administrative_evidence_context(') == 1
+    assert routes.count("@permission_required('activity_audit.view')") == 3
+    admin_branch = routes.split('    if admin_view_requested:', 1)[1].split('    context.update(', 1)[0]
+    assert 'get_activity_audit_summary()' in admin_branch
+    assert 'build_activity_audit_context(' not in admin_branch
+    assert 'abort(403)' in admin_branch
+    assert 'HX-History-Restore-Request' in routes
+    assert "@bp.get('/administrative-evidence')" in routes
