@@ -18,6 +18,7 @@ on:
       - kaori/issue-5559-atomic-result-stage
       - kaori/issue-5559-concurrent-result-consumption
       - kaori/issue-5562-runtime-preparation-scope
+      - kaori/issue-5562-credential-transition
   pull_request:
     branches:
       - kaori/staging
@@ -56,6 +57,8 @@ on:
       - app/infrastructure_automation/remote_preflight_target.py
       - app/infrastructure_automation/remote_runtime_preparation.py
       - tests/integrations/test_remote_runtime_preparation_5562.py
+      - app/infrastructure_automation/remote_credential_transition.py
+      - tests/integrations/test_remote_credential_transition_5562.py
 
 permissions:
   contents: read
@@ -90,7 +93,8 @@ jobs:
             tests/integrations/test_remote_result_key_5557.py \
             tests/integrations/test_remote_result_attempt_5559.py \
             tests/integrations/test_remote_result_stage_5559.py \
-            tests/integrations/test_remote_runtime_preparation_5562.py
+            tests/integrations/test_remote_runtime_preparation_5562.py \
+            tests/integrations/test_remote_credential_transition_5562.py
       - name: Ruff format
         run: |
           # --diff is read-only and fails when formatting differs, with exact repair evidence.
@@ -106,7 +110,8 @@ jobs:
             tests/integrations/test_remote_result_key_5557.py \
             tests/integrations/test_remote_result_attempt_5559.py \
             tests/integrations/test_remote_result_stage_5559.py \
-            tests/integrations/test_remote_runtime_preparation_5562.py
+            tests/integrations/test_remote_runtime_preparation_5562.py \
+            tests/integrations/test_remote_credential_transition_5562.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests
@@ -122,7 +127,8 @@ jobs:
             tests/integrations/test_remote_result_key_5557.py \
             tests/integrations/test_remote_result_attempt_5559.py \
             tests/integrations/test_remote_result_stage_5559.py \
-            tests/integrations/test_remote_runtime_preparation_5562.py
+            tests/integrations/test_remote_runtime_preparation_5562.py \
+            tests/integrations/test_remote_credential_transition_5562.py
       - name: Qualify candidate atomic Report credential schema
         run: |
           python -m ruff check app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
@@ -131,6 +137,8 @@ jobs:
           python -m pytest -q -p no:cacheprovider tests/integrations/test_report_s3_credential_material_5532.py
       - name: Qualify unchanged activation and source-only boundaries
         run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_review_diagnostics_5186.py tests/integrations/test_remote_activation_request_5466.py tests/integrations/test_remote_runtime_measurement_5471.py
+      - name: Qualify existing remote credential draft and access evidence
+        run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_credential_draft_5184.py tests/integrations/test_native_credential_reader_5204.py
       - name: Qualify domain-owned job lifecycle fence
         run: python -m pytest -q -p no:cacheprovider tests/platform_operations/jobs/test_mutation_run_lifecycle_fence.py
       - name: Validate Celery and Flask CLI registration
