@@ -10,6 +10,7 @@ import unittest
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import patch
 
 _MARKER = 'KAORI_QA_PARENT_MARKER'
@@ -53,10 +54,20 @@ def _child(root: Path, mode: str) -> None:
     seen: set[str] = set()
     recap = False
     invalid = False
+    incomplete_setup = False
 
-    def event_handler(event: dict) -> bool:
-        nonlocal recap, invalid
+    def event_handler(event: dict[str, Any]) -> bool:
+        nonlocal recap, invalid, incomplete_setup
         if mode == 'deny':
+            if event.get('event') == 'runner_on_ok' and not stream.cancel_callback():
+                data = event.get('event_data', {})
+                facts = data.get('res', {}).get('ansible_facts', {})
+                incomplete_setup = (
+                    data.get('host') in _ALIASES
+                    and data.get('task_action') in ('setup', 'ansible.builtin.setup')
+                    and 'ansible_kernel' in facts
+                    and 'ansible_distribution' not in facts
+                )
             return stream.event_handler(event)
         try:
             kind = event.get('event')
@@ -108,7 +119,7 @@ def _child(root: Path, mode: str) -> None:
     if mode == 'deny':
         # Deliberately incomplete setup result must never become partial facts.
         # Runner may finish before observing cancellation; this is not cessation proof.
-        assert stream.cancel_callback()
+        assert incomplete_setup and stream.cancel_callback()
         try:
             stream.finish(status=runner.status, rc=runner.rc)
         except AutomationPilotDenied:
@@ -122,6 +133,7 @@ def _child(root: Path, mode: str) -> None:
         assert artifacts.is_dir()
         assert not (artifacts / 'stdout').exists()
         assert not (artifacts / 'stderr').exists()
+        assert (artifacts / 'job_events').is_dir()
         assert not list((artifacts / 'job_events').glob('*.json'))
 
 
@@ -162,7 +174,8 @@ class NativeRunnerCallbackTests(unittest.TestCase):
             )
             with patch.dict(os.environ, {_MARKER: 'synthetic-parent-only'}):
                 result = subprocess.run(
-                    [sys.executable, '-I', '-c', bootstrap, str(Path.cwd()), __file__, str(root), mode],
+                    [sys.executable, '-I', '-c', bootstrap, str(Path.cwd()), str(Path(__file__).resolve()),
+                     str(root), mode],
                     env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
