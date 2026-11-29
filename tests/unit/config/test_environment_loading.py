@@ -63,9 +63,7 @@ def test_unknown_mode_fails_before_dotenv(monkeypatch: pytest.MonkeyPatch, mode:
 
 
 @pytest.mark.parametrize('mode', [None, 'dotenv'])
-def test_dotenv_permission_failure_is_not_suppressed(
-    monkeypatch: pytest.MonkeyPatch, mode: str | None
-) -> None:
+def test_dotenv_permission_failure_is_not_suppressed(monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
     values = {} if mode is None else {'KAORI_CONFIG_ENV_MODE': mode}
     _process_env(monkeypatch, values)
     monkeypatch.setattr(environment, 'dotenv_values', Mock(side_effect=PermissionError('protected dotenv')))
