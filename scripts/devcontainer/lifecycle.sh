@@ -226,6 +226,7 @@ case "$action" in
     "${compose[@]}" up -d --no-recreate --wait db redis
     verify_storage
     "${compose[@]}" up -d --no-deps --no-recreate workspace secret-store
+    prepare_frontend
     echo 'EXISTING_STARTED: inspect native seal status; unseal if required, then resume.'
     ;;
   resume)
@@ -237,6 +238,7 @@ case "$action" in
         abort 'original recovered provider target is active'
     fi
     verify_storage
+    prepare_frontend
     verify_app
     verify_registration
     confirm 'Confirm external configuration, job state, source identity and intended worker activation'
@@ -282,6 +284,7 @@ case "$action" in
     git -C "$root" switch --detach "$target_sha"
     "${compose[@]}" run --rm --no-deps --build db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
     "${compose[@]}" up -d --no-deps --build --force-recreate workspace
+    prepare_frontend
     verify_app
     printf '%s\n' "$target_sha" > "$state/installed-source"
     : > "$state/worker-recreate-pending"
@@ -349,6 +352,7 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
     [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
       abort 'restored canonical identity does not match checkpoint'
     "${compose[@]}" up -d --no-deps workspace
+    prepare_frontend
     verify_app
     printf '%s\n' "$source_sha" > "$state/installed-source"
     printf '%s\n' "$cluster_id" > "$state/cluster-id"

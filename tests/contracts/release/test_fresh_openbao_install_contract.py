@@ -61,3 +61,22 @@ def test_four_scenario_lifecycle_preserves_native_and_migration_boundaries() -> 
     assert 'bao operator init' not in lifecycle
     assert '--clean' not in lifecycle
     assert 'volume rm' not in lifecycle
+
+
+def test_isolated_frontend_uses_canonical_build_without_application_secrets() -> None:
+    overlay = (ROOT / '.devcontainer/compose.fresh-openbao.yml').read_text(encoding='utf-8')
+    builder = overlay.split('  frontend-assets:\n', 1)[1].split('  db:\n', 1)[0]
+    assert 'node:22.23.2-bookworm-slim' in builder
+    assert 'bash .devcontainer/ensure-frontend.sh && npm run verify-frontend' in builder
+    assert 'user: "1000:1000"' in builder
+    assert 'env_file:' not in builder
+    assert 'depends_on:' not in builder
+    assert 'secrets/' not in builder
+    assert '- .:/workspace/kaori' not in builder
+    assert 'kaori_node_modules:/workspace/kaori/node_modules' in builder
+    common = (ROOT / 'scripts/devcontainer/fresh-common.sh').read_text(encoding='utf-8')
+    assert 'run --rm --no-deps frontend-assets' in common
+    assert 'test -s /workspace/kaori/app/static/css/output.css' in common
+    assert 'prepare_frontend' in (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
+    assert lifecycle.count('    prepare_frontend\n') == 4

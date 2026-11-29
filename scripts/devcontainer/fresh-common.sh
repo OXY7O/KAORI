@@ -39,3 +39,22 @@ docker_local() {
   done
   env -i "${vars[@]}" docker "$@"
 }
+
+
+prepare_frontend() {
+  # The existing workspace initialization owns the shared dependency volume.
+  # Wait for its ownership handoff before running the non-root builder.
+  local ready=false
+  for _ in {1..30}; do
+    if "${compose[@]}" exec -T -u vscode workspace test -w /workspace/kaori/node_modules; then
+      ready=true
+      break
+    fi
+    sleep 2
+  done
+  [[ "$ready" = true ]] || abort 'frontend dependency volume is not writable by vscode'
+  "${compose[@]}" run --rm --no-deps frontend-assets
+  # Verify from the serving runtime, not merely the builder.
+  "${compose[@]}" exec -T -u vscode workspace test -s /workspace/kaori/app/static/css/output.css
+  echo 'FRONTEND_ASSETS=PASS'
+}

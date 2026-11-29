@@ -135,6 +135,7 @@ for _ in {1..30}; do
   sleep 2
 done
 [[ "$ready" = true ]] || abort 'workspace instance ownership not ready'
+prepare_frontend
 "${compose[@]}" run --rm --no-deps db-first-run
 "${compose[@]}" up -d --no-deps secret-store
 

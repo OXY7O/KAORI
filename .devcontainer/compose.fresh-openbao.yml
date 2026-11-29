@@ -1,6 +1,31 @@
 # #5574: only for explicitly new, isolated DevContainer targets.
 # Never append to the ordinary kaori-dev project.
 services:
+  frontend-assets:
+    # VS Code feature/hooks are not invoked by the isolated Compose lifecycle.
+    profiles: [frontend-assets]
+    image: node:22.23.2-bookworm-slim
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    environment:
+      HOME: /tmp
+    command: ["bash", "-ec", "bash .devcontainer/ensure-frontend.sh && npm run verify-frontend"]
+    volumes:
+      - ./package.json:/workspace/kaori/package.json:ro
+      - ./package-lock.json:/workspace/kaori/package-lock.json:ro
+      - ./.gitignore:/workspace/kaori/.gitignore:ro
+      - ./.devcontainer/ensure-frontend.sh:/workspace/kaori/.devcontainer/ensure-frontend.sh:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - ./frontend:/workspace/kaori/frontend:ro
+      - ./app/templates:/workspace/kaori/app/templates:ro
+      - ./app/static/js:/workspace/kaori/app/static/js:ro
+      - ./app/static/css:/workspace/kaori/app/static/css
+      - ./app/static/vendor:/workspace/kaori/app/static/vendor
+      - ./app/static/fonts:/workspace/kaori/app/static/fonts
+      - kaori_node_modules:/workspace/kaori/node_modules
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
   db:
     ports: !reset []
     env_file:
