@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Shared local fresh-target context (#5574); not a production installer.
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+image='docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
+
+abort() {
+  printf 'KAORI fresh install: ABORT: %s\n' "$*" >&2
+  exit 1
+}
+
+fresh_context() {
+  project="$1"
+  [[ "$project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ ]] ||
+    abort 'select a unique kaori-dev-fresh-* project'
+  [[ "$root" != /mnt/[a-zA-Z]/* ]] ||
+    abort 'use a separate checkout on the Linux filesystem, not a Windows drive'
+  state="$HOME/.kaori-dev/fresh/$project"
+}
+
+check_port() {
+  [[ "$1" =~ ^[0-9]{4,5}$ && "$1" != 0* ]] ||
+    abort 'supply an alternate loopback port (1024-65535, not 5000)'
+  (( $1 >= 1024 && $1 <= 65535 && $1 != 5000 )) ||
+    abort 'supply an alternate loopback port (1024-65535, not 5000)'
+}
+
+# Never inherit current project/database/runtime selectors from another
+# checkout. Preserve only Docker connectivity and host execution context.
+docker_local() {
+  local -a vars=("PATH=$PATH" "HOME=$HOME")
+  local key
+  for key in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY \
+    DOCKER_CERT_PATH XDG_RUNTIME_DIR SSH_AUTH_SOCK WSL_INTEROP WSL_DISTRO_NAME TERM \
+    KAORI_FRESH_PROJECT KAORI_FRESH_WEB_PORT KAORI_FRESH_DB_ENV_FILE \
+    KAORI_FRESH_PG_TLS_DIR KAORI_FRESH_PUBLIC_CA_FILE KAORI_SECRET_STORE_IMAGE \
+    KAORI_SECRET_STORE_ENV_FILE KAORI_SECRET_STORE_CONFIG_DIR KAORI_SECRET_STORE_AUDIT_DIR
+  do
+    if [[ -v "$key" ]]; then vars+=("$key=${!key}"); fi
+  done
+  env -i "${vars[@]}" docker "$@"
+}

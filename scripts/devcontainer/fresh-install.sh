@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
+[[ $# -eq 2 ]] || abort 'usage: fresh-install.sh PROJECT WEB_PORT'
+fresh_context "$1"
+port="$2"
+check_port "$port"
+[[ "$(id -u)" = 1000 && "$(id -g)" = 1000 ]] ||
+  abort 'fresh local DevContainer requires host UID/GID 1000 for canonical vscode access'
+[[ ! -e "$root/.env" && ! -L "$root/.env" && ! -e "$root/secrets" && ! -L "$root/secrets" ]] ||
+  abort 'fresh checkout must not contain existing ENV or local secrets'
+command -v openssl >/dev/null || abort 'host openssl is required for local PKI'
+docker_local compose version >/dev/null
+containers=$(docker_local ps -a --format '{{.Names}}' --filter "label=com.docker.compose.project=$project")
+volumes=$(docker_local volume ls --format '{{.Name}}')
+networks=$(docker_local network ls --format '{{.Name}}')
+[[ -z "$containers" ]] || abort 'project containers already exist; preserve them'
+if grep -q "^${project}_" <<< "$volumes" || grep -q "^${project}_" <<< "$networks"; then
+  abort 'project volume or network already exists; preserve it'
+fi
+[[ ! -e "$state" && ! -L "$state" ]] || abort 'target state exists; inspect or choose a new target'
+mkdir -p "$HOME/.kaori-dev/fresh"
+mkdir -m 0700 "$state"
+printf '%s\n' "$root" > "$state/checkout"
+printf '%s\n' "$port" > "$state/web-port"
+trap 'echo "Fresh target retained for diagnosis; no automatic cleanup or reset." >&2' ERR
+
+# Canonical initializer retains independent app/bootstrap/migrator roots.
+volume="${project}_kaori_postgres_data"
+docker_local volume create --label "com.docker.compose.project=$project" "$volume" >/dev/null
+docker_local run --rm --user 1000:1000 \
+  --mount "type=bind,source=$root,target=/workspace" \
+  --mount "type=volume,source=$volume,target=/pgdata,readonly" \
+  -e KAORI_DEV_DOCKER_INIT=1 python:3.12-alpine \
+  python /workspace/.devcontainer/prepare-postgres-env.py
+[[ -f "$root/.env" && -r "$root/secrets/devcontainer/postgres-bootstrap.env" &&
+   -r "$root/secrets/devcontainer/postgres-migrate.env" ]] ||
+  abort 'canonical initializer output is unreadable; no permission weakening'
+sed -i "s|^KAORI_PUBLIC_BASE_URL=.*|KAORI_PUBLIC_BASE_URL=http://localhost:$port|" "$root/.env"
+
+# Local disposable CA and separate leaf identities. No CA key is mounted
+# into a service; no existing trust material or secret is overwritten.
+mkdir -m 0700 "$state/ca" "$state/pg-tls" "$state/config" "$state/config/tls" "$state/audit"
+openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 30 \
+  -subj "/CN=$project local UAT CA" \
+  -addext 'basicConstraints=critical,CA:TRUE' \
+  -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+  -keyout "$state/ca/ca.key" -out "$state/ca/ca.crt" >/dev/null 2>&1
+issue_leaf() {
+  local dns="$1" dir="$2"
+  openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$dns" \
+    -keyout "$dir/server.key" -out "$state/ca/$dns.csr" >/dev/null 2>&1
+  printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' \
+    "$dns" > "$state/ca/$dns.ext"
+  openssl x509 -req -sha256 -days 14 -in "$state/ca/$dns.csr" \
+    -CA "$state/ca/ca.crt" -CAkey "$state/ca/ca.key" -CAcreateserial \
+    -extfile "$state/ca/$dns.ext" -out "$dir/server.crt" >/dev/null 2>&1
+  cp "$state/ca/ca.crt" "$dir/ca.crt"
+  chmod 0600 "$dir/server.key"
+}
+issue_leaf db "$state/pg-tls"
+issue_leaf secret-store "$state/config/tls"
+cp "$state/ca/ca.crt" "$state/config/tls/postgres-ca.pem"
+cp "$state/ca/ca.crt" "$state/public-ca.crt"
+chmod 0644 "$state/public-ca.crt"
+cp "$root/deploy/server/secret-store/openbao.hcl.example" "$state/config/openbao.hcl"
+password=$(openssl rand -hex 32)
+printf 'KAORI_SECRET_STORE_PASSWORD=%s\n' "$password" > "$state/postgres-secret-store.env"
+printf 'BAO_PG_CONNECTION_URL=postgresql://kaori_secret_store:%s@db:5432/kaori_secret_store?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem\n' \
+  "$password" > "$state/secret-store.env"
+unset password
+chmod 0600 "$state/postgres-secret-store.env" "$state/secret-store.env"
+
+# Discover ownership in the exact images; do not make key files world-readable.
+docker_local image inspect "$image" >/dev/null 2>&1 || docker_local pull "$image"
+docker_local run --rm --entrypoint bao "$image" version
+docker_local run --rm --user 0 --entrypoint sh \
+  --mount "type=bind,source=$state/pg-tls,target=/material" postgres:16 \
+  -ec 'chown -R "$(id -u postgres):$(id -g postgres)" /material'
+docker_local run --rm --user 0 --entrypoint sh \
+  --mount "type=bind,source=$state/config,target=/material" \
+  --mount "type=bind,source=$state/audit,target=/audit" "$image" \
+  -ec 'chown -R "$(id -u openbao):$(id -g openbao)" /material /audit'
+
+compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
+"${compose[@]}" config --quiet
+"${compose[@]}" up -d --wait db redis
+
+# Require the final TCP/TLS server, not merely temporary initdb health.
+verified=false
+for _ in {1..60}; do
+  if "${compose[@]}" exec -T db sh -ec '
+    export PGPASSWORD="$KAORI_SECRET_STORE_PASSWORD"
+    export PGSSLMODE=verify-full
+    export PGSSLROOTCERT="$PGDATA/kaori-secret-store-tls/ca.crt"
+    psql -X -w -v ON_ERROR_STOP=1 -h db -U kaori_secret_store -d kaori_secret_store \
+      -f /opt/kaori-secret-store/verify-storage-transport.sql
+  ' >/dev/null 2>&1; then verified=true; break; fi
+  sleep 2
+done
+[[ "$verified" = true ]] || abort 'final dedicated TLS connection failed'
+"${compose[@]}" exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres \
+  -d kaori_secret_store -f /opt/kaori-secret-store/verify-storage-schema.sql
+"${compose[@]}" exec -T db sh -ec '
+  export PGPASSWORD="$KAORI_SECRET_STORE_PASSWORD" PGSSLMODE=disable
+  if psql -X -w -h db -U kaori_secret_store -d kaori_secret_store \
+    -c "SELECT 1" >/dev/null 2>&1; then
+    echo "ABORT: dedicated role allowed cleartext" >&2; exit 1
+  fi
+  echo "PASS: dedicated role cleartext connection rejected"
+'
+echo 'PASS: dedicated PostgreSQL schema and verify-full TLS'
+
+# Reuse canonical workspace ownership and virgin application bootstrap.
+"${compose[@]}" up -d --no-deps workspace
+ready=false
+for _ in {1..30}; do
+  if "${compose[@]}" exec -T -u vscode workspace test -w /workspace/kaori/instance; then
+    ready=true; break
+  fi
+  sleep 2
+done
+[[ "$ready" = true ]] || abort 'workspace instance ownership not ready'
+"${compose[@]}" run --rm --no-deps db-first-run
+"${compose[@]}" up -d --no-deps secret-store
+
+# Native status is safe before initialization. Never automatically init,
+# unseal, store recovery keys, change existing state, or pass a root token.
+uninitialized=false
+for _ in {1..30}; do
+  status=$("${compose[@]}" exec -T secret-store env \
+    BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+    bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+  if [[ "$rc" = 2 ]] && grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' <<< "$status"; then
+    uninitialized=true
+    break
+  fi
+  if [[ "$rc" = 0 ]] || grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$status"; then
+    abort 'unexpected initialized provider; preserve and inspect target'
+  fi
+  sleep 2
+done
+[[ "$uninitialized" = true ]] || abort 'fresh provider status could not be qualified'
+"${compose[@]}" up -d --no-deps inventory-worker registry-security-worker \
+  maintenance-worker runtime-worker validation-worker analytics-worker reports-worker \
+  forecasting-worker resolver-execution-worker resolver-maintenance-worker beat
+printf 'FRESH_OPENBAO_PREINIT=PASS project=%s web=http://localhost:%s\n' "$project" "$port"
+echo 'Next: native operator initialization/unseal; post-unseal bootstrap is a separate gate.'

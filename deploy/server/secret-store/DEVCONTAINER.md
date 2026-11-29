@@ -5,6 +5,8 @@ existing `kaori-dev` project, its PostgreSQL service and the canonical OpenBao
 2.7.3 profile. It does not start OpenBao automatically or alter the application
 database, default startup, deployment credentials, or existing volumes.
 
+For a genuine separate fresh development UAT target, use [FRESH_INSTALL.md](FRESH_INSTALL.md) (#5574). The existing activation path below is not a fresh reset or migration requirement.
+
 ## 1. Confirm the target and bootstrap prerequisites
 
 On the **Docker host**, in the KAORI checkout used by the DevContainer:

@@ -1,0 +1,71 @@
+# Fresh DevContainer installation with bundled OpenBao (#5574)
+
+Local review/UAT only. This is an explicit isolated fresh target, not a
+migration, upgrade, production installer, or authority to remove existing data.
+Use the same canonical DevContainer, first-run DB/admin and OpenBao profile
+as the ordinary checkout. The existing `kaori-dev` project remains untouched.
+
+## Start
+
+From a Linux/WSL host with Docker Compose v2, Git, OpenSSL, UID/GID 1000 and
+adequate disk/CPU, select a new checkout on the Linux filesystem, a unique
+`kaori-dev-fresh-*` project name, and an unused alternate loopback port.
+Compose must support the existing `!override`/`!reset` merge tags (v2.24.4+).
+Do not copy existing .env or secrets. For example, from the existing repo:
+
+```bash
+git fetch origin kaori/review/staging-uat
+git worktree add --detach "$HOME/kaori-fresh-01" origin/kaori/review/staging-uat
+cd "$HOME/kaori-fresh-01"
+bash scripts/devcontainer/fresh-install.sh kaori-dev-fresh-01 5500
+```
+
+The installer refuses reused state, project volumes/networks or existing
+local ENV/secrets. It creates an independent PostgreSQL data volume and
+host-owned PKI/credential directory under `$HOME/.kaori-dev/fresh/<project>`.
+Development CA validity is 30 days and leaf validity 14 days; no automatic
+rotation or reuse of existing trust. The storage DSN and database bootstrap
+credential are service-only; CA private key never enters a service. The
+ordinary three-role bootstrap, fresh OpenBao SQL, verified PostgreSQL TLS,
+virgin application schema/admin and pinned OpenBao image are reused.
+PostgreSQL and Redis have no host-published ports in this target.
+Never enable shell tracing or print the resolved Compose config.
+
+## Inspect and continue
+
+```bash
+fresh=(bash scripts/devcontainer/fresh-compose.sh kaori-dev-fresh-01)
+"${fresh[@]}" ps -a
+"${fresh[@]}" exec workspace flask --app run:app secret-store-status
+"${fresh[@]}" exec secret-store sh
+```
+
+Expected installer marker: `FRESH_OPENBAO_PREINIT=PASS`. It establishes
+uninitialized private OpenBao, dedicated TLS storage and first application
+schema/admin, not policy or runtime admission. Native operator init/unseal
+with protected recovery custody remains required, as in [DEVCONTAINER.md](DEVCONTAINER.md).
+Do not paste key shares or tokens into chat. Configure post-unseal policy
+and registration through the existing governed flow until its automation
+is separately delivered. Do not use an existing integration ID on a fresh DB.
+
+For the first web login, inspect the generated initial admin credential
+privately in the new checkout's protected .env. Do not copy it into a ticket.
+Start the normal development Flask process inside the fresh workspace (as
+vscode), or attach VS Code to the already running container. Do not use
+Reopen in Container or its default initializer for this checkout; that
+would select the original fixed `kaori-dev` project/volume.
+
+## Existing state and failure boundary
+
+On failure the target stays intact for diagnosis; no reset or auto-cleanup.
+Use the target-scoped wrapper for ps/logs/exec and named service restart.
+Review any partial first-run before reattempting. The fresh installer is
+not a repair tool and refuses repeat execution. Start a new isolated target
+with another checkout/project/port to repeat a genuine fresh UAT.
+Existing `kaori-dev` activation and recovery remain in DEVCONTAINER.md.
+Do not use the fresh profile for upgrades or silently discard old volumes.
+
+Actual fresh host execution, PostgreSQL negative TLS matrix, native init/
+unseal, audit, post-unseal bootstrap, restart/recovery, UI and worker checks
+remain required. No official CI or staging admission is established by
+this candidate.
