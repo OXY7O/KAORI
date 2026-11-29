@@ -10,7 +10,7 @@ from app.platform_operations.notifications.event_catalog import build_event_cont
 from app.platform_operations.notifications.metadata import (
     changed_fields,
     metadata_items,
-    redact_operational_metadata,
+    project_operational_metadata,
     redact_operational_text,
 )
 from app.platform_operations.notifications.normalization import standardize_activity_text, standardize_activity_title
@@ -247,7 +247,7 @@ def _serialize_notification(
     include_metadata: bool,
     user: User | None = None,
 ) -> dict[str, Any]:
-    metadata = redact_operational_metadata(notification.metadata_json) or {}
+    metadata, metadata_projection_limited = project_operational_metadata(notification.metadata_json)
     created_at = _normalize_created_at(notification.created_at)
     raw_snapshot = notification.actor_snapshot_json
     actor_snapshot = raw_snapshot if isinstance(raw_snapshot, dict) else {}
@@ -284,6 +284,7 @@ def _serialize_notification(
 
     item: dict[str, Any] = {
         'id': notification.id,
+        'metadata_projection_limited': metadata_projection_limited,
         'user_id': notification.user_id,
         'actor_key': notification.actor_key,
         'actor_type': actor_type,
