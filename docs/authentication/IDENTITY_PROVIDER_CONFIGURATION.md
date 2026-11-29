@@ -587,3 +587,44 @@ With controlled JIT:
 - Microsoft Active Directory User Naming Attributes: https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
 - Microsoft Active Directory Object Names and Identities: https://learn.microsoft.com/en-us/windows/win32/ad/object-names-and-identities
 - ldap3 TLS documentation: https://ldap3.readthedocs.io/en/latest/ssltls.html
+
+
+## Candidate OpenBao service credential relocation (#5611)
+
+This is a source-only qualification increment under #5206. Existing provider
+records and ENV references remain authoritative until a separate admitted
+cutover. Do not change the form fields or login configuration yet.
+
+| Consumer | Existing secret reference | Candidate independent payload |
+| --- | --- | --- |
+| LDAP service bind / validation / directory search | bind_password_env | ldap_bind_password.v1 |
+| Google OIDC validation / code exchange | client_secret_env | google_oidc_client_secret.v1 |
+| GitHub OAuth validation / code exchange | client_secret_env | github_oauth_client_secret.v1 |
+
+The candidate exact paths are
+`kaori-config/{data,metadata}/identity-providers/<adapter-key>/<persisted-provider-id>`.
+The adapter keys are `ldap`, `google_oidc` and `github_oauth2`. Each
+payload binds the instance key, provider ID, adapter, authentication
+revision, canonical target and principal (LDAP endpoint/bind DN or
+provider-fixed token endpoint/client ID). The scope must be independently
+derived from the current committed provider and deployment, never accepted
+as authority from a supplied payload. Schema qualification does not prove
+native ACL, version freshness, deployment identity or a valid login.
+
+Existing LDAP user bind and strict MFA reauthentication are independent of
+the service bind secret. Browser state, nonce, callback revision fencing,
+explicit identity admission and Local Database recovery stay unchanged.
+Browser availability currently checks ENV presence; configuration and
+presentation retain non-secret reference names. A later implementation
+must reconcile these with committed source/readiness evidence, not perform
+live provider lookups during normal login-page rendering.
+
+Unsaved Test Connection has no persisted provider ID. It cannot access a
+persisted provider's scope by a caller-chosen key or fall back to ENV in
+provider-owned mode. Define separate governed onboarding and edit-proof
+admission before enabling that mode. Because provider updates advance
+authentication_revision, a revision change requires explicit requalification
+of the bound material and an independently reviewed transition procedure;
+do not silently accept an older revision. The candidate does not implement
+that lifecycle, native scopes, lookup, publication or runtime selection.
+Retain the independent Local Database recovery path throughout qualification.
