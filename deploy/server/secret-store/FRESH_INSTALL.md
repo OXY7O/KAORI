@@ -86,8 +86,9 @@ explicit recovery, not a first-run step. Fresh web cookies use a project-specifi
 namespace to avoid collisions between localhost ports. Verify first-login and
 old-password rejection on a genuinely virgin target; an upgraded test target
 with an existing admin does not prove this gate.
-Start the normal development Flask process inside the fresh workspace (as
-vscode), or attach VS Code to the already running container. Do not use
+Start the guarded local web process using
+`bash scripts/devcontainer/lifecycle.sh web PROJECT` after resume, or attach
+VS Code to the already running container for debugging. Do not use
 Reopen in Container or its default initializer for this checkout; that
 would select the original fixed `kaori-dev` project/volume.
 
