@@ -283,7 +283,7 @@ def rotate_registration(cluster_id: str, token: str) -> tuple[int, bool]:
         raise _deny()
     role_path = f'/v1/auth/{REGISTRATION_MOUNT}/role/{REGISTRATION_ROLE}'
     new_secret: str | None = None
-    committed = False
+    commit_attempted = False
     try:
         row = _registered(cluster_id, lock=True)
         if row is None:
@@ -314,11 +314,13 @@ def rotate_registration(cluster_id: str, token: str) -> tuple[int, bool]:
             metadata={'integration_instance_id': identity, 'provider': 'openbao', 'ownership': 'internal'},
             delivery_policy='audit_only',
         )
+        commit_attempted = True
         db.session.commit()
-        committed = True
     except Exception:
+        # A failed commit acknowledgement may still have committed. Do not
+        # revoke a possibly active replacement in that ambiguous state.
         db.session.rollback()
-        if new_secret is not None and not committed:
+        if new_secret is not None and not commit_attempted:
             _retire_registration_secret(transport, token, role_path, new_secret, cluster_id=cluster_id)
         raise
     retired = _retire_registration_secret(
