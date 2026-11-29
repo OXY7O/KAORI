@@ -12,7 +12,7 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="{{ table_ui.block_title_classes() }}">Activity Register</h2>
-                        {{ table_label.result_count(pagination.total) }}
+                        {{ table_label.result_count(pagination.total_items) }}
                         {{ info_tip.render('activity-register-guide',
                                                 'Activity Register',
                                                 'Read committed activity evidence with separate source, actor, and retention boundaries.',
@@ -31,30 +31,21 @@
             </div>
             <div class="flex flex-wrap items-center gap-2">
                 {% if filters.search or filters.category != 'all' or filters.status != 'all' or filters.actor_key or filters.time_range != '7d' %}
-                    {{ registry_ui.clear_filters_action(url_for('access.activity_audit.index', view='activity', per_page=pagination.per_page, time_range='7d') ,
-                    table_ui.action_classes(),
-                    hx_get=url_for('access.activity_audit.index', view='activity', per_page=pagination.per_page, time_range='7d'),
-                    target='#activity-register-workspace',
-                    indicator='#operational-activity-loading',
-                    push_url='true'
-                    ) }}
+                    {{ registry_ui.clear_filters_link('access.activity_audit.index',
+                        'activity-register-workspace', 'operational-activity-loading',
+                        pagination.per_page, table_ui.action_classes(),
+                        query_params={'view': 'activity', 'time_range': '7d'}) }}
                 {% endif %}
             </div>
         </div>
         {{ loading_bar.render('operational-activity-loading', label='Refreshing Activity Register') }}
     </header>
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
-        <form id="operational-activity-filter-form"
-              hx-get="{{ url_for('access.activity_audit.index') }}"
-              hx-target="#activity-register-workspace"
-              hx-swap="outerHTML"
-              hx-push-url="true"
-              hx-trigger="change from:select, keyup changed delay:450ms from:input[name='search']"
-              hx-indicator="#operational-activity-loading"
-              class="{{ table_ui.filter_layout_classes() }}">
+        {% call registry_ui.filter_form('access.activity_audit.index',
+            'activity-register-workspace', 'operational-activity-loading',
+            pagination.per_page, form_id='operational-activity-filter-form',
+            aria_label='Activity Register filters') %}
             <input type="hidden" name="view" value="activity">
-            <input type="hidden" name="page" value="1">
-            <input type="hidden" name="per_page" value="{{ pagination.per_page }}">
             <div>
                 <label class="{{ table_ui.filter_label_classes() }}" for="activity-search">Search Activity</label>
                 {{ table_ui.search_field('search', filters.search, 'Title, event, message, or actor', 'activity-search') }}
@@ -106,7 +97,10 @@
                     {% endfor %}
                 </select>
             </div>
-        </form>
+            <noscript>
+                <button type="submit" class="{{ table_ui.action_classes() }}">Apply Filters</button>
+            </noscript>
+        {% endcall %}
     </div>
     {% include "access/activity_audit/partials/_activity_table_content.html" %}
 </section>
