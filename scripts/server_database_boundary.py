@@ -74,7 +74,7 @@ def runtime_database_url() -> str:
         )
         return parsed_url('DATABASE_URL', 'kaori_runtime', supplied=qualify_database_payload(payload))
     except Exception:
-        fail('Native PostgreSQL runtime role material is unqualified')
+        raise RuntimeError('Native PostgreSQL runtime role material is unqualified') from None
 
 
 def ensure_same_target(runtime_url: str, migration_url: str) -> None:
