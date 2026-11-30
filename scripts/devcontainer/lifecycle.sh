@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|upgrade|restore PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -150,6 +150,7 @@ stop_writers() {
 
 checkpoint() {
   local backup_dir
+  local -a manifest=(application.env kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image)
   ensure_quiescent
   verify_storage >&2
   # Identity is an application reference only, verified against the native
@@ -167,6 +168,14 @@ checkpoint() {
   # provider endpoint configuration into a new target automatically.
   cp "$root/.env" "$backup_dir/application.env"
   chmod 0600 "$backup_dir/application.env"
+  if [[ "$(cat "$state/install-mode")" = native ]]; then
+    # Keep the established paired dump format, but never copy startup envelope
+    # contents. The encrypted provider archive remains the secret authority.
+    # The exact local delivery versions are references, not native proof.
+    printf '%s\n' 'native-v1' > "$backup_dir/checkpoint-format"
+    printf '%s\n' "$native_versions" > "$backup_dir/startup-versions"
+    manifest+=(checkpoint-format startup-versions)
+  fi
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori \
     --format=custom --no-owner --no-acl > "$backup_dir/kaori.dump"
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori_secret_store \
@@ -180,8 +189,7 @@ checkpoint() {
     --mount "type=volume,source=${project}_kaori_instance_data,target=/data,readonly" \
     python:3.12-alpine tar -C /data -cf - . > "$backup_dir/instance.tar"
   ensure_quiescent
-  (cd "$backup_dir"; sha256sum application.env kaori.dump openbao.dump instance.tar \
-    source-sha cluster-id source-project provider-image > SHA256SUMS)
+  (cd "$backup_dir"; sha256sum "${manifest[@]}" > SHA256SUMS)
   printf '%s\n' "$backup_dir" > "$state/latest-checkpoint"
   printf '%s\n' "$backup_dir"
 }
@@ -190,6 +198,8 @@ validate_backup() {
   backup=$(cd -- "$1" && pwd -P)
   [[ -d "$backup" && ! -L "$1" && "$(stat -c %u "$backup")" = "$(id -u)" &&
      "$(stat -c %a "$backup")" = 700 ]] || abort 'backup must be an owner-only checkpoint directory'
+  [[ ! -e "$backup/checkpoint-format" && ! -L "$backup/checkpoint-format" ]] ||
+    abort 'native checkpoint is not an ENV restore input; use independently admitted native recovery'
   local file
   for file in application.env kaori.dump openbao.dump instance.tar source-sha \
     cluster-id source-project provider-image SHA256SUMS; do
@@ -401,6 +411,161 @@ except Exception:
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000
     ;;
 
+  native-checkpoint)
+    [[ $# -eq 0 && "$(cat "$state/install-mode")" = native ]] ||
+      abort 'native-checkpoint requires a completed native target'
+    require_same_source
+    verify_registration
+    verify_storage
+    verify_app
+    # Reject the retired application inputs; preserve the remaining ENV as
+    # private operator configuration (not a guarantee of arbitrary user input).
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS|RESOLVER_TOKEN_SIGNING_KEY|DATABASE_URL|ADMIN_PASSWORD|REPORT_S3_ACCESS_KEY_ID|REPORT_S3_SECRET_ACCESS_KEY|ARCHIVE_S3_ACCESS_KEY_ID|ARCHIVE_S3_SECRET_ACCESS_KEY|KAORI_LDAP_BIND_PASSWORD|KAORI_GOOGLE_CLIENT_SECRET|KAORI_GITHUB_CLIENT_SECRET)[[:space:]]*=' "$root/.env"; then
+      abort 'retired application secret assignments present in native ENV'
+    fi
+    native_versions=$("${compose[@]}" exec -T -u vscode workspace python -c '
+from run import app
+from app.security.protected_startup_material import parse_version, read_protected_material
+from app.security.flask_signing_key import qualify_signing_payload as flask_key
+from app.security.integration_keyring_material import qualify_keyring_payload
+from app.security.resolver_signing_key import qualify_signing_payload as resolver_key
+from app.security.runtime_connection_material import qualify_database_payload
+scopes = (
+    ("FLASK", "FLASK_SIGNING_KEY_FILE", flask_key),
+    ("INTEGRATION", "INTEGRATION_KEYRING_FILE", qualify_keyring_payload),
+    ("RESOLVER", "RESOLVER_SIGNING_KEY_FILE", resolver_key),
+    ("DATABASE", "DATABASE_MATERIAL_FILE", qualify_database_payload),
+)
+try:
+    for prefix, path_key, qualify in scopes:
+        version = parse_version(app.config[prefix + "_OPENBAO_VERSION"])
+        qualify(read_protected_material(app.config[path_key], version=version))
+        print(f"{prefix}_OPENBAO_VERSION={version}")
+except Exception:
+    raise SystemExit("ABORT: native startup delivery is unqualified") from None
+')
+    [[ $(grep -Ec '^(FLASK|INTEGRATION|RESOLVER|DATABASE)_OPENBAO_VERSION=[1-9][0-9]* || abort 'backup takes no additional arguments'
+    require_same_source
+    verify_registration
+    confirm 'Confirm job drain, external writer exclusion and protected checkpoint custody'
+    stop_writers
+    checkpoint
+    ;;
+  upgrade)
+    [[ $# -eq 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || abort 'upgrade requires exact reviewed target SHA'
+    require_same_source
+    target_sha="$1"
+    [[ "$target_sha" != "$installed_sha" ]] || abort 'same source; use existing-state path'
+    if git -C "$root" symbolic-ref -q HEAD >/dev/null; then
+      abort 'upgrade requires the isolated detached worktree; no branch checkout mutation'
+    fi
+    git -C "$root" cat-file -e "$target_sha^{commit}" ||
+      abort 'target source is unavailable; fetch reviewed source first'
+    git -C "$root" merge-base --is-ancestor "$installed_sha" "$target_sha" ||
+      abort 'upgrade source must descend from recorded installation'
+    verify_storage
+    verify_app
+    verify_registration
+    confirm 'Confirm job drain, reviewed app upgrade and retained paired checkpoint'
+    stop_writers
+    # Do not use a command substitution: failures inside checkpoint must
+    # propagate under errexit before any migration or source transition.
+    checkpoint
+    backup=$(cat "$state/latest-checkpoint")
+    printf 'Pre-upgrade paired checkpoint: %s\n' "$backup"
+    printf '%s\n' "$target_sha" > "$state/upgrade-pending"
+    git -C "$root" switch --detach "$target_sha"
+    "${compose[@]}" run --rm --no-deps --build db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
+    "${compose[@]}" up -d --no-deps --build --force-recreate workspace
+    prepare_frontend
+    verify_app
+    printf '%s\n' "$target_sha" > "$state/installed-source"
+    : > "$state/worker-recreate-pending"
+    rm -f -- "$state/upgrade-pending"
+    echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
+    ;;
+  restore)
+    [[ $# -eq 1 && -f "$state/recovery-prepared" && ! -e "$state/installed-source" &&
+       "$(cat "$state/install-mode")" = recovery ]] || abort 'restore requires separately prepared empty recovery target'
+    require_clean
+    [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
+    validate_backup "$1"
+    verify_peer_inactive
+    confirm 'Confirm isolated recovery, original Shamir custody and trusted private checkpoint'
+    ensure_quiescent
+    verify_storage
+    [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','information_schema') AND nspname NOT LIKE 'pg_%'")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'")" = 0 &&
+       "$(query kaori_secret_store "SELECT count(*) FROM public.openbao_kv_store")" = 0 ]] ||
+      abort 'recovery databases are not empty; refuse overwrite'
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/kaori.dump" >/dev/null
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/openbao.dump" >/dev/null
+    # Inspect the entire local archive before database mutation; reject
+    # symlinks, hardlinks, devices and traversal rather than following them.
+    docker_local run --rm -i --network none python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+' < "$backup/instance.tar"
+    # Prepare owns this explicitly created volume; refuse implicit creation.
+    docker_local volume inspect "${project}_kaori_instance_data" >/dev/null
+    docker_local run --rm --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
+    # Do not reuse source runtime or DB role passwords. Restore application
+    # encryption roots and native encrypted provider rows into new roles.
+    restore_keys
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
+      --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
+      --data-only --no-owner --no-acl --single-transaction --exit-on-error < "$backup/openbao.dump"
+    "${compose[@]}" exec -T db env PGAPPNAME=kaori-devcontainer-runtime-grants \
+      psql -X -U postgres -d kaori -v ON_ERROR_STOP=1 -c 'SET ROLE kaori_migrator' -f - \
+      < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
+    # Restore local persistent instance data only to an empty volume.
+    docker_local run --rm -i --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+root = pathlib.Path("/data")
+if any(root.iterdir()):
+    raise SystemExit("ABORT: recovery instance volume not empty")
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        if member.name.lstrip("./").split("/")[0] in ("celery-beat",):
+            continue
+        if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+        archive.extract(member, path=root, filter="data")
+' < "$backup/instance.tar"
+    verify_storage
+    [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
+      abort 'restored canonical identity does not match checkpoint'
+    "${compose[@]}" up -d --no-deps workspace
+    prepare_frontend
+    verify_app
+    printf '%s\n' "$source_sha" > "$state/installed-source"
+    printf '%s\n' "$cluster_id" > "$state/cluster-id"
+    printf '%s\n' "$source_project" > "$state/recovery-source-project"
+    : > "$state/recovery-restored"
+    "${compose[@]}" up -d --no-deps secret-store
+    echo 'PAIRED_RESTORE=PASS (DB/schema/instance only); native unseal with ORIGINAL shares and verify before resume.'
+    ;;
+  *) abort 'unsupported lifecycle operation' ;;
+esac
+ <<< "$native_versions") = 4 &&
+       $(wc -l <<< "$native_versions") = 4 ]] || abort 'unexpected native version reference output'
+    confirm 'Confirm web stopped, job drain, external writer exclusion and private checkpoint custody'
+    stop_writers
+    checkpoint
+    echo 'NATIVE_CHECKPOINT_CAPTURED=PASS; independent native restore qualification remains pending.'
+    ;;
   backup)
     [[ $# -eq 0 ]] || abort 'backup takes no additional arguments'
     require_same_source
