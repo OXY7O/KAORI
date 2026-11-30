@@ -33,7 +33,7 @@ for parent in /etc /etc/kaori /etc/kaori/targets "$(dirname "$deploy_env")"; do
   permissions="$(stat -c %a "$parent")"
   (( (8#$permissions & 022) == 0 )) || fail 'writable deployment config parent'
 done
-[[ "$(stat -c %u "$deploy_env")" = 0 ]] || fail 'root-owned deployment configuration required'
+[[ "$(stat -c %u:%h "$deploy_env")" = 0:1 ]] || fail 'root-owned deployment configuration required'
 # Existing governed adapter treats deploy.env as trusted host configuration.
 set -a
 source "$deploy_env"
@@ -52,12 +52,17 @@ security_options="$(docker info --format '{{json .SecurityOptions}}')" || fail '
   fail 'partial host preparation; preserve target'
 config_root="/etc/kaori/targets/$project"
 state_root="/var/lib/kaori/targets/$project"
+for parent in /var/lib /var/lib/kaori /var/lib/kaori/targets "$state_root" "$KAORI_STATE_DIR"; do
+  [[ -d "$parent" && ! -L "$parent" && "$(stat -c %u "$parent")" = 0 ]] || fail 'untrusted state parent'
+  permissions="$(stat -c %a "$parent")"
+  (( (8#$permissions & 022) == 0 )) || fail 'writable state parent'
+done
 [[ "$deploy_env" = "$config_root/deploy.env" ]] || fail 'config/project mismatch'
 private_file() {
   local name="$1" expected="$2" path="${!1:-}"
   [[ "$path" == "$expected" && -f "$path" && ! -L "$path" &&
      "$(readlink -f -- "$path")" == "$path" &&
-     "$(stat -c %a "$path")" = 600 && -s "$path" ]] || fail "invalid protected file: $name"
+     "$(stat -c %a:%h "$path")" = 600:1 && -s "$path" ]] || fail "invalid protected file: $name"
 }
 private_dir() {
   local name="$1" expected="$2" path="${!1:-}"
@@ -88,7 +93,8 @@ private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
    "$(readlink -f -- "$KAORI_NATIVE_OPERATOR_CA_FILE")" == "$KAORI_NATIVE_OPERATOR_CA_FILE" ]] ||
   fail 'missing canonical provider CA'
 [[ -f "$KAORI_APP_ENV_FILE" && ! -L "$KAORI_APP_ENV_FILE" && -r "$KAORI_APP_ENV_FILE" &&
-   "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" ]] || fail 'unsafe application config'
+   "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" &&
+   "$(stat -c %u:%a:%h "$KAORI_APP_ENV_FILE")" = 0:600:1 ]] || fail 'unsafe application config'
 # Optional activation is not yet admitted to the canonical native lifecycle.
 # A hand-edited S3 backend must not bypass independent delivery/recovery gates.
 if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?(REPORT_STORAGE_BACKEND|ARCHIVE_STORAGE_BACKEND)[[:space:]]*=[[:space:]]*['\"]?s3(['\"[:space:]#]|$)" "$KAORI_APP_ENV_FILE"; then
@@ -103,6 +109,9 @@ fi
 for var in KAORI_POSTGRES_IMAGE KAORI_REDIS_IMAGE KAORI_SECRET_STORE_IMAGE; do
   [[ "${!var:-}" =~ @sha256:[0-9a-f]{64}$ ]] || fail "unqualified infrastructure image: $var"
 done
+for var in KAORI_POSTGRES_IMAGE KAORI_REDIS_IMAGE KAORI_SECRET_STORE_IMAGE; do
+  docker image inspect --format '{{.Id}}' "${!var}" >/dev/null || fail "infrastructure image absent: $var"
+done
 # Verify identity from the already present candidate, never pull during preflight.
 [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image" 2>/dev/null)" == "$sha" ]] ||
   fail 'candidate image not present or revision mismatch'
@@ -112,7 +121,7 @@ export KAORI_IMAGE="$image" APP_BUILD_SHA="$sha" APP_VERSION="${version#v}" APP_
 # Render with a separately reviewed candidate identity, never an active receipt.
 export KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
 [[ -f "$KAORI_RELEASE_ENV_FILE" && ! -L "$KAORI_RELEASE_ENV_FILE" &&
-   "$(stat -c %a "$KAORI_RELEASE_ENV_FILE")" = 600 ]] ||
+   "$(stat -c %u:%a:%h "$KAORI_RELEASE_ENV_FILE")" = 0:600:1 ]] ||
   fail 'reviewed private candidate identity required for Compose render'
 # Validate the selected receipt before rendering. This changes shell variables
 # only; no release state is written.

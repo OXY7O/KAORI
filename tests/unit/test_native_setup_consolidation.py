@@ -26,3 +26,12 @@ def test_native_optional_s3_remains_fenced():
     assert 'native optional S3 lifecycle not admitted' in (SERVER / 'native-preflight.sh').read_text()
     source = (SERVER / 'prepare-native-host.py').read_text()
     assert 'ARCHIVE_STORAGE_BACKEND=local' in source
+
+
+def test_native_queue_and_lock_admission():
+    verify = (SERVER / 'verify.sh').read_text()
+    assert 'expected ten distinct queues' in verify
+    assert 'queue differs from admitted configuration' in verify
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    assert 'exec 8<>"$lock"' in lifecycle
+    assert lifecycle.index('flock -n 8') < lifecycle.index('locked target changed during preflight')

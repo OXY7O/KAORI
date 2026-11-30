@@ -130,6 +130,7 @@ worker_services=(
   resolver-execution-worker resolver-maintenance-worker
 )
 expected_nodes=()
+expected_queues=()
 probe_cid=""
 for service in "${worker_services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
@@ -145,10 +146,30 @@ for service in "${worker_services[@]}"; do
     *) node_prefix=celery ;;
   esac
   expected_nodes+=("$node_prefix@$container_hostname")
+  case "$service" in
+    worker) queue=inventory ;;
+    registry-security-worker) key=REGISTRY_SECURITY_CELERY_QUEUE ;;
+    maintenance-worker) key=JOB_MAINTENANCE_CELERY_QUEUE ;;
+    runtime-worker) key=INTEGRATION_RUNTIME_CELERY_QUEUE ;;
+    validation-worker) key=INTEGRATION_VALIDATION_CELERY_QUEUE ;;
+    analytics-worker) key=ANALYTICS_CELERY_QUEUE ;;
+    reports-worker) key=REPORTS_CELERY_QUEUE ;;
+    forecasting-worker) key=FORECASTING_CELERY_QUEUE ;;
+    resolver-execution-worker) key=RESOLVER_EXECUTION_CELERY_QUEUE ;;
+    resolver-maintenance-worker) key=RESOLVER_MAINTENANCE_CELERY_QUEUE ;;
+  esac
+  if [[ "$native_candidate" = true && "$service" != worker ]]; then
+    queue="$(docker exec "$cid" printenv "$key")" || fail "missing configured queue: $service"
+  fi
+  if [[ "$native_candidate" = true ]]; then
+    [[ "$queue" =~ ^[a-zA-Z0-9._-]+$ ]] || fail "invalid single queue: $service"
+    expected_queues+=("$queue")
+  fi
 done
 
 destination_csv="$(IFS=,; printf '%s' "${expected_nodes[*]}")"
 service_csv="$(IFS=,; printf '%s' "${worker_services[*]}")"
+queue_csv="$(IFS=,; printf '%s' "${expected_queues[*]}")"
 if ! queue_response="$(docker exec "$probe_cid" celery --app celery_worker:celery_app inspect \
   --json --timeout=20 --destination="$destination_csv" active_queues 2>/dev/null)"; then
   fail 'targeted Celery active_queues inspection failed'
@@ -162,6 +183,9 @@ import sys
 
 expected = sys.argv[1].split(",")
 services = sys.argv[2].split(",")
+expected_queues = sys.argv[3].split(",") if sys.argv[3] else []
+if expected_queues and (len(expected_queues) != 10 or len(set(expected_queues)) != 10):
+    raise SystemExit("expected ten distinct queues")
 if len(expected) != 10 or len(services) != 10 or len(set(expected)) != len(expected):
     raise SystemExit("duplicate or incomplete expected Celery worker identities")
 try:
@@ -170,7 +194,9 @@ except (ValueError, TypeError):
     raise SystemExit("invalid Celery inspect JSON response") from None
 if not isinstance(actual, dict):
     raise SystemExit("Celery inspect reply must be a node-keyed object")
-for node, service in zip(expected, services, strict=True):
+if expected_queues and set(actual) != set(expected):
+    raise SystemExit("unexpected worker identities")
+for index, (node, service) in enumerate(zip(expected, services, strict=True)):
     queues = actual.get(node)
     if not isinstance(queues, list) or not queues:
         raise SystemExit(f"{service} did not report active queues")
@@ -181,7 +207,9 @@ for node, service in zip(expected, services, strict=True):
         for queue in queues
     ):
         raise SystemExit(f"{service} reported invalid active queues")
-' "$destination_csv" "$service_csv" <<<"$queue_response" ||
+    if expected_queues and [queue["name"] for queue in queues] != [expected_queues[index]]:
+        raise SystemExit(f"{service} queue differs from admitted configuration")
+' "$destination_csv" "$service_csv" "$queue_csv" <<<"$queue_response" ||
   fail 'worker queue readiness admission failed'
 printf '✅ Worker queues and Beat PASS\n'
 # Verify actual database sessions and environment of each running service;

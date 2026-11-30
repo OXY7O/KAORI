@@ -26,8 +26,15 @@ command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 an
 [[ "$(git -C "$ROOT_DIR" rev-parse HEAD)" = "$sha" ]] &&
   git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet ||
   fail 'exact clean source required for qualification'
-exec 8>"$KAORI_STATE_DIR/native-lifecycle.lock"
+lock="$KAORI_STATE_DIR/native-lifecycle.lock"
+[[ ! -L "$lock" ]] || fail 'unsafe lifecycle lock'
+if [[ ! -e "$lock" ]]; then (set -o noclobber; : > "$lock") 2>/dev/null || true; fi
+[[ -f "$lock" && ! -L "$lock" && "$(stat -c %u:%a:%h "$lock")" = 0:600:1 ]] || fail 'unsafe lifecycle lock'
+exec 8<>"$lock"
 flock -n 8 || fail 'another qualification lifecycle action is active'
+source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+[[ "$lock" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] || fail 'locked target changed during preflight'
+fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 # Never write or supersede the governed active receipt in candidate mode.
 for receipt in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image" "$KAORI_STATE_DIR/previous-image"; do
   [[ ! -e "$receipt" && ! -L "$receipt" ]] || fail 'active or previous governed release exists'
@@ -58,7 +65,7 @@ require_qualified() {
   [[ ! -e "$KAORI_STATE_DIR/native-upgrade-pending" && ! -L "$KAORI_STATE_DIR/native-upgrade-pending" ]] || fail 'pending upgrade; no ordinary lifecycle action'
   [[ ! -e "$KAORI_STATE_DIR/native-recovery-fence" && ! -L "$KAORI_STATE_DIR/native-recovery-fence" ]] || fail 'source fenced by independent recovery; no activation'
   [[ ! -e "$pending" && ! -L "$pending" && -f "$qualified" && ! -L "$qualified" &&
-     "$(stat -c %a "$qualified")" = 600 && "$(stat -c %u "$qualified")" = "$(id -u)" ]] ||
+     "$(stat -c %a:%h "$qualified")" = 600:1 && "$(stat -c %u "$qualified")" = "$(id -u)" ]] ||
     fail 'missing qualification or pending transaction; preserve state'
   read -r recorded_project recorded_sha recorded_image recorded_profile cluster extra < "$qualified"
   [[ "$recorded_project $recorded_sha $recorded_image $recorded_profile" = "$binding" &&

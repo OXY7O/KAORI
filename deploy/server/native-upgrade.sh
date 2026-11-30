@@ -76,10 +76,10 @@ print("NATIVE_SERVER_MIGRATION_GRAPH=PASS")
   unseal
   [[ "$observed_cluster" = "$cluster" ]] || fail 'provider identity mismatch'
   "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
-  verify_registration
   "${compose[@]}" run --rm --no-deps --pull never -T validate
   "${compose[@]}" run --rm --no-deps --pull never -T migrate
   "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+  verify_registration
   "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait web "${workers[@]}"
   verify_before_beat
   "${compose[@]}" up -d --no-deps --pull never --force-recreate beat
@@ -111,6 +111,7 @@ stop_failed_native_upgrade() {
     drain
   elif [[ "$count" = 0 ]]; then
     "${compose[@]}" stop web beat
+    if [[ -n "$("${compose[@]}" ps -q redis)" ]]; then assert_broker_empty; fi
   else
     fail 'partial worker fleet; independently drain and inspect before shutdown'
   fi

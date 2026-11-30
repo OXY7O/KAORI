@@ -60,6 +60,12 @@ services:
       - *native-output
       - *native-ca
       - *native-redis
+      - type: bind
+        source: ${KAORI_NATIVE_DB_INPUT_FILE:?Supply independent runtime role input}
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false
   native-startup-compare:
     <<: *native-operator
     volumes:
@@ -67,6 +73,12 @@ services:
         read_only: true
       - *native-ca
       - *native-redis
+      - type: bind
+        source: ${KAORI_NATIVE_DB_INPUT_FILE:?Supply independent runtime role input}
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false
 
   native-db-roles:
     <<: *native-operator

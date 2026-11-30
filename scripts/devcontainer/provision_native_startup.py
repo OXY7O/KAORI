@@ -73,6 +73,11 @@ def _server_database(payload: object) -> str:
     url = urlsplit(raw)
     _require(url.scheme == 'postgresql' and url.hostname == 'postgres'
              and url.port == 5432 and url.path == '/kaori' and not url.fragment)
+    lines = _private_file(DB_ROOT).splitlines()
+    _require(len(lines) == 1 and lines[0].startswith('KAORI_RUNTIME_PASSWORD='))
+    password = lines[0].partition('=')[2]
+    _require(bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password))
+             and unquote(url.password or '') == password)
     return raw
 
 

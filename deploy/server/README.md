@@ -345,3 +345,23 @@ checkout and independently reviewed local OCI digest for that checkout):
 No executable tests or live host operations are inferred from this source
 audit. Record actual failures against #5683 rather than opening another
 sequence of speculative implementation branches.
+
+### Second consolidation audit increment (#5683)
+
+Host preflight additionally requires root-owned independent app/release files,
+trusted state parents and already present infrastructure digests. Lifecycle
+revalidates target configuration under the exclusive non-truncating lock.
+Native restore/compare checks the exact protected independent runtime DB root
+against native material before writing any envelopes, alongside Redis root
+validation. Upgrade verifies registration after schema migration; failed-upgrade
+stop checks available broker state. Native worker admission compares each
+actual reported queue to its explicit per-consumer configuration, including
+distinctness. Legacy verifier queue behavior remains unchanged.
+
+Use a dedicated administrator-owned checkout on the Linux qualification host,
+not an elevated shell in a writable Windows-mounted worktree. Build/publish the
+exact source into an explicitly authorized qualification registry and pull its
+immutable OCI digest (or use an independently provided digest). A local tag or
+image ID is not a registry manifest digest. Do not push to production registry
+namespaces or substitute an older image. No automatic registry publication or
+runtime UAT is included in this review candidate.
