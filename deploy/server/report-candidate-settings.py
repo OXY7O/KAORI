@@ -28,7 +28,8 @@ def parse_candidate(raw: str) -> dict[str, str]:
         if not line or line.startswith('#'):
             continue
         key, sep, value = line.partition('=')
-        if not sep or key not in KEYS | OPTIONAL_KEYS or key in values or not re.fullmatch(r'[A-Za-z0-9._:/-]*', value):
+        if (not sep or key not in (KEYS | OPTIONAL_KEYS) or key in values
+                or not re.fullmatch(r'[A-Za-z0-9._:/-]*', value)):
             raise ValueError('Unqualified candidate assignment')
         values[key] = value
     if not KEYS <= values.keys():
@@ -77,6 +78,10 @@ def trust_identity(values: dict[str, str], path: Path) -> str:
                 or stat.S_IMODE(info.st_mode) != 0o644 or not 0 < info.st_size <= 1048576):
             raise ValueError('Unqualified public CA file')
         raw = handle.read(1048577)
+    return ca_bundle_identity(raw)
+
+
+def ca_bundle_identity(raw: bytes) -> str:
     if len(raw) > 1048576 or not re.fullmatch(
             rb'\s*(?:-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+', raw):
         raise ValueError('Only public PEM certificates are admitted')

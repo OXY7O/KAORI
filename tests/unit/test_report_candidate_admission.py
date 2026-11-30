@@ -1,8 +1,14 @@
 """Synthetic settings allowlist and source contracts."""
+import hashlib
 import importlib.util
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('report_candidate_settings', ROOT / 'deploy/server/report-candidate-settings.py')
@@ -62,3 +68,21 @@ def test_trust_bound_to_both_candidate_receipts():
     assert 'before="$binding $cluster $selectors $candidate_hash $generation"' in source
     assert source.count('  report_candidate_compose_trust\n') == 2
     assert source.count('  report_candidate_context\n') == 4
+
+def test_public_ca_bundle_identity_and_rejection():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Synthetic Report CA')])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    pem = certificate.public_bytes(serialization.Encoding.PEM)
+    identity = parser.ca_bundle_identity(pem)
+    assert identity == 'private-ca:' + hashlib.sha256(pem).hexdigest()
+    assert parser.ca_bundle_identity(pem + b'\n') != identity
+    with pytest.raises(ValueError):
+        parser.ca_bundle_identity(pem + b'-----BEGIN PRIVATE KEY-----\ninvalid\n-----END PRIVATE KEY-----\n')
