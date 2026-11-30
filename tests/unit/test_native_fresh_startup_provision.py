@@ -55,3 +55,41 @@ def test_fresh_overlay_has_no_existing_identity_or_storage_selectors():
     assert 'DATABASE_URL_SOURCE: protected-file' in overlay
     assert 'ADMIN_PASSWORD: ""' in overlay
     assert 'postgres-bootstrap.env' not in overlay
+
+
+def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monkeypatch):
+    import importlib.util
+    import shutil
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location('native_initializer', root / '.devcontainer/prepare-postgres-env.py')
+    assert spec and spec.loader
+    initializer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(initializer)
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    shutil.copyfile(root / '.env.example', workspace / '.env.example')
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+    directory = workspace / 'secrets/devcontainer'
+    for name, path in {
+        'ROOT': workspace, 'PG_DATA': pgdata, 'APP_ENV': workspace / '.env',
+        'SECRET_DIR': directory, 'ADMIN_ENV': directory / 'postgres-bootstrap.env',
+        'MIGRATOR_ENV': directory / 'postgres-migrate.env',
+        'BACKUP_ENV': directory / 'application-env-before-three-role.bak',
+        'HOST_OVERRIDES': directory / 'compose.host-overrides.yml',
+        'RUNTIME_OVERRIDES': directory / 'compose.runtime-overrides.yml',
+    }.items():
+        monkeypatch.setattr(initializer, name, path)
+    monkeypatch.setenv('KAORI_DEV_DOCKER_INIT', '1')
+    monkeypatch.setenv('KAORI_DEV_FRESH_NATIVE', '1')
+    initializer.main()
+    values = initializer.env_values((workspace / '.env').read_text())
+    assert values['KAORI_DEV_RUNTIME_MODE'] == 'openbao'
+    assert all(values[f'{scope}_OPENBAO_VERSION'] == '1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE'))
+    assert not {'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'DATABASE_URL', 'RESOLVER_TOKEN_SIGNING_KEY', 'ADMIN_PASSWORD'} & values.keys()
+    assert (directory / 'postgres-bootstrap.env').is_file()
+    assert (directory / 'postgres-migrate.env').is_file()
+    assert not (directory / 'application-env-before-three-role.bak').exists()
+    with pytest.raises(SystemExit):
+        initializer.main()
