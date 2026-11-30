@@ -37,7 +37,7 @@ def _initialize_extensions(app: Flask) -> None:
     init_celery(app)
 
 
-def create_app(config_name: str | None = None) -> Flask:
+def create_app(config_name: str | None = None, *, _migration_database_url: str | None = None) -> Flask:
     """Create one fully initialized KAORI Flask application."""
     app = Flask(__name__)
     environment = config_name or os.getenv('APP_ENV', 'development')
@@ -66,6 +66,16 @@ def create_app(config_name: str | None = None) -> Flask:
         from app.security.runtime_connection_material import init_runtime_connections
 
         init_runtime_connections(app)
+    if _migration_database_url is not None:
+        # Only the dedicated server migration entrypoint supplies this argument.
+        # Never read a migrator override from the normal runtime ENV.
+        if environment != 'production' or app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
+            raise ValueError('Native migration requires a qualified production runtime contract.')
+        from scripts.server_database_boundary import ensure_same_target, parsed_url
+
+        migration_url = parsed_url('KAORI_DB_MIGRATION_URL', 'kaori_migrator', supplied=_migration_database_url)
+        ensure_same_target(str(app.config['SQLALCHEMY_DATABASE_URI']), migration_url)
+        app.config['SQLALCHEMY_DATABASE_URI'] = migration_url
     _apply_proxy_fix(app)
     _initialize_extensions(app)
 

@@ -1,0 +1,244 @@
+# Review-only native delivery overlay (#5638). Not selected by deploy.sh.
+# Load after compose.production.yml and compose.server.yml on an isolated
+# production-equivalent target only. Independent OpenBao provenance required.
+# Never use as a shortcut to bypass the governed deployment lifecycle.
+x-flask-signing: &flask-signing
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/flask-signing.json
+  target: /run/kaori/startup/flask-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-integration-keyring: &integration-keyring
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/integration-keyring.json
+  target: /run/kaori/startup/integration-keyring.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-resolver-signing: &resolver-signing
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/resolver-signing.json
+  target: /run/kaori/startup/resolver-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-postgresql-runtime: &postgresql-runtime
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/postgresql-runtime.json
+  target: /run/kaori/startup/postgresql-runtime.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-redis-clients: &redis-clients
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/redis-clients.json
+  target: /run/kaori/startup/redis-clients.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  redis:
+    env_file: !override
+      - ${KAORI_REDIS_ENV_FILE:?Supply independent Redis service credentials}
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--aclfile", "/run/kaori/redis/users.acl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_REDIS_ACL_FILE:?Supply private Redis ACL file}
+        target: /run/kaori/redis/users.acl
+        read_only: true
+        bind:
+          create_host_path: false
+  db-provision:
+    env_file: !override
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_POSTGRES_ADMIN_ENV_FILE:-/etc/kaori/postgres-admin.env}
+      - ${KAORI_POSTGRES_MIGRATION_ENV_FILE:-/etc/kaori/postgres-migrate.env}
+    command: ["python", "-m", "scripts.server_database_boundary", "bootstrap"]
+    volumes:
+      - *postgresql-runtime
+  db-verify:
+    env_file: !override
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+    environment:
+      WAIT_FOR_DB: "false"
+    command: ["python", "-m", "scripts.server_database_boundary", "runtime"]
+    volumes:
+      - *postgresql-runtime
+  validate:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    command: ["python", "-m", "scripts.validate_production_env"]
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  migrate:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+      - ${KAORI_POSTGRES_MIGRATION_ENV_FILE:-/etc/kaori/postgres-migrate.env}
+    environment:
+      WAIT_FOR_DB: "false"
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  db-bootstrap-admin:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    environment:
+      WAIT_FOR_SCHEMA: "false"
+    command: ["flask", "--app", "run:app", "bootstrap-admin", "--prompt-password"]
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  web:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  registry-security-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  maintenance-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  runtime-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  validation-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  analytics-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  reports-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  forecasting-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  resolver-execution-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  resolver-maintenance-worker:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  beat:
+    env_file: !override
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients

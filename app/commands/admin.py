@@ -5,7 +5,11 @@ import os
 import click
 from flask.cli import with_appcontext
 
-from app.access.authentication.password_policy import local_password_policy_error
+from app.access.authentication.password_policy import (
+    LOCAL_PASSWORD_MAX_LENGTH,
+    LOCAL_PASSWORD_MIN_LENGTH,
+    local_password_policy_error,
+)
 from app.access.rbac.policy import role_is_access_admin_level
 from app.access.rbac.service import seed_default_rbac
 from app.extensions.db import db
@@ -27,6 +31,21 @@ def _validate_admin_password(password: str | None) -> str:
         raise click.ClickException(f'ADMIN_PASSWORD policy violation: {policy_error}')
 
     return normalized
+
+
+def _prompt_initial_admin_password() -> str:
+    """Retry user input errors without abandoning completed infrastructure setup."""
+    click.echo(
+        f'Password policy: {LOCAL_PASSWORD_MIN_LENGTH}-{LOCAL_PASSWORD_MAX_LENGTH} characters; '
+        'known default passwords are not allowed.'
+    )
+    while True:
+        candidate = click.prompt('Initial admin password', hide_input=True, confirmation_prompt=True)
+        normalized = _clean_env_value(candidate)
+        error = local_password_policy_error(normalized)
+        if error is None:
+            return normalized
+        click.echo(f'Invalid password: {error} Please try again.', err=True)
 
 
 def _active_super_admin_exists() -> bool:
@@ -53,7 +72,7 @@ def _is_admin_level_user(user: User) -> bool:
     short_help='Bootstrap the first local super administrator using approved operator material.',
     help=(
         'Bootstrap the first local database-backed break-glass super administrator. '
-        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private development prompt. '
+        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private operator prompt. '
         'It seeds default RBAC data first, refuses to run when an active super administrator already exists, '
         'and never resets an existing password. Use reset-admin-password for explicit credential recovery.'
     ),
@@ -71,10 +90,16 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
     username = _clean_env_value(os.getenv('ADMIN_USERNAME'))
     email = _clean_env_value(os.getenv('ADMIN_EMAIL'))
     password = os.getenv('ADMIN_PASSWORD')
+    if _active_super_admin_exists():
+        raise click.ClickException('Active super administrator already exists; no password input required.')
     if prompt_password:
-        if os.getenv('APP_ENV') != 'development' or password:
-            raise click.ClickException('Private first-admin prompt requires local development and no ADMIN_PASSWORD.')
-        password = click.prompt('Initial admin password', hide_input=True, confirmation_prompt=True)
+        from sys import stdin
+
+        native_server = (os.getenv('APP_ENV') == 'production'
+                         and os.getenv('DATABASE_URL_SOURCE') == 'protected-file')
+        if (os.getenv('APP_ENV') != 'development' and not native_server) or password or not stdin.isatty():
+            raise click.ClickException('Private first-admin prompt requires an interactive admitted target and no ADMIN_PASSWORD.')
+        password = _prompt_initial_admin_password()
 
     if not username:
         raise click.ClickException('ADMIN_USERNAME is not configured')
