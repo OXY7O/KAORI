@@ -10,7 +10,7 @@ from app.platform_operations.notifications.event_catalog import build_event_cont
 from app.platform_operations.notifications.metadata import (
     changed_fields,
     metadata_items,
-    redact_operational_metadata,
+    project_operational_metadata,
     redact_operational_text,
 )
 from app.platform_operations.notifications.normalization import standardize_activity_text, standardize_activity_title
@@ -247,14 +247,22 @@ def _serialize_notification(
     include_metadata: bool,
     user: User | None = None,
 ) -> dict[str, Any]:
-    metadata = redact_operational_metadata(notification.metadata_json) or {}
+    metadata, metadata_projection_limited = project_operational_metadata(notification.metadata_json)
     created_at = _normalize_created_at(notification.created_at)
-    actor_snapshot = notification.actor_snapshot_json or {}
-    actor_type = str(actor_snapshot.get('type') or 'system').strip().lower()
-    user_label = str(notification.actor_label or actor_snapshot.get('label') or 'KAORI System').strip()
-    actor_email = str(actor_snapshot.get('email') or '').strip() or None
-    actor_role = str(actor_snapshot.get('role') or 'System Runtime').strip()
-    actor_auth_source = str(actor_snapshot.get('auth_source') or 'internal').strip()
+    raw_snapshot = notification.actor_snapshot_json
+    actor_snapshot = raw_snapshot if isinstance(raw_snapshot, dict) else {}
+
+    def snapshot_text(key: str) -> str:
+        value = actor_snapshot.get(key)
+        return redact_operational_text(value, limit=255) if isinstance(value, str) else ''
+
+    actor_type = snapshot_text('type').lower() or 'unknown'
+    user_label = (
+        redact_operational_text(notification.actor_label, limit=255) or snapshot_text('label') or 'Not Recorded'
+    )
+    actor_email = snapshot_text('email') or None
+    actor_role = snapshot_text('role') or 'Not Recorded'
+    actor_auth_source = snapshot_text('auth_source') or 'not_recorded'
     event_context = build_event_context(
         notification.event_type,
         metadata,
@@ -276,6 +284,7 @@ def _serialize_notification(
 
     item: dict[str, Any] = {
         'id': notification.id,
+        'metadata_projection_limited': metadata_projection_limited,
         'user_id': notification.user_id,
         'actor_key': notification.actor_key,
         'actor_type': actor_type,
