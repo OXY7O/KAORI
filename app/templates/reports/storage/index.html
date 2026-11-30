@@ -4,6 +4,8 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
 {% import "components/operational_callout.html" as operational_callout %}
+{% import "components/form_field.html" as form_field %}
+{% import "components/action_button.html" as action_button %}
 {% block title %}Reports Storage{% endblock title %}
 {% block dashboard_content %}
     {% set posture = payload.storage_posture %}
@@ -104,6 +106,35 @@
             {% if payload.workspace == 'overview' %}
                 <div class="space-y-4 p-5 sm:p-6"
                      data-storage-overview-layout="dense-posture-grid">
+                    {% if publication_ready %}
+                        <section class="rounded-xl border border-outline-subtle bg-surface-elevated p-4"
+                                 aria-labelledby="report-publication-title">
+                            <h3 id="report-publication-title" class="text-sm font-semibold text-content-primary">Prepare S3 Credentials</h3>
+                            <p class="mt-1 text-xs leading-5 text-content-muted">Publish once through the independently authorized writer. Local storage remains active until separate verification and acceptance.</p>
+                            <form method="post" action="{{ url_for('reports.publish_storage_candidate') }}"
+                                  autocomplete="off" class="mt-4 space-y-3">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <label class="block">
+                                    {{ form_field.label_row("Current KAORI Password") }}
+                                    <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                </label>
+                                <div class="grid gap-3 sm:grid-cols-2">
+                                    <label class="block">
+                                        {{ form_field.label_row("S3 Access Key") }}
+                                        <input type="password" name="access_key_id" required autocomplete="off" class="{{ form_field.input_classes() }}">
+                                    </label>
+                                    <label class="block">
+                                        {{ form_field.label_row("S3 Secret Key") }}
+                                        <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                                    </label>
+                                </div>
+                                <button type="submit" class="{{ action_button.classes('primary') }}">
+                                    <i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>
+                                    Publish Candidate
+                                </button>
+                            </form>
+                        </section>
+                    {% endif %}
                     <section data-storage-posture="summary">
                         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                             <div class="flex min-w-0 items-start gap-3">

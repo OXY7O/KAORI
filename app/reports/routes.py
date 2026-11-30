@@ -37,6 +37,7 @@ from app.reports.schedules.routes import (
     update_schedule,
 )
 from app.reports.storage.routes import (
+    publish_storage_candidate,
     scan_storage_integrity,
     storage,
     storage_verification_status,
@@ -322,4 +323,12 @@ reports_bp.add_url_rule(
     methods=[
         'POST',
     ],
+)
+
+
+reports_bp.add_url_rule(
+    '/storage/publish-candidate',
+    endpoint='publish_storage_candidate',
+    view_func=publish_storage_candidate,
+    methods=['POST'],
 )

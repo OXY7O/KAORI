@@ -1,4 +1,9 @@
 import logging
+from datetime import UTC, datetime
+
+from flask import current_app, session
+from flask_login import login_fresh
+from flask_wtf.csrf import validate_csrf
 
 from flask import make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
@@ -6,6 +11,14 @@ from flask_login import current_user
 from werkzeug.exceptions import HTTPException
 
 from app.access.rbac.decorators import permission_required
+from app.access.authentication.mfa.service import require_personal_factor_assurance
+from app.access.authentication.session import parse_authenticated_user_identifier
+from app.extensions.db import db
+from app.extensions.limiter import limiter
+from app.models.user import User
+from app.platform_operations.notifications.service import stage_operational_activity
+from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA, qualify_report_s3_credential_payload
+from app.reports.storage import publication_handoff as handoff
 from app.platform_operations.notifications.service import record_operational_activity
 from app.reports.storage.jobs import (
     ReportStorageVerificationEnqueueError,
@@ -37,7 +50,12 @@ def storage() -> ResponseReturnValue:
             reason='KAORI could not inspect the active report storage backend. Configuration remains unchanged while connectivity is restored.',
             retry_url=url_for('reports.storage'),
         )
-    return render_template('reports/storage/index.html', payload=payload)
+    approved = handoff.intent() if payload.get('active_backend') == 'local' else None
+    publication_ready = bool(approved and approved.actor == int(current_user.id) and login_fresh() and not current_user.is_external and handoff.socket_ready(approved))
+    response = make_response(render_template('reports/storage/index.html', payload=payload, publication_ready=publication_ready))
+    if publication_ready:
+        response.headers['Cache-Control'] = 'no-store, max-age=0'
+    return response
 
 
 @permission_required('reports.manage_storage')
@@ -140,3 +158,55 @@ def scan_storage_integrity() -> ResponseReturnValue:
             queue_feedback=True,
         )
     return redirect(url_for('reports.storage', workspace='integrity'))
+
+
+@permission_required('reports.manage_storage')
+@limiter.limit('5 per minute', methods=['POST'])
+def publish_storage_candidate() -> ResponseReturnValue:
+    """Fresh local primary assurance and durable attempt audit precede IPC."""
+    approved = None
+    actor_id = int(current_user.id)
+    try:
+        validate_csrf(request.form.get('csrf_token'))
+        approved = handoff.intent()
+        if (
+            approved is None or approved.actor != actor_id or not handoff.socket_ready(approved)
+            or not login_fresh() or current_app.config.get('REPORT_STORAGE_BACKEND') != 'local'
+            or set(request.form) != {'csrf_token', 'current_password', 'access_key_id', 'secret_access_key'}
+            or any(len(request.form.getlist(key)) != 1 for key in request.form)
+        ):
+            raise ValueError('Unqualified publication request')
+        payload = {'schema': SCHEMA, 'access_key_id': request.form['access_key_id'],
+                   'secret_access_key': request.form['secret_access_key']}
+        qualify_report_s3_credential_payload(payload)
+        presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+        actor = db.session.get(User, actor_id, with_for_update=True, populate_existing=True)
+        if (
+            actor is None or not actor.is_active or actor.id != presented_id
+            or actor.auth_session_version != generation or not actor.has_permission('reports.manage_storage')
+        ):
+            raise ValueError('Unqualified actor')
+        require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
+        stage_operational_activity(user_id=actor_id, event_type='report_storage_publication',
+            status='info', title='Report credential publication requested',
+            message='An independently approved one-shot publication was requested.',
+            metadata={'operation': approved.operation, 'cluster_id': approved.cluster, 'outcome': 'attempted'})
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return make_response('Publication authorization or input rejected.', 403, {'Cache-Control': 'no-store'})
+    try:
+        published = handoff.submit(approved, payload)
+    except Exception:
+        published = False
+    # Native state may already have changed even if response/audit was lost.
+    record_operational_activity(user_id=actor_id, event_type='report_storage_publication',
+        status='success' if published else 'error',
+        title='Report credential published' if published else 'Report publication requires review',
+        message='Native publication confirmed; storage remains unchanged.' if published else
+                'Inspect native state before retrying. Storage remains unchanged.',
+        metadata={'operation': approved.operation, 'cluster_id': approved.cluster,
+                  'outcome': 'published' if published else 'uncertain'}, queue_feedback=True)
+    response = redirect(url_for('reports.storage', workspace='overview'))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
