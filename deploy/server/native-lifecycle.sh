@@ -197,9 +197,11 @@ print("NATIVE_WORKER_DRAIN=PASS 10/10")
   ' || fail 'broker has ready messages; no purge'
   "${compose[@]}" stop "${workers[@]}"
 }
+source "$SCRIPT_DIR/native-report-candidate.sh"
 source "$SCRIPT_DIR/native-recovery.sh"
 source "$SCRIPT_DIR/native-upgrade.sh"
 case "$action" in
+  --native-report-verify) verify_native_report_candidate ;;
   --native-backup) capture_native_checkpoint ;;
   --native-restore) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;

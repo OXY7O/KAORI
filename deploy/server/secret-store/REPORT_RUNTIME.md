@@ -132,3 +132,22 @@ readiness. A successful probe is only candidate evidence, not worker or backend
 activation. Normal server consumers remain gated; the candidate is not selected
 by default. UI handoff, verified per-consumer delivery and guarded activation
 remain separate. No provider root or publish token belongs in this job.
+
+### Governed candidate verification (#5677)
+
+Use `./kaori report-verify --environment staging --qualification` with the
+existing target/image/source/release flags. On a qualified isolated Local
+target, the administrator places settings.env and the independent runtime
+secret-id in the canonical private report-candidate directory below the target
+configuration root. The settings parser permits only the nine reviewed
+non-secret keys, exact version 1, HTTPS endpoint (or AWS default), bucket and
+prefix. The reader is a regular owner-only file with the actual web UID.
+The existing target lock and receipt, provider identity, Local configuration
+and lack of historical S3 references are checked. The job runs the existing
+strong probe and does not publish shared readiness. After success the private
+report-candidate-verified receipt records source/profile/cluster, selectors,
+non-secret settings digest, file generation metadata and UTC timestamp. No
+credential digest or value is persisted. This receipt is not activation
+authority, is not reusable across changed settings/delivery, and requires fresh
+verification and independent human acceptance before activation. No UI handoff,
+normal worker credential distribution or activation is enabled by this action.
