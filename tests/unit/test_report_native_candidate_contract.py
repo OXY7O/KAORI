@@ -1,0 +1,28 @@
+"""Candidate delivery boundary contracts; no real provider calls."""
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_candidate_is_operator_only_and_has_no_writer():
+    path = ROOT / 'deploy/server/secret-store/compose.report-candidate.yml'
+    service = yaml.safe_load(path.read_text())['services']['native-report-candidate']
+    assert service['profiles'] == ['operator-bootstrap']
+    assert service['environment']['REPORT_S3_CREDENTIAL_SOURCE'] == 'openbao'
+    assert service['environment']['KAORI_REPORT_NATIVE_CANDIDATE'] == 'true'
+    assert service['read_only'] is True
+    assert all(m['read_only'] for m in service['volumes'])
+    assert all(m['bind']['create_host_path'] is False for m in service['volumes'])
+    assert len(service['volumes']) == 7
+    assert 'verify-candidate' in service['command']
+    assert 'compose.report-candidate.yml' not in (ROOT / 'deploy/server/deploy.sh').read_text()
+
+
+def test_candidate_does_not_publish_active_readiness():
+    command = (ROOT / 'app/commands/report_credentials.py').read_text()
+    assert 'verify_active_report_storage(publish_readiness=False)' in command
+    source = (ROOT / 'app/reports/storage/service.py').read_text()
+    assert 'publish_readiness: bool = True' in source
+    assert source.count('if publish_readiness:') >= 2

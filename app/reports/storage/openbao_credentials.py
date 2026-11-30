@@ -17,6 +17,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    internal_provider_enabled,
     local_provider_enabled,
     verify_health,
 )
@@ -72,7 +73,14 @@ def require_archive_independence() -> None:
 
 def _registered_target() -> OpenBaoInstance:
     if not local_provider_enabled():
-        raise _deny()
+        # Only the explicit isolated candidate job is admitted here. Normal
+        # server readers require separately qualified activation and delivery.
+        if os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') != 'true' or not internal_provider_enabled():
+            raise _deny()
+        if any(os.getenv(key) or current_app.config.get(key) for key in (
+            'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+        )):
+            raise _deny()
     provider_id, _ = selector()
     row = db.session.execute(
         select(OpenBaoInstance)

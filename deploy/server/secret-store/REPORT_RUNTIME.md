@@ -109,3 +109,26 @@ never automatically replay. This candidate does not establish a trusted
 UI-to-writer handoff, deploy an operator job, or admit a live target. Actual
 operator isolation, policy stability during the operation, TLS, audit and
 revocation evidence remain mandatory. UI handoff must never collect root.
+
+### Isolated server read delivery and candidate verification (#5675)
+
+The optional compose.report-candidate.yml defines one isolated read-only
+application-image job. It is not included in normal deploy, start or upgrade.
+Use only after exact target preflight, canonical registration and independent
+Report publication. Keep active Local config unchanged. Independently prepare
+an exact scoped runtime AppRole SecretID (owner-only regular file, actual
+non-root UID, approved CA) and a private non-secret candidate settings file
+from deploy/env/report-candidate.env.example. Use only a virgin Local Archive
+profile, independently prove no historical Archive S3 dependencies; no Archive
+credential is delivered. The target's actual provider ID and RoleID must be
+observed, not guessed. Inspect all candidate assignments and prohibit extra
+keys/credentials before running; automated host admission is still pending.
+
+The explicit job executes the existing Report storage write/confirm/delete
+probe with shared readiness publication disabled. It uses the same runtime
+reader, exact version and S3 backend, not another storage implementation.
+It does not write the active configuration, issue tokens or update committed
+readiness. A successful probe is only candidate evidence, not worker or backend
+activation. Normal server consumers remain gated; the candidate is not selected
+by default. UI handoff, verified per-consumer delivery and guarded activation
+remain separate. No provider root or publish token belongs in this job.
