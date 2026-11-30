@@ -17,7 +17,7 @@ def test_candidate_is_operator_only_and_has_no_writer():
     assert all(m['bind']['create_host_path'] is False for m in service['volumes'])
     assert len(service['volumes']) == 7
     assert 'verify-candidate' in service['command']
-    assert 'compose.report-candidate.yml' not in (ROOT / 'deploy/server/deploy.sh').read_text()
+    assert 'compose.report-candidate.yml' not in (ROOT / 'deploy/server/native-preflight.sh').read_text()
 
 
 def test_candidate_does_not_publish_active_readiness():

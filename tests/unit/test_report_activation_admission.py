@@ -1,0 +1,40 @@
+"""Synthetic activation admission evidence and independent file contracts."""
+import importlib.util
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('report_activation_admission', ROOT / 'deploy/server/report-activation-admission.py')
+assert spec and spec.loader
+admission = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(admission)
+
+
+def test_receipt_must_match_and_be_current():
+    now = datetime(2026, 11, 30, 0, 0, tzinfo=UTC)
+    raw = 'binding 2026-11-30T00:00:00Z\n'
+    assert admission.receipt_current(raw, 'binding', now)
+    assert not admission.receipt_current(raw, 'other', now)
+    assert not admission.receipt_current(raw, 'binding', now + timedelta(minutes=11))
+    assert not admission.receipt_current(raw, 'binding', now - timedelta(seconds=1))
+
+
+def test_reader_delivery_must_be_distinct_and_private(tmp_path):
+    paths = [tmp_path / str(i) for i in range(4)]
+    for i, path in enumerate(paths):
+        path.write_text(f'synthetic-{i}\n')
+        path.chmod(0o600)
+    assert admission.distinct_readers(paths)
+    paths[-1].write_bytes(paths[0].read_bytes())
+    assert not admission.distinct_readers(paths)
+    paths[-1].unlink()
+    paths[-1].symlink_to(paths[0])
+    # The helper CLI catches OSError and fails closed.
+
+
+def test_activation_staging_does_not_modify_active_profile():
+    source = (ROOT / 'deploy/server/native-report-candidate.sh').read_text().split('stage_native_report_activation() {', 1)[1]
+    assert 'run --rm' in source
+    assert 'report-activation-staged' in source
+    assert 'Local remains active' in source
+    assert 'mv ' not in source

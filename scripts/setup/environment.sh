@@ -12,7 +12,7 @@ KAORI | Environment setup
 Usage: ./kaori setup
        ./kaori COMMAND --environment staging|production --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
-Commands: prepare, prepare-recovery, report-verify, preflight, install, start, stop, restart, doctor, backup,
+Commands: prepare, prepare-recovery, report-verify, report-stage, preflight, install, start, stop, restart, doctor, backup,
           restore, resume, upgrade, rollback, stop-failed-upgrade
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
          --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
@@ -84,7 +84,7 @@ environment="$3"
 shift 3
 case "$environment" in staging|production) ;; *) abort 'unsupported server environment' ;; esac
 case "$command_name" in
-  prepare|prepare-recovery|report-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
+  prepare|prepare-recovery|report-verify|report-stage|preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()

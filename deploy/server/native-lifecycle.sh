@@ -202,6 +202,7 @@ source "$SCRIPT_DIR/native-recovery.sh"
 source "$SCRIPT_DIR/native-upgrade.sh"
 case "$action" in
   --native-report-verify) verify_native_report_candidate ;;
+  --native-report-stage) stage_native_report_activation ;;
   --native-backup) capture_native_checkpoint ;;
   --native-restore) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;

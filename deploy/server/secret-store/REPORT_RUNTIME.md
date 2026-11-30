@@ -177,3 +177,24 @@ enabled by this source candidate. The independent adapter must prove distinct
 UID and socket group isolation, trusted read-only intent, durable writer-owned attempted-marker storage (never delete to replay an intent), bounded transport timing, native
 audit and actual revocation before exposure. Production/Kubernetes portability
 requires adapter-specific qualification. No S3 backend change occurs here.
+
+### Activation admission staging (#5681)
+
+After report-verify, use report-stage with the same canonical environment,
+qualification, target/image/source/release flags. The existing private
+candidate receipt must match the current Local profile, cluster, settings and
+reader file generation, with a maximum ten-minute evidence age. Independently
+prepare three distinct 0600 SecretID files in report-candidate:
+web.secret-id, maintenance-worker.secret-id and reports-worker.secret-id.
+The adapter checks actual consumer UID and verifies the candidate probe with
+each delivery separately, refusing duplicate material or file identity.
+Only metadata and non-secret configuration digests enter the private
+report-activation-staged receipt. These are one-shot candidate probes, not
+proof of actual worker or web delivery. No active app.env change occurs.
+
+Canonical native lifecycle explicitly refuses S3 active profiles until
+optional delivery, configuration persistence, restart, paired recovery and
+rollback continuity are qualified. Do not hand-edit active app.env, use a
+candidate receipt as activation authority, or discard historical artifact
+access. The next gate is consolidated implementation audit and actual
+qualification, not additional speculative activation adapters.
