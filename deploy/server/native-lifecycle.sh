@@ -114,6 +114,39 @@ verify_registration() {
   "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
     flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster"
 }
+verify_container_identity() {
+  local service cid expected network
+  for service in "${infrastructure[@]}" "${app[@]}"; do
+    cid=$("${compose[@]}" ps -a -q "$service")
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || fail "missing or duplicate container: $service"
+    case "$service" in
+      postgres) expected="$KAORI_POSTGRES_IMAGE" ;;
+      redis) expected="$KAORI_REDIS_IMAGE" ;;
+      secret-store) expected="$KAORI_SECRET_STORE_IMAGE" ;;
+      *) expected="$image" ;;
+    esac
+    [[ "$(docker inspect --format '{{.Config.Image}}' "$cid")" = "$expected" &&
+       "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" = "$project" ]] ||
+      fail "container identity mismatch: $service"
+    network="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$cid")"
+    [[ "$network" = "$KAORI_NETWORK_NAME" ]] || fail "unexpected network: $service"
+  done
+  local volume
+  for volume in "$KAORI_INSTANCE_VOLUME" "$KAORI_POSTGRES_VOLUME" "$KAORI_REDIS_VOLUME"; do
+    [[ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$volume")" = "$project" ]] ||
+      fail 'volume ownership mismatch'
+  done
+  [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_NETWORK_NAME")" = "$project" ]] ||
+    fail 'network ownership mismatch'
+}
+verify_before_beat() {
+  local attempt
+  for attempt in {1..12}; do
+    if bash "$SCRIPT_DIR/verify.sh" --native-before-beat "${identity[@]}"; then return 0; fi
+    sleep 3
+  done
+  fail 'worker/web admission incomplete; Beat remains stopped'
+}
 verify_all() {
   [[ "$observed_cluster" = "$cluster" && "$sealed" = false ]] || fail 'provider identity or seal mismatch'
   "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
@@ -183,7 +216,9 @@ case "$action" in
     "${compose[@]}" run --rm --no-deps --pull never native-registration \
       flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster"
     "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
+    verify_before_beat
     "${compose[@]}" up -d --no-deps --pull never beat
+    verify_container_identity
     verify_all
     record "$qualified" "$binding $cluster"
     rm -- "$pending"
@@ -191,6 +226,8 @@ case "$action" in
     ;;
   --native-start)
     require_qualified
+    verify_container_identity
+    [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'start requires fully stopped target'
     confirm 'Start the exact stopped qualified target without recreation'
     "${compose[@]}" start postgres redis
     wait_infra
@@ -206,12 +243,14 @@ case "$action" in
       if "${compose[@]}" exec -T web python -c 'import urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:5000/health/ready",headers={"Host":"localhost"}),timeout=5).read()' >/dev/null 2>&1; then break; fi
       sleep 3
     done
+    verify_before_beat
     "${compose[@]}" start beat
     verify_all
     echo 'NATIVE_SERVER_START=PASS; no release activation'
     ;;
   --native-stop)
     require_qualified
+    verify_container_identity
     confirm 'Stop qualified target; external writers fenced and broker ready to drain'
     drain
     "${compose[@]}" stop secret-store postgres redis
@@ -221,10 +260,9 @@ case "$action" in
   --native-doctor)
     require_qualified
     observe || fail 'provider status unavailable'
-    # Doctor uses existing read-only runtime verification; no storage provisioning.
-    verify_registration
-    bash "$SCRIPT_DIR/verify.sh" --native-candidate "${identity[@]}"
-    [[ "$observed_cluster" = "$cluster" && "$sealed" = false ]] || fail 'provider identity or seal mismatch'
+    # Doctor uses existing verification; no storage provisioning or app recreation.
+    verify_container_identity
+    verify_all
     echo 'NATIVE_SERVER_DOCTOR=PASS; actual scheduled execution is separate evidence'
     ;;
   *) fail 'unsupported lifecycle action' ;;

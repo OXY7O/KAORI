@@ -18,7 +18,9 @@ fail() {
 }
 
 native_candidate=false
-if [[ "${1:-}" == '--native-candidate' ]]; then
+before_beat=false
+if [[ "${1:-}" == '--native-candidate' || "${1:-}" == '--native-before-beat' ]]; then
+  if [[ "$1" = --native-before-beat ]]; then before_beat=true; fi
   shift
   # Reuse the exact read-only native preflight and its Compose selection.
   source "$SCRIPT_DIR/native-preflight.sh" "$@"
@@ -61,6 +63,9 @@ application_services=(
   web worker registry-security-worker maintenance-worker runtime-worker validation-worker analytics-worker
   reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker beat
 )
+if [[ "$before_beat" = true ]]; then
+  application_services=("${application_services[@]:0:11}")
+fi
 services=(postgres redis "${application_services[@]}")
 if [[ "$native_candidate" = true ]]; then services+=(secret-store); fi
 printf '⏳ UAT verification · checking web, ten workers, Beat, PostgreSQL and Redis container states\n'
@@ -107,7 +112,11 @@ fi
 
 printf '⏳ UAT verification · checking exact Beat count and ten target worker queues\n'
 beat_count="$("${compose[@]}" ps -q beat | sed '/^$/d' | wc -l | tr -d ' ')"
-[[ "$beat_count" == '1' ]] || fail "expected exactly one Beat container, found $beat_count"
+if [[ "$before_beat" = true ]]; then
+  [[ "$beat_count" = 0 ]] || fail "Beat must remain stopped before worker admission"
+else
+  [[ "$beat_count" = 1 ]] || fail "expected exactly one Beat container, found $beat_count"
+fi
 
 # Inspect the configured fleet once, and fail closed unless every expected
 # worker reports a nonempty queue list. A global inspect from each container

@@ -28,3 +28,15 @@ def test_native_restart_preserves_existing_state_and_reuses_verifier():
     assert 'verify_all' in start
     assert '--native-candidate' in (SERVER / 'verify.sh').read_text()
     assert 'native-lifecycle.sh' in (SERVER / 'deploy.sh').read_text()
+
+
+def test_beat_only_starts_after_worker_and_web_admission():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    assert install.index('verify_before_beat') < install.index('up -d --no-deps --pull never beat')
+    start = source.split('  --native-start)', 1)[1].split('  --native-stop)', 1)[0]
+    assert start.index('verify_before_beat') < start.index('start beat')
+    assert 'verify_container_identity' in start
+    verify = (SERVER / 'verify.sh').read_text()
+    assert '--native-before-beat' in verify
+    assert 'Beat must remain stopped before worker admission' in verify
