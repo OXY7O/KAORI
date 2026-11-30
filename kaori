@@ -185,12 +185,16 @@ step 3 "Application secrets, database schema and administrator"
 if [[ -f "$state/installed-source" && -f "$state/cluster-id" ]]; then
   [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster receipt mismatch'
 else
-  [[ ! -e "$state/wizard-bootstrap-attempted" && ! -e "$state/installed-source" &&
-     ! -e "$state/cluster-id" && -f "$state/postgres-runtime.input" ]] ||
-    abort 'partial bootstrap requires operator inspection; never retry automatically'
-  [[ -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
-    abort 'protected startup files already exist; inspect partial bootstrap'
-  : > "$state/wizard-bootstrap-attempted"
+  [[ ! -e "$state/installed-source" && ! -e "$state/cluster-id" ]] ||
+    abort 'incomplete final receipt; inspect before resume'
+  if [[ -e "$state/wizard-bootstrap-attempted" ]]; then
+    [[ -f "$state/native-schema-ready" && ! -L "$state/native-schema-ready" ]] ||
+      abort 'partial bootstrap without verified schema checkpoint; operator inspection required'
+  else
+    [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+      abort 'partial native provisioning; operator inspection required'
+    : > "$state/wizard-bootstrap-attempted"
+  fi
   life bootstrap "$cluster_id"
 fi
 ok

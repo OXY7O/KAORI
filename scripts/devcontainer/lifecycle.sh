@@ -250,15 +250,57 @@ case "$action" in
       verify_peer_inactive
       verify_native_ready
       verify_storage
-      [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 ]] || abort "native fresh schema is not empty; inspect partial state"
-      confirm "Confirm native startup provisioning and virgin first-admin bootstrap"
-      "${compose[@]}" run --rm --no-deps native-startup-provision "$cluster_id"
-      rm -- "$state/postgres-runtime.input"
-      "${compose[@]}" up -d --no-deps workspace
-      prepare_frontend
-      "${compose[@]}" run --rm --no-deps -e KAORI_NATIVE_FRESH_BOOTSTRAP=1 db-first-run
+      if [[ ! -e "$state/native-schema-ready" ]]; then
+        [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 ]] || abort 'partial schema without receipt; operator inspection required'
+        [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+          abort 'partial native provisioning; operator inspection required'
+        confirm "Confirm native startup provisioning and virgin schema bootstrap"
+        "${compose[@]}" run --rm --no-deps native-startup-provision "$cluster_id"
+        rm -- "$state/postgres-runtime.input"
+        "${compose[@]}" up -d --no-deps workspace
+        prepare_frontend
+        "${compose[@]}" run --rm --no-deps -e KAORI_NATIVE_FRESH_BOOTSTRAP=1 -e KAORI_NATIVE_SCHEMA_ONLY=1 db-first-run
+        printf "%s %s\n" "$source_sha" "$cluster_id" > "$state/native-schema-ready.tmp"
+        mv -- "$state/native-schema-ready.tmp" "$state/native-schema-ready"
+      fi
+      [[ ! -L "$state/native-schema-ready" && "$(cat "$state/native-schema-ready")" = "$source_sha $cluster_id" &&
+         ! -e "$state/postgres-runtime.input" ]] || abort 'native schema receipt or custody mismatch'
+      running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' --filter "label=com.docker.compose.project=$project")
+      while IFS= read -r service; do
+        case "$service" in ''|db|redis|secret-store|workspace) ;; *) abort 'unexpected running service during bootstrap resume' ;; esac
+      done <<< "$running"
+      admin_state=$("${compose[@]}" exec -T -u vscode workspace python -c '
+from run import app
+from app.models import User
+from app.extensions.db import db
+from scripts.wait_for_db import _database_url, _current_migration_heads, _expected_migration_heads, _runtime_database_admitted
+from app.kubernetes.tenant.capsule_handoff_start_writer import _require_postgres_ledger_write_once_guards
+try:
+    with app.app_context():
+        url = _database_url()
+        if _current_migration_heads(url) != _expected_migration_heads() or not _runtime_database_admitted(url, require_admin=False):
+            raise ValueError()
+        _require_postgres_ledger_write_once_guards(db.session)
+        total = User.query.count()
+        if total == 0:
+            print("missing")
+        elif total == 1 and User.query.filter_by(is_super_admin=True, must_change_password=True, account_is_active=True, auth_source="database").count() == 1:
+            print("ready")
+        else:
+            raise ValueError()
+        db.session.rollback()
+except Exception:
+    raise SystemExit("ABORT: native schema or administrator boundary not qualified") from None
+')
+      case "$admin_state" in
+        missing) "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-admin --prompt-password ;;
+        ready) echo 'Initial administrator already admitted; no password reset' ;;
+        *) abort 'unexpected administrator state' ;;
+      esac
       verify_app
-      "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster_id"
+      if ! "${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id"; then
+        "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster_id"
+      fi
       verify_registration
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"

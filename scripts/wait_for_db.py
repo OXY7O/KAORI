@@ -78,7 +78,7 @@ def _current_migration_heads(database_url: str) -> frozenset[str]:
         connection.close()
 
 
-def _runtime_database_admitted(database_url: str) -> bool:
+def _runtime_database_admitted(database_url: str, *, require_admin: bool = True) -> bool:
     """Fail closed for both DevContainer and governed server runtime sessions."""
     if os.getenv('APP_ENV') not in {'development', 'production'}:
         return True
@@ -101,11 +101,11 @@ def _runtime_database_admitted(database_url: str) -> bool:
                     NOT has_table_privilege(current_user, 'public.alembic_version', 'UPDATE'),
                     NOT has_table_privilege(current_user, 'public.alembic_version', 'DELETE'),
                     NOT has_table_privilege(current_user, 'public.alembic_version', 'TRUNCATE'),
-                    EXISTS (
+                    (NOT %s OR EXISTS (
                         SELECT 1 FROM public.users
                         WHERE is_super_admin = TRUE AND is_active = TRUE
                           AND deleted_at IS NULL
-                    ),
+                    )),
                     (
                         SELECT count(*) = 4
                         FROM pg_trigger t
@@ -119,7 +119,7 @@ def _runtime_database_admitted(database_url: str) -> bool:
                           AND t.tgenabled IN ('O', 'A')
                     )
                 FROM pg_roles r WHERE r.rolname = current_user
-            """)
+            """, (require_admin,))
             result = cursor.fetchone()
             return bool(result and all(result))
 

@@ -90,6 +90,8 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
     username = _clean_env_value(os.getenv('ADMIN_USERNAME'))
     email = _clean_env_value(os.getenv('ADMIN_EMAIL'))
     password = os.getenv('ADMIN_PASSWORD')
+    if _active_super_admin_exists():
+        raise click.ClickException('Active super administrator already exists; no password input required.')
     if prompt_password:
         if os.getenv('APP_ENV') != 'development' or password:
             raise click.ClickException('Private first-admin prompt requires local development and no ADMIN_PASSWORD.')
