@@ -279,3 +279,23 @@ approved protected custody. The fresh generator is not a recovery preparer:
 a recovery target requires the original runtime/Redis credentials and matching
 non-secret application config rather than newly generated replacements.
 Preflight and actual runtime admission remain mandatory.
+
+## Independent recovery host preparation (#5668)
+
+Use the canonical `./kaori prepare-recovery --environment staging --qualification`
+with the same exact image/source/release, infrastructure images, TLS inputs,
+hostname and administrator metadata as prepare, plus --checkpoint and
+--custody-dir. Both paths must be absolute, root-owned private directories.
+The independent custody directory contains exactly app.env, postgres-runtime.input
+and redis.env, owner-only 0600. Obtain these from approved protected custody;
+never put them into the paired checkpoint, Git, CLI argument values or chat.
+Preparation verifies every checkpoint checksum, the exact original app config
+fingerprint and image/source contract, and imports the two original runtime
+roots. It generates new independent DBA/migrator/storage roots. The exact
+original public URL is retained; do not publish both targets at that URL.
+This v1 profile supports original version-1 selectors on a same-host isolated
+target only. The recovery intent binds the checkpoint manifest and refuses fresh
+provider initialization; restore/rollback/resume require matching intent and
+still independently enforce source lock, fence, virgin DB and native identity.
+No restore or service startup occurs during preparation. Actual recovery and
+configuration continuity remain subject to consolidated runtime qualification.
