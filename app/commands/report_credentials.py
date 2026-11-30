@@ -47,7 +47,8 @@ def report_credentials_store(action: str) -> None:
                 or db.session.scalar(select(Report.id).where(Report.file_path.like('s3:%')).limit(1)) is not None
             ):
                 raise ValueError('Candidate requires no historical S3 dependencies')
-            resolve_runtime_credentials()
+            # The existing S3 backend resolves and qualifies native material
+            # itself; do not spend a second AppRole login before the probe.
             result = verify_active_report_storage(publish_readiness=False)
             if result.get('verified') is not True or result.get('cleanup_confirmed') is not True:
                 raise ValueError('Candidate verification incomplete')

@@ -299,3 +299,49 @@ provider initialization; restore/rollback/resume require matching intent and
 still independently enforce source lock, fence, virgin DB and native identity.
 No restore or service startup occurs during preparation. Actual recovery and
 configuration continuity remain subject to consolidated runtime qualification.
+
+## Consolidated setup qualification (#5683)
+
+The integration candidate is one stacked review against kaori/review/staging-uat.
+Do not merge individual draft feature PRs into staging independently. Keep
+the accepted Development target and existing production untouched. The
+candidate includes the server native lifecycle and optional Report staging;
+Report/Archive S3 active profiles remain fenced. The portable runtime
+contract is documented in docs/DEPLOYMENT.md; Helm implementation is not
+part of this source candidate.
+
+Source-audit corrections: package independent publication operator modules in
+the exact production image (no default writer mounts); compare actual image
+IDs and persistent mount identities in addition to configured labels;
+require empty broker ready and unacknowledged state before AND after worker
+shutdown; use read-only, capability-dropped isolated instance archive
+helpers; reject hardlinked receipt files; explicitly pin independent Local
+Archive config on fresh preparation; use subsecond delivery metadata and
+avoid redundant candidate AppRole login.
+
+Qualification order (private terminal, dedicated disposable host, exact clean
+checkout and independently reviewed local OCI digest for that checkout):
+1. Confirm Docker/Compose version and target-specific root/CA custody. Use
+   ./kaori setup --help, prepare, and preflight. Inspect rendered service
+   topology without displaying resolved secret values.
+2. Install isolated Local target, verify exact five-scope delivery, restricted
+   DBA/migrator/runtime separation, provider TLS, login and ten worker queues;
+   prove scheduled executions independently. Record only sanitized evidence.
+3. Stop/start/restart and doctor; verify persistence and immutable identities.
+4. Quiesce and backup; verify manifest. Prepare independent recovery target
+   with original protected custody, restore/unseal, verify login and actual
+   scheduling. Prove source fencing and rejection of replay.
+5. Qualify bounded forward application/schema upgrade and independent
+   old-image rollback on dedicated targets, including failed-upgrade state.
+6. Separately qualify optional Report writer/UI handoff, scoped reader
+   issuance/retirement and candidate probes. Do not activate optional storage
+   until restart and paired recovery continuity and actual worker delivery
+   are admitted. Archive/identity onboarding remains separate.
+7. Human review, explicit disposable cleanup, existing Developer Check and
+   Full Admission after CI HOLD is lifted. Official staging/UAT and main
+   promotion remain governed. Kubernetes adapter qualification follows
+   shared foundation acceptance.
+
+No executable tests or live host operations are inferred from this source
+audit. Record actual failures against #5683 rather than opening another
+sequence of speculative implementation branches.

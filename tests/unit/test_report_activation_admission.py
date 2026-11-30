@@ -3,6 +3,8 @@ import importlib.util
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('report_activation_admission', ROOT / 'deploy/server/report-activation-admission.py')
 assert spec and spec.loader
@@ -29,7 +31,8 @@ def test_reader_delivery_must_be_distinct_and_private(tmp_path):
     assert not admission.distinct_readers(paths)
     paths[-1].unlink()
     paths[-1].symlink_to(paths[0])
-    # The helper CLI catches OSError and fails closed.
+    with pytest.raises(OSError):
+        admission.distinct_readers(paths)
 
 
 def test_activation_staging_does_not_modify_active_profile():

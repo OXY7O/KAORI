@@ -3,7 +3,7 @@
 checkpoint_manifest=(kaori.dump openbao.dump instance.tar source-project source-sha app-image
   provider-image postgres-image redis-image cluster-id startup-versions app-config.sha256 checkpoint-format)
 private_checkpoint_file() {
-  [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %u "$1")" = "$(id -u)" &&
+  [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&
      "$(stat -c %a "$1")" = 600 ]] || fail 'checkpoint file is incomplete or not private'
 }
 version_refs() {
@@ -28,7 +28,7 @@ assert_no_writers() {
 # Use exact local app image, no network, no runtime ENV or implicit volume creation.
 instance_archive() {
   docker volume inspect "$KAORI_INSTANCE_VOLUME" >/dev/null || fail 'instance volume absent'
-  docker run --rm --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/data,readonly" \
+  docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/data,readonly" \
     --entrypoint tar "$image" -C /data -cf - .
 }
 validate_instance_archive() {
@@ -186,12 +186,12 @@ restore_native_checkpoint() {
   # Mount at the image's existing instance path to seed non-root ownership.
   docker volume create --label "com.docker.compose.project=$project" \
     --label com.docker.compose.volume=kaori_production_instance "$KAORI_INSTANCE_VOLUME" >/dev/null
-  docker run --rm --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
+  docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
     --entrypoint sh "$image" -ec 'test -w /app/instance; test -z "$(find /app/instance -mindepth 1 ! -type d -print -quit)"'
   "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori --role=kaori_migrator --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/kaori.dump"
   "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori_secret_store --role=kaori_secret_store_owner --data-only --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/openbao.dump"
   # Non-root extraction into the freshly created app instance volume. Never replay Beat state.
-  docker run --rm -i --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
+  docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
     --entrypoint python "$image" -c '
 import pathlib, sys, tarfile
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:

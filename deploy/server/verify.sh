@@ -106,6 +106,9 @@ if [[ -n "$KAORI_EXPECTED_IMAGE" ]]; then
     cid="$("${compose[@]}" ps -q "$service")"
     configured_image="$(docker inspect --format '{{.Config.Image}}' "$cid")"
     [[ "$configured_image" == "$KAORI_EXPECTED_IMAGE" ]] || fail "$service is not running expected immutable image"
+    if [[ "$native_candidate" = true ]]; then
+      [[ "$(docker inspect --format '{{.Image}}' "$cid")" = "$(docker image inspect --format '{{.Id}}' "$KAORI_EXPECTED_IMAGE")" ]] || fail "$service actual image ID differs"
+    fi
   done
   printf '🐳 Immutable application image PASS\n'
 fi

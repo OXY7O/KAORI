@@ -134,10 +134,24 @@ verify_container_identity() {
       *) expected="$image" ;;
     esac
     [[ "$(docker inspect --format '{{.Config.Image}}' "$cid")" = "$expected" &&
+       "$(docker inspect --format '{{.Image}}' "$cid")" = "$(docker image inspect --format '{{.Id}}' "$expected")" &&
        "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" = "$project" ]] ||
       fail "container identity mismatch: $service"
     network="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$cid")"
     [[ "$network" = "$KAORI_NETWORK_NAME" ]] || fail "unexpected network: $service"
+  done
+  # Named persistence must be the actual mounted storage, not merely an
+  # independently existing volume bearing the same project label.
+  local service_volume service_mount
+  for service in postgres redis "${app[@]}"; do
+    cid=$("${compose[@]}" ps -a -q "$service")
+    case "$service" in
+      postgres) service_volume="$KAORI_POSTGRES_VOLUME"; service_mount=/var/lib/postgresql/data ;;
+      redis) service_volume="$KAORI_REDIS_VOLUME"; service_mount=/data ;;
+      *) service_volume="$KAORI_INSTANCE_VOLUME"; service_mount=/app/instance ;;
+    esac
+    [[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$service_mount"'"}}{{.Type}}:{{.Name}}{{end}}{{end}}' "$cid")" = "volume:$service_volume" ]] ||
+      fail "persistent mount identity mismatch: $service"
   done
   local volume
   for volume in "$KAORI_INSTANCE_VOLUME" "$KAORI_POSTGRES_VOLUME" "$KAORI_REDIS_VOLUME"; do
@@ -190,12 +204,18 @@ assert all(isinstance(x,dict) and len(x)==10 and all(v==[] for v in x.values()) 
 assert all(set(x)==set(r[0]) for x in r)
 print("NATIVE_WORKER_DRAIN=PASS 10/10")
 ' || fail 'workers not drained; web/Beat remain stopped'
+  assert_broker_empty
+  "${compose[@]}" stop "${workers[@]}"
+  # Recheck after worker shutdown: late requeue and Redis visibility-timeout
+  # bookkeeping are not safe to discard from the paired checkpoint.
+  assert_broker_empty
+}
+assert_broker_empty() {
   "${compose[@]}" exec -T redis sh -ec '
     export REDISCLI_AUTH="$REDIS_PASSWORD"
-    n=$(redis-cli --raw -n 1 EVAL '"'"'local n=0; for _,k in ipairs(redis.call("KEYS","*")) do if redis.call("TYPE",k).ok=="list" then n=n+redis.call("LLEN",k) end end; return n'"'"' 0)
+    n=$(redis-cli --raw -n 1 EVAL '"'"'local n=0; for _,k in ipairs(redis.call("KEYS","*")) do local t=redis.call("TYPE",k).ok; if t=="list" then n=n+redis.call("LLEN",k) elseif t=="hash" and string.sub(k,-7)=="unacked" then n=n+redis.call("HLEN",k) elseif t=="zset" and string.sub(k,-13)=="unacked_index" then n=n+redis.call("ZCARD",k) end end; return n'"'"' 0)
     test "$n" = 0
-  ' || fail 'broker has ready messages; no purge'
-  "${compose[@]}" stop "${workers[@]}"
+  ' || fail 'broker has ready or unacknowledged messages; no purge'
 }
 source "$SCRIPT_DIR/native-report-candidate.sh"
 source "$SCRIPT_DIR/native-recovery.sh"

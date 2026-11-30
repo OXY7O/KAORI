@@ -26,7 +26,7 @@ report_candidate_context() {
   selectors="$(python3 "$SCRIPT_DIR/report-candidate-settings.py" "$settings")"
   candidate_hash="$(sha256sum "$settings" | cut -d ' ' -f1)"
   # Bind delivery generation by filesystem identity, not a digest of the secret.
-  generation="$(stat -c '%d:%i:%s:%Y:%Z' "$reader")"
+  generation="$(stat -c '%d:%i:%s:%y:%z' "$reader")"
   before="$binding $cluster $selectors $candidate_hash $generation"
 }
 verify_native_report_candidate() {
@@ -41,7 +41,7 @@ verify_native_report_candidate() {
   "${candidate_compose[@]}" run --rm --no-deps --pull never -T native-report-candidate
   observe || fail 'provider status unavailable after verification'
   [[ "$sealed" = false && "$observed_cluster" = "$cluster" ]] || fail 'provider identity changed'
-  after="$binding $cluster $(python3 "$SCRIPT_DIR/report-candidate-settings.py" "$settings") $(sha256sum "$settings" | cut -d ' ' -f1) $(stat -c '%d:%i:%s:%Y:%Z' "$reader")"
+  after="$binding $cluster $(python3 "$SCRIPT_DIR/report-candidate-settings.py" "$settings") $(sha256sum "$settings" | cut -d ' ' -f1) $(stat -c '%d:%i:%s:%y:%z' "$reader")"
   [[ "$before" = "$after" ]] || fail 'candidate settings or delivery changed during verification'
   require_qualified
   record "$KAORI_STATE_DIR/report-candidate-verified" "$before $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -74,7 +74,7 @@ stage_native_report_activation() {
   python3 "$SCRIPT_DIR/report-activation-admission.py" distinct "$reader" "${files[@]}" ||
     fail 'consumer reader deliveries are not independent'
   local delivery
-  delivery="$(stat -c '%d:%i:%s:%Y:%Z' "${files[@]}" | paste -sd, -)"
+  delivery="$(stat -c '%d:%i:%s:%y:%z' "${files[@]}" | paste -sd, -)"
   confirm 'Stage Report activation evidence only; independently issued readers and approved S3 endpoint confirmed'
   local -a candidate_compose=("${compose[@]}" -f "$SCRIPT_DIR/secret-store/compose.report-candidate.yml")
   export KAORI_REPORT_CANDIDATE_ENV_FILE="$settings"
@@ -85,7 +85,7 @@ stage_native_report_activation() {
   done
   local original="$before"
   report_candidate_context
-  [[ "$original" = "$before" && "$delivery" = "$(stat -c '%d:%i:%s:%Y:%Z' "${files[@]}" | paste -sd, -)" ]] ||
+  [[ "$original" = "$before" && "$delivery" = "$(stat -c '%d:%i:%s:%y:%z' "${files[@]}" | paste -sd, -)" ]] ||
     fail 'candidate profile or delivery changed during checks'
   python3 "$SCRIPT_DIR/report-activation-admission.py" receipt "$receipt" "$before" ||
     fail 'candidate evidence expired during checks'

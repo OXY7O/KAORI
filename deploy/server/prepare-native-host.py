@@ -119,6 +119,8 @@ def app_config(hostname: str, admin_email: str) -> str:
     for key, value in replacements.items():
         source, count = re.subn(rf'^{key}=.*$', lambda _: f'{key}={value}', source, flags=re.M)
         require(count == 1, 'Existing app template changed; review before preparation')
+    # Pin Archive independently instead of relying on legacy Report fallback.
+    source += '\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
     return source
 
 
