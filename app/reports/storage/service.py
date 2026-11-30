@@ -815,7 +815,7 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
     }
 
 
-def verify_active_report_storage() -> dict[str, Any]:
+def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str, Any]:
     """Worker-owned write, confirm and delete probe with a unique object key."""
     backend = get_active_report_storage_backend()
     backend_name = get_configured_storage_backend_name()
@@ -840,11 +840,13 @@ def verify_active_report_storage() -> dict[str, Any]:
             cleanup_confirmed = not bool(backend.exists(stored_file.object_key))
 
         verified = exists and cleanup_confirmed
-        readiness = (
-            refresh_report_storage_readiness(backend_name, source='manual_verification')
-            if verified
-            else mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
-        )
+        readiness = None
+        if publish_readiness:
+            readiness = (
+                refresh_report_storage_readiness(backend_name, source='manual_verification')
+                if verified
+                else mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
+            )
         return {
             'backend': backend_name,
             'uri': stored_file.uri,
@@ -856,14 +858,15 @@ def verify_active_report_storage() -> dict[str, Any]:
             'readiness': readiness,
         }
     except Exception:
-        mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
+        if publish_readiness:
+            mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
         raise
     finally:
         if stored_file is not None and not cleanup_confirmed:
             try:
                 backend.delete(stored_file.object_key)
             except Exception:
-                current_app.logger.warning('Report verification temporary object cleanup retry failed.', exc_info=True)
+                current_app.logger.warning('Report verification temporary object cleanup retry failed.', exc_info=publish_readiness)
         temp_path.unlink(missing_ok=True)
 
 
