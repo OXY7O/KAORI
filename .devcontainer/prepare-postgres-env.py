@@ -31,6 +31,13 @@ BACKUP_ENV = SECRET_DIR / 'application-env-before-three-role.bak'
 HOST_OVERRIDES = SECRET_DIR / 'compose.host-overrides.yml'
 RUNTIME_OVERRIDES = SECRET_DIR / 'compose.runtime-overrides.yml'
 CANONICAL_OPENBAO = ROOT / '.devcontainer' / 'compose.openbao.yml'
+RETIRED_NATIVE_KEYS = (
+    'DATABASE_URL', 'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY',
+    'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS', 'RESOLVER_TOKEN_SIGNING_KEY',
+    'ADMIN_PASSWORD', 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+    'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+    'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
+)
 RUNTIME_ROLE = 'kaori_runtime'
 PLACEHOLDER = 'postgresql://kaori_runtime:generated-by-devcontainer-initialize-command@db:5432/kaori'
 
@@ -160,6 +167,13 @@ def main() -> None:
     native = mode == 'openbao' or fresh_native
     if native and not data_exists and not fresh_native:
         abort('OpenBao runtime mode requires an independently provisioned populated database')
+    if native and not fresh_native:
+        # The existing canonical native runtime never needs retired ENV inputs.
+        # Inspect all assignments, not only the last duplicate value.
+        for line in source.splitlines():
+            key, separator, value = line.strip().partition('=')
+            if separator and key.removeprefix('export ').strip() in RETIRED_NATIVE_KEYS and value.strip():
+                abort('retired application credential in native ENV; preserve and review configuration')
     if not native and RUNTIME_OVERRIDES.exists() and RUNTIME_OVERRIDES.read_text(encoding='utf-8') != 'services: {}\n':
         abort('existing native runtime overlay; explicit recovery/reconfiguration required')
     if values.get('APP_ENV', 'development') != 'development':
@@ -228,13 +242,7 @@ def main() -> None:
     if fresh_native:
         # Isolated lifecycle provides its own native startup-only overlay.
         # No application credentials are generated into shared ENV.
-        for key in (
-            'DATABASE_URL', 'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY',
-            'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS', 'RESOLVER_TOKEN_SIGNING_KEY',
-            'ADMIN_PASSWORD', 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-            'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
-            'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
-        ):
+        for key in RETIRED_NATIVE_KEYS:
             source = drop_value(source, key)
         source = set_value(source, 'KAORI_DEV_RUNTIME_MODE', 'openbao')
         for key in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE'):

@@ -37,31 +37,36 @@ def test_devcontainer_secret_store_matches_server_private_profile() -> None:
     assert 'env_file' in dev and len(dev['env_file']) == 1
 
 
-def test_report_openbao_opt_in_mounts_only_actual_report_consumers() -> None:
-    path = ROOT / '.devcontainer/compose.report-openbao.yml'
-    services = yaml.safe_load(path.read_text(encoding='utf-8'))['services']
-    assert set(services) == {'workspace', 'reports-worker', 'maintenance-worker'}
-    sources = set()
-    environments = []
-    for service in services.values():
-        assert set(service) == {'environment', 'volumes'}
-        environment = service['environment']
-        environments.append(environment)
-        assert environment['REPORT_S3_CREDENTIAL_SOURCE'] == 'openbao'
-        assert environment['REPORT_S3_ACCESS_KEY_ID'] == environment['REPORT_S3_SECRET_ACCESS_KEY'] == ''
-        assert environment['REPORT_OPENBAO_SECRET_ID_FILE'] == '/run/kaori/report-openbao/secret-id'
-        assert environment['INTEGRATION_OPENBAO_CA_BUNDLE'] == '/run/kaori/report-openbao/ca.crt'
-        assert not any(key.startswith('ARCHIVE_') for key in environment)
+def test_canonical_native_overlay_preserves_scoped_consumers() -> None:
+    services = yaml.safe_load((ROOT / '.devcontainer/compose.openbao.yml').read_text(encoding='utf-8'))['services']
+    spec = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text(encoding='utf-8'))
+    consumers = set(spec['runServices']) - {'db', 'redis', 'db-first-run'}
+    assert set(services) == consumers | {'db-first-run', 'db-bootstrap'}
+    report_sources = set()
+    for name in consumers:
+        service = services[name]
+        env = service['environment']
         mounts = {mount['target']: mount for mount in service['volumes']}
-        assert set(mounts) == {'/run/kaori/report-openbao/ca.crt', '/run/kaori/report-openbao/secret-id'}
+        assert env['KAORI_CONFIG_ENV_MODE'] == 'process'
+        assert env['FLASK_SKIP_DOTENV'] == '1'
+        assert env['DATABASE_URL_SOURCE'] == 'protected-file'
+        assert env['DATABASE_URL'] == env['SECRET_KEY'] == ''
+        assert {f'/run/kaori/startup/{scope}.json' for scope in (
+            'flask-signing', 'integration-keyring', 'resolver-signing', 'postgresql-runtime'
+        )} <= set(mounts)
         for mount in mounts.values():
             assert mount['type'] == 'bind'
             assert mount['read_only'] is True
             assert mount['bind']['create_host_path'] is False
-        sources.add(mounts['/run/kaori/report-openbao/secret-id']['source'])
-    assert len(sources) == 3
-    assert environments[0] == environments[1] == environments[2]
-    assert 'compose.report-openbao.yml' not in (ROOT / '.devcontainer/devcontainer.json').read_text(encoding='utf-8')
+        report = '/run/kaori/report-openbao/secret-id'
+        archive = '/run/kaori/archive-openbao/secret-id'
+        ldap = '/run/kaori/identity-openbao/1/secret-id'
+        assert (report in mounts) == (name in {'workspace', 'reports-worker', 'maintenance-worker'})
+        assert (archive in mounts) == (name in {'workspace', 'maintenance-worker'})
+        assert (ldap in mounts) == (name == 'workspace')
+        if report in mounts:
+            report_sources.add(mounts[report]['source'])
+    assert len(report_sources) == 3
 
 
 def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
@@ -83,14 +88,15 @@ def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
     assert all(not line.strip() or line.lstrip().startswith('#') for line in env_file.read_text().splitlines())
 
 
-def test_report_openbao_devcontainer_reuses_canonical_startup() -> None:
-    default_path = ROOT / '.devcontainer/devcontainer.json'
-    opt_in_path = ROOT / '.devcontainer/report-openbao/devcontainer.json'
-    default = json.loads(default_path.read_text(encoding='utf-8'))
-    opt_in = json.loads(opt_in_path.read_text(encoding='utf-8'))
-    assert opt_in.pop('name') == 'KAORI Development (Report OpenBao)'
-    default.pop('name')
-    default_files = [(default_path.parent / path).resolve() for path in default.pop('dockerComposeFile')]
-    opt_in_files = [(opt_in_path.parent / path).resolve() for path in opt_in.pop('dockerComposeFile')]
-    assert opt_in_files == [*default_files, ROOT / '.devcontainer/compose.report-openbao.yml']
-    assert opt_in == default
+def test_default_devcontainer_reuses_generated_runtime_overlay() -> None:
+    spec = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text(encoding='utf-8'))
+    assert spec['dockerComposeFile'] == [
+        '../compose.yml',
+        'compose.devcontainer.yml',
+        '../secrets/devcontainer/compose.host-overrides.yml',
+        '../secrets/devcontainer/compose.runtime-overrides.yml',
+    ]
+    assert 'db-bootstrap' not in spec['runServices']
+    assert 'secret-store' not in spec['runServices']
+    assert not (ROOT / '.devcontainer/compose.report-openbao.yml').exists()
+    assert not (ROOT / '.devcontainer/report-openbao/devcontainer.json').exists()
