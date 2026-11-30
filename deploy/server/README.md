@@ -131,3 +131,7 @@ with regression and production-like UAT before enabling on the server.
 ## Internal Secret Store candidate (not yet deployment-admitted)
 
 See [Internal Secret Store PostgreSQL profile](secret-store/README.md) under #5202/#5200. This candidate does not modify the canonical deploy.sh path, does not start an OpenBao service automatically, and does not migrate current ENV configuration. PostgreSQL database/role/TLS, immutable image, initialization and recovery admission must pass before integration into the canonical bundle.
+
+### Native server database delivery candidate (#5638)
+
+The role boundary reads only the protected PostgreSQL runtime envelope for native one-shot role jobs, retaining independent administrator/migrator authority. The dedicated native migration command verifies the exact target and restricted migrator role, removes the migrator value from its process environment before constructing the qualified application, and uses the verified role only inside its foreground migration factory. Normal runtime processes cannot select that override via ENV. The server first-admin command supports a private interactive native prompt. These changes are source candidates, not permission to run against the active server. The native Compose/provider lifecycle, authenticated Redis server delivery, paired recovery and actual immutable image UAT must still be admitted.
