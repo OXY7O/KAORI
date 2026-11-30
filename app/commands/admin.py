@@ -58,8 +58,9 @@ def _is_admin_level_user(user: User) -> bool:
         'and never resets an existing password. Use reset-admin-password for explicit credential recovery.'
     ),
 )
+@click.option('--prompt-password', is_flag=True, help='Enter the first local admin password privately; no ENV value.')
 @with_appcontext
-def bootstrap_admin() -> None:
+def bootstrap_admin(prompt_password: bool = False) -> None:
     """Create the first local break-glass super administrator.
 
     This command is intentionally one-time by default. It refuses to create
@@ -70,6 +71,10 @@ def bootstrap_admin() -> None:
     username = _clean_env_value(os.getenv('ADMIN_USERNAME'))
     email = _clean_env_value(os.getenv('ADMIN_EMAIL'))
     password = os.getenv('ADMIN_PASSWORD')
+    if prompt_password:
+        if os.getenv('APP_ENV') != 'development' or password:
+            raise click.ClickException('Private first-admin prompt requires local development and no ADMIN_PASSWORD.')
+        password = click.prompt('Initial admin password', hide_input=True, confirmation_prompt=True)
 
     if not username:
         raise click.ClickException('ADMIN_USERNAME is not configured')

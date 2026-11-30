@@ -2,10 +2,11 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -eq 2 || ( $# -eq 3 && "$3" = --prepare-recovery ) ]] ||
-  abort 'usage: fresh-install.sh PROJECT WEB_PORT [--prepare-recovery]'
+[[ $# -eq 2 || ( $# -eq 3 && ( "$3" = --prepare-recovery || "$3" = --native ) ) ]] ||
+  abort 'usage: fresh-install.sh PROJECT WEB_PORT [--prepare-recovery|--native]'
 mode=fresh
-if [[ $# -eq 3 ]]; then mode=recovery; fi
+if [[ "${3:-}" = --prepare-recovery ]]; then mode=recovery; fi
+if [[ "${3:-}" = --native ]]; then mode=native; fi
 fresh_context "$1"
 port="$2"
 check_port "$port"
@@ -35,12 +36,17 @@ printf '%s\n' "$source_sha" > "$state/prepared-source"
 trap 'echo "Fresh target retained for diagnosis; no automatic cleanup or reset." >&2' ERR
 
 # Canonical initializer retains independent app/bootstrap/migrator roots.
+init_options=()
+if [[ "$mode" = native ]]; then
+  init_options=(-e KAORI_DEV_FRESH_NATIVE=1)
+  mkdir -m 0700 "$state/startup"
+fi
 volume="${project}_kaori_postgres_data"
 docker_local volume create --label "com.docker.compose.project=$project" "$volume" >/dev/null
 docker_local run --rm --user 1000:1000 \
   --mount "type=bind,source=$root,target=/workspace" \
   --mount "type=volume,source=$volume,target=/pgdata,readonly" \
-  -e KAORI_DEV_DOCKER_INIT=1 python:3.12-alpine \
+  -e KAORI_DEV_DOCKER_INIT=1 "${init_options[@]}" python:3.12-alpine \
   python /workspace/.devcontainer/prepare-postgres-env.py
 [[ -f "$root/.env" && -r "$root/secrets/devcontainer/postgres-bootstrap.env" &&
    -r "$root/secrets/devcontainer/postgres-migrate.env" ]] ||
@@ -131,6 +137,7 @@ if [[ "$mode" = recovery ]]; then
   exit 0
 fi
 
+if [[ "$mode" != native ]]; then
 # Reuse canonical workspace ownership and virgin application bootstrap.
 "${compose[@]}" up -d --no-deps workspace
 ready=false
@@ -143,6 +150,7 @@ done
 [[ "$ready" = true ]] || abort 'workspace instance ownership not ready'
 prepare_frontend
 "${compose[@]}" run --rm --no-deps db-first-run
+fi
 "${compose[@]}" up -d --no-deps secret-store
 
 # Native status is safe before initialization. Never automatically init,
@@ -162,6 +170,12 @@ for _ in {1..30}; do
   sleep 2
 done
 [[ "$uninitialized" = true ]] || abort 'fresh provider status could not be qualified'
+if [[ "$mode" = native ]]; then
+  : > "$state/native-preinit"
+  echo 'FRESH_NATIVE_PREINIT=PASS; application schema and workers not started.'
+  echo 'Initialize/unseal natively, enable the approved audit device, then lifecycle bootstrap PROJECT CLUSTER_ID.'
+  exit 0
+fi
 printf '%s\n' "$source_sha" > "$state/installed-source"
 printf 'FRESH_OPENBAO_PREINIT=PASS project=%s web=http://localhost:%s\n' "$project" "$port"
 echo 'Next: native operator initialization/unseal, lifecycle bootstrap and resume. Workers remain stopped.'

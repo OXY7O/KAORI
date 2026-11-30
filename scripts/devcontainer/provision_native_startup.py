@@ -1,0 +1,151 @@
+"""Create-only native startup provisioning for a genuinely new isolated target.
+
+No application ENV import, Flask app factory, registered provider ID or root
+token delivery to runtime consumers. A partial attempt is retained for review.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import secrets
+import stat
+import sys
+from getpass import getpass
+from pathlib import Path
+from urllib.parse import quote
+from uuid import UUID
+
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
+from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
+    read_exact_material,
+    runtime_token,
+)
+from app.security import flask_signing_key, integration_keyring_material, resolver_signing_key
+from app.security.runtime_connection_material import DATABASE_DATA_PATH, DATABASE_SCHEMA, qualify_database_payload
+
+OUTPUT = Path('/run/kaori/native-startup')
+DB_ROOT = Path('/run/kaori/postgres-bootstrap.env')
+
+
+def _require(condition: bool) -> None:
+    if not condition:
+        raise RuntimeError('Native first provisioning denied; inspect target without exposing material.')
+
+
+def _private_file(path: Path) -> str:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'r', encoding='utf-8') as stream:
+        info = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                 and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 8192)
+        return stream.read(8193)
+
+
+def _fresh_payloads() -> dict:
+    # PostgreSQL role is independently generated before OpenBao's storage is
+    # initialized; the new runtime DSN is constructed from that role, never .env.
+    values = dict(line.split('=', 1) for line in _private_file(DB_ROOT).splitlines())
+    _require(set(values) == {'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD'})
+    password = values['KAORI_RUNTIME_PASSWORD']
+    _require(len(password) >= 32 and password != values['POSTGRES_PASSWORD'])
+    return {
+        'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload,
+            {'schema': flask_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
+        'integration-keyring': (integration_keyring_material.DATA_PATH, integration_keyring_material.qualify_keyring_payload,
+            {'schema': integration_keyring_material.SCHEMA, 'current': base64.urlsafe_b64encode(os.urandom(32)).decode(), 'previous': []}),
+        'resolver-signing': (resolver_signing_key.DATA_PATH, resolver_signing_key.qualify_signing_payload,
+            {'schema': resolver_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
+        'postgresql-runtime': (DATABASE_DATA_PATH, qualify_database_payload,
+            {'schema': DATABASE_SCHEMA, 'DATABASE_URL': f'postgresql://kaori_runtime:{quote(password, safe="")}@db:5432/kaori'}),
+    }
+
+
+def _policy(path: str, *, write: bool) -> str:
+    return bootstrap._policy(
+        ('auth/token/lookup-self', ('read',)),
+        (path.replace('/data/', '/metadata/'), ('read',)),
+        (path, ('create', 'read') if write else ('read',)),
+    )
+
+
+def _create_exact_policy(transport, root: str, name: str, policy: str) -> None:
+    path = '/v1/sys/policies/acl/' + name
+    current = bootstrap._data(transport, root, path)
+    if current is None:
+        bootstrap._write(transport, root, path, {'policy': policy})
+    current = bootstrap._data(transport, root, path)
+    _require(current is not None and bootstrap._policy_matches(current, policy))
+
+
+def provision(cluster_id: str, root: str) -> None:
+    _require(os.getenv('APP_ENV') == 'development' and str(UUID(cluster_id)) == cluster_id)
+    info = OUTPUT.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+             and stat.S_IMODE(info.st_mode) == 0o700 and not any(OUTPUT.iterdir()))
+    transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
+        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
+    _require(authority is not None and authority.get('policies') == ['root'])
+    # Reuse canonical mount/role/policy plan; registration remains after schema.
+    for path, payload in bootstrap._plan(transport, root):
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        bootstrap._write(transport, root, path, payload)
+    _require(not bootstrap._plan(transport, root))
+    payloads = _fresh_payloads()
+    # Preflight every exact scope before any secret writes.
+    for scope, (path, qualify, payload) in payloads.items():
+        qualify(payload)
+        metadata = path.replace('/data/', '/metadata/')
+        _require(bootstrap._data(transport, root, '/v1/' + metadata) is None)
+        _create_exact_policy(transport, root, f'kaori-startup-{scope}-publish', _policy(path, write=True))
+        _create_exact_policy(transport, root, f'kaori-startup-{scope}-read', _policy(path, write=False))
+    recovered = {}
+    for scope, (path, qualify, payload) in payloads.items():
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        policy = f'kaori-startup-{scope}-publish'
+        code, result = transport._request('/v1/auth/token/create', method='POST', token=root,
+            payload={'policies': [policy], 'no_default_policy': True, 'ttl': '5m',
+                     'explicit_max_ttl': '5m', 'renewable': False, 'type': 'service'})
+        auth = result.get('auth')
+        _require(code == 200 and isinstance(auth, dict))
+        token = auth.get('client_token')
+        accessor = auth.get('accessor')
+        _require(isinstance(token, str) and bool(token) and isinstance(accessor, str) and bool(accessor))
+        try:
+            runtime_token(transport, token, policy=policy)
+            code, result = transport._request('/v1/' + path, method='POST', token=token,
+                payload={'options': {'cas': 0}, 'data': payload})
+            _require(code == 200 and result.get('data', {}).get('version') == 1)
+            def exact(value):
+                qualify(value)
+                _require(value == payload)
+                return value
+            recovered[scope] = read_exact_material(transport, token, 1, cluster_id,
+                data_path=path, metadata_path=path.replace('/data/', '/metadata/'), qualify=exact)
+        finally:
+            bootstrap._write(transport, root, '/v1/auth/token/revoke-accessor', {'accessor': accessor})
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    for scope, material in recovered.items():
+        fd = os.open(OUTPUT / f'{scope}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump({'version': 1, 'material': material}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+    print('NATIVE_STARTUP_PROVISIONED=PASS 4/4; exact version 1, no material displayed')
+
+
+def main() -> None:
+    try:
+        _require(len(sys.argv) == 2 and sys.stdin.isatty())
+        provision(sys.argv[1], getpass('Transient native bootstrap root token: '))
+    except Exception:
+        raise SystemExit('ABORT: native startup provisioning incomplete; preserve target and review native state.') from None
+
+
+if __name__ == '__main__':
+    main()
