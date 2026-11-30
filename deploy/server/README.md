@@ -152,8 +152,8 @@ The canonical deployment entrypoint accepts a read-only preflight:
     bash deploy/server/deploy.sh --native-preflight IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION
 
 Select the distinct target's existing `KAORI_DEPLOY_ENV_FILE` and independently
-prepare its configuration, reviewed candidate release identity and exact local
-image before invoking the command. The preflight binds target-owned startup,
+prepare its configuration, reviewed private `candidate-release.env` in the
+selected state directory (not the active release receipt), and exact local image before invoking the command. The preflight binds target-owned startup,
 Redis, provider config/audit and trust paths, rejects the legacy shared secret
 file and raw credential assignments, and uses Compose config --quiet across the
 existing overlays. It never pulls an image, starts a container, initializes a

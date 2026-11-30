@@ -77,11 +77,11 @@ done
 created="$(docker image inspect --format '{{.Created}}' "$image")"
 [[ -n "$created" ]] || fail 'candidate build date unavailable'
 export KAORI_IMAGE="$image" APP_BUILD_SHA="$sha" APP_VERSION="${version#v}" APP_BUILD_DATE="$created"
-# Render with the exact existing release identity file, not a fabricated receipt.
-export KAORI_RELEASE_ENV_FILE="${KAORI_ACTIVE_RELEASE_ENV_FILE}"
+# Render with a separately reviewed candidate identity, never an active receipt.
+export KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
 [[ -f "$KAORI_RELEASE_ENV_FILE" && ! -L "$KAORI_RELEASE_ENV_FILE" &&
    "$(stat -c %a "$KAORI_RELEASE_ENV_FILE")" = 600 ]] ||
-  fail 'reviewed private release identity required for Compose render'
+  fail 'reviewed private candidate identity required for Compose render'
 # Validate the selected receipt before rendering. This changes shell variables
 # only; no release state is written.
 load_release_env_file "$KAORI_RELEASE_ENV_FILE" || fail 'invalid candidate release identity'
