@@ -35,6 +35,8 @@ def _sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             'MIGRATOR_ENV': secret_dir / 'postgres-migrate.env',
             'BACKUP_ENV': secret_dir / 'application-env-before-three-role.bak',
             'HOST_OVERRIDES': secret_dir / 'compose.host-overrides.yml',
+            'RUNTIME_OVERRIDES': secret_dir / 'compose.runtime-overrides.yml',
+            'CANONICAL_OPENBAO': ROOT / '.devcontainer/compose.openbao.yml',
         }
     )
     (workspace / '.env.example').write_text(
@@ -48,6 +50,7 @@ def _sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         encoding='utf-8',
     )
     monkeypatch.setenv('KAORI_DEV_DOCKER_INIT', '1')
+    monkeypatch.delenv('KAORI_DEV_FRESH_NATIVE', raising=False)
     return namespace['main'], scope
 
 
@@ -294,7 +297,10 @@ def test_native_windows_docker_command_checks_actual_db_volume() -> None:
     assert 'db-bootstrap' not in spec['runServices']
     compose = (ROOT / '.devcontainer/compose.devcontainer.yml').read_text()
     assert 'postgres-bootstrap.env' in compose
-    assert spec['dockerComposeFile'][-1] == '../secrets/devcontainer/compose.host-overrides.yml'
+    assert spec['dockerComposeFile'][-2:] == [
+        '../secrets/devcontainer/compose.host-overrides.yml',
+        '../secrets/devcontainer/compose.runtime-overrides.yml',
+    ]
     assert 'postgres-migrate.env' in compose
     assert 'external: true' in compose
     assert 'kaori-dev_kaori_postgres_data' in compose
@@ -307,3 +313,33 @@ def test_live_secret_directory_ignored_by_git_and_docker_build() -> None:
     assert '/secrets/' in (ROOT / '.dockerignore').read_text()
     assert (ROOT / '.devcontainer/examples/postgres-bootstrap.env.example').is_file()
     assert (ROOT / '.devcontainer/examples/postgres-migrate.env.example').is_file()
+
+
+def test_native_reopen_preserves_existing_credential_authority(tmp_path, monkeypatch) -> None:
+    main, s = _sandbox(tmp_path, monkeypatch)
+    main()
+    (s['PG_DATA'] / 'PG_VERSION').write_text('16\n')
+    original = s['APP_ENV'].read_text()
+    retired = s['RETIRED_NATIVE_KEYS']
+    native = '\n'.join(
+        line for line in original.splitlines() if line.split('=', 1)[0] not in retired
+    ) + '\nKAORI_DEV_RUNTIME_MODE=openbao\n'
+    s['APP_ENV'].write_text(native)
+    before = {key: s[key].read_bytes() for key in ('ADMIN_ENV', 'MIGRATOR_ENV', 'HOST_OVERRIDES')}
+    main()
+    main()
+    assert s['APP_ENV'].read_text() == native
+    assert s['RUNTIME_OVERRIDES'].read_bytes() == s['CANONICAL_OPENBAO'].read_bytes()
+    assert all(s[key].read_bytes() == value for key, value in before.items())
+
+
+def test_native_reopen_refuses_retired_credential_input(tmp_path, monkeypatch) -> None:
+    main, s = _sandbox(tmp_path, monkeypatch)
+    main()
+    (s['PG_DATA'] / 'PG_VERSION').write_text('16\n')
+    previous = s['APP_ENV'].read_bytes() + b'KAORI_DEV_RUNTIME_MODE=openbao\n'
+    s['APP_ENV'].write_bytes(previous)
+    with pytest.raises(SystemExit, match='retired application credential'):
+        main()
+    assert s['APP_ENV'].read_bytes() == previous
+    assert s['RUNTIME_OVERRIDES'].read_text() == 'services: {}\n'
