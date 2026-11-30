@@ -197,3 +197,15 @@ initialize a provider. Existing-state handoff preserves the administrator.
 Use original shares for unseal. Retain all existing targets until explicit
 cleanup approval. Local executable tests and human acceptance precede CI;
 no CI dispatch, staging promotion or production mutation during this review.
+
+
+### Service diagnostics
+
+Use `./kaori logs --project NAME --service beat --tail 100` for bounded
+Compose service output, or select one named worker, workspace, db, redis,
+or secret-store. Tail defaults to 100 and accepts 1–1000 lines; no arbitrary
+Compose flags or all-project aggregation. Logs require a private terminal
+and may contain sensitive data; do not record or share raw output. No
+redaction guarantee is implied. The foreground Flask process writes to
+its original terminal rather than the Compose workspace container log.
+Like status/doctor, logs do not acquire the lifecycle writer lock.
