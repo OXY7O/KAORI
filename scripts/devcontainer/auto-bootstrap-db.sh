@@ -9,11 +9,11 @@ if [ "${APP_ENV:-}" != development ] || [ -z "${KAORI_MIGRATOR_PASSWORD:-}" ]; t
 fi
 
 python - <<'PY'
-import os
 import sys
 from sqlalchemy.engine import make_url
+from scripts.wait_for_db import _database_url
 
-runtime = make_url(os.getenv('DATABASE_URL', ''))
+runtime = make_url(_database_url())
 if (runtime.username != 'kaori_runtime' or runtime.host != 'db'
         or (runtime.port or 5432) != 5432 or runtime.database != 'kaori'):
     sys.exit('ABORT: auto bootstrap requires canonical restricted DevContainer URL')
@@ -59,6 +59,10 @@ SELECT CASE
 }
 case "$database_state" in
     virgin)
+        if [ "${DATABASE_URL_SOURCE:-env}" = protected-file ]; then
+            echo 'ABORT: native runtime delivery cannot automatically bootstrap a virgin schema' >&2
+            exit 1
+        fi
         echo 'KAORI DevContainer: virgin schema verified; running one-shot bootstrap'
         exec sh scripts/devcontainer/bootstrap-db.sh
         ;;

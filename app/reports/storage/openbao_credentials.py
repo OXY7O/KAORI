@@ -1,4 +1,4 @@
-"""Opt-in local Report S3 runtime material and operator migration (#5532)."""
+"""Independent Report S3 native runtime credential authority (#5532)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.service i
     verify_health,
 )
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
-    SCHEMA,
     ReportS3CredentialMaterial,
     qualify_report_s3_credential_payload,
 )
@@ -190,59 +189,5 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
         result = read_exact(client, token, version, row.cluster_id)
         _runtime_token(client, token)
         return result
-    except Exception:
-        raise _deny() from None
-
-
-def legacy_material() -> ReportS3CredentialMaterial:
-    return qualify_report_s3_credential_payload(
-        {
-            'schema': SCHEMA,
-            'access_key_id': current_app.config.get('REPORT_S3_ACCESS_KEY_ID'),
-            'secret_access_key': current_app.config.get('REPORT_S3_SECRET_ACCESS_KEY'),
-        }
-    )
-
-
-def publish_or_compare(token: str, *, publish: bool) -> None:
-    """Explicit operator-only first publication or comparison; never overwrite."""
-    try:
-        if credential_source() != 'env':
-            raise _deny()
-        require_archive_independence()
-        row = _registered_target()
-        _, version = selector()
-        pair = legacy_material()
-        client = _client(row, runtime=False)
-        _verify_inspection_authority(client, token, max_ttl=3600)
-        _require_current_cluster(client, cluster_id=row.cluster_id)
-        status, _ = client._request('/v1/' + METADATA_PATH, token=token)
-        if status == 404 and publish and version == 1:
-            code, response = client._request(
-                '/v1/' + DATA_PATH,
-                method='POST',
-                token=token,
-                payload={
-                    'options': {'cas': 0},
-                    'data': {
-                        'schema': SCHEMA,
-                        'access_key_id': pair.access_key_id,
-                        'secret_access_key': pair.secret_access_key,
-                    },
-                },
-            )
-            data = response.get('data')
-            if (
-                code != 200
-                or not isinstance(data, dict)
-                or type(data.get('version')) is not int
-                or data['version'] != 1
-            ):
-                raise _deny()
-        elif status != 200:
-            raise _deny()
-        actual = read_exact(client, token, version, row.cluster_id)
-        if actual != pair:
-            raise _deny()
     except Exception:
         raise _deny() from None

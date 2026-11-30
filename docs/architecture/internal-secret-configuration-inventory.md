@@ -35,7 +35,7 @@ every recipient consumes every variable. Future per-component delivery
 must reduce exposure without breaking startup, recovery or existing
 release contracts. Validate actual code-level consumption before cutover.
 
-## Runtime secret ownership and migration disposition
+## Runtime secret ownership and migration disposition (historical baseline)
 
 | Name(s) | Intended consumer / owner (review candidate) | Proposed disposition and failure boundary |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ No actual value, hash of a secret, hostname, password, token or credential
 material is included. The intended consumers above are review candidates,
 not proof of effective access or complete code-level dependency mapping.
 
-## Report storage credential migration precondition (#5532)
+## Historical Report storage credential migration precondition (#5532)
 
 Source review at holding commit `4501e73`, without collecting effective
 ENV values. Current behavior remains authoritative until independently
@@ -712,3 +712,40 @@ version-aware delivery remain required. Redis URLs are unauthenticated in
 this development environment and are not migrated as secrets. Google/GitHub
 absent; ADMIN_PASSWORD is bootstrap-only and must be retired from steady-state
 consumers after acceptance. No production admission.
+
+
+### Steady-state DevContainer delivery (#5624)
+
+Consolidated runtime cutover and maintainer Human UAT 7/7 accepted at
+356acf4fc. The canonical opt-in compose.openbao.yml combines the three
+temporary overlays, pins explicit startup KV versions, blanks retired
+application secret ENV inputs for all twelve normal services, and grants
+only the previously admitted Report (three), Archive (two) and LDAP (one)
+SecretID mounts. Report-only worker gets structural Archive declaration,
+not Archive material. The first-run and operator bootstrap jobs remain
+outside the normal runtime overlay. Native OpenBao and independent database
+bootstrap/migration authorities are unchanged. Legacy overlays remain
+available only until verified rollback/recovery and final retirement.
+
+Before removing shared .env inputs or migration-only commands, prove
+independent native read and recovery of all four startup envelopes without
+Flask/database registration, qualify recovered files, and validate the
+canonical Compose model and actual worker/Beat re-admission. The existing
+DevContainer initializeCommand still requires legacy database/signing/
+encryption/admin inputs for populated data; reconcile this supported startup
+and independent bootstrap path before deleting the shared legacy values.
+Explicit Compose restart and VS Code automatic Reopen/Rebuild admission
+are distinct. Do not infer native SecretID expiry, unattended rotation,
+identity-provider revision lifecycle or recovery from a successful login.
+
+### Persistent local activation
+
+Set `KAORI_DEV_RUNTIME_MODE=openbao` in the ignored root `.env` together with the canonical overlay's non-secret selectors and protected host paths. The existing Docker initializeCommand generates the ignored `secrets/devcontainer/compose.runtime-overrides.yml` from the tracked canonical overlay; the DevContainer includes it after host overrides. No generated copy is committed. The mode requires an existing PostgreSQL volume and existing independently scoped bootstrap/migrator files. It does not regenerate legacy application secrets; missing mode on an already native generated overlay fails closed. Normal native services use protected files, `db-first-run` performs existing-schema inspection with protected DB material and refuses virgin native bootstrap, and `db-bootstrap` requires explicit `--upgrade-only` in native mode. Alembic alone uses the scoped migrator URL in its subprocess, then application steps use protected runtime delivery. Fresh legacy development provisioning remains independent until a new-install native provisioning contract is admitted. No production behavior is admitted by this work. Actual Windows initializeCommand, session-independent model and DevContainer restart are required before legacy ENV retirement.
+
+### #5624 — retirement of one-time migration tooling
+
+The preceding relocation sections are historical design/evidence, not executable operating procedures. Native runtime lifecycle, independent recovery and persistent configuration admission were accepted on 2026-11-30. The startup ENV publication/compare/stage CLI and module, Report/Archive ENV publication/compare functions/actions and their migration-only tests, three transitional Compose overlays and Report-only DevContainer profile are retired. Read-only runtime verification remains. Fresh legacy development provisioning and separately governed production paths are not silently converted. Native rollback now uses an independently valid protected generation with canonical delivery; never check out the Windows-incompatible predecessor or restore retired ENV credentials. Actual clean-session DevContainer restart and local ENV/policy retirement require evidence; explicit upgrade and fresh native install remain separately qualified.
+
+### Native authority after local retirement (2026-11-30)
+
+Actual operator evidence: 13 legacy application ENV entries removed, 164 targeted tests passed, persistent Compose recreation and runtime qualification passed (10 workers, 15 running containers, independent PostgreSQL/Redis/OpenBao preserved). The two identified residual local ENV files were removed; independent PostgreSQL bootstrap and migrator files remain. Local deletion is not proof of erasure from external synchronization or backup history. All six one-time compare policies (Archive, LDAP and four startup scopes) were deleted. The seven existing exact-path publish policies are retained solely as independently authorized initial native provisioning authorities: lookup-self and metadata read, data create/read, no update/delete/destroy or wildcard. They are not runtime grants, migration procedures or existing-version rotation authorities. Do not broaden them to rotate an existing value; separate scoped native rotation admission, CAS and consumer requalification are required. Preserve native read, SecretID issuance/recovery/retirement, expiry lookup, registration and unrelated Kubespray authority. Issue short-lived operator credentials only for the approved operation; never distribute root tokens to application consumers. Actual VS Code debug smoke and automatic Reopen/Rebuild remain distinct from the accepted explicit persistent Compose recreation. Production, fresh native installation, explicit upgrade and unattended rotation remain outside this acceptance.

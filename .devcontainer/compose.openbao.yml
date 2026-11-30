@@ -1,0 +1,242 @@
+# Canonical opt-in local OpenBao runtime delivery (#5624).
+# Append after the base DevContainer and existing host/VS Code overlays.
+# No bootstrap, migrator, database, Redis or OpenBao service mutation.
+x-runtime-env: &runtime-env
+  KAORI_CONFIG_ENV_MODE: process
+  FLASK_SKIP_DOTENV: "1"
+  REPORT_S3_CREDENTIAL_SOURCE: openbao
+  ARCHIVE_S3_CREDENTIAL_SOURCE: openbao
+  REPORT_S3_ACCESS_KEY_ID: ""
+  REPORT_S3_SECRET_ACCESS_KEY: ""
+  ARCHIVE_S3_ACCESS_KEY_ID: ""
+  ARCHIVE_S3_SECRET_ACCESS_KEY: ""
+  KAORI_LDAP_BIND_PASSWORD: ""
+  KAORI_GOOGLE_CLIENT_SECRET: ""
+  KAORI_GITHUB_CLIENT_SECRET: ""
+  ADMIN_PASSWORD: ""
+  SECRET_KEY_SOURCE: protected-file
+  FLASK_OPENBAO_VERSION: ${FLASK_OPENBAO_VERSION:?Supply admitted exact KV version}
+  FLASK_SIGNING_KEY_FILE: /run/kaori/startup/flask-signing.json
+  SECRET_KEY: ""
+  INTEGRATION_CREDENTIAL_KEY_SOURCE: protected-file
+  INTEGRATION_OPENBAO_VERSION: ${INTEGRATION_OPENBAO_VERSION:?Supply admitted exact KV version}
+  INTEGRATION_KEYRING_FILE: /run/kaori/startup/integration-keyring.json
+  INTEGRATION_CREDENTIAL_KEY: ""
+  INTEGRATION_CREDENTIAL_PREVIOUS_KEYS: ""
+  RESOLVER_TOKEN_SIGNING_KEY_SOURCE: protected-file
+  RESOLVER_OPENBAO_VERSION: ${RESOLVER_OPENBAO_VERSION:?Supply admitted exact KV version}
+  RESOLVER_SIGNING_KEY_FILE: /run/kaori/startup/resolver-signing.json
+  RESOLVER_TOKEN_SIGNING_KEY: ""
+  DATABASE_URL_SOURCE: protected-file
+  DATABASE_OPENBAO_VERSION: ${DATABASE_OPENBAO_VERSION:?Supply admitted exact KV version}
+  DATABASE_MATERIAL_FILE: /run/kaori/startup/postgresql-runtime.json
+  DATABASE_URL: ""
+
+# Report's Archive independence check is structural; reports-worker has no
+# Archive SecretID mount. Other services have neither storage material.
+x-storage-env: &storage-env
+  <<: *runtime-env
+  KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+  KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+  INTEGRATION_OPENBAO_ALLOWED_ORIGINS: ${INTEGRATION_OPENBAO_ALLOWED_ORIGINS:?Supply approved OpenBao origin allowlist}
+  INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/report-openbao/ca.crt
+  REPORT_OPENBAO_PROVIDER_ID: ${REPORT_OPENBAO_PROVIDER_ID:?Supply canonical internal provider ID}
+  REPORT_OPENBAO_VERSION: ${REPORT_OPENBAO_VERSION:?Supply exact current KV version}
+  REPORT_OPENBAO_ROLE_ID: ${REPORT_OPENBAO_ROLE_ID:?Supply scoped Report runtime RoleID}
+  REPORT_OPENBAO_SECRET_ID_FILE: /run/kaori/report-openbao/secret-id
+  ARCHIVE_OPENBAO_PROVIDER_ID: ${ARCHIVE_OPENBAO_PROVIDER_ID:?Supply canonical internal provider ID}
+  ARCHIVE_OPENBAO_VERSION: ${ARCHIVE_OPENBAO_VERSION:?Supply exact current KV version}
+  ARCHIVE_OPENBAO_ROLE_ID: ${ARCHIVE_OPENBAO_ROLE_ID:?Supply scoped Archive runtime RoleID}
+  ARCHIVE_OPENBAO_SECRET_ID_FILE: /run/kaori/archive-openbao/secret-id
+
+x-openbao-ca: &openbao-ca
+  type: bind
+  source: ${KAORI_REPORT_OPENBAO_CA_FILE:?Supply trusted public CA}
+  target: /run/kaori/report-openbao/ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-flask-signing: &flask-signing
+  type: bind
+  source: ${KAORI_STARTUP_FLASK_SIGNING_FILE:?Supply protected startup envelope}
+  target: /run/kaori/startup/flask-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-integration-keyring: &integration-keyring
+  type: bind
+  source: ${KAORI_STARTUP_INTEGRATION_KEYRING_FILE:?Supply protected startup envelope}
+  target: /run/kaori/startup/integration-keyring.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-resolver-signing: &resolver-signing
+  type: bind
+  source: ${KAORI_STARTUP_RESOLVER_SIGNING_FILE:?Supply protected startup envelope}
+  target: /run/kaori/startup/resolver-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-postgresql-runtime: &postgresql-runtime
+  type: bind
+  source: ${KAORI_STARTUP_POSTGRESQL_RUNTIME_FILE:?Supply protected startup envelope}
+  target: /run/kaori/startup/postgresql-runtime.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  workspace:
+    environment:
+      <<: *storage-env
+      KAORI_IDP_1_CREDENTIAL_SOURCE: openbao
+      KAORI_IDP_1_OPENBAO_PROVIDER_ID: ${KAORI_IDP_1_OPENBAO_PROVIDER_ID:?Supply canonical internal provider ID}
+      KAORI_IDP_1_OPENBAO_VERSION: ${KAORI_IDP_1_OPENBAO_VERSION:?Supply exact current KV version}
+      KAORI_IDP_1_OPENBAO_ROLE_ID: ${KAORI_IDP_1_OPENBAO_ROLE_ID:?Supply dedicated LDAP role ID}
+      KAORI_IDP_1_OPENBAO_SECRET_ID_FILE: /run/kaori/identity-openbao/1/secret-id
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *openbao-ca
+      - type: bind
+        source: ${KAORI_REPORT_OPENBAO_WEB_SECRET_ID_FILE:?Supply protected Report SecretID}
+        target: /run/kaori/report-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_ARCHIVE_OPENBAO_WEB_SECRET_ID_FILE:?Supply protected Archive SecretID}
+        target: /run/kaori/archive-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_IDP_1_HOST_SECRET_ID_FILE:?Supply protected LDAP SecretID}
+        target: /run/kaori/identity-openbao/1/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+  inventory-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  registry-security-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  maintenance-worker:
+    environment: *storage-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *openbao-ca
+      - type: bind
+        source: ${KAORI_REPORT_OPENBAO_MAINTENANCE_SECRET_ID_FILE:?Supply protected Report SecretID}
+        target: /run/kaori/report-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_ARCHIVE_OPENBAO_MAINTENANCE_SECRET_ID_FILE:?Supply protected Archive SecretID}
+        target: /run/kaori/archive-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+  runtime-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  validation-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  analytics-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  reports-worker:
+    environment: *storage-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *openbao-ca
+      - type: bind
+        source: ${KAORI_REPORT_OPENBAO_WORKER_SECRET_ID_FILE:?Supply protected Report SecretID}
+        target: /run/kaori/report-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+  forecasting-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  resolver-execution-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  resolver-maintenance-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  beat:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+
+  # Existing native installations must not silently bootstrap a virgin schema.
+  db-first-run:
+    environment:
+      KAORI_CONFIG_ENV_MODE: process
+      FLASK_SKIP_DOTENV: "1"
+      DATABASE_URL_SOURCE: protected-file
+      DATABASE_OPENBAO_VERSION: ${DATABASE_OPENBAO_VERSION:?Supply admitted exact KV version}
+      DATABASE_MATERIAL_FILE: /run/kaori/startup/postgresql-runtime.json
+      DATABASE_URL: ""
+      ADMIN_PASSWORD: ""
+    volumes:
+      - *postgresql-runtime
+  # Explicit upgrade-only operator job, not a runtime consumer or automatic migration.
+  db-bootstrap:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime

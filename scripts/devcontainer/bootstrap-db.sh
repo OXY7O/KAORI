@@ -14,12 +14,18 @@ case "${1:-}" in
     *) echo 'Usage: bootstrap-db.sh [--upgrade-only]' >&2; exit 2 ;;
 esac
 
+if [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "$bootstrap_admin" = true ]; then
+    echo 'ABORT: native runtime requires explicit --upgrade-only; first-admin bootstrap is independent' >&2
+    exit 1
+fi
+
 migration_password="$KAORI_MIGRATOR_PASSWORD"
 KAORI_DB_MIGRATION_URL="$(KAORI_MIGRATOR_PASSWORD="$migration_password" python - <<'PY'
 import os
 import sys
 from sqlalchemy.engine import URL, make_url
-runtime = make_url(os.getenv('DATABASE_URL', ''))
+from scripts.wait_for_db import _database_url
+runtime = make_url(_database_url())
 if runtime.username != 'kaori_runtime' or runtime.host != 'db' or runtime.database != 'kaori':
     sys.exit('ABORT: bootstrap requires canonical restricted DevContainer runtime database')
 print(URL.create(

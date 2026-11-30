@@ -20,7 +20,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 migration_url = make_url(os.environ['KAORI_DB_MIGRATION_URL'])
-runtime_url = make_url(os.environ['DATABASE_URL'])
+from scripts.wait_for_db import _database_url
+runtime_url = make_url(_database_url())
 if (migration_url.username != 'kaori_migrator'
         or runtime_url.username != 'kaori_runtime'
         or migration_url.host != runtime_url.host
@@ -45,6 +46,6 @@ if (row[0] != 'kaori_migrator' or row[1] != 'kaori'
 print('PASS: trusted, non-superuser migration identity admitted')
 PY
 
-DATABASE_URL="$KAORI_DB_MIGRATION_URL" flask --app run:app db upgrade
+DATABASE_URL_SOURCE=env DATABASE_URL="$KAORI_DB_MIGRATION_URL" flask --app run:app db upgrade
 
 echo 'PASS: Alembic schema upgraded by kaori_migrator; application role grants and admin are not yet applied.'
