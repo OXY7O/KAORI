@@ -64,3 +64,24 @@ services:
         read_only: true
       - *native-ca
       - *native-redis
+
+  native-db-roles:
+    <<: *native-operator
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    command: ["native-bootstrap"]
+    environment:
+      APP_ENV: production
+      WAIT_FOR_DB: "false"
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+      POSTGRES_USER: ${POSTGRES_USER:?Supply independent administrator identity}
+      KAORI_BUNDLED_FRESH_BOOTSTRAP: ${KAORI_BUNDLED_FRESH_BOOTSTRAP:-false}
+    env_file:
+      - ${KAORI_POSTGRES_ADMIN_ENV_FILE:?Supply independent administrator file}
+      - ${KAORI_POSTGRES_MIGRATION_ENV_FILE:?Supply independent migration file}
+    volumes:
+      - type: bind
+        source: ${KAORI_NATIVE_DB_INPUT_FILE:?Supply independent runtime role input}
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false

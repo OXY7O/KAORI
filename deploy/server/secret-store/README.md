@@ -131,8 +131,14 @@ provisioning; interrupted writes require review, not automatic retry. Compare
 mounts output read-only. Never paste root tokens or material into logs, ENV,
 release receipts or Git. Preserve independent Redis and DB bootstrap custody.
 
-Remaining prerequisites: role provisioning before native delivery (avoid the
-DB envelope dependency cycle), dedicated storage/TLS preparation, server-mode
+The candidate `native-db-roles` one-shot job resolves the pre-envelope role
+ordering: on an explicitly enabled virgin target it consumes only the independent
+admin/migrator roots and the protected runtime-role input, reuses guarded
+first-run role provisioning and checks both actual restricted sessions. No
+application runtime DSN is persisted or delivered through general ENV. Only then
+prepare the dedicated provider storage/TLS and perform native startup delivery.
+
+Remaining prerequisites: dedicated storage/TLS preparation, server-mode
 canonical provider registration (currently development-only), target-bound host
 adapter, paired checkpoint/recovery, and actual production-equivalent UAT.
 The operator job is not a complete installation path or production admission.

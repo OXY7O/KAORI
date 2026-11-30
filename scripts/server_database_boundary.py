@@ -645,12 +645,50 @@ GRANT SELECT, INSERT ON TABLE public.capsule_handoff_resource_consent_records TO
 """
 
 
+def native_fresh_role_bootstrap() -> None:
+    """Admit independent fresh role inputs before the provider envelope exists."""
+    from scripts.devcontainer.provision_native_startup import DB_ROOT, _private_file, _server_target
+
+    _server_target()
+    if os.getenv('DATABASE_URL') or os.getenv('DATABASE_URL_SOURCE', 'env') != 'env':
+        fail('Pre-envelope bootstrap refuses application runtime URL or protected selectors')
+    lines = _private_file(DB_ROOT).splitlines()
+    if len(lines) != 1 or not lines[0].startswith('KAORI_RUNTIME_PASSWORD='):
+        fail('Independent runtime role input is unqualified')
+    import re
+    from urllib.parse import quote
+
+    password = lines[0].partition('=')[2]
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password):
+        fail('Independent runtime role input is unqualified')
+    runtime_url = f'postgresql://kaori_runtime:{quote(password, safe="")}@postgres:5432/kaori'
+    migration_url = parsed_url('KAORI_DB_MIGRATION_URL', 'kaori_migrator')
+    ensure_same_target(runtime_url, migration_url)
+    if len({password, unquote(urlsplit(migration_url).password or ''), os.getenv('POSTGRES_PASSWORD', '')}) != 3:
+        fail('PostgreSQL role credentials must be independent')
+    fresh_bundled_bootstrap(runtime_url, migration_url)
+    # The existing empty-role branch can return without comparing passwords.
+    # Verify both actual independently supplied identities before proceeding.
+    with closing(psycopg2.connect(migration_url, connect_timeout=5)) as conn:
+        with conn.cursor() as cursor:
+            migrator_guard(cursor)
+    with closing(psycopg2.connect(runtime_url, connect_timeout=5)) as conn:
+        with conn.cursor() as cursor:
+            role_guard(cursor, 'kaori_runtime')
+            if scalar(cursor, "SELECT has_schema_privilege(current_user, 'public', 'CREATE')"):
+                fail('Fresh runtime has unexpected DDL authority')
+    print('NATIVE_PRE_ENVELOPE_ROLES=PASS')
+
+
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
+    if mode == 'native-bootstrap':
+        native_fresh_role_bootstrap()
+        return
     if mode not in {'bootstrap', 'cutover', 'migrator', 'grant', 'runtime'}:
-        fail('Usage: server_database_boundary.py bootstrap|cutover|migrator|grant|runtime')
+        fail('Usage: server_database_boundary.py bootstrap|native-bootstrap|cutover|migrator|grant|runtime')
     runtime_url = runtime_database_url()
     if mode == 'runtime':
         with closing(psycopg2.connect(runtime_url, connect_timeout=5)) as conn:

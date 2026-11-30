@@ -72,6 +72,12 @@ def test_server_recovery_requires_all_five_exact_versions():
 def test_operator_jobs_have_no_shared_env_and_compare_readonly():
     overlay = ROOT / 'deploy/server/secret-store/compose.native-operator.yml'
     services = yaml.safe_load(overlay.read_text())['services']
+    role_job = services.pop('native-db-roles')
+    assert role_job['command'] == ['native-bootstrap']
+    assert len(role_job['env_file']) == 2
+    assert len(role_job['volumes']) == 1
+    assert role_job['volumes'][0]['target'] == '/run/kaori/postgres-runtime.input'
+    assert role_job['volumes'][0]['read_only'] is True
     assert set(services) == {'native-startup-provision', 'native-startup-recover', 'native-startup-compare'}
     for name, service in services.items():
         assert service['profiles'] == ['operator-bootstrap']
@@ -83,3 +89,26 @@ def test_operator_jobs_have_no_shared_env_and_compare_readonly():
         assert ('/run/kaori/postgres-runtime.input' in mounts) == (name == 'native-startup-provision')
         assert mounts['/run/kaori/native-startup'].get('read_only', False) == (name == 'native-startup-compare')
     assert 'compose.native-operator.yml' not in (ROOT / 'deploy/server/deploy.sh').read_text()
+
+
+def test_pre_envelope_role_bootstrap_rejects_shared_url(independent_inputs, monkeypatch):
+    from scripts.server_database_boundary import native_fresh_role_bootstrap
+
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', 'kaori-app-isolated')
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://legacy:legacy@postgres/kaori')
+    with pytest.raises(RuntimeError, match='Pre-envelope bootstrap'):
+        native_fresh_role_bootstrap()
+
+
+def test_pre_envelope_role_bootstrap_rejects_reused_role_root(independent_inputs, monkeypatch):
+    from scripts.server_database_boundary import native_fresh_role_bootstrap
+
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', 'kaori-app-isolated')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.setenv('DATABASE_URL_SOURCE', 'env')
+    monkeypatch.setenv('POSTGRES_PASSWORD', 'd' * 48)
+    monkeypatch.setenv('KAORI_DB_MIGRATION_URL', 'postgresql://kaori_migrator:' + 'm' * 48 + '@postgres:5432/kaori')
+    with pytest.raises(RuntimeError, match='independent'):
+        native_fresh_role_bootstrap()
