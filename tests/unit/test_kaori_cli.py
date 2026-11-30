@@ -192,6 +192,12 @@ def test_config_inspection_is_read_only_and_explicit():
     script = read_config_inspection_source()
     assert 'REPORT_STORAGE_STATUS_CACHE_SECONDS' in script
     assert '(( $1 <= 300 ))' in script
+    assert 'unsupported ENV additions or removals' in script
+    assert 'unsupported ENV change' in script
+    assert 'duplicate ENV assignment' in script
+    assert 'custom host override outside the supported default profile' in script
+    assert 'baseline already enrolled; never overwrite it to hide drift' in script
+    assert 'ln -- "$temporary" "$receipt"' in script
     assert 'printenv "$key"' in script
     assert 'checkout differs from installed source' in script
     assert 'configuration apply is not yet admitted' in script
@@ -201,3 +207,90 @@ def test_config_inspection_is_read_only_and_explicit():
 
 def read_config_inspection_source():
     return (ROOT / 'scripts/devcontainer/configuration.sh').read_text()
+
+
+@pytest.fixture
+def config_profile(tmp_path, monkeypatch):
+    """Minimal isolated Git/ENV fixture; no Docker or real credentials."""
+    root = tmp_path / 'source'
+    scripts = root / 'scripts/devcontainer'
+    scripts.mkdir(parents=True)
+    for name in ('configuration.sh', 'fresh-common.sh'):
+        (scripts / name).write_text((ROOT / 'scripts/devcontainer' / name).read_text())
+    (root / '.env.example').write_text(
+        'APP_ENV=development\nKAORI_DEV_RUNTIME_MODE=env\n'
+        'KAORI_PUBLIC_BASE_URL=http://localhost:5000\nREPORT_STORAGE_STATUS_CACHE_SECONDS=15\n'
+        'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\n'
+    )
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+    subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+    subprocess.run(
+        ['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+         'commit', '-qm', 'fixture'], check=True,
+    )
+    sha = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    project = 'kaori-dev-fresh-config-test'
+    home = tmp_path / 'home'
+    state = home / '.kaori-dev/fresh' / project
+    state.mkdir(mode=0o700, parents=True)
+    for name, value in {
+        'checkout': str(root), 'install-mode': 'native', 'installed-source': sha,
+        'cluster-id': '00000000-0000-0000-0000-000000000001', 'web-port': '5500',
+    }.items():
+        (state / name).write_text(value + '\n')
+    env = root / '.env'
+    env.write_text(
+        'APP_ENV=development\nKAORI_DEV_RUNTIME_MODE=openbao\n'
+        'KAORI_PUBLIC_BASE_URL=http://localhost:5500\nREPORT_STORAGE_STATUS_CACHE_SECONDS=30\n'
+        'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\n'
+        'FLASK_OPENBAO_VERSION=1\nINTEGRATION_OPENBAO_VERSION=1\n'
+        'RESOLVER_OPENBAO_VERSION=1\nDATABASE_OPENBAO_VERSION=1\n'
+    )
+    env.chmod(0o600)
+    override = root / 'secrets/devcontainer/compose.host-overrides.yml'
+    override.parent.mkdir(parents=True)
+    override.write_text('services: {}\n')
+    override.chmod(0o600)
+    monkeypatch.setenv('HOME', str(home))
+
+    def validate():
+        return subprocess.run(
+            ['bash', str(scripts / 'configuration.sh'), 'validate', '--project', project],
+            capture_output=True, text=True, check=False,
+        )
+
+    return env, override, state, validate
+
+
+def test_default_native_config_profile_validation(config_profile):
+    _, _, state, validate = config_profile
+    result = validate()
+    assert result.returncode == 0, result.stderr
+    assert 'CONFIG_PROFILE_VALIDATION=PASS' in result.stdout
+    assert 'Candidate: 30' in result.stdout
+    assert not (state / 'config-baseline').exists()
+
+
+@pytest.mark.parametrize('old,new', [
+    ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=true'),
+    ('FLASK_OPENBAO_VERSION=1', 'FLASK_OPENBAO_VERSION=2'),
+    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=301'),
+    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nSECRET_KEY=private-test-value'),
+    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nREPORT_STORAGE_STATUS_CACHE_SECONDS=31'),
+    ('APP_ENV=development', 'export APP_ENV=development'),
+])
+def test_config_profile_refuses_unsupported_changes(config_profile, old, new):
+    env, _, _, validate = config_profile
+    env.write_text(env.read_text().replace(old, new))
+    result = validate()
+    assert result.returncode != 0
+    assert 'ABORT' in result.stderr
+    assert 'private-test-value' not in result.stdout + result.stderr
+
+
+def test_config_profile_refuses_custom_override(config_profile):
+    _, override, _, validate = config_profile
+    override.write_text('services:\n  workspace: {}\n')
+    result = validate()
+    assert result.returncode != 0
+    assert 'custom host override' in result.stderr

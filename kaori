@@ -25,7 +25,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
   restore    Recover into a separate virgin target (local candidate)
   upgrade    Upgrade reviewed descendant application/schema (local candidate)
-  config     Inspect/validate/diff supported non-secret local configuration (candidate)
+  config     Inspect/validate/diff/enroll bounded local configuration (candidate)
   version    Display checkout product version
   help       Display this help
 

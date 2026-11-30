@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Bounded read-only native Development configuration inspection (#5643).
+# Bounded native Development configuration inspection and baseline enrollment (#5643).
 set +x
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 
 usage() {
-  printf '%s\n' 'Usage: ./kaori config show|validate|diff --project PROJECT' \
-    'Read-only candidate: REPORT_STORAGE_STATUS_CACHE_SECONDS (0-300 seconds).' \
-    'No configuration is applied. Other settings are outside this validation scope.'
+  printf '%s\n' 'Usage: ./kaori config show|validate|diff|enroll --project PROJECT' \
+    'Candidate: REPORT_STORAGE_STATUS_CACHE_SECONDS (0-300 seconds).' \
+    'Only the generated default native profile is supported; enroll records a non-secret baseline. No apply.'
 }
 [[ $# -gt 0 ]] || { usage; abort 'select a configuration operation'; }
 if [[ "$1" = help || "$1" = --help ]]; then
@@ -17,10 +17,11 @@ if [[ "$1" = help || "$1" = --help ]]; then
   exit 0
 fi
 operation="$1"
-case "$operation" in show|validate|diff) ;; apply) abort 'configuration apply is not yet admitted';; *) abort 'unknown configuration operation';; esac
+case "$operation" in show|validate|diff|enroll) ;; apply) abort 'configuration apply is not yet admitted';; *) abort 'unknown configuration operation';; esac
 [[ $# = 3 && "$2" = --project ]] || abort 'configuration requires explicit --project'
 fresh_context "$3"
 [[ -d "$state" && ! -L "$state" &&
+   "$(stat -c %u "$state")" = "$(id -u)" && "$(stat -c %a "$state")" = 700 &&
    -f "$state/checkout" && ! -L "$state/checkout" && "$(cat "$state/checkout")" = "$root" &&
    -f "$state/install-mode" && ! -L "$state/install-mode" && "$(cat "$state/install-mode")" = native &&
    -f "$state/installed-source" && ! -L "$state/installed-source" &&
@@ -28,36 +29,107 @@ fresh_context "$3"
    ! -e "$state/upgrade-pending" && ! -L "$state/upgrade-pending" &&
    ! -e "$state/native-restore-pending" && ! -L "$state/native-restore-pending" ]] ||
   abort 'completed native target without pending lifecycle operations required'
-[[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+if [[ "$operation" = enroll ]]; then
+  [[ -t 0 && -t 1 && -t 2 ]] || abort 'baseline enrollment requires a private interactive terminal'
+  command -v flock >/dev/null || abort 'flock required'
+  exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
+  flock -n 7 || abort 'another installation wizard is active'
+  exec 8>"$HOME/.kaori-dev/fresh/lifecycle.lock"
+  flock -n 8 || abort 'another local lifecycle action is active'
+  exec 9>"$state/lifecycle.lock"
+  flock -n 9 || abort 'exit foreground web before enrollment; lifecycle is active'
+  [[ ! -e "$state/upgrade-pending" && ! -L "$state/upgrade-pending" &&
+     ! -e "$state/native-restore-pending" && ! -L "$state/native-restore-pending" ]] ||
+    abort 'pending lifecycle operation'
+fi
+source_sha=$(git -C "$root" rev-parse HEAD)
+cluster_id=$(cat "$state/cluster-id")
+[[ "$(cat "$state/installed-source")" = "$source_sha" ]] ||
   abort 'checkout differs from installed source'
+[[ "$source_sha" =~ ^[0-9a-f]{40}$ &&
+   "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+  abort 'invalid source or cluster receipt'
 git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
   abort 'tracked source changes are not allowed'
 [[ -f "$root/.env" && ! -L "$root/.env" &&
    "$(stat -c %u "$root/.env")" = "$(id -u)" && "$(stat -c %a "$root/.env")" = 600 ]] ||
   abort 'private canonical ENV unavailable'
 
-# Only one typed non-secret key is read/displayed. Never source ENV or print
-# arbitrary assignments. Canonical decimal syntax avoids interpolation and
-# matches the existing application configuration bounds.
+# Compare the entire candidate assignment set against the reviewed template
+# plus the known fresh-native initializer outputs. This intentionally does not
+# enroll customized profiles, rotated selectors, extra keys, interpolation,
+# or alternate syntax. Do not print or persist arbitrary values, or hash secrets.
 key=REPORT_STORAGE_STATUS_CACHE_SECONDS
 valid_value() {
   [[ "$1" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( $1 <= 300 ))
 }
-candidate=''
-count=0
-while IFS= read -r line || [[ -n "$line" ]]; do
-  if [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?REPORT_STORAGE_STATUS_CACHE_SECONDS[[:space:]]*([=:]|$) ]]; then
-    count=$((count+1))
-    [[ "$line" = "$key="* ]] || abort 'supported setting requires canonical KEY=VALUE syntax'
-    candidate="${line#*=}"
-    valid_value "$candidate" || abort 'supported setting requires integer 0-300 seconds'
-  fi
-done < "$root/.env"
-[[ "$count" = 1 ]] || abort 'supported setting must appear exactly once'
+read_profile() {
+  local file="$1" line name
+  local -n values="$2"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" != *$'\r'* ]] || abort 'unsupported ENV line ending'
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)= ]] || abort 'unsupported ENV assignment syntax'
+    name="${BASH_REMATCH[1]}"
+    [[ ! ${values[$name]+present} ]] || abort 'duplicate ENV assignment'
+    values[$name]="${line#*=}"
+  done < "$file"
+}
+declare -A expected=() actual=()
+read_profile "$root/.env.example" expected
+[[ ${expected[$key]+present} && "${expected[APP_ENV]:-}" = development ]] ||
+  abort 'reviewed template does not define the supported Development profile'
+[[ -f "$state/web-port" && ! -L "$state/web-port" ]] || abort 'missing port receipt'
+port=$(cat "$state/web-port")
+check_port "$port"
+expected[KAORI_DEV_RUNTIME_MODE]=openbao
+expected[KAORI_PUBLIC_BASE_URL]="http://localhost:$port"
+for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+  expected[${prefix}_OPENBAO_VERSION]=1
+done
+read_profile "$root/.env" actual
+[[ ${actual[$key]+present} ]] || abort 'supported setting missing'
+candidate="${actual[$key]}"
+valid_value "$candidate" || abort 'supported setting requires integer 0-300 seconds'
+[[ ${#expected[@]} = "${#actual[@]}" ]] || abort 'unsupported ENV additions or removals; separate configuration review required'
+for name in "${!expected[@]}"; do
+  [[ ${actual[$name]+present} ]] || abort 'required profile assignment missing'
+  [[ "$name" = "$key" || "${actual[$name]}" = "${expected[$name]}" ]] ||
+    abort 'unsupported ENV change; separate configuration review required'
+done
+unset actual expected
+override="$root/secrets/devcontainer/compose.host-overrides.yml"
+[[ -f "$override" && ! -L "$override" &&
+   "$(stat -c %u "$override")" = "$(id -u)" &&
+   "$(stat -c %a "$override")" = 600 ]] &&
+  cmp -s "$override" <(printf 'services: {}\n') ||
+  abort 'custom host override outside the supported default profile'
+
+receipt="$state/config-baseline"
+baseline=''
+if [[ -e "$receipt" || -L "$receipt" ]]; then
+  [[ -f "$receipt" && ! -L "$receipt" &&
+     "$(stat -c %u "$receipt")" = "$(id -u)" && "$(stat -c %a "$receipt")" = 600 ]] ||
+    abort 'private configuration baseline unavailable'
+  IFS=' ' read -r enrolled_sha enrolled_cluster baseline remainder < "$receipt" ||
+    abort 'invalid configuration baseline'
+  [[ "$enrolled_sha" = "$source_sha" && "$enrolled_cluster" = "$cluster_id" &&
+     -z "$remainder" ]] && valid_value "$baseline" &&
+    cmp -s "$receipt" <(printf '%s %s %s\n' "$source_sha" "$cluster_id" "$baseline") ||
+    abort 'configuration baseline identity or format mismatch; preserve for review'
+fi
 printf 'Target: %s\nScope: %s (seconds; only this setting)\nCandidate: %s\n' "$project" "$key" "$candidate"
+if [[ -n "$baseline" ]]; then
+  printf 'Enrolled baseline: %s\n' "$baseline"
+else
+  printf 'CONFIG_BASELINE=NOT_ENROLLED\n'
+fi
 if [[ "$operation" = validate ]]; then
-  printf 'CONFIG_SETTING_VALIDATION=PASS; other configuration not validated; no changes applied.\n'
+  printf 'CONFIG_PROFILE_VALIDATION=PASS; generated default ENV profile only; no changes applied.\n'
   exit 0
+fi
+if [[ "$operation" = enroll && -n "$baseline" ]]; then
+  abort 'baseline already enrolled; never overwrite it to hide drift'
 fi
 
 # Inspect one typed variable from each running, exact-label consumer.
@@ -80,4 +152,17 @@ for service in "${services[@]}"; do
     printf '%s: %s (matches)\n' "$service" "$active"
   fi
 done
-printf 'CONFIG_CONTAINER_ENV_DIFF=%s/%s consumers; read-only, not an application admission.\n' "$changed" "${#services[@]}"
+printf 'CONFIG_CONTAINER_ENV_DIFF=%s/%s consumers; not an application admission.\n' "$changed" "${#services[@]}"
+if [[ "$operation" = enroll ]]; then
+  [[ "$changed" = 0 ]] || abort 'candidate differs from running consumers; cannot enroll drift'
+  printf 'Only the selected non-secret value will be recorded. Other live runtime values are not attested.\n'
+  read -r -p "Confirm default profile baseline [type $project]: " answer
+  [[ "$answer" = "$project" ]] || abort 'operator confirmation did not match target'
+  # Never replace an existing receipt. Link a private complete temporary
+  # record atomically, then remove the temporary name.
+  temporary=$(mktemp "$state/config-baseline.XXXXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  printf '%s %s %s\n' "$source_sha" "$cluster_id" "$candidate" > "$temporary"
+  ln -- "$temporary" "$receipt" || abort 'configuration baseline already exists'
+  printf 'CONFIG_BASELINE=ENROLLED; selected value only; no runtime mutation.\n'
+fi

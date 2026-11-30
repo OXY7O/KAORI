@@ -42,20 +42,39 @@ The root `.env.example` contains user-facing non-secret configuration only. Star
 
 For optional storage or identity activation today, an authorized OpenBao operator provisions the exact typed native scope, then explicitly admits its runtime delivery (see REPORT_RUNTIME.md). The current native-first fresh overlay starts with Local storage and no identity instance; it does not yet support generic optional activation. The desired domain-specific KAORI workflow is to accept credentials once, write only to OpenBao under independent narrowly scoped authorization, verify the exact version and connectivity, commit only non-secret references/evidence and activate after qualification. No dual-write, raw credential readback or root authority in web/worker processes. This is a target contract, not an existing UI capability.
 
-## Bounded local configuration inspection candidate (#5643)
+## Bounded local configuration inspection and baseline candidate (#5643)
 
 On a completed isolated native Development installation of the exact
 installed source, `./kaori config show|validate|diff --project PROJECT`
-currently inspects only `REPORT_STORAGE_STATUS_CACHE_SECONDS` (canonical
-decimal integer 0–300 seconds). This initial read-only slice checks the
-one assignment, private ENV ownership/mode, exact target and source,
-and for show/diff compares the candidate with each of the twelve running
-application consumers' container ENV. It does not prove the loaded
-application configuration or validate other settings. No raw ENV or
-resolved Compose model is emitted.
+currently supports only `REPORT_STORAGE_STATUS_CACHE_SECONDS` (canonical
+decimal integer 0–300 seconds). The entire ENV assignment set must match
+the tracked default template plus the known fresh-native initializer
+outputs, except for this selected key. Unknown, missing, duplicate or
+changed assignments outside the scope, noncanonical syntax, rotated
+startup selectors and custom host overrides are refused. This first
+profile is deliberately narrow: it does not support customized native
+environments or establish that other live values match the defaults.
 
-Configuration apply is explicitly refused until full baseline enrollment,
-unsupported-change detection, controlled recreation, effective runtime
-validation and configuration rollback are implemented and qualified.
-Do not use ordinary restart as an ENV apply mechanism. This candidate
-does not change the existing server or normal DevContainer contracts.
+Show/diff compares the candidate with each of the twelve running
+application consumers' container ENV, not the loaded process configuration.
+Only the typed selected value is printed; arbitrary ENV values are
+neither emitted nor stored, and secret values are not hashed.
+
+For a completed default-profile target with foreground web stopped and
+all twelve consumers running, explicitly enroll the baseline before
+editing the supported setting:
+
+    ./kaori config enroll --project PROJECT
+
+Enrollment requires a private terminal, lifecycle locks, a typed target
+confirmation and unanimous equality of the selected candidate/container
+ENV. It atomically records only the selected non-secret value and
+source/cluster binding in the private target state. It refuses to overwrite
+an existing baseline or enroll drift. A stale or malformed receipt requires
+inspection, not editing. This is not a runtime configuration admission.
+
+Configuration apply is still explicitly refused until controlled drain,
+targeted recreation, effective runtime verification and configuration
+rollback are implemented and qualified. Do not use ordinary restart as
+an ENV apply mechanism. This candidate does not change server or normal
+DevContainer contracts.
