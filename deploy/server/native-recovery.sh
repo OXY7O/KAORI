@@ -10,7 +10,7 @@ version_refs() {
   local prefix line
   refs=()
   for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
-    line="$(grep "^\${prefix}_OPENBAO_VERSION=" "$KAORI_NATIVE_STARTUP_ENV_FILE")"
+    line="$(grep "^${prefix}_OPENBAO_VERSION=" "$KAORI_NATIVE_STARTUP_ENV_FILE")"
     [[ "$line" =~ ^[A-Z]+_OPENBAO_VERSION=[1-9][0-9]{0,9}$ ]] || fail 'invalid exact version selector'
     refs+=("$line")
   done
@@ -28,7 +28,7 @@ assert_no_writers() {
 # Use exact local app image, no network, no runtime ENV or implicit volume creation.
 instance_archive() {
   docker volume inspect "$KAORI_INSTANCE_VOLUME" >/dev/null || fail 'instance volume absent'
-  docker run --rm --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/data,readonly" \
+  docker run --rm --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/data,readonly" \
     --entrypoint tar "$image" -C /data -cf - .
 }
 validate_instance_archive() {
@@ -131,6 +131,7 @@ validate_native_checkpoint() {
 restore_native_checkpoint() {
   check_virgin
   validate_native_checkpoint
+  [[ "$(cat "$source_state/latest-native-checkpoint")" = "$checkpoint" ]] || fail 'restore requires the source latest completed checkpoint'
   [[ ! -e "$source_state/native-recovery-fence" && ! -L "$source_state/native-recovery-fence" ]] || fail 'source already fenced'
   confirm 'Restore independently into virgin target with original recovery custody; source remains fenced'
   # Write source fence while holding its lock, before any target mutation.
@@ -148,14 +149,16 @@ restore_native_checkpoint() {
     fail 'destination is not empty'
   "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/kaori.dump" >/dev/null
   "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/openbao.dump" >/dev/null
-  # Compose creates target-owned instance volume via create, never starts application writers.
-  "${compose[@]}" create --no-deps --pull never web
-  docker run --rm --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/data" \
-    --entrypoint sh "$image" -ec 'test -z "$(find /data -mindepth 1 -maxdepth 1 ! -type d -print -quit)"; test -z "$(find /data -mindepth 1 -type f -print -quit)"'
+  # Explicitly create only the virgin target volume using canonical Compose labels.
+  # Mount at the image's existing instance path to seed non-root ownership.
+  docker volume create --label "com.docker.compose.project=$project" \
+    --label com.docker.compose.volume=kaori_production_instance "$KAORI_INSTANCE_VOLUME" >/dev/null
+  docker run --rm --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
+    --entrypoint sh "$image" -ec 'test -w /app/instance; test -z "$(find /app/instance -mindepth 1 ! -type d -print -quit)"'
   "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori --role=kaori_migrator --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/kaori.dump"
   "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori_secret_store --role=kaori_secret_store_owner --data-only --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/openbao.dump"
   # Non-root extraction into the freshly created app instance volume. Never replay Beat state.
-  docker run --rm -i --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/data" \
+  docker run --rm -i --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
     --entrypoint python "$image" -c '
 import pathlib, sys, tarfile
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
@@ -165,7 +168,7 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
             raise SystemExit("ABORT: unsupported archive member")
         if path.parts and path.parts[0] == "celery-beat":
             continue
-        archive.extract(member, path="/data", filter="data")
+        archive.extract(member, path="/app/instance", filter="data")
 ' < "$checkpoint/instance.tar"
   [[ "$(query_db kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster" ]] || fail 'restored registration identity mismatch'
   "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify

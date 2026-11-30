@@ -4,11 +4,15 @@ set +x
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume ) ) ]] || { echo 'Usage: deploy.sh --native-install|--native-start|--native-stop|--native-doctor IMAGE SOURCE_SHA RELEASE_VERSION' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume ) ) ]] || { echo 'Usage: deploy.sh --native-install|--native-start|--native-stop|--native-doctor|--native-backup|--native-restore|--native-resume IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT]' >&2; exit 1; }
 action="$1"
 shift
 identity=("$1" "$2" "$3")
 requested_checkpoint="${4:-}"
+case "$action" in
+  --native-restore|--native-resume) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
+  *) [[ $# -eq 3 ]] || exit 1 ;;
+esac
 source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 and flock required'
