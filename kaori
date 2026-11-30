@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# KAORI product CLI: local native-first installation candidate (#5636).
+# KAORI product CLI: environment-aware native-first lifecycle candidate (#5636).
 # Existing lifecycle remains the mutation authority. Never enable shell tracing.
 set +x
 set -euo pipefail
@@ -14,7 +14,8 @@ KAORI | Installation and lifecycle
 
 Usage: ./kaori COMMAND [OPTIONS]
 
-  install    Guided native-first installation on an isolated Linux/WSL target
+  setup      Guided environment selection and installation handoff
+  install    Guided native-first installation (Development by default)
   resume     Continue a verified installation or recovery boundary (no partial-write retry)
   start      Start an installed target; guided unseal when required
   stop       Stop a drained installed target, preserve all data
@@ -29,6 +30,14 @@ Usage: ./kaori COMMAND [OPTIONS]
   version    Display checkout product version
   help       Display this help
 
+Environment selection (first option after COMMAND):
+  --environment development|staging|production
+  Development is the default and retains the local Linux/WSL lifecycle.
+  Staging and Production select governed server qualification only.
+  Server commands require --qualification --target NAME --image IMAGE@sha256:DIGEST
+  --source SHA --release vX.Y.Z[-rc.N]; see ./kaori setup --help.
+  No live deployment or public ingress activation is available through this candidate.
+
 Options for local lifecycle:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (install default: 5500; explicit for restore)
@@ -39,8 +48,8 @@ Options for local lifecycle:
 
 Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
 
-Local review candidate only. Existing production and primary DevContainer
-are not targeted. Native backup/restore require consolidated local UAT.
+Review candidate only. Existing production and primary DevContainer
+are not targeted by this CLI. Normal VS Code DevContainer remains supported.
 Native upgrade requires a clean isolated detached checkout and unchanged deployment contract.
 EOF
 }
@@ -114,6 +123,25 @@ else:
   [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
   printf 'BEAT_CONTAINER=PASS\n'
 }
+
+# Environment routing precedes the existing local parser. The server adapter
+# validates its own target, release, locks and mutation authority.
+if [[ "${1:-}" = setup ]]; then
+  shift
+  exec bash "$root/scripts/setup/environment.sh" setup "$@"
+fi
+if [[ "${2:-}" = --environment ]]; then
+  [[ $# -ge 3 ]] || abort 'environment value required'
+  case "$3" in
+    development)
+      command_name="$1"
+      shift 3
+      set -- "$command_name" "$@" ;;
+    staging|production)
+      exec bash "$root/scripts/setup/environment.sh" "$@" ;;
+    *) abort 'select development, staging or production' ;;
+  esac
+fi
 
 # Configuration inspection is deliberately separate from the writer lifecycle.
 if [[ "${1:-}" = config ]]; then

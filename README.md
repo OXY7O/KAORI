@@ -62,6 +62,8 @@ Refresh the local sign-in page and use the development admin account configured 
 
 For configuration ownership, required/optional settings and secret delivery, read the [environment configuration guide](docs/operations/environment-configuration.md). The simple development quick start and the [isolated native-first OpenBao fresh lifecycle](deploy/server/secret-store/FRESH_INSTALL.md#native-first-fresh-install-5629-review-candidate) are distinct; the native-first candidate requires isolated UAT and native recovery admission.
 
+For the guided environment selector, use `./kaori setup`. Development remains the default; Staging and Production server qualification require an explicit isolated target and immutable release identity. See [Server deployment](deploy/server/README.md#canonical-environment-selector-5663). Live activation remains separately governed.
+
 For setup details and troubleshooting, see [Development](docs/DEVELOPMENT.md) and [PostgreSQL first run](docs/operations/devcontainer-postgres-first-run.md). For an isolated laptop runtime using a pinned release-candidate image, see [Standalone KAORI example](example/kaori/README.md).
 
 ## Integration examples

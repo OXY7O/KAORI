@@ -217,3 +217,28 @@ runtime admission and formal checks remain separate gates.
 Use `deploy.sh --native-upgrade OLD_IMAGE OLD_SHA OLD_VERSION NEW_IMAGE NEW_SHA NEW_VERSION` on a clean detached qualification checkout. Both exact images must already exist locally; the new source must descend from the old. Deployment/provider/startup changes or rewritten migration history require separate admission. The candidate graph is checked offline, then the paired checkpoint is captured and the source stopped. A private pending transition and previous receipt/checkpoint are retained before switching source and candidate identity. Only restricted migration and app recreation follow, with original provider identity, infrastructure container identity and worker/web verification before Beat. No active release receipt is written.
 
 If the upgrade is incomplete, ordinary actions are fenced. Use `--native-stop-failed-upgrade IMAGE SHA VERSION` with the exact currently selected candidate identity after inspecting the pending transition. Partial worker availability requires independent drain rather than forced shutdown. Use `--native-rollback OLD_IMAGE OLD_SHA OLD_VERSION CHECKPOINT` on an independently prepared virgin target at the old source. It reuses paired recovery and the prior upgrade receipt, fences the stopped source and never downgrades in place. Resume uses the old identity and same checkpoint before material writes only. Ordinary restart invalidates the latest recovery eligibility pointer, not the checkpoint payload. One bounded upgrade per target until rollback disposition; no cross-host, production activation, or independent UAT claim.
+
+## Canonical environment selector (#5663)
+
+`./kaori setup` guides Development, Staging and Production selection. Existing
+local commands and normal VS Code DevContainer remain unchanged. Governed
+server selection requires explicit qualification and a distinct target. For
+automation or read-only inspection, use the first-option environment selector:
+
+    ./kaori preflight --environment staging --qualification --target kaori-app-example --image IMAGE@sha256:DIGEST --source SHA --release VERSION
+
+The same identity options dispatch install, start, stop, restart, doctor,
+backup, restore, resume, upgrade, rollback and stop-failed-upgrade to the existing
+server adapter. Restore/resume/rollback additionally require --checkpoint;
+upgrade requires --next-image, --to and --next-release. Mutations require a
+private terminal. The selector never installs packages, writes credentials,
+creates host roots, exposes ingress or activates a live environment.
+
+Host preparation remains independently controlled: use the approved host
+bootstrap only for its intended legacy/default host setup, not to prepare
+native qualification paths on an existing runtime. Native qualification needs
+separate target roots, exact local candidate images, approved CA/TLS, private
+independent roots and a reviewed candidate receipt; dedicated native host
+material preparation is still required. Selection of Production is not a
+production cutover approval. Optional provider credentials belong to their
+respective domain workflows, not the environment selector.
