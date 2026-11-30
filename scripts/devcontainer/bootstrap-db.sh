@@ -53,6 +53,13 @@ PGPASSWORD="$migration_password" PGAPPNAME=kaori-devcontainer-runtime-grants \
   -f scripts/devcontainer/grant_postgres_runtime.sql
 unset migration_password KAORI_DB_MIGRATION_URL
 
+# Native wizard checkpoints schema independently before prompting for admin.
+if [ "${KAORI_NATIVE_SCHEMA_ONLY:-}" = 1 ]; then
+    [ "${1:-}" = --fresh-native ] || exit 1
+    echo "NATIVE_SCHEMA_ONLY=PASS"
+    exit 0
+fi
+
 # First KAORI administrator and RBAC catalog are application-domain operations.
 # This Flask process uses canonical DATABASE_URL as kaori_runtime, not migrator.
 if [ "$bootstrap_admin" = true ]; then

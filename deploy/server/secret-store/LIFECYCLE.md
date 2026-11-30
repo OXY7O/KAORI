@@ -199,3 +199,7 @@ hygiene dispatch remain on explicit maintainer hold.
 ## Native-first target boundary (#5629)
 
 The explicit `fresh-native` candidate uses the same isolated target adapter for `bootstrap`, `start`, `resume` and `web`. Do not apply the historical ENV checkpoint/restore or upgrade procedure to it: those actions are blocked for native targets until paired native recovery and upgrade are independently admitted. Use [FRESH_INSTALL.md](FRESH_INSTALL.md) for the candidate sequence. The original `fresh` mode retains its existing paired lifecycle contract and is not native-first.
+
+### Guided local lifecycle (#5636)
+
+For an installed native CLI target, stop the foreground web with Ctrl+C, drain jobs and exclude other writers, then use `./kaori stop --project NAME`, `./kaori start --project NAME` or `./kaori restart --project NAME`. Stop retains containers, volumes, protected files and independent recovery custody; no reset, removal, migration or initialization. Start uses original recovery shares if the existing Vault server is sealed. The per-target lock remains held during foreground web; another target may perform independent lifecycle work after web admission releases the host-wide lock. Do not use a raw Docker operation to bypass target fencing. Actual restart, worker and login UAT remain required.

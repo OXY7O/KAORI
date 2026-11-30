@@ -11,6 +11,12 @@ Two explicit modes exist. The original `fresh` path remains ENV-compatible for e
 
 ## Native-first fresh install (#5629, review candidate)
 
+### Guided CLI candidate (#5636)
+
+Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin Linux/WSL checkout in a private, non-recorded interactive terminal. The CLI invokes native init and hidden unseal prompts directly, never requiring a provider shell. The native init output contains secrets: arrange protected independent custody first. The existing bootstrap prompts are preserved. Progress and a non-secret summary are displayed; the local web process remains foreground. Use `./kaori status` for inspection, `./kaori doctor` in a second terminal for native status, worker ping, Beat container and HTTP readiness, and `./kaori resume` for a completed pre-init or installed boundary. Read-only status/doctor use target-scoped Compose inspection rather than the writer lock held by foreground web. Doctor verifies ten unique worker pong replies. Beat container presence is not scheduler execution proof. A failed or interrupted bootstrap attempt must be reviewed; it is never silently rerun. No source switching, automatic reset, unattended trust initialization, or production support. Actual CLI install/UAT is pending.
+
+### Technical fallback (engineering and troubleshooting)
+
 Use the same isolated Linux/WSL checkout and distinct project/port described below. Select `fresh-native` rather than `fresh`; do not reuse a populated DB, copied ENV, credentials or provider IDs.
 
 ```bash
@@ -158,3 +164,48 @@ password visibility. Public liveness/readiness probes remain independent of
 the restricted browser session. Existing upgraded/recovered accounts are
 not retroactively marked. Keep the new password in operator custody, not
 Git, screenshots, shell history or issue comments.
+
+### Installer terminology and input validation
+
+Use **Secret Store (Vault server)** for the capability in user-facing progress and summaries, and **OpenBao** for the selected provider, version, native diagnostic commands and product-specific behavior. Do not imply that HashiCorp Vault is the deployed product. First-admin password input explains the canonical Local Database password policy and retries invalid or mismatched input without repeating infrastructure, secret provisioning or schema work. Cancellation or technical failures remain subject to the guarded recovery boundary; never delete a partially installed target to retry a password.
+
+The guided native bootstrap checkpoints schema/grants before administrator input. `kaori resume` accepts this exact source/cluster receipt, verifies schema head, restricted ACL and immutable ledger independently of administrator presence, then creates the first administrator only if no users exist; a verified existing initial admin is preserved. Registration is verified before attempting canonical create-or-compare. Partial provisioning/DDL without a schema receipt remains fail-closed. No generated receipt may be fabricated to bypass admission.
+
+The CLI uses semantic status icons and Violet terminal accents on interactive supported terminals, with textual PASS/FAIL/ACTION/INFO always present. `NO_COLOR` disables ANSI color; redirected output and non-UTF-8 terminals use plain status text. Progress shows the current stage, not fabricated percentage completion; installation handoff does not claim HTTP or browser acceptance before actual readiness checks. Native recovery and password prompts are never captured or decorated.
+
+For a completed native CLI installation, `./kaori start`, `./kaori stop` and `./kaori restart` use the same project selector and guarded lifecycle. Stop foreground web with Ctrl+C first and drain jobs; no volumes are deleted. Restart requires original unseal shares if the Vault server is sealed. These commands are local candidates, not production release commands.
+
+
+### Local CLI acceptance boundary (#5636)
+
+The already recovered `kaori-dev-fresh-native02` target remains pinned to
+its installed source. Do not reinstall it or change its source receipt.
+Maintainer evidence confirms all ten named workers and Beat started,
+canonical registration ID 1, dedicated schema/TLS, app schema/runtime ACL,
+frontend assets and web admission. These are existing native lifecycle
+results, not proof of the revised single-command wizard or actual queue
+execution.
+
+For the final fresh CLI qualification, use one separate clean checkout of
+the reviewed CLI candidate and one unused local project/loopback port.
+Run `./kaori install --project NAME --port PORT` in a private terminal,
+then `./kaori doctor --project NAME` in a second terminal while web is
+serving. After browser acceptance and Ctrl+C, exercise stop/start/restart
+on that same target (no reinstall). The CLI retries only read-only provider
+status while the service becomes available; existing lifecycle must never
+initialize a provider. Existing-state handoff preserves the administrator.
+Use original shares for unseal. Retain all existing targets until explicit
+cleanup approval. Local executable tests and human acceptance precede CI;
+no CI dispatch, staging promotion or production mutation during this review.
+
+
+### Service diagnostics
+
+Use `./kaori logs --project NAME --service beat --tail 100` for bounded
+Compose service output, or select one named worker, workspace, db, redis,
+or secret-store. Tail defaults to 100 and accepts 1–1000 lines; no arbitrary
+Compose flags or all-project aggregation. Logs require a private terminal
+and may contain sensitive data; do not record or share raw output. No
+redaction guarantee is implied. The foreground Flask process writes to
+its original terminal rather than the Compose workspace container log.
+Like status/doctor, logs do not acquire the lifecycle writer lock.
