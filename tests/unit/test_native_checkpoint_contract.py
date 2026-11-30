@@ -136,6 +136,8 @@ def test_native_upgrade_retains_paired_checkpoint_and_requires_compatibility():
     assert action.index('qualify_native_checkpoint_material') < action.index('stop_writers')
     assert action.index('\n    checkpoint\n') < action.index('git -C "$root" switch --detach')
     assert 'db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only' in action
+    assert action.index('NATIVE_MIGRATION_GRAPH=PASS') < action.index('db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only')
+    assert 'current <= ancestry' in action
     assert action.index('verify_registration', action.index('unseal_existing_native')) < action.index('installed-source.tmp')
     assert 'worker-recreate-pending' in action
 

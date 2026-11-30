@@ -352,3 +352,8 @@ shutdown keeps all receipts and data, and rollback uses the independent
 native restore path at the original exact checkpoint SHA. Do not reset
 the pending marker, downgrade in place or activate a duplicate UUID.
 CI and production remain HOLD.
+
+The candidate migration graph must have one head and contain every recorded
+DB head before DDL; Git ancestry alone is insufficient. Original provider
+identity is unsealed before migration and verified again afterward. Doctor
+also refuses a pending upgrade receipt.

@@ -175,8 +175,8 @@ if [[ "$command_name" = status ]]; then
 fi
 if [[ "$command_name" = doctor ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" && -f "$state/installed-source" &&
-     -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable'
+     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" &&
+     ! -e "$state/upgrade-pending" && -f "$state/installed-source" && -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable'
   [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
     abort 'checkout differs from installed source'
   port=$(cat "$state/web-port")

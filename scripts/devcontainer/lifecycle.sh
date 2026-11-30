@@ -619,8 +619,8 @@ except Exception:
     verify_registration
     verify_storage
     verify_app
-    qualify_native_checkpoint_material
     confirm 'Confirm web stopped, job drain, external writer exclusion and private checkpoint custody'
+    qualify_native_checkpoint_material
     stop_writers
     checkpoint
     echo 'NATIVE_CHECKPOINT_CAPTURED=PASS; independent native restore qualification remains pending.'
@@ -676,15 +676,36 @@ except Exception:
     printf '%s\n' "$target_sha" > "$state/upgrade-pending"
     git -C "$root" switch --detach "$target_sha"
     "${compose[@]}" config --quiet
+    if [[ "$native_upgrade" = true ]]; then
+      # Git ancestry alone does not establish Alembic ancestry. Inspect the
+      # candidate graph and recorded database heads before running any DDL.
+      "${compose[@]}" run --rm --no-deps --build --entrypoint python db-bootstrap -c '
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from scripts.wait_for_db import MIGRATIONS_DIR, _current_migration_heads, _database_url
+try:
+    config = Config(str(MIGRATIONS_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    graph = ScriptDirectory.from_config(config)
+    current = _current_migration_heads(_database_url())
+    heads = graph.get_heads()
+    ancestry = {revision.revision for revision in graph.walk_revisions()}
+    assert current and len(heads) == 1 and current <= ancestry
+except Exception:
+    raise SystemExit("ABORT: native upgrade migration graph is unqualified") from None
+print("NATIVE_MIGRATION_GRAPH=PASS")
+'
+      # Keep the original provider available for the reviewed migration.
+      "${compose[@]}" up -d --no-deps --no-recreate secret-store
+      unseal_existing_native
+    fi
     "${compose[@]}" run --rm --no-deps --build db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
     "${compose[@]}" up -d --no-deps --build --force-recreate workspace
     prepare_frontend
     verify_app
     if [[ "$native_upgrade" = true ]]; then
-      # The checkpoint sealed OpenBao. Qualify original identity before
-      # publishing the new source; never initialize or replace the cluster.
-      "${compose[@]}" up -d --no-deps --no-recreate secret-store
-      unseal_existing_native
+      # Re-verify original identity after migration before publishing source.
+      verify_native_ready
       verify_registration
       verify_storage
       verify_app
