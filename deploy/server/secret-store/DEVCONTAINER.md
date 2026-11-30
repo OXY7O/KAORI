@@ -163,4 +163,4 @@ silent fallback. The initial activation overlay is not a runtime cutover.
 
 ## 6. First application ENV relocation: Report storage (#5532)
 
-Follow [REPORT_RUNTIME.md](REPORT_RUNTIME.md) after activation and inventory qualification. The opt-in local consumer uses the existing registered internal provider, a dedicated read-only AppRole, exact current KV version, independent Archive credentials, and explicit rollback.
+Follow [REPORT_RUNTIME.md](REPORT_RUNTIME.md) for the admitted canonical local runtime delivery: separate read-only AppRoles, exact versions, independent Archive and native rollback. Historical migration steps are not steady-state procedures.

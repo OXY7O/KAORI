@@ -34,7 +34,7 @@ direct Flask launch. The bounded operator-assisted lifecycle was executed and ac
 
 1. Record existing native role settings, expiry/accessors and current consumer
    admission. Confirm native store unsealed, TLS, exact provider ID/version,
-   separate Archive pair, working rollback custody and approved host Compose
+   independent Archive native delivery, working rollback custody and approved host Compose
    input access. Confirm all current SecretIDs are valid before relying on them
    as rollback. Keep existing generation intact.
 2. Under separate issuer custody generate three new SecretIDs via native
@@ -87,7 +87,7 @@ Before retirement, stop affected consumers, restore approved old generation
 paths (only if native validity is confirmed), validate Compose, recreate
 selectively and repeat full runtime admission. If old generation has expired
 or been revoked, issue a new authorized generation or follow the independently
-approved ENV rollback in REPORT_RUNTIME.md; do not extend lifetime or restore
+approved native recovery in REPORT_RUNTIME.md; do not extend lifetime or restore
 destroyed material. Never mix credential sources or Report/Archive pairs.
 Resume normal operation only after fresh readiness and functional verification.
 
@@ -160,7 +160,7 @@ approved independent authority. No unattended rotation is enabled.
   no activation without separate custody, delivery and recovery acceptance.
 - #5606: disposable expiry/revocation/denial qualification.
 - #5593: actual outbound failure notification UAT remains gated on an approved
-  matching channel. #5532: legacy ENV removal remains separately gated.
+  matching channel. #5624: legacy ENV retirement and persistent admission are separately evidenced.
 
 The operator-assisted lifecycle is accepted; this does not satisfy every
 remaining #5595 acceptance item, official Developer Check, Full Admission,
