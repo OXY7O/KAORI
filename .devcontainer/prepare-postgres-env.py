@@ -29,6 +29,8 @@ ADMIN_ENV = SECRET_DIR / 'postgres-bootstrap.env'
 MIGRATOR_ENV = SECRET_DIR / 'postgres-migrate.env'
 BACKUP_ENV = SECRET_DIR / 'application-env-before-three-role.bak'
 HOST_OVERRIDES = SECRET_DIR / 'compose.host-overrides.yml'
+RUNTIME_OVERRIDES = SECRET_DIR / 'compose.runtime-overrides.yml'
+CANONICAL_OPENBAO = ROOT / '.devcontainer' / 'compose.openbao.yml'
 RUNTIME_ROLE = 'kaori_runtime'
 PLACEHOLDER = 'postgresql://kaori_runtime:generated-by-devcontainer-initialize-command@db:5432/kaori'
 
@@ -142,12 +144,21 @@ def main() -> None:
     check_regular_file(MIGRATOR_ENV)
     check_regular_file(BACKUP_ENV)
     check_regular_file(HOST_OVERRIDES)
+    check_regular_file(RUNTIME_OVERRIDES)
 
     data_exists = check_pgdata()
     source = (
         APP_ENV.read_text(encoding='utf-8') if APP_ENV.exists() else (ROOT / '.env.example').read_text(encoding='utf-8')
     )
     values = env_values(source)
+    mode = values.get('KAORI_DEV_RUNTIME_MODE', 'env')
+    if mode not in ('env', 'openbao'):
+        abort('unsupported DevContainer runtime mode')
+    native = mode == 'openbao'
+    if native and not data_exists:
+        abort('OpenBao runtime mode requires an independently provisioned populated database')
+    if not native and RUNTIME_OVERRIDES.exists() and RUNTIME_OVERRIDES.read_text(encoding='utf-8') != 'services: {}\n':
+        abort('existing native runtime overlay; explicit recovery/reconfiguration required')
     if values.get('APP_ENV', 'development') != 'development':
         abort('only development APP_ENV may use bundled PostgreSQL provisioning')
     if values.get('POSTGRES_DB', 'kaori') != 'kaori':
@@ -187,7 +198,7 @@ def main() -> None:
             abort('invalid persisted PostgreSQL role credential')
         runtime_pw = a['KAORI_RUNTIME_PASSWORD']
         expected_url = f'postgresql://kaori_runtime:{quote(runtime_pw, safe="")}@db:5432/kaori'
-        if configured_url != expected_url:
+        if (not native or configured_url) and configured_url != expected_url:
             abort('runtime DATABASE_URL mismatches existing secrets; no silent rotation')
     else:
         # No first-volume secrets is safe only when PostgreSQL data volume is empty.
@@ -211,12 +222,22 @@ def main() -> None:
     source = drop_value(source, 'KAORI_DEV_RUNTIME_DATABASE_URL')
     source = set_value(source, 'POSTGRES_DB', 'kaori')
     source = set_value(source, 'POSTGRES_USER', 'postgres')
-    source = set_value(source, 'DATABASE_URL', expected_url)
-    if not values.get('SECRET_KEY') or values['SECRET_KEY'].startswith('replace-'):
+    if native:
+        # Native startup envelopes are provisioned independently of this job.
+        # Never recreate legacy application material in a populated installation.
+        if not CANONICAL_OPENBAO.is_file():
+            abort('canonical OpenBao runtime configuration is missing')
+        overlay = CANONICAL_OPENBAO.read_text(encoding='utf-8')
+        if not overlay:
+            abort('canonical OpenBao runtime configuration is empty')
+    else:
+        overlay = 'services: {}\n'
+        source = set_value(source, 'DATABASE_URL', expected_url)
+    if not native and (not values.get('SECRET_KEY') or values['SECRET_KEY'].startswith('replace-')):
         if data_exists:
             abort('existing database with placeholder application SECRET_KEY')
         source = set_value(source, 'SECRET_KEY', secrets.token_urlsafe(48))
-    if not values.get('INTEGRATION_CREDENTIAL_KEY'):
+    if not native and not values.get('INTEGRATION_CREDENTIAL_KEY'):
         if data_exists:
             abort('existing database with absent integration encryption key')
         source = set_value(
@@ -224,7 +245,7 @@ def main() -> None:
             'INTEGRATION_CREDENTIAL_KEY',
             base64.urlsafe_b64encode(os.urandom(32)).decode('ascii'),
         )
-    if not values.get('ADMIN_PASSWORD') or values['ADMIN_PASSWORD'].startswith('replace-'):
+    if not native and (not values.get('ADMIN_PASSWORD') or values['ADMIN_PASSWORD'].startswith('replace-')):
         if data_exists:
             abort('existing database with placeholder first-admin password')
         source = set_value(source, 'ADMIN_PASSWORD', secrets.token_urlsafe(32))
@@ -238,7 +259,11 @@ def main() -> None:
     if not HOST_OVERRIDES.exists():
         SECRET_DIR.mkdir(parents=True, exist_ok=True)
         create_private(HOST_OVERRIDES, 'services: {}\n')
-    print('KAORI DevContainer: private local database ENV ready; runtime remains kaori_runtime')
+    if not RUNTIME_OVERRIDES.exists():
+        create_private(RUNTIME_OVERRIDES, overlay)
+    elif RUNTIME_OVERRIDES.read_text(encoding='utf-8') != overlay:
+        RUNTIME_OVERRIDES.write_text(overlay, encoding='utf-8')
+    print(f'KAORI DevContainer: runtime delivery mode={mode}; runtime remains kaori_runtime')
     print('KAORI DevContainer: virgin schema bootstrap delegated to guarded db-first-run')
 
 

@@ -219,3 +219,24 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+
+  # Existing native installations must not silently bootstrap a virgin schema.
+  db-first-run:
+    environment:
+      KAORI_CONFIG_ENV_MODE: process
+      FLASK_SKIP_DOTENV: "1"
+      DATABASE_URL_SOURCE: protected-file
+      DATABASE_OPENBAO_VERSION: ${DATABASE_OPENBAO_VERSION:?Supply admitted exact KV version}
+      DATABASE_MATERIAL_FILE: /run/kaori/startup/postgresql-runtime.json
+      DATABASE_URL: ""
+      ADMIN_PASSWORD: ""
+    volumes:
+      - *postgresql-runtime
+  # Explicit upgrade-only operator job, not a runtime consumer or automatic migration.
+  db-bootstrap:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
