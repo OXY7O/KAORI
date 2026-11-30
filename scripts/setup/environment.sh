@@ -65,7 +65,7 @@ if [[ "${1:-}" = setup ]]; then
   read -r -p 'Exact source SHA: ' sha
   read -r -p 'Release version (vX.Y.Z or RC): ' release
   if [[ ! -e "/etc/kaori/targets/$target/deploy.env" ]]; then
-    cli_status ACTION 'Fresh target: use ./kaori prepare --help via setup help; prepare independently approved TLS first.'
+    cli_status ACTION 'Fresh target: see ./kaori setup --help for the prepare command; prepare independently approved TLS first.'
     cli_status INFO 'No target configuration exists; installation has not started.'
     exit 0
   fi

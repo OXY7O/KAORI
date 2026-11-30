@@ -142,6 +142,7 @@ def prepare(args: argparse.Namespace) -> None:
     require(re.fullmatch(r'[0-9a-f]{40}', args.source) is not None and
             re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?', args.release) is not None,
             'Exact source and release required')
+    require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(), 'Private terminal required')
     local_docker()
     require(run('git', '-C', str(ROOT), 'rev-parse', 'HEAD') == args.source and
             not run('git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no'),
@@ -177,7 +178,6 @@ def prepare(args: argparse.Namespace) -> None:
             'Target volume or network already exists')
     application = app_config(args.hostname, args.admin_email)
     native = selectors()
-    require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(), 'Private terminal required')
     require(input(f'Confirm virgin isolated target {args.target}: ') == args.target, 'Target not confirmed')
     # Exclusive roots reserve the target. Any failure leaves partial state for
     # review, never automatic deletion, regeneration or overwrite.
@@ -273,7 +273,11 @@ def main() -> None:
         parser.add_argument('--' + name, required=True)
     try:
         prepare(parser.parse_args())
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+    except RuntimeError as error:
+        # Only fixed require() messages and command names are emitted.
+        print(f'ABORT: {error}; preserve target and inspect prerequisites.', file=sys.stderr)
+        raise SystemExit(1) from None
+    except (OSError, ValueError, subprocess.SubprocessError):
         # Never emit protected input or exception details.
         print('ABORT: native host preparation incomplete or unqualified; preserve target and inspect prerequisites.',
               file=sys.stderr)
