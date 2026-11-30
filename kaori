@@ -15,7 +15,7 @@ KAORI | Installation and lifecycle
 Usage: ./kaori COMMAND [OPTIONS]
 
   install    Guided native-first installation on an isolated Linux/WSL target
-  resume     Continue a verified installation boundary (never retry partial writes)
+  resume     Continue a verified installation or recovery boundary (no partial-write retry)
   start      Start an installed target; guided unseal when required
   stop       Stop a drained installed target, preserve all data
   restart    Stop then start an installed target
@@ -50,7 +50,8 @@ fail_stage() {
   cli_status FAIL "$stage. Preserve the target; no reset or automatic rollback." >&2
   printf 'Inspect: ./kaori status --project %s\n' "$project" >&2
   case "$command_name" in
-    stop|restart|start|backup|restore|upgrade) printf 'Inspect lifecycle state and retained receipts; no automatic retry.\n' >&2 ;;
+    restore|resume) printf 'Recovery: use resume only after a verified boundary; never replay partial writes.\n' >&2 ;;
+    stop|restart|start|backup|upgrade) printf 'Inspect lifecycle state and retained receipts; no automatic retry.\n' >&2 ;;
     *) printf 'Resume only an admitted boundary: ./kaori resume --project %s\n' "$project" >&2 ;;
   esac
 }
@@ -251,7 +252,7 @@ if [[ "$command_name" = backup ]]; then
 fi
 if [[ "$command_name" = restore ]]; then
   [[ ! -e "$state" && ! -L "$state" ]] ||
-    abort 'restore requires an unused target; preserve any existing or partial recovery'
+    abort 'restore requires an unused target; preserve existing recovery and use resume only at a verified boundary'
   cli_banner "Native independent restore"
   cli_field Target "$project"
   cli_field "Application port" "$port"
@@ -276,6 +277,46 @@ if [[ "$command_name" = restore ]]; then
   cli_status INFO "Recovered application admitted; workers and web not started."
   cli_status ACTION "Review configuration, then use ./kaori start --project $project and verify original login."
   cli_status INFO "Keep the source stopped; actual local restore and scheduler UAT remain required."
+  exit 0
+fi
+# Resume only after data restore, before material writes, or after completed
+# material recovery, before admission writes. Existing lifecycle actions
+# recheck receipts, source identity, peer exclusion and storage under locks.
+if [[ "$command_name" = resume && -d "$state" && ! -L "$state" &&
+      ( -e "$state/native-restore-pending" || "$(cat "$state/install-mode")" = native-recovery ) ]]; then
+  [[ "$project_explicit" = true && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native-recovery &&
+     "$(cat "$state/prepared-source")" = "$(git -C "$root" rev-parse HEAD)" &&
+     -f "$state/native-restore-pending" && ! -L "$state/native-restore-pending" &&
+     -f "$state/native-restore-data-ready" && ! -L "$state/native-restore-data-ready" &&
+     ! -e "$state/upgrade-pending" && ! -L "$state/upgrade-pending" &&
+     ! -e "$state/config-pending" && ! -L "$state/config-pending" &&
+     ! -e "$state/installed-source" && ! -L "$state/installed-source" &&
+     ! -e "$state/native-admission-attempted" && ! -L "$state/native-admission-attempted" ]] ||
+    abort 'recovery resume requires an explicit target and verified pre-admission boundary'
+  git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+    abort 'tracked source changes are not allowed'
+  cli_banner "Native independent recovery continuation"
+  cli_field Target "$project"
+  cli_status ACTION "Keep the original source and same-cluster peers stopped; original recovery custody required."
+  if [[ -f "$state/native-material-ready" && ! -L "$state/native-material-ready" &&
+        -f "$state/native-material-attempted" && ! -L "$state/native-material-attempted" ]]; then
+    cli_status INFO "Material recovery receipt exists; admission will revalidate it."
+  elif [[ ! -e "$state/native-material-attempted" && ! -L "$state/native-material-attempted" &&
+          ! -e "$state/native-material-ready" && ! -L "$state/native-material-ready" ]]; then
+    stage="Secret Store unseal and protected material recovery"
+    cli_stage 3 4 "$stage"
+    life native-recover-material
+    ok
+  else
+    abort 'partial material write or inconsistent receipt; inspect or stop target, never retry'
+  fi
+  stage="Runtime role reconciliation and application admission"
+  cli_stage 4 4 "$stage"
+  life native-admit-recovery
+  ok
+  cli_status INFO "Recovered application admitted; workers and web not started."
+  cli_status ACTION "Review configuration, then use ./kaori start --project $project and verify original login."
   exit 0
 fi
 if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = restart ]]; then

@@ -207,14 +207,20 @@ for service in "${services[@]}"; do
       expected[INTEGRATION_OPENBAO_ALLOWED_ORIGINS]=''
       expected[INTEGRATION_OPENBAO_CA_BUNDLE]=''
     fi
-    names=("${!expected[@]}")
-    # Preserve trailing empty values with a constant sentinel. Output stays
-    # in memory; on failure report only the service and generic boundary.
-    observed=$(docker_local exec "$container" sh -ec 'printenv "$@"; printf "%s" "__KAORI_END__"' sh "${names[@]}" 2>/dev/null) ||
-      abort "runtime profile observation failed: $service"
-    wanted=$(for name in "${names[@]}"; do printf '%s\n' "${expected[$name]}"; done; printf '%s' '__KAORI_END__')
-    [[ "$observed" = "$wanted" ]] || abort "runtime profile drift: $service"
-    unset observed wanted
+    # Compare exact individual values inside the container. Only reviewed
+    # non-secret expected values cross the argument boundary; actual values,
+    # including unexpected retired credentials, are never returned to host.
+    pairs=()
+    for name in "${!expected[@]}"; do
+      pairs+=("$name" "${expected[$name]}")
+    done
+    docker_local exec "$container" python -c '
+import os
+import sys
+pairs = sys.argv[1:]
+if len(pairs) % 2 or any(os.environ.get(k) != v for k, v in zip(pairs[::2], pairs[1::2])):
+    raise SystemExit(1)
+' "${pairs[@]}" >/dev/null 2>&1 || abort "runtime profile drift: $service"
     effective=$(docker_local exec -u vscode "$container" python -c '
 from app.config import DevelopmentConfig
 print(DevelopmentConfig.REPORT_STORAGE_STATUS_CACHE_SECONDS)

@@ -174,7 +174,7 @@ def test_upgrade_requires_exact_target_and_private_terminal(args):
     assert 'ABORT' in result.stderr
 
 
-def test_partial_recovery_and_upgrade_do_not_resume():
+def test_partial_recovery_and_upgrade_do_not_replay_writes():
     source = (ROOT / 'kaori').read_text()
     assert 'life native-stop-failed-recovery' in source
     assert 'life native-stop-failed-upgrade' in source
@@ -315,3 +315,25 @@ def test_configuration_transaction_uses_guarded_existing_lifecycle():
     assert 'db-bootstrap' not in transaction
     assert 'partial worker availability' in transaction
     assert 'pending configuration transaction' in lifecycle
+
+
+def test_recovery_resume_uses_only_completed_boundaries():
+    source = (ROOT / 'kaori').read_text()
+    resume = source.split('cli_banner "Native independent recovery continuation"', 1)[1].split(
+        'if [[ "$command_name" = start', 1
+    )[0]
+    assert 'native-material-ready' in resume
+    assert '! -e "$state/native-material-attempted"' in resume
+    assert 'partial material write or inconsistent receipt' in resume
+    assert 'life native-recover-material' in resume
+    assert 'life native-admit-recovery' in resume
+    assert 'life native-restore-data' not in resume
+    assert 'life prepare-native-recovery' not in resume
+    assert 'life bootstrap' not in resume
+    assert 'workers and web not started' in resume
+    guard = source.split('# Resume only after data restore', 1)[1].split(
+        'cli_banner "Native independent recovery continuation"', 1
+    )[0]
+    for receipt in ('native-restore-data-ready', 'native-admission-attempted', 'prepared-source', 'upgrade-pending'):
+        assert receipt in guard
+    assert '"$project_explicit" = true' in guard

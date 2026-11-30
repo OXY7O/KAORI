@@ -238,6 +238,30 @@ targets and receipts for diagnosis. This is source implementation pending
 local executable tests and consolidated recovery UAT, not CI admission.
 
 
+### Interrupted recovery: incorrect or empty unseal share
+
+If OpenBao rejects a share (including HTTP 400 for an empty key), do not
+repeat `kaori restore`, initialize OpenBao, remove receipts or delete the
+target. A successful data restore is retained. Keep the original source
+and all same-cluster peers stopped; stay at the exact prepared checkout
+and leave the recovery DB/Redis running.
+
+    ./kaori resume --project NEW_PROJECT
+
+The continuation is admitted only after the verified data-restore receipt
+and before any material write attempt, or after a completed material
+receipt and before any admission write attempt. Enter the original shares
+privately when prompted. The existing lifecycle rechecks source, storage,
+cluster identity, peer exclusion and receipts. If material or admission
+writes were attempted without completion, or infrastructure was stopped,
+preserve the target for operator inspection; no automatic retry or reset.
+A completed continuation still requires explicit `kaori start`, doctor and
+browser verification. Earlier CLI revisions lack this public continuation:
+at the exact prepared source, the guarded internal actions
+`native-recover-material` then `native-admit-recovery` are available only at
+their verified boundaries. Never edit the installed or prepared SHA
+receipt to install a newer CLI on a partial recovery.
+
 ### Native application upgrade candidate (#5640)
 
     ./kaori upgrade --project SOURCE_PROJECT --to REVIEWED_DESCENDANT_SHA
