@@ -87,13 +87,15 @@ print("PASS: current application schema and runtime ACL")
 verify_peer_inactive() {
   # Detect known same-UUID peers, in either recovery direction. This is
   # local Docker/receipt admission, not a distributed fencing guarantee.
-  local receipt peer
+  local receipt peer running
   for receipt in "$HOME"/.kaori-dev/fresh/kaori-dev-fresh-*/cluster-id; do
     [[ -f "$receipt" && ! -L "$receipt" ]] || continue
     [[ "$(cat "$receipt")" = "$cluster_id" ]] || continue
     peer=$(basename "$(dirname "$receipt")")
     [[ "$peer" != "$project" ]] || continue
-    [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$peer")" ]] ||
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$peer") ||
+      abort 'same-cluster peer state unavailable; cannot establish exclusion'
+    [[ -z "$running" ]] ||
       abort "same-cluster peer target $peer is running; stop it before activating $project"
   done
 }
