@@ -35,3 +35,9 @@ def test_native_queue_and_lock_admission():
     lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
     assert 'exec 8<>"$lock"' in lifecycle
     assert lifecycle.index('flock -n 8') < lifecycle.index('locked target changed during preflight')
+
+
+def test_runtime_verification_uses_module_execution():
+    source = (SERVER / 'verify.sh').read_text()
+    assert 'docker exec -w /app "$cid" python -m scripts.server_database_boundary runtime' in source
+    assert 'python scripts/server_database_boundary.py runtime' not in source

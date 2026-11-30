@@ -217,7 +217,9 @@ printf '✅ Worker queues and Beat PASS\n'
 printf '⏳ UAT verification · checking effective PostgreSQL access for every application service\n'
 for service in "${application_services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
-  docker exec "$cid" python scripts/server_database_boundary.py runtime >/dev/null ||
+  # Module execution includes the application root in sys.path, unlike
+  # direct script execution from /app/scripts in the production image.
+  docker exec -w /app "$cid" python -m scripts.server_database_boundary runtime >/dev/null ||
     fail "$service failed PostgreSQL runtime identity/immutable-ledger admission"
 done
 printf '🔒 Every application service has restricted PostgreSQL access PASS\n'
