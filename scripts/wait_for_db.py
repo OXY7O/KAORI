@@ -33,7 +33,7 @@ def _database_url() -> str:
     source = os.getenv('DATABASE_URL_SOURCE', 'env')
     database_url = (os.getenv('DATABASE_URL') or '').strip()
     if source == 'protected-file':
-        if os.getenv('APP_ENV') != 'development' or os.getenv('DATABASE_URL'):
+        if os.getenv('APP_ENV') not in ('development', 'production') or os.getenv('DATABASE_URL'):
             raise RuntimeError('Protected PostgreSQL startup configuration is unqualified.')
         try:
             from sqlalchemy.engine import make_url
@@ -41,6 +41,10 @@ def _database_url() -> str:
             from app.security.protected_startup_material import parse_version, read_protected_material
             from app.security.runtime_connection_material import qualify_database_payload
 
+            if os.getenv('APP_ENV') == 'production':
+                from app.security.native_server_startup import read_native_startup_material
+
+                read_native_startup_material(os.environ)
             version = parse_version(os.getenv('DATABASE_OPENBAO_VERSION'))
             payload = read_protected_material(os.environ['DATABASE_MATERIAL_FILE'], version=version)
             url = make_url(qualify_database_payload(payload))

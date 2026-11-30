@@ -72,7 +72,7 @@ def _is_admin_level_user(user: User) -> bool:
     short_help='Bootstrap the first local super administrator using approved operator material.',
     help=(
         'Bootstrap the first local database-backed break-glass super administrator. '
-        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private development prompt. '
+        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private operator prompt. '
         'It seeds default RBAC data first, refuses to run when an active super administrator already exists, '
         'and never resets an existing password. Use reset-admin-password for explicit credential recovery.'
     ),
@@ -93,8 +93,13 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
     if _active_super_admin_exists():
         raise click.ClickException('Active super administrator already exists; no password input required.')
     if prompt_password:
-        if os.getenv('APP_ENV') != 'development' or password:
-            raise click.ClickException('Private first-admin prompt requires local development and no ADMIN_PASSWORD.')
+        from sys import stdin
+
+        native_server = (
+            os.getenv('APP_ENV') == 'production' and os.getenv('DATABASE_URL_SOURCE') == 'protected-file'
+        )
+        if (os.getenv('APP_ENV') != 'development' and not native_server) or password or not stdin.isatty():
+            raise click.ClickException('Private first-admin prompt requires an interactive admitted target and no ADMIN_PASSWORD.')
         password = _prompt_initial_admin_password()
 
     if not username:

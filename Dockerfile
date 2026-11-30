@@ -171,6 +171,7 @@ COPY --chown=kaori:kaori \
     scripts/validate_production_env.py \
     scripts/server_database_boundary.py \
     scripts/server_migrate_db.sh \
+    scripts/server_native_migrate.py \
     /app/scripts/
 COPY --from=frontend-build --chown=kaori:kaori \
     /build/app/static/css/output.css \
