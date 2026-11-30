@@ -50,10 +50,10 @@ def _is_admin_level_user(user: User) -> bool:
 
 @click.command(
     'bootstrap-admin',
-    short_help='Bootstrap the first local super administrator from ADMIN_* environment values.',
+    short_help='Bootstrap the first local super administrator using approved operator material.',
     help=(
         'Bootstrap the first local database-backed break-glass super administrator. '
-        'The command reads ADMIN_USERNAME, ADMIN_EMAIL, and ADMIN_PASSWORD from the environment. '
+        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private development prompt. '
         'It seeds default RBAC data first, refuses to run when an active super administrator already exists, '
         'and never resets an existing password. Use reset-admin-password for explicit credential recovery.'
     ),

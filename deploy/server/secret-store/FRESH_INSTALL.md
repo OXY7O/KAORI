@@ -7,7 +7,38 @@ as the ordinary checkout. The existing `kaori-dev` project remains untouched.
 
 ## Configuration boundary
 
-This existing installer establishes the provider and a simple ENV-based application bootstrap. It is not yet native-first application startup admission (#5629). Do not infer it from the accepted existing-target migration. See the [environment configuration guide](../../../docs/operations/environment-configuration.md). New native provisioning must generate credentials before application schema and never import the old application ENV.
+Two explicit modes exist. The original `fresh` path remains ENV-compatible for existing lifecycle/recovery qualification. The `fresh-native` candidate (#5629) creates new startup values natively before application schema, with no legacy ENV import. It requires actual isolated UAT before being the default. See the [environment configuration guide](../../../docs/operations/environment-configuration.md).
+
+## Native-first fresh install (#5629, review candidate)
+
+Use the same isolated Linux/WSL checkout and distinct project/port described below. Select `fresh-native` rather than `fresh`; do not reuse a populated DB, copied ENV, credentials or provider IDs.
+
+```bash
+bash scripts/devcontainer/lifecycle.sh fresh-native kaori-dev-fresh-native01 5500
+```
+
+Expected `FRESH_NATIVE_PREINIT=PASS`: only PostgreSQL, Redis and the pinned uninitialized OpenBao are started. The three PostgreSQL role roots and dedicated provider storage/TLS are independent. Application schema, admin and workers are not started. The generated application `.env` contains non-secret behavior and exact initial-version selectors, not the four startup values. Report and Archive use local storage; LDAP and OAuth are not preconfigured. Do not use old provider IDs.
+
+From a protected operator terminal:
+
+```bash
+fresh=(bash scripts/devcontainer/fresh-compose.sh kaori-dev-fresh-native01)
+"${fresh[@]}" exec secret-store sh
+```
+
+Use the native init/unseal and recovery custody procedure in [DEVCONTAINER.md](DEVCONTAINER.md). Configure the approved `kaori-operator` non-raw file audit device (`bao audit enable -path=kaori-operator file file_path=/openbao/audit/audit.jsonl`) with transient native operator authority. Independently observe the new cluster UUID; do not paste credentials, root token or unseal shares into tickets or chat. Then exit the provider shell and run:
+
+```bash
+bash scripts/devcontainer/lifecycle.sh bootstrap kaori-dev-fresh-native01 "$CLUSTER_ID"
+bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-native01
+bash scripts/devcontainer/lifecycle.sh web kaori-dev-fresh-native01
+```
+
+Bootstrap explicitly confirms the isolated target and uses a hidden transient root prompt to create/verify canonical provider objects and four exact-path initial-write/read policies. Each startup value is created CAS 0 through a separate bounded non-root token; current KV version 1 is independently read back, qualified and delivered as owner-only 0600 envelopes outside the worktree. Scoped tokens are revoked. The restricted PostgreSQL input comes from its new independent role, not application ENV; the one-shot input is removed after provisioning. A separate hidden initial-admin password prompt is used by the guarded virgin schema job. After schema/admin, canonical provider registration reuses its established bootstrap command (second hidden operator prompt); no existing integration ID is assumed. Expected markers `NATIVE_STARTUP_PROVISIONED=PASS`, `FRESH_NATIVE_BOOTSTRAP=PASS`. The same `start`, `resume` and `web` actions support existing native restart; no implicit reinitialization. Change the initial password on first login.
+
+This review candidate has not established native paired backup/restore or explicit upgrade. The old ENV checkpoint/recovery mechanism is deliberately refused for native targets. Do not use it to recover native signing/encryption keys or to change the DB password. On partial provisioning/bootstrap failure preserve the target and inspect; never retry by overwriting KV or dropping data. Actual native init/unseal, first-login, worker/Beat, restart and recovery acceptance remain mandatory. This is not production admission.
+
+## Existing ENV-compatible isolated installer
 
 ## Start
 

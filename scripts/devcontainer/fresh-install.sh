@@ -52,6 +52,12 @@ docker_local run --rm --user 1000:1000 \
    -r "$root/secrets/devcontainer/postgres-migrate.env" ]] ||
   abort 'canonical initializer output is unreadable; no permission weakening'
 sed -i "s|^KAORI_PUBLIC_BASE_URL=.*|KAORI_PUBLIC_BASE_URL=http://localhost:$port|" "$root/.env"
+if [[ "$mode" = native ]]; then
+  # Only the new restricted role password reaches the one-shot provisioner.
+  # The independently held database superuser and migrator never enter it.
+  grep "^KAORI_RUNTIME_PASSWORD=" "$root/secrets/devcontainer/postgres-bootstrap.env" > "$state/postgres-runtime.input"
+  chmod 0600 "$state/postgres-runtime.input"
+fi
 
 # Local disposable CA and separate leaf identities. No CA key is mounted
 # into a service; no existing trust material or secret is overwritten.

@@ -11,9 +11,11 @@ import os
 import secrets
 import stat
 import sys
+from collections.abc import Callable
 from getpass import getpass
 from pathlib import Path
 from urllib.parse import quote
+from typing import Any
 from uuid import UUID
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
@@ -27,7 +29,7 @@ from app.security import flask_signing_key, integration_keyring_material, resolv
 from app.security.runtime_connection_material import DATABASE_DATA_PATH, DATABASE_SCHEMA, qualify_database_payload
 
 OUTPUT = Path('/run/kaori/native-startup')
-DB_ROOT = Path('/run/kaori/postgres-bootstrap.env')
+DB_ROOT = Path('/run/kaori/postgres-runtime.input')
 
 
 def _require(condition: bool) -> None:
@@ -44,13 +46,13 @@ def _private_file(path: Path) -> str:
         return stream.read(8193)
 
 
-def _fresh_payloads() -> dict:
+def _fresh_payloads() -> dict[str, tuple[str, Callable[[object], object], dict[str, Any]]]:
     # PostgreSQL role is independently generated before OpenBao's storage is
     # initialized; the new runtime DSN is constructed from that role, never .env.
     values = dict(line.split('=', 1) for line in _private_file(DB_ROOT).splitlines())
-    _require(set(values) == {'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD'})
+    _require(set(values) == {'KAORI_RUNTIME_PASSWORD'})
     password = values['KAORI_RUNTIME_PASSWORD']
-    _require(len(password) >= 32 and password != values['POSTGRES_PASSWORD'])
+    _require(len(password) >= 32)
     return {
         'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload,
             {'schema': flask_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
@@ -71,7 +73,7 @@ def _policy(path: str, *, write: bool) -> str:
     )
 
 
-def _create_exact_policy(transport, root: str, name: str, policy: str) -> None:
+def _create_exact_policy(transport: KV2HTTPTransport, root: str, name: str, policy: str) -> None:
     path = '/v1/sys/policies/acl/' + name
     current = bootstrap._data(transport, root, path)
     if current is None:
@@ -104,7 +106,7 @@ def provision(cluster_id: str, root: str) -> None:
         _require(bootstrap._data(transport, root, '/v1/' + metadata) is None)
         _create_exact_policy(transport, root, f'kaori-startup-{scope}-publish', _policy(path, write=True))
         _create_exact_policy(transport, root, f'kaori-startup-{scope}-read', _policy(path, write=False))
-    recovered = {}
+    recovered: dict[str, object] = {}
     for scope, (path, qualify, payload) in payloads.items():
         _require_current_cluster(transport, cluster_id=cluster_id)
         policy = f'kaori-startup-{scope}-publish'
@@ -121,7 +123,7 @@ def provision(cluster_id: str, root: str) -> None:
             code, result = transport._request('/v1/' + path, method='POST', token=token,
                 payload={'options': {'cas': 0}, 'data': payload})
             _require(code == 200 and result.get('data', {}).get('version') == 1)
-            def exact(value):
+            def exact(value: object) -> object:
                 qualify(value)
                 _require(value == payload)
                 return value

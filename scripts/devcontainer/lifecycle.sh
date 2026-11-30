@@ -253,6 +253,7 @@ case "$action" in
       [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 ]] || abort "native fresh schema is not empty; inspect partial state"
       confirm "Confirm native startup provisioning and virgin first-admin bootstrap"
       "${compose[@]}" run --rm --no-deps native-startup-provision "$cluster_id"
+      rm -- "$state/postgres-runtime.input"
       "${compose[@]}" up -d --no-deps workspace
       prepare_frontend
       "${compose[@]}" run --rm --no-deps -e KAORI_NATIVE_FRESH_BOOTSTRAP=1 db-first-run

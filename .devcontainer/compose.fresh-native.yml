@@ -183,8 +183,8 @@ services:
       - ./app:/workspace/kaori/app:ro
       - ./scripts:/workspace/kaori/scripts:ro
       - type: bind
-        source: secrets/devcontainer/postgres-bootstrap.env
-        target: /run/kaori/postgres-bootstrap.env
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-runtime.input
+        target: /run/kaori/postgres-runtime.input
         read_only: true
         bind:
           create_host_path: false
