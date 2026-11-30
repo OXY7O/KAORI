@@ -1,0 +1,36 @@
+"""Host CLI argument and fail-closed boundary contracts without Docker."""
+from pathlib import Path
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def cli(*args):
+    return subprocess.run(['bash', str(ROOT / 'kaori'), *args], capture_output=True, text=True, check=False)
+
+
+def test_shell_syntax():
+    result = subprocess.run(['bash', '-n', str(ROOT / 'kaori')], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_help_and_version_do_not_require_docker():
+    help_result = cli('--help')
+    assert help_result.returncode == 0
+    assert all(name in help_result.stdout for name in ('install', 'resume', 'status', 'doctor'))
+    version = cli('--version')
+    assert version.returncode == 0
+    assert version.stdout.strip() == (ROOT / 'VERSION').read_text().strip()
+
+
+@pytest.mark.parametrize('args', [
+    ('upgrade',), ('restore',), ('install', '--project', 'kaori-dev'),
+    ('install', '--project'), ('status', '--port', '5500'), ('status', '--unknown'),
+    ('install', '--project', 'kaori-dev-fresh-example'),
+])
+def test_invalid_or_noninteractive_install_fails_closed(args):
+    result = cli(*args)
+    assert result.returncode != 0
+    assert 'ABORT' in result.stderr

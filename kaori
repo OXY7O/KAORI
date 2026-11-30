@@ -16,10 +16,11 @@ Usage: ./kaori COMMAND [OPTIONS]
   install    Guided native-first installation on an isolated Linux/WSL target
   resume     Continue a verified installation boundary (never retry partial writes)
   status     Display target container state without secret values
+  doctor     Verify worker replies, Beat and local HTTP readiness
   version    Display checkout product version
   help       Display this help
 
-Options for install/resume/status:
+Options for install/resume/status/doctor:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (default: 5500; install only)
 
@@ -65,12 +66,31 @@ observe_native() {
   cluster_id=$(sed -nE 's/^[[:space:]]*"cluster_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' <<< "$native_status")
 }
 
+verify_workers() {
+  local running_beat
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace python -c '
+import time
+from celery_worker import celery_app
+for attempt in range(12):
+    replies = celery_app.control.ping(timeout=5)
+    if len(replies) == 10:
+        print("WORKER_ADMISSION=PASS 10/10")
+        break
+    time.sleep(3)
+else:
+    raise SystemExit("WORKER_ADMISSION=FAIL; inspect worker health")
+'
+  running_beat=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps --status running --services beat)
+  [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
+  printf 'BEAT_CONTAINER=PASS\n'
+}
+
 command_name="${1:-help}"
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|status) ;;
+  install|resume|status|doctor) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
@@ -85,6 +105,24 @@ done
 fresh_context "$project_name"
 if [[ "$command_name" = status ]]; then
   life inspect
+  exit 0
+fi
+if [[ "$command_name" = doctor ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native && -f "$state/installed-source" &&
+     -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable'
+  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort 'checkout differs from installed source'
+  port=$(cat "$state/web-port")
+  check_port "$port"
+  life inspect
+  observe_native
+  [[ "$native_initialized" = true && "$native_sealed" = false &&
+     "$cluster_id" = "$(cat "$state/cluster-id")" ]] || abort 'OpenBao identity or seal state failed'
+  printf 'OPENBAO_STATUS=PASS\n'
+  verify_workers
+  curl --fail --silent --show-error --max-time 10 --output /dev/null "http://localhost:$port/health/ready"
+  printf 'HTTP_READINESS=PASS\n'
   exit 0
 fi
 [[ -t 0 && -t 1 && -t 2 ]] || abort 'install/resume require a private interactive terminal; never redirect or record secret prompts'
@@ -152,6 +190,7 @@ ok
 
 step 4 "Application worker startup"
 life resume
+verify_workers
 ok
 
 step 5 "Web admission and handoff"
@@ -161,5 +200,5 @@ printf '  Secret store  OpenBao (initialized, unsealed)\n'
 printf '  Storage       Local (Report and Archive)\n'
 printf '  Next          First login, change initial password, configure providers in KAORI UI\n'
 printf '  Web mode      Foreground development server; Ctrl+C stops web\n'
-printf '  Readiness     Web admission below; actual browser/worker UAT remains required\n\n'
+printf '  Readiness     Web admission below; actual browser and Beat scheduling UAT remain required\n\n'
 life web
