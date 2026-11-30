@@ -4,11 +4,12 @@ set +x
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-[[ $# -eq 4 ]] || { echo 'Usage: deploy.sh --native-install|--native-start|--native-stop|--native-doctor IMAGE SOURCE_SHA RELEASE_VERSION' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume ) ) ]] || { echo 'Usage: deploy.sh --native-install|--native-start|--native-stop|--native-doctor IMAGE SOURCE_SHA RELEASE_VERSION' >&2; exit 1; }
 action="$1"
 shift
-identity=("$@")
-source "$SCRIPT_DIR/native-preflight.sh" "$@"
+identity=("$1" "$2" "$3")
+requested_checkpoint="${4:-}"
+source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 and flock required'
 [[ -d "$KAORI_STATE_DIR" && ! -L "$KAORI_STATE_DIR" &&
@@ -49,6 +50,7 @@ record() {
   rm -- "$tmp"
 }
 require_qualified() {
+  [[ ! -e "$KAORI_STATE_DIR/native-recovery-fence" && ! -L "$KAORI_STATE_DIR/native-recovery-fence" ]] || fail 'source fenced by independent recovery; no activation'
   [[ ! -e "$pending" && ! -L "$pending" && -f "$qualified" && ! -L "$qualified" &&
      "$(stat -c %a "$qualified")" = 600 && "$(stat -c %u "$qualified")" = "$(id -u)" ]] ||
     fail 'missing qualification or pending transaction; preserve state'
@@ -189,7 +191,11 @@ print("NATIVE_WORKER_DRAIN=PASS 10/10")
   ' || fail 'broker has ready messages; no purge'
   "${compose[@]}" stop "${workers[@]}"
 }
+source "$SCRIPT_DIR/native-recovery.sh"
 case "$action" in
+  --native-backup) capture_native_checkpoint ;;
+  --native-restore) restore_native_checkpoint ;;
+  --native-resume) resume_native_checkpoint ;;
   --native-install)
     check_virgin
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
