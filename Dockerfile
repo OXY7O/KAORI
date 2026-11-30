@@ -173,6 +173,7 @@ COPY --chown=kaori:kaori \
     scripts/server_migrate_db.sh \
     scripts/server_native_migrate.py \
     /app/scripts/
+COPY --chown=kaori:kaori scripts/devcontainer/provision_native_startup.py /app/scripts/devcontainer/
 COPY --from=frontend-build --chown=kaori:kaori \
     /build/app/static/css/output.css \
     /app/app/static/css/output.css

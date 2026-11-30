@@ -102,3 +102,50 @@ A PASS is storage evidence only; TLS, provider identity, unseal, actual
 provider operations and recovery still require independent admission. Fresh
 CI validation is required for the current reviewed source; do not reuse
 prior candidate evidence after a branch synchronization.
+
+## Native server startup material candidate (#5651)
+
+The existing Development operator implementation now supports an explicitly
+selected five-scope server candidate. The optional `compose.native-operator.yml`
+uses the same immutable application image and server network; it is **not**
+loaded by deploy.sh. No live target is authorized. On a separately prepared
+and independently verified isolated `kaori-app-*` target, use the corresponding
+operator job with `--server-provision CLUSTER_UUID`,
+`--server-recover CLUSTER_UUID` or `--server-compare CLUSTER_UUID`. Recovery and
+compare require all five exact version references (FLASK, INTEGRATION, RESOLVER,
+DATABASE, REDIS suffixed with _OPENBAO_VERSION). Commands require a private
+interactive terminal, explicit target confirmation and transient root input.
+The host adapter must independently validate target paths, isolated network,
+immutable image, storage/TLS, role and provider identity before calling a job.
+A namespace alone is not proof of isolation.
+
+Provision consumes owner-only 0600 independently generated PostgreSQL runtime
+and Redis authentication files (one assignment each, distinct URL-safe values,
+32–256 characters); recovery/compare consume the Redis authentication file only.
+Redis ACL and actual Redis authentication must be proved separately. The five
+scopes retain CAS 0, canonical exact-path publish/read policies, scoped token
+revocation and owner-only versioned envelopes. Server PostgreSQL endpoint is
+postgres:5432/kaori; Redis uses its bundled endpoint and DB indices 0,1,2,3.
+The server job refuses pre-existing canonical provider resources for fresh
+provisioning; interrupted writes require review, not automatic retry. Compare
+mounts output read-only. Never paste root tokens or material into logs, ENV,
+release receipts or Git. Preserve independent Redis and DB bootstrap custody.
+
+The candidate `native-db-roles` one-shot job resolves the pre-envelope role
+ordering: on an explicitly enabled virgin target it consumes only the independent
+admin/migrator roots and the protected runtime-role input, reuses guarded
+first-run role provisioning and checks both actual restricted sessions. No
+application runtime DSN is persisted or delivered through general ENV. Only then
+prepare the dedicated provider storage/TLS and perform native startup delivery.
+
+After migration and private first-admin setup, the explicit native-registration
+job reuses the canonical bootstrap/verification commands, with all five exact
+protected scopes and the private provider CA. Its default command is read-only
+plan. Explicit apply requires independently observed cluster UUID, target
+confirmation and transient root authority; all reviewed provider resources must
+already exist. Existing canonical identity is verified, never replaced. External
+registration and server registration rotation remain separately gated.
+
+Remaining prerequisites: dedicated storage/TLS preparation, target-bound host
+adapter, paired checkpoint/recovery, and actual production-equivalent UAT.
+The operator job is not a complete installation path or production admission.

@@ -1,0 +1,87 @@
+# Review-only explicit operator jobs; no automatic lifecycle activation (#5651).
+# Append to the same server Compose project after the native and provider overlays.
+x-native-operator: &native-operator
+  profiles: [operator-bootstrap]
+  image: ${KAORI_IMAGE:?Supply the exact governed candidate image}
+  environment:
+    APP_ENV: production
+    WAIT_FOR_DB: "false"
+    KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+    INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+    INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+  networks: [kaori_production]
+  entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+
+x-native-output: &native-output
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply isolated target protected directory}
+  target: /run/kaori/native-startup
+  bind:
+    create_host_path: false
+x-native-ca: &native-ca
+  type: bind
+  source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved provider public CA}
+  target: /run/kaori/operator-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+x-native-redis: &native-redis
+  type: bind
+  source: ${KAORI_REDIS_ENV_FILE:?Supply independent Redis service authentication file}
+  target: /run/kaori/redis-auth.input
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  native-startup-provision:
+    <<: *native-operator
+    volumes:
+      - *native-output
+      - *native-ca
+      - *native-redis
+      - type: bind
+        source: ${KAORI_NATIVE_DB_INPUT_FILE:?Supply independent runtime role input}
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false
+  native-startup-recover:
+    <<: *native-operator
+    volumes:
+      - *native-output
+      - *native-ca
+      - *native-redis
+  native-startup-compare:
+    <<: *native-operator
+    volumes:
+      - <<: *native-output
+        read_only: true
+      - *native-ca
+      - *native-redis
+
+  native-db-roles:
+    <<: *native-operator
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    command: ["native-bootstrap"]
+    environment:
+      APP_ENV: production
+      WAIT_FOR_DB: "false"
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+      POSTGRES_USER: ${POSTGRES_USER:?Supply independent administrator identity}
+      KAORI_BUNDLED_FRESH_BOOTSTRAP: ${KAORI_BUNDLED_FRESH_BOOTSTRAP:-false}
+    env_file:
+      - ${KAORI_POSTGRES_ADMIN_ENV_FILE:?Supply independent administrator file}
+      - ${KAORI_POSTGRES_MIGRATION_ENV_FILE:?Supply independent migration file}
+    volumes:
+      - type: bind
+        source: ${KAORI_NATIVE_DB_INPUT_FILE:?Supply independent runtime role input}
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false

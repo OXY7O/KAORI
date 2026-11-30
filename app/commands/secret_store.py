@@ -14,6 +14,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
     verify_registered_internal,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import (
     OpenBaoQualificationTarget,
     inspect_registration_candidate,
@@ -77,7 +78,7 @@ def _internal_endpoint() -> str:
 
 @click.command('bootstrap-secret-store', short_help='Inspect the internal Secret Store before governed bootstrap.')
 @click.option('--plan', is_flag=True, help='Read-only inspection; no provider or database writes.')
-@click.option('--apply', 'apply_changes', is_flag=True, help='Explicit local create-or-compare bootstrap.')
+@click.option('--apply', 'apply_changes', is_flag=True, help='Explicit create-or-compare internal bootstrap on a qualified target.')
 @click.option('--cluster-id', help='Independently observed native cluster UUID; required for apply.')
 @with_appcontext
 def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | None) -> None:
@@ -85,8 +86,12 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
         raise click.ClickException('Only --plan or explicit --apply is permitted; select one.')
     if apply_changes:
         _internal_endpoint()
-        if os.getenv('APP_ENV') != 'development' or current_app.config.get('APP_ENV') != 'development' or not cluster_id:
-            raise click.ClickException('Apply requires local development and an independently observed cluster UUID.')
+        if not internal_provider_enabled() or not cluster_id:
+            raise click.ClickException('Apply requires a qualified internal target and independently observed cluster UUID.')
+        if os.getenv('APP_ENV') == 'production':
+            target = os.environ['KAORI_SERVER_NATIVE_TARGET']
+            if click.prompt(f'Confirm isolated server target {target}') != target:
+                raise click.ClickException('Target confirmation failed.')
         click.confirm('Create missing exact bootstrap objects and register this internal cluster?', abort=True)
         token = click.prompt('Transient native bootstrap root token', hide_input=True)
         try:

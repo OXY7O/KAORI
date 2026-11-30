@@ -242,3 +242,40 @@ services:
       - *resolver-signing
       - *postgresql-runtime
       - *redis-clients
+
+  # Explicit server-only registration/verification; not in the normal service set.
+  native-registration:
+    profiles: [operator-bootstrap]
+    image: ${KAORI_IMAGE:?Supply the exact governed candidate image}
+    env_file:
+      - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
+      - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    environment:
+      APP_ENV: production
+      WAIT_FOR_DB: "false"
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+    command: ["flask", "--app", "run:app", "bootstrap-secret-store", "--plan"]
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+      - kaori_production_instance:/app/instance
+      - type: bind
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved provider public CA}
+        target: /run/kaori/operator-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

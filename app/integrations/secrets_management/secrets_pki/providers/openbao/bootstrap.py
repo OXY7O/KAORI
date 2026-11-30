@@ -23,6 +23,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.qualifica
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
     OpenBaoConnectionInput,
     connection_values,
+    internal_provider_enabled,
     local_provider_enabled,
     register_connection,
     verify_connection,
@@ -89,7 +90,7 @@ def _deny() -> SecretProviderError:
 
 
 def _transport(cluster_id: str) -> KV2HTTPTransport:
-    if not local_provider_enabled() or str(UUID(cluster_id)) != cluster_id:
+    if not internal_provider_enabled() or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     transport = KV2HTTPTransport(
         endpoint=ENDPOINT,
@@ -225,6 +226,9 @@ def apply_bootstrap(cluster_id: str, token: str) -> tuple[int, int]:
         raise _deny()
     row = _registered(cluster_id)
     pending = _plan(transport, token)
+    if not local_provider_enabled() and pending:
+        # Server provisioning must already have admitted the exact native objects.
+        raise _deny()
     if row is not None:
         # A registration must not be silently recreated or repaired. Missing
         # provider objects on an existing registered cluster need review.
@@ -277,6 +281,8 @@ def rotate_registration(cluster_id: str, token: str) -> tuple[int, bool]:
     expired. The new credential is proved before its encrypted DB commit;
     retirement of the old native SecretID follows the commit.
     """
+    if not local_provider_enabled():
+        raise _deny()  # Server rotation requires separate explicit qualification.
     transport = _transport(cluster_id)
     authority = _data(transport, token, '/v1/auth/token/lookup-self')
     if authority is None or authority.get('policies') != ['root'] or _plan(transport, token):
