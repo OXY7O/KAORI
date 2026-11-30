@@ -54,3 +54,41 @@ Run under the actual consumer UID:
 The Archive verification is for its authorized consumers only. Verify readiness, Report generation/download, worker Verify Storage and independent Archive restore. For rotation and expiry see [REPORT_SECRETID_ROTATION.md](REPORT_SECRETID_ROTATION.md). Rollback uses the previous independently valid native generation and canonical protected delivery, never a retired ENV pair. Test denied/stale/sealed scenarios only in disposable fixtures. No production admission is implied.
 
 Historical relocation instructions and acceptance evidence remain in Git history and issues #5532, #5595, #5619, #5624. They are not operating instructions.
+
+## Fresh domain-owned onboarding boundary (#5634, #5671)
+
+The existing Reports Storage workspace (reports.storage, reports.manage_storage)
+owns the operator experience. Its Verify Storage action already dispatches a
+JobExecution, with worker-managed readiness and configuration fingerprint.
+Do not add a second storage administration surface or directly probe S3 on
+normal page reads. The fresh Local backend remains active until admission.
+
+The first source increment is a create-only in-memory publisher
+(app.reports.storage.native_publication). It reuses the canonical native
+kaori-report-storage-publish policy and exact readback, with non-root expiring
+token, independent cluster identity and CAS 0. It returns only cluster and
+version. A preflight rejection made no write attempt; an uncertain outcome
+requires native inspection, not retry or delete. It is not connected to a
+route, worker, token issuer or CLI and does not activate any backend.
+
+Before UI wiring, qualify independently issued one-shot writer authority
+(exact policy definition and token scope, finite expiry and revocation) and a
+write-only protected handoff. The normal web process may receive a submitted
+pair transiently but must not acquire provider write authority, put the pair
+or token in JobExecution/Redis/DB/session/logs or retain it for later replay.
+Use existing RBAC, fresh/step-up authentication, CSRF, audit and operational
+feedback; record only operation ID, provider identity, version, non-secret
+settings and sanitized evidence. Do not expose the publisher until the
+independent handoff is proven. Publish only on an independently qualified
+virgin Report path; an existing path or ambiguous outcome is not a retry.
+
+Then independently deliver per-consumer runtime read credentials, bind the
+candidate config to that exact version, run worker strong verification
+(write/confirm/cleanup), and commit activation only after all consumers
+are admitted. Preserve Local and historical artifact access until then.
+Existing Report runtime target resolution is still Development-only, and
+server/Kubernetes delivery must be qualified independently. No shared
+Archive credential, raw ENV fallback, or automatic credential overwrite.
+A subsequent rotation is not this create-only operation. The same logical
+contract must work with Compose and Kubernetes adapter-specific protected
+delivery; no host or orchestration API belongs in the publication primitive.
