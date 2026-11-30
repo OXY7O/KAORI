@@ -54,6 +54,13 @@ private_file KAORI_SECRET_STORE_ENV_FILE "$config_root/secret-store.env"
 private_file KAORI_NATIVE_DB_INPUT_FILE "$config_root/postgres-runtime.input"
 private_dir KAORI_NATIVE_STARTUP_DIR "$state_root/native-startup"
 private_dir KAORI_SECRET_STORE_CONFIG_DIR "$config_root/secret-store"
+private_dir KAORI_NATIVE_POSTGRES_TLS_DIR "$config_root/postgres-tls"
+for tls_file in server.key server.crt ca.crt; do
+  path="$KAORI_NATIVE_POSTGRES_TLS_DIR/$tls_file"
+  [[ -f "$path" && ! -L "$path" && -s "$path" && "$(readlink -f -- "$path")" = "$path" ]] ||
+    fail "missing canonical PostgreSQL TLS file: $tls_file"
+done
+[[ "$(stat -c %a "$KAORI_NATIVE_POSTGRES_TLS_DIR/server.key")" = 600 ]] || fail "unsafe PostgreSQL TLS key mode"
 private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
 [[ "${KAORI_NATIVE_OPERATOR_CA_FILE:-}" == "$config_root/trust/openbao-ca.crt" &&
    -s "$KAORI_NATIVE_OPERATOR_CA_FILE" && -f "$KAORI_NATIVE_OPERATOR_CA_FILE" &&
@@ -91,6 +98,7 @@ docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env" \
   --profile operator-bootstrap -f "$ROOT_DIR/compose.production.yml" \
   -f "$SCRIPT_DIR/compose.server.yml" -f "$SCRIPT_DIR/compose.native-startup.yml" \
   -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml" \
+  -f "$SCRIPT_DIR/secret-store/compose.native-storage.yml" \
   -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml" config --quiet ||
   fail 'native candidate Compose render failed'
 printf 'NATIVE_SERVER_PREFLIGHT=PASS; target=%s; source=%s; read-only configuration evidence only\n' "$project" "$sha"

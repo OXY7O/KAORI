@@ -1,0 +1,53 @@
+# Native server qualification only (#5655); never appended to legacy deploy.
+services:
+  postgres:
+    environment:
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply distinct target}
+      KAORI_BUNDLED_FRESH_BOOTSTRAP: ${KAORI_BUNDLED_FRESH_BOOTSTRAP:-false}
+    volumes:
+      - type: bind
+        source: ${KAORI_NATIVE_POSTGRES_TLS_DIR:?Supply target-owned PostgreSQL TLS directory}
+        target: /run/kaori/postgres-tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./deploy/server/secret-store/init-native-postgres-tls.sh
+        target: /docker-entrypoint-initdb.d/02-kaori-native-tls.sh
+        read_only: true
+        bind:
+          create_host_path: false
+
+  native-storage:
+    profiles: [operator-bootstrap]
+    image: ${KAORI_POSTGRES_IMAGE:?Supply immutable PostgreSQL image}
+    user: postgres
+    env_file:
+      - ${KAORI_POSTGRES_ADMIN_ENV_FILE:?Supply independent DBA environment}
+      - ${KAORI_SECRET_STORE_ENV_FILE:?Supply independent provider storage root}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Supply DBA identity}
+      POSTGRES_DB: ${POSTGRES_DB:?Supply application database}
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply distinct target}
+      KAORI_BUNDLED_FRESH_BOOTSTRAP: ${KAORI_BUNDLED_FRESH_BOOTSTRAP:-false}
+    entrypoint: ["sh", "/opt/kaori-secret-store/native-storage.sh"]
+    command: ["verify"]
+    volumes:
+      - type: bind
+        source: ./deploy/server/secret-store
+        target: /opt/kaori-secret-store
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_POSTGRES_TLS_DIR:?Supply target-owned PostgreSQL TLS directory}/ca.crt
+        target: /run/kaori/postgres-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
