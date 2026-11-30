@@ -392,8 +392,10 @@ unseal_existing_native() {
       grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
         abort 'unqualified recovery seal state'
       echo 'Use an original authorized recovery share in the hidden native prompt.'
-      "${compose[@]}" exec secret-store env \
-        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal
+      if ! "${compose[@]}" exec secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal; then
+        abort 'unseal failed; do not initialize or replay restore. Recovery may resume only at a verified boundary; pending upgrades require independent rollback.'
+      fi
       status=$("${compose[@]}" exec -T secret-store env \
         BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
         bao status -format=json 2>/dev/null) && rc=0 || rc=$?
