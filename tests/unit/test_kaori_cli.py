@@ -308,6 +308,7 @@ def test_configuration_transaction_uses_guarded_existing_lifecycle():
     assert 'verify-candidate' in transaction
     assert 'infrastructure_ids' in transaction
     assert transaction.index('verify-candidate') < transaction.index('mv -T -- "$temporary" "$state/config-baseline"')
+    assert transaction.index('config-last-transition') < transaction.index('rm -- "$pending"')
     assert 'rm -- "$pending"' in transaction
     assert 'stop redis db' not in transaction
     assert 'operator init' not in transaction

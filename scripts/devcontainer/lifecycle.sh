@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Consolidated local lifecycle entrypoint (#5577). Never target production.
+set +x
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
@@ -759,6 +760,11 @@ else:
     temporary=$(mktemp "$state/config-baseline.XXXXXXXX")
     printf '%s %s %s\n' "$source_sha" "$cluster_id" "$desired" > "$temporary"
     mv -T -- "$temporary" "$state/config-baseline"
+    # Retain the previous and resulting non-secret values for an explicitly
+    # reviewed reversal after success. The pending receipt is cleared last.
+    temporary=$(mktemp "$state/config-last-transition.XXXXXXXX")
+    printf '%s %s %s %s %s\n' "$source_sha" "$cluster_id" "$old" "$new" "$desired" > "$temporary"
+    mv -T -- "$temporary" "$state/config-last-transition"
     rm -- "$pending"
     if [[ "$action" = config-apply ]]; then
       echo 'CONFIG_APPLY=PASS; application consumers recreated; database, Redis and Secret Store preserved.'

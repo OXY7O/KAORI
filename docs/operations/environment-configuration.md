@@ -53,7 +53,7 @@ outputs, except for this selected key. Unknown, missing, duplicate or
 changed assignments outside the scope, noncanonical syntax, rotated
 startup selectors and custom host overrides are refused. This first
 profile is deliberately narrow: it does not support customized native
-environments or establish that other live values match the defaults.
+environments. Show/diff alone does not attest other runtime values.
 
 Show/diff compares the candidate with each of the twelve running
 application consumers' container ENV, not the loaded process configuration.
@@ -67,8 +67,8 @@ editing the supported setting:
     ./kaori config enroll --project PROJECT
 
 Enrollment requires a private terminal, lifecycle locks, a typed target
-confirmation and unanimous equality of the selected candidate/container
-ENV. It atomically records only the selected non-secret value and
+confirmation, the reviewed profile keys and the selected fresh configuration
+import in all twelve consumers. It atomically records only the selected non-secret value and
 source/cluster binding in the private target state. It refuses to overwrite
 an existing baseline or enroll drift. A stale or malformed receipt requires
 inspection, not editing. This is not a runtime configuration admission.
@@ -97,8 +97,9 @@ automatic rollback, queue purge, volume deletion or receipt editing.
 
     ./kaori config rollback --project PROJECT
 
-After a successful apply, a later reversal is a new reviewed apply of the
-previous value. Ordinary restart is not an ENV apply mechanism. This
+After a successful apply, the private last-transition receipt retains the
+old, candidate and admitted non-secret values. A later reversal is a new
+reviewed apply of the previous value. Ordinary restart is not an ENV apply mechanism. This
 implementation is a source-review candidate pending executable and actual
 functional qualification; server and normal DevContainer contracts are
 unchanged.

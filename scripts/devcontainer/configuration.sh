@@ -48,7 +48,8 @@ if [[ "$operation" = enroll ]]; then
   exec 9>"$state/lifecycle.lock"
   flock -n 9 || abort 'exit foreground web before enrollment; lifecycle is active'
   [[ ! -e "$state/upgrade-pending" && ! -L "$state/upgrade-pending" &&
-     ! -e "$state/native-restore-pending" && ! -L "$state/native-restore-pending" ]] ||
+     ! -e "$state/native-restore-pending" && ! -L "$state/native-restore-pending" &&
+     ! -e "$state/config-pending" && ! -L "$state/config-pending" ]] ||
     abort 'pending lifecycle operation'
 fi
 source_sha=$(git -C "$root" rev-parse HEAD)
