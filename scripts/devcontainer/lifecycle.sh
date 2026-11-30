@@ -10,10 +10,12 @@ shift 2
 source_sha=$(git -C "$root" rev-parse HEAD)
 
 validate_native_backup() {
-  local requested="$1" recovery_port="$2" file prefix
+  local requested="$1" recovery_port="$2" file prefix version
   local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image checkpoint-format startup-versions web-port)
-  backup=$(cd -- "$requested" && pwd -P)
-  [[ "$requested" = "$backup" && "$requested" = /* && ! -L "$requested" &&
+  [[ "$requested" = /* && -d "$requested" && ! -L "$requested" ]] ||
+    abort 'native checkpoint directory unavailable or not absolute'
+  backup=$(cd -- "$requested" && pwd -P) || abort 'native checkpoint directory unavailable'
+  [[ "$requested" = "$backup" &&
      "$(stat -c %u "$backup")" = "$(id -u)" && "$(stat -c %a "$backup")" = 700 ]] ||
     abort 'native checkpoint requires a canonical absolute owner-only directory'
   for file in "${manifest[@]}" SHA256SUMS; do
@@ -41,8 +43,10 @@ validate_native_backup() {
   native_versions=$(cat "$backup/startup-versions")
   [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'invalid native version references'
   for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
-    [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" <<< "$native_versions") = 1 ]] ||
+    [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]{0,9}$" <<< "$native_versions") = 1 ]] ||
       abort 'invalid native version references'
+    version=$(sed -n "s/^${prefix}_OPENBAO_VERSION=//p" <<< "$native_versions")
+    (( version <= 2147483647 )) || abort 'native version reference exceeds supported range'
   done
   local running
   running=$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")
