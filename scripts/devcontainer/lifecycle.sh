@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -38,7 +38,8 @@ require_clean() {
 }
 
 require_installed() {
-  [[ ! -e "$state/upgrade-pending" ]] || abort 'incomplete upgrade; inspect paired checkpoint before recovery'
+  [[ ! -e "$state/upgrade-pending" && ! -e "$state/native-restore-pending" ]] ||
+    abort 'incomplete upgrade or recovery; inspect paired checkpoint before activation'
   [[ -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
     abort 'complete first bootstrap/registration before existing-state operation'
   installed_sha=$(cat "$state/installed-source")
@@ -617,6 +618,70 @@ except Exception:
     : > "$state/worker-recreate-pending"
     rm -f -- "$state/upgrade-pending"
     echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
+    ;;
+  native-admit-recovery)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       "$(cat "$state/install-mode")" = native-recovery &&
+       -f "$state/native-restore-pending" && -f "$state/native-material-ready" &&
+       ! -e "$state/native-admission-attempted" && ! -e "$state/installed-source" ]] ||
+      abort 'native admission requires completed material recovery and private terminal'
+    require_clean
+    cluster_id=$(cat "$state/cluster-id")
+    recovery_source=$(cat "$state/recovery-source-project")
+    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+       "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ &&
+       "$recovery_source" != "$project" &&
+       "$(cat "$state/native-material-ready")" = "$source_sha $cluster_id" &&
+       "$(cat "$state/native-restore-data-ready")" = "$source_sha $cluster_id" ]] ||
+      abort 'native recovery admission receipt mismatch'
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")
+    [[ -z "$running" ]] || abort 'original recovery source must remain stopped'
+    verify_peer_inactive
+    verify_native_ready
+    verify_storage
+    running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' \
+      --filter "label=com.docker.compose.project=$project")
+    while IFS= read -r service; do
+      case "$service" in ''|db|redis|secret-store) ;; *) abort 'unexpected active recovery service' ;; esac
+    done <<< "$running"
+    [[ -f "$root/.env" && ! -L "$root/.env" && "$(stat -c %u "$root/.env")" = "$(id -u)" &&
+       "$(stat -c %a "$root/.env")" = 600 &&
+       -f "$state/recovery-startup-versions" && ! -L "$state/recovery-startup-versions" ]] ||
+      abort 'private native selectors unavailable'
+    mapfile -t versions < "$state/recovery-startup-versions"
+    [[ "${#versions[@]}" = 4 ]] || abort 'native recovery version count mismatch'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+      [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$state/recovery-startup-versions") = 1 &&
+         $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$root/.env") = 1 ]] ||
+        abort 'invalid native version selectors'
+    done
+    db_version=$(sed -n 's/^DATABASE_OPENBAO_VERSION=//p' "$state/recovery-startup-versions")
+    confirm 'Confirm recovered runtime role reconciliation and independent configuration review'
+    : > "$state/native-admission-attempted"
+    "${compose[@]}" run --rm --no-deps native-runtime-reconcile --reconcile-runtime "$db_version"
+    # Only numeric selectors are replaced; no credential is copied to ENV.
+    selector_tmp=$(mktemp "$root/.env.recovery.XXXXXXXX")
+    cp -- "$root/.env" "$selector_tmp"
+    for reference in "${versions[@]}"; do
+      sed -i "s/^${reference%%=*}=.*/$reference/" "$selector_tmp"
+    done
+    chmod 0600 "$selector_tmp"
+    mv -T -- "$selector_tmp" "$root/.env"
+    "${compose[@]}" config --quiet
+    "${compose[@]}" up -d --no-deps workspace
+    prepare_frontend
+    verify_app
+    verify_registration
+    verify_peer_inactive
+    # Finish the ordinary native lifecycle only after actual schema/ACL and
+    # registration gates pass. A pending receipt blocks partial publication.
+    printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-recovery-admitted"
+    printf '%s\n' native > "$state/install-mode.tmp"
+    mv -- "$state/install-mode.tmp" "$state/install-mode"
+    printf '%s\n' "$source_sha" > "$state/installed-source.tmp"
+    mv -- "$state/installed-source.tmp" "$state/installed-source"
+    rm -- "$state/native-restore-pending"
+    echo 'NATIVE_RECOVERY_ADMISSION=PASS; workers remain stopped until resume and human UAT.'
     ;;
   native-recover-material)
     [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&

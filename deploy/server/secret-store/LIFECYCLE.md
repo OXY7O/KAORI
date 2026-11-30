@@ -288,3 +288,31 @@ application, registration and application admission still require separate
 implementation and local UAT. The temporary read-token lifecycle is the only
 provider write in this delivery step; original root/share custody stays
 independent. No CI or production deployment.
+
+
+### Recovery role reconciliation and admission (#5640)
+
+After native material delivery, use the private local recovery terminal:
+
+    bash scripts/devcontainer/lifecycle.sh native-admit-recovery NEW_PROJECT
+
+The isolated one-shot role job receives only the restored PostgreSQL envelope
+and the target bootstrap administrator input, not the migrator or other
+startup scopes. It requires the canonical local runtime DSN, verifies TLS
+using the target CA, verifies the restricted role, reconciles only its
+password using a SCRAM verifier and proves actual restricted login. The
+original database admin/migrator roots remain independent. The generated
+runtime password in the target bootstrap ENV is the virgin initdb seed,
+not the recovered runtime authority; do not use it to reinitialize or rotate
+the populated database. No recovered credential is written into ENV.
+
+Only exact numeric startup selectors are applied to the private application
+configuration. Workspace starts only after role reconciliation; canonical
+schema/runtime ACL, registration and peer checks precede the final installed
+receipt. Pending recovery blocks normal lifecycle on any partial failure.
+No new administrator, migration, provider initialization or worker start.
+After successful admission use the ordinary native start/resume lifecycle
+and verify original login, actual worker replies, Beat execution and browser
+acceptance. Additional non-secret configuration and external integrations
+require independent review before activation. This candidate is not actual
+local UAT or production admission. CI remains HOLD.

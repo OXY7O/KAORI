@@ -26,7 +26,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
     runtime_token,
 )
 from app.security import flask_signing_key, integration_keyring_material, resolver_signing_key
-from app.security.protected_startup_material import parse_version
+from app.security.protected_startup_material import parse_version, read_protected_material
 from app.security.runtime_connection_material import DATABASE_DATA_PATH, DATABASE_SCHEMA, qualify_database_payload
 
 OUTPUT = Path('/run/kaori/native-startup')
@@ -218,8 +218,72 @@ def recover(cluster_id: str, root: str, references: list[str]) -> None:
     print('NATIVE_STARTUP_RECOVERED=PASS 4/4; exact native versions; no material displayed')
 
 
+def _local_recovery_password(payload: object) -> str:
+    from sqlalchemy.engine import make_url
+
+    url = make_url(qualify_database_payload(payload))
+    _require(url.drivername == 'postgresql' and url.host == 'db' and url.port == 5432
+             and url.database == 'kaori' and not url.query)
+    password = url.password
+    _require(isinstance(password, str) and len(password) >= 32)
+    return password
+
+
+def reconcile_runtime(version: int) -> None:
+    """Only the isolated target's runtime role is reconciled to native material."""
+    import psycopg2
+    from psycopg2.extensions import encrypt_password
+
+    _require(os.getenv('APP_ENV') == 'development')
+    payload = read_protected_material(str(OUTPUT / 'postgresql-runtime.json'), version=version)
+    password = _local_recovery_password(payload)
+    values = dict(line.split('=', 1) for line in _private_file(Path('/run/kaori/recovery-db-admin.env')).splitlines())
+    _require(set(values) == {'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD'})
+    _require(bool(values['POSTGRES_PASSWORD']) and password != values['POSTGRES_PASSWORD'])
+    settings = dict(host='db', port=5432, dbname='kaori', connect_timeout=5,
+                    sslmode='verify-full', sslrootcert='/run/kaori/openbao-ca.crt')
+    admin = psycopg2.connect(**settings, user='postgres', password=values['POSTGRES_PASSWORD'])
+    try:
+        with admin:
+            with admin.cursor() as cursor:
+                cursor.execute("""
+                    SELECT current_user = 'postgres', current_database() = 'kaori',
+                           NOT pg_is_in_recovery(),
+                           r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+                               OR r.rolreplication OR r.rolbypassrls OR r.rolinherit),
+                           NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid),
+                           NOT has_schema_privilege('kaori_runtime', 'public', 'CREATE'),
+                           to_regclass('public.alembic_version') IS NOT NULL
+                    FROM pg_roles r WHERE r.rolname = 'kaori_runtime'
+                """)
+                row = cursor.fetchone()
+                _require(bool(row and all(row)))
+                # Disable session statement/parameter logging; send a SCRAM verifier,
+                # never the native plaintext password, in the ALTER ROLE statement.
+                cursor.execute("SET LOCAL log_statement = 'none'")
+                cursor.execute("SET LOCAL log_min_error_statement = 'panic'")
+                cursor.execute("SET LOCAL log_parameter_max_length = 0")
+                cursor.execute("SET LOCAL log_parameter_max_length_on_error = 0")
+                verifier = encrypt_password(password, 'kaori_runtime', admin, algorithm='scram-sha-256')
+                cursor.execute('ALTER ROLE kaori_runtime PASSWORD %s', (verifier,))
+    finally:
+        admin.close()
+    runtime = psycopg2.connect(**settings, user='kaori_runtime', password=password)
+    try:
+        with runtime.cursor() as cursor:
+            cursor.execute("SELECT current_user = 'kaori_runtime', current_database() = 'kaori'")
+            row = cursor.fetchone()
+            _require(bool(row and all(row)))
+    finally:
+        runtime.close()
+    print('NATIVE_RUNTIME_ROLE=PASS; restricted role authenticated; no credential displayed')
+
+
 def main() -> None:
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == '--reconcile-runtime':
+            reconcile_runtime(parse_version(sys.argv[2]))
+            return
         _require(sys.stdin.isatty())
         if len(sys.argv) == 7 and sys.argv[1] == '--recover':
             recover(sys.argv[2], getpass('Transient native recovery root token: '), sys.argv[3:])

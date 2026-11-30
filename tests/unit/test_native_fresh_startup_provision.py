@@ -143,3 +143,29 @@ def test_recovery_material_does_not_republish_or_mount_bootstrap_input():
     service = overlay.split('  native-startup-recover:', 1)[1]
     assert 'postgres-runtime.input' not in service
     assert 'create_host_path: false' in service
+
+
+@pytest.mark.parametrize('url', [
+    'postgresql://kaori_runtime:' + 'p' * 36 + '@external:5432/kaori',
+    'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5433/kaori',
+    'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5432/other',
+    'postgresql://kaori_runtime:short@db:5432/kaori',
+])
+def test_reconciliation_denies_nonlocal_or_unqualified_database_material(url):
+    with pytest.raises(RuntimeError):
+        native._local_recovery_password({'schema': native.DATABASE_SCHEMA, 'DATABASE_URL': url})
+
+
+def test_reconciliation_uses_only_original_local_runtime_password():
+    password = 'p' * 36
+    assert native._local_recovery_password({
+        'schema': native.DATABASE_SCHEMA,
+        'DATABASE_URL': f'postgresql://kaori_runtime:{password}@db:5432/kaori',
+    }) == password
+    root = Path(__file__).resolve().parents[2]
+    overlay = (root / '.devcontainer/compose.fresh-native.yml').read_text()
+    recovery = overlay.split('  native-runtime-reconcile:', 1)[1]
+    assert 'postgres-bootstrap.env' in recovery
+    assert 'postgres-migrate.env' not in recovery
+    assert '/postgresql-runtime.json' in recovery
+    assert 'read_only: true' in recovery

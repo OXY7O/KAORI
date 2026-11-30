@@ -96,3 +96,18 @@ def test_native_material_recovery_preserves_original_identity():
     assert 'up -d --no-deps --no-recreate secret-store' in action
     assert 'native-material-ready' in action
     assert 'role reconciliation and application admission still pending' in action
+
+
+def test_native_recovery_admission_requires_role_and_registration_before_publication():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-admit-recovery)\n', 1)[1].split('  native-recover-material)\n', 1)[0]
+    assert 'native-material-ready' in action
+    assert action.index('native-admission-attempted"') < action.index('native-runtime-reconcile --reconcile-runtime')
+    assert action.index('native-runtime-reconcile --reconcile-runtime') < action.index('up -d --no-deps workspace')
+    assert action.index('verify_app') < action.index('native-recovery-admitted')
+    assert action.index('verify_registration') < action.index('native-recovery-admitted')
+    assert action.index('installed-source.tmp" "$state/installed-source"') < action.index('rm -- "$state/native-restore-pending"')
+    assert 'life bootstrap' not in action
+    assert 'db-first-run' not in action
+    assert 'up -d --no-deps workspace' in action
+    assert 'workers remain stopped' in action

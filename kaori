@@ -155,7 +155,7 @@ if [[ "$command_name" = status ]]; then
 fi
 if [[ "$command_name" = doctor ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native && -f "$state/installed-source" &&
+     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" && -f "$state/installed-source" &&
      -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable'
   [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
     abort 'checkout differs from installed source'
@@ -180,7 +180,7 @@ flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
 if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = restart ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native && -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
+     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" && -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
     abort "lifecycle requires a completed native installation"
   [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
     abort "checkout differs from installed source"
@@ -212,7 +212,8 @@ if [[ "$command_name" = install ]]; then
   life fresh-native "$port"
 else
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native && -f "$state/native-preinit" ]] ||
+     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" &&
+     ( -f "$state/native-preinit" || ( -f "$state/native-recovery-admitted" && -f "$state/installed-source" && -f "$state/cluster-id" ) ) ]] ||
     abort 'no complete native pre-init receipt for this checkout'
   port=$(cat "$state/web-port")
   check_port "$port"
