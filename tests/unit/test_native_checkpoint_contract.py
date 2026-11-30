@@ -44,3 +44,41 @@ def test_native_manifest_excludes_raw_env_and_validates_before_receipt():
     assert source.count('\n  backup)\n') == 1
     assert source.count('\n  upgrade)\n') == 1
     assert source.count('\n  restore)\n') == 1
+
+
+def test_native_data_restore_reuses_existing_restore_without_startup():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-restore-data)\n', 1)[1].split('  restore)\n', 1)[0]
+    assert 'native-recovery' in action
+    assert 'validate_native_backup' in action
+    assert 'verify_peer_inactive' in action
+    assert action.index('validate_native_backup') < action.index('restore_payloads')
+    assert '! -e "$state/native-restore-pending"' in action
+    assert 'native-restore-data-ready' in action
+    assert 'up -d' not in action
+    assert 'installed-source" >' not in action
+    restore = source.split('restore_payloads() {', 1)[1].split('if [[ "$(cat "$state/install-mode")" = native ]]; then', 1)[0]
+    assert restore.index(': > "$state/native-restore-pending"') < restore.index('pg_restore -U postgres')
+    assert 'restore_keys' in restore
+
+
+def test_native_checkpoint_validation_precedes_restore_and_rejects_legacy():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    validator = source.split('validate_native_backup() {', 1)[1].split('restore_keys() {', 1)[0]
+    assert 'sha256sum "${manifest[@]}" | cmp -s - SHA256SUMS' in validator
+    assert 'native-v1' in validator
+    assert 'source-sha' in validator
+    assert 'separate loopback port' in validator
+    assert 'stop all source target containers' in validator
+    assert 'application.env' not in validator
+
+
+def test_native_recovery_preparation_never_starts_provider():
+    source = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text()
+    assert 'mode=native-recovery' in source
+    recovery = source.split('if [[ "$mode" = recovery || "$mode" = native-recovery ]]; then', 1)[1].split('fi\n', 1)[0]
+    assert 'recovery-prepared' in recovery
+    assert 'exit 0' in recovery
+    assert 'up -d' not in recovery
+    compose = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text()
+    assert '[[ "$mode" = native || "$mode" = native-recovery ]]' in compose

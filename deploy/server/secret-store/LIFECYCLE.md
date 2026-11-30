@@ -237,3 +237,29 @@ credential re-delivery, database role reconciliation and upgrade remain blocked
 until qualified; legacy ENV restore explicitly rejects the new format. The
 engineering action is not yet an advertised `kaori backup` workflow. Never use
 a candidate checkout to change a previously pinned installed source.
+
+
+### Native independent data restore candidate (#5640)
+
+The engineering-only recovery preparation uses a new checkout of the exact
+checkpoint source and a distinct project and loopback port. Stop every
+source container first; retain the original target and recovery shares.
+
+    bash scripts/devcontainer/lifecycle.sh prepare-native-recovery NEW_PROJECT NEW_PORT
+    bash scripts/devcontainer/lifecycle.sh native-restore-data NEW_PROJECT /absolute/private/checkpoint
+
+Preparation creates independent PostgreSQL roots, TLS and empty storage,
+with native configuration and an empty protected startup directory. No
+legacy application credentials are generated. The restore validates the
+fixed private native-v1 manifest and exact checksums, source, provider
+image, project, distinct port, cluster and four version references before
+database mutation. It reuses the existing empty-target checks, archive
+validation, database restore and grants. A pending marker and peer identity
+are recorded before mutation; partial failures are not retried. No app,
+workers or OpenBao are started, no installed-source receipt is published.
+The source must stay stopped while the recovery target is active. This
+stage does not establish recoverability: original-share unseal, exact KV
+re-delivery, restricted database role reconciliation and registration
+verification must be implemented and locally qualified before activation.
+Do not use the legacy restore or the fresh installer to complete it.
+CI and promotion remain HOLD.

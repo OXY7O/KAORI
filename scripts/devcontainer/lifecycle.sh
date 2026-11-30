@@ -3,16 +3,17 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
 case "$action" in
-  fresh|fresh-native|prepare-recovery)
+  fresh|fresh-native|prepare-recovery|prepare-native-recovery)
     [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
     options=()
     if [[ "$action" = prepare-recovery ]]; then options=(--prepare-recovery); fi
     if [[ "$action" = fresh-native ]]; then options=(--native); fi
+    if [[ "$action" = prepare-native-recovery ]]; then options=(--prepare-native-recovery); fi
     exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
     ;;
 esac
@@ -234,6 +235,45 @@ validate_backup() {
     abort 'stop the source target before restoring its provider identity'
 }
 
+validate_native_backup() {
+  local requested="$1" file prefix
+  local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image checkpoint-format startup-versions web-port)
+  backup=$(cd -- "$requested" && pwd -P)
+  [[ "$requested" = "$backup" && "$requested" = /* && ! -L "$requested" &&
+     "$(stat -c %u "$backup")" = "$(id -u)" && "$(stat -c %a "$backup")" = 700 ]] ||
+    abort 'native checkpoint requires a canonical absolute owner-only directory'
+  for file in "${manifest[@]}" SHA256SUMS; do
+    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" &&
+       "$(stat -c %u "$backup/$file")" = "$(id -u)" && "$(stat -c %a "$backup/$file")" = 600 ]] ||
+      abort 'native checkpoint is incomplete or not private'
+  done
+  [[ $(find "$backup" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l) = 11 ]] ||
+    abort 'unexpected native checkpoint files'
+  (cd "$backup"; sha256sum "${manifest[@]}" | cmp -s - SHA256SUMS) ||
+    abort 'native checkpoint checksum mismatch'
+  [[ "$(cat "$backup/checkpoint-format")" = native-v1 &&
+     "$(cat "$backup/provider-image")" = "$image" &&
+     "$(cat "$backup/source-sha")" = "$source_sha" ]] ||
+    abort 'native restore requires exact format, source and pinned provider image'
+  source_project=$(cat "$backup/source-project")
+  cluster_id=$(cat "$backup/cluster-id")
+  [[ "$source_project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$source_project" != "$project" &&
+     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'invalid or same-target native recovery identity'
+  check_port "$(cat "$backup/web-port")"
+  [[ "$(cat "$backup/web-port")" != "$(cat "$state/web-port")" ]] ||
+    abort 'native recovery requires a separate loopback port'
+  native_versions=$(cat "$backup/startup-versions")
+  [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'invalid native version references'
+  for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+    [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" <<< "$native_versions") = 1 ]] ||
+      abort 'invalid native version references'
+  done
+  local running
+  running=$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")
+  [[ -z "$running" ]] || abort 'stop all source target containers before native recovery'
+}
+
 restore_keys() {
   # Keep the new target DB authentication and port. Preserve exact key
   # assignments from the checkpoint without printing or passing values in argv.
@@ -251,6 +291,72 @@ restore_keys() {
   done
   chmod 0600 "$tmp"
   mv -- "$tmp" "$root/.env"
+}
+
+restore_payloads() {
+    ensure_quiescent
+    verify_storage
+    [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','information_schema') AND nspname NOT LIKE 'pg_%'")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'")" = 0 &&
+       "$(query kaori_secret_store "SELECT count(*) FROM public.openbao_kv_store")" = 0 ]] ||
+      abort 'recovery databases are not empty; refuse overwrite'
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/kaori.dump" >/dev/null
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/openbao.dump" >/dev/null
+    # Inspect the entire local archive before database mutation; reject
+    # symlinks, hardlinks, devices and traversal rather than following them.
+    docker_local run --rm -i --network none python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+' < "$backup/instance.tar"
+    # Prepare owns this explicitly created volume; refuse implicit creation.
+    docker_local volume inspect "${project}_kaori_instance_data" >/dev/null
+    docker_local run --rm --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
+    if [[ "$action" = native-restore-data ]]; then
+      # Fence both directions before any database writes. A partial attempt
+      # remains blocked and must never be retried against populated storage.
+      : > "$state/native-restore-pending"
+      printf '%s\n' "$cluster_id" > "$state/cluster-id"
+      printf '%s\n' "$source_project" > "$state/recovery-source-project"
+      printf '%s\n' "$native_versions" > "$state/recovery-startup-versions"
+    else
+      # Legacy restore only: preserve existing encryption/session key roots.
+      restore_keys
+    fi
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
+      --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
+      --data-only --no-owner --no-acl --single-transaction --exit-on-error < "$backup/openbao.dump"
+    "${compose[@]}" exec -T db env PGAPPNAME=kaori-devcontainer-runtime-grants \
+      psql -X -U postgres -d kaori -v ON_ERROR_STOP=1 -c 'SET ROLE kaori_migrator' -f - \
+      < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
+    # Restore local persistent instance data only to an empty volume.
+    docker_local run --rm -i --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+root = pathlib.Path("/data")
+if any(root.iterdir()):
+    raise SystemExit("ABORT: recovery instance volume not empty")
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        if member.name.lstrip("./").split("/")[0] in ("celery-beat",):
+            continue
+        if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+        archive.extract(member, path=root, filter="data")
+' < "$backup/instance.tar"
+    verify_storage
+    [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
+      abort 'restored canonical identity does not match checkpoint'
 }
 
 if [[ "$(cat "$state/install-mode")" = native ]]; then
@@ -510,6 +616,22 @@ except Exception:
     rm -f -- "$state/upgrade-pending"
     echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
     ;;
+  native-restore-data)
+    [[ $# -eq 1 && "$(cat "$state/install-mode")" = native-recovery &&
+       -f "$state/recovery-prepared" && ! -e "$state/native-restore-pending" &&
+       ! -e "$state/installed-source" && ! -e "$state/cluster-id" ]] ||
+      abort 'native restore requires a separately prepared virgin native recovery target'
+    require_clean
+    [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
+    validate_native_backup "$1"
+    verify_peer_inactive
+    confirm 'Confirm isolated native data restore, original recovery custody and stopped source'
+    restore_payloads
+    printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-restore-data-ready.tmp"
+    mv -- "$state/native-restore-data-ready.tmp" "$state/native-restore-data-ready"
+    echo 'NATIVE_RESTORE_DATA=PASS; provider and application remain stopped.'
+    echo 'Native unseal, startup material re-delivery and role reconciliation are not admitted yet.'
+    ;;
   restore)
     [[ $# -eq 1 && -f "$state/recovery-prepared" && ! -e "$state/installed-source" &&
        "$(cat "$state/install-mode")" = recovery ]] || abort 'restore requires separately prepared empty recovery target'
@@ -518,61 +640,7 @@ except Exception:
     validate_backup "$1"
     verify_peer_inactive
     confirm 'Confirm isolated recovery, original Shamir custody and trusted private checkpoint'
-    ensure_quiescent
-    verify_storage
-    [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','information_schema') AND nspname NOT LIKE 'pg_%'")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'")" = 0 &&
-       "$(query kaori_secret_store "SELECT count(*) FROM public.openbao_kv_store")" = 0 ]] ||
-      abort 'recovery databases are not empty; refuse overwrite'
-    "${compose[@]}" exec -T db pg_restore --list < "$backup/kaori.dump" >/dev/null
-    "${compose[@]}" exec -T db pg_restore --list < "$backup/openbao.dump" >/dev/null
-    # Inspect the entire local archive before database mutation; reject
-    # symlinks, hardlinks, devices and traversal rather than following them.
-    docker_local run --rm -i --network none python:3.12-alpine python -c '
-import pathlib, sys, tarfile
-with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
-    for member in archive:
-        path = pathlib.PurePosixPath(member.name)
-        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
-            raise SystemExit("ABORT: unsupported instance archive member")
-' < "$backup/instance.tar"
-    # Prepare owns this explicitly created volume; refuse implicit creation.
-    docker_local volume inspect "${project}_kaori_instance_data" >/dev/null
-    docker_local run --rm --network none \
-      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
-      python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
-    # Do not reuse source runtime or DB role passwords. Restore application
-    # encryption roots and native encrypted provider rows into new roles.
-    restore_keys
-    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
-      --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
-    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
-      --data-only --no-owner --no-acl --single-transaction --exit-on-error < "$backup/openbao.dump"
-    "${compose[@]}" exec -T db env PGAPPNAME=kaori-devcontainer-runtime-grants \
-      psql -X -U postgres -d kaori -v ON_ERROR_STOP=1 -c 'SET ROLE kaori_migrator' -f - \
-      < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
-    # Restore local persistent instance data only to an empty volume.
-    docker_local run --rm -i --network none \
-      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
-      python:3.12-alpine python -c '
-import pathlib, sys, tarfile
-root = pathlib.Path("/data")
-if any(root.iterdir()):
-    raise SystemExit("ABORT: recovery instance volume not empty")
-with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
-    for member in archive:
-        if member.name.lstrip("./").split("/")[0] in ("celery-beat",):
-            continue
-        if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-            raise SystemExit("ABORT: unsupported instance archive member")
-        archive.extract(member, path=root, filter="data")
-' < "$backup/instance.tar"
-    verify_storage
-    [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
-      abort 'restored canonical identity does not match checkpoint'
+    restore_payloads
     "${compose[@]}" up -d --no-deps workspace
     prepare_frontend
     verify_app
