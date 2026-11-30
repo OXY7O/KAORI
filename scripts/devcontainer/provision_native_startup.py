@@ -92,10 +92,15 @@ def _server_redis(payload: object) -> dict[str, str | None]:
 def _fresh_payloads(*, server: bool = False) -> dict[str, tuple[str, Callable[[object], object], dict[str, Any]]]:
     # PostgreSQL role is independently generated before OpenBao's storage is
     # initialized; the new runtime DSN is constructed from that role, never .env.
-    values = dict(line.split('=', 1) for line in _private_file(DB_ROOT).splitlines())
+    lines = _private_file(DB_ROOT).splitlines()
+    if server:
+        _require(len(lines) == 1 and lines[0].startswith('KAORI_RUNTIME_PASSWORD='))
+    values = dict(line.split('=', 1) for line in lines)
     _require(set(values) == {'KAORI_RUNTIME_PASSWORD'})
     password = values['KAORI_RUNTIME_PASSWORD']
     _require(len(password) >= 32)
+    if server:
+        _require(bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password)))
     payloads = {
         'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload,
             {'schema': flask_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
@@ -156,6 +161,7 @@ def provision(cluster_id: str, root: str, *, server: bool = False) -> None:
     # Server provisioning is create-only on a virgin provider. Preflight
     # independent input and all owned policy names before any provider write.
     pending = bootstrap._plan(transport, root)
+    payloads = {}
     if server:
         payloads = _fresh_payloads(server=True)
         for _, qualify, payload in payloads.values():
