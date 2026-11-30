@@ -137,3 +137,28 @@ See [Internal Secret Store PostgreSQL profile](secret-store/README.md) under #52
 The role boundary reads only the protected PostgreSQL runtime envelope for native one-shot role jobs, retaining independent administrator/migrator authority. The dedicated native migration command verifies the exact target and restricted migrator role, removes the migrator value from its process environment before constructing the qualified application, and uses the verified role only inside its foreground migration factory. Normal runtime processes cannot select that override via ENV. The server first-admin command supports a private interactive native prompt. These changes are source candidates, not permission to run against the active server. The native Compose/provider lifecycle, authenticated Redis server delivery, paired recovery and actual immutable image UAT must still be admitted.
 
 The review-only `compose.native-startup.yml` overlays the existing server model: exact five read-only file binds for application processes, only the PostgreSQL envelope for the dedicated role jobs, separate migrator ENV only for migration, and independent Redis service ENV/ACL file. The runtime image includes the one-shot migration module. It replaces shared runtime secret ENV in the candidate services, not the canonical deploy invocation yet. Use target-private `KAORI_NATIVE_STARTUP_ENV_FILE`, `KAORI_NATIVE_STARTUP_DIR`, `KAORI_REDIS_ENV_FILE` and `KAORI_REDIS_ACL_FILE`. The Redis ACL and protected client payload must agree; the actual image UID, ownership, ACL and TLS/provider provenance must be independently verified. Fresh targets use Local storage until governed optional provider activation; existing S3 state must not silently fall back to Local. Do not load this overlay through the existing deploy script or switch active targets before full lifecycle integration (#5632).
+
+## Explicit native server candidate selection (#5653)
+
+The existing governed lifecycle remains ENV-compatible. An explicit
+`KAORI_SERVER_SECRET_MODE=native-candidate` on a distinct `kaori-app-*`
+qualification target fences the legacy deploy, verify, backup, restore and
+rollback paths through their common target validator. A native database-only
+restore or implicit fallback is not permitted. This mode is not an environment
+name or production activation switch.
+
+The canonical deployment entrypoint accepts a read-only preflight:
+
+    bash deploy/server/deploy.sh --native-preflight IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION
+
+Select the distinct target's existing `KAORI_DEPLOY_ENV_FILE` and independently
+prepare its configuration, reviewed private `candidate-release.env` in the
+selected state directory (not the active release receipt), and exact local image before invoking the command. The preflight binds target-owned startup,
+Redis, provider config/audit and trust paths, rejects the legacy shared secret
+file and raw credential assignments, and uses Compose config --quiet across the
+existing overlays. It never pulls an image, starts a container, initializes a
+provider, modifies a release receipt or restores data. Host ownership and
+actual runtime UID, TLS, authenticated Redis and exact material are verified
+in subsequent operational admission; a render alone is not runtime evidence.
+The candidate still requires dedicated storage/TLS, paired recovery and the
+native host lifecycle before enabling any deployment mutation.

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Read-only candidate qualification; never start, pull, initialize or restore.
+set +x
+set -Eeuo pipefail
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+fail() { printf 'ABORT: native server preflight: %s\n' "$*" >&2; exit 1; }
+[[ $# -eq 3 ]] || fail 'usage: deploy.sh --native-preflight IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION'
+image="$1"
+sha="$2"
+version="$3"
+[[ "$image" =~ @sha256:[0-9a-f]{64}$ && "$image" == */* &&
+   "$sha" =~ ^[0-9a-f]{40}$ &&
+   "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
+  fail 'immutable candidate identity required'
+deploy_env="${KAORI_DEPLOY_ENV_FILE:-}"
+[[ "$deploy_env" =~ ^/etc/kaori/targets/kaori-app-[a-z0-9]+(-[a-z0-9]+)*/deploy\.env$ &&
+   -f "$deploy_env" && ! -L "$deploy_env" && -r "$deploy_env" &&
+   "$(readlink -f -- "$deploy_env")" == "$deploy_env" ]] ||
+  fail 'select a canonical distinct target deploy.env'
+mode="$(stat -c %a "$deploy_env")"
+[[ "$mode" = 600 || "$mode" = 640 ]] || fail 'unsafe deployment config mode'
+[[ "$(stat -c %u "$deploy_env")" = "$(id -u)" || "$(stat -c %u "$deploy_env")" = 0 ]] ||
+  fail 'deployment config owner is not trusted'
+# Existing governed adapter treats deploy.env as trusted host configuration.
+set -a
+source "$deploy_env"
+set +a
+[[ "${KAORI_DEPLOY_ENV_FILE:-}" == "$deploy_env" ]] || fail 'config redirected its own authority'
+source "$SCRIPT_DIR/release-state.sh"
+kaori_validate_target_config native-candidate || fail 'target or secret mode not qualified'
+project="$KAORI_COMPOSE_PROJECT"
+config_root="/etc/kaori/targets/$project"
+state_root="/var/lib/kaori/targets/$project"
+[[ "$deploy_env" = "$config_root/deploy.env" ]] || fail 'config/project mismatch'
+private_file() {
+  local name="$1" expected="$2" path="${!1:-}"
+  [[ "$path" == "$expected" && -f "$path" && ! -L "$path" &&
+     "$(readlink -f -- "$path")" == "$path" &&
+     "$(stat -c %a "$path")" = 600 && -s "$path" ]] || fail "invalid protected file: $name"
+}
+private_dir() {
+  local name="$1" expected="$2" path="${!1:-}"
+  [[ "$path" == "$expected" && -d "$path" && ! -L "$path" &&
+     "$(readlink -f -- "$path")" == "$path" &&
+     "$(stat -c %a "$path")" = 700 ]] || fail "invalid protected directory: $name"
+}
+private_file KAORI_POSTGRES_ADMIN_ENV_FILE "$config_root/postgres-admin.env"
+private_file KAORI_POSTGRES_MIGRATION_ENV_FILE "$config_root/postgres-migrate.env"
+private_file KAORI_NATIVE_STARTUP_ENV_FILE "$config_root/native-startup.env"
+private_file KAORI_REDIS_ENV_FILE "$config_root/redis.env"
+private_file KAORI_REDIS_ACL_FILE "$config_root/redis/users.acl"
+private_file KAORI_SECRET_STORE_ENV_FILE "$config_root/secret-store.env"
+private_file KAORI_NATIVE_DB_INPUT_FILE "$config_root/postgres-runtime.input"
+private_dir KAORI_NATIVE_STARTUP_DIR "$state_root/native-startup"
+private_dir KAORI_SECRET_STORE_CONFIG_DIR "$config_root/secret-store"
+private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
+[[ "${KAORI_NATIVE_OPERATOR_CA_FILE:-}" == "$config_root/trust/openbao-ca.crt" &&
+   -s "$KAORI_NATIVE_OPERATOR_CA_FILE" && -f "$KAORI_NATIVE_OPERATOR_CA_FILE" &&
+   ! -L "$KAORI_NATIVE_OPERATOR_CA_FILE" &&
+   "$(readlink -f -- "$KAORI_NATIVE_OPERATOR_CA_FILE")" == "$KAORI_NATIVE_OPERATOR_CA_FILE" ]] ||
+  fail 'missing canonical provider CA'
+[[ -f "$KAORI_APP_ENV_FILE" && ! -L "$KAORI_APP_ENV_FILE" && -r "$KAORI_APP_ENV_FILE" &&
+   "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" ]] || fail 'unsafe application config'
+# Reject legacy material assignment in app.env; do not print values.
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS|RESOLVER_TOKEN_SIGNING_KEY|DATABASE_URL|REDIS_URL|REDIS_PASSWORD|CELERY_BROKER_URL|CELERY_RESULT_BACKEND|RATELIMIT_STORAGE_URI|ADMIN_PASSWORD|POSTGRES_PASSWORD|KAORI_RUNTIME_PASSWORD|KAORI_MIGRATOR_PASSWORD|KAORI_DB_MIGRATION_URL|BAO_PG_CONNECTION_URL|REPORT_S3_ACCESS_KEY_ID|REPORT_S3_SECRET_ACCESS_KEY|ARCHIVE_S3_ACCESS_KEY_ID|ARCHIVE_S3_SECRET_ACCESS_KEY|KAORI_LDAP_BIND_PASSWORD|KAORI_GOOGLE_CLIENT_SECRET|KAORI_GITHUB_CLIENT_SECRET)[[:space:]]*=' "$KAORI_APP_ENV_FILE"; then
+  fail 'retired or privileged assignment in application config'
+fi
+[[ ! -e "$KAORI_SECRETS_ENV_FILE" && ! -L "$KAORI_SECRETS_ENV_FILE" ]] ||
+  fail 'native candidate must not retain legacy shared secrets.env'
+for var in KAORI_POSTGRES_IMAGE KAORI_REDIS_IMAGE KAORI_SECRET_STORE_IMAGE; do
+  [[ "${!var:-}" =~ @sha256:[0-9a-f]{64}$ ]] || fail "unqualified infrastructure image: $var"
+done
+# Verify identity from the already present candidate, never pull during preflight.
+[[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image" 2>/dev/null)" == "$sha" ]] ||
+  fail 'candidate image not present or revision mismatch'
+created="$(docker image inspect --format '{{.Created}}' "$image")"
+[[ -n "$created" ]] || fail 'candidate build date unavailable'
+export KAORI_IMAGE="$image" APP_BUILD_SHA="$sha" APP_VERSION="${version#v}" APP_BUILD_DATE="$created"
+# Render with a separately reviewed candidate identity, never an active receipt.
+export KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
+[[ -f "$KAORI_RELEASE_ENV_FILE" && ! -L "$KAORI_RELEASE_ENV_FILE" &&
+   "$(stat -c %a "$KAORI_RELEASE_ENV_FILE")" = 600 ]] ||
+  fail 'reviewed private candidate identity required for Compose render'
+# Validate the selected receipt before rendering. This changes shell variables
+# only; no release state is written.
+load_release_env_file "$KAORI_RELEASE_ENV_FILE" || fail 'invalid candidate release identity'
+[[ "$KAORI_IMAGE" == "$image" && "$APP_BUILD_SHA" == "$sha" && "$APP_VERSION" == "${version#v}" &&
+   "$APP_BUILD_DATE" == "$created" ]] || fail 'release receipt and candidate mismatch'
+docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env" \
+  --profile operator-bootstrap -f "$ROOT_DIR/compose.production.yml" \
+  -f "$SCRIPT_DIR/compose.server.yml" -f "$SCRIPT_DIR/compose.native-startup.yml" \
+  -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml" \
+  -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml" config --quiet ||
+  fail 'native candidate Compose render failed'
+printf 'NATIVE_SERVER_PREFLIGHT=PASS; target=%s; source=%s; read-only configuration evidence only\n' "$project" "$sha"
