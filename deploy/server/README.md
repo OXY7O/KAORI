@@ -162,3 +162,25 @@ actual runtime UID, TLS, authenticated Redis and exact material are verified
 in subsequent operational admission; a render alone is not runtime evidence.
 The candidate still requires dedicated storage/TLS, paired recovery and the
 native host lifecycle before enabling any deployment mutation.
+
+## Isolated native server lifecycle candidate (#5657)
+
+On a genuinely virgin, independently prepared distinct native qualification
+host, use the existing deployment entrypoint with `--native-install` and the
+same immutable IMAGE SOURCE_SHA RELEASE_VERSION tuple as native preflight.
+It retains a private pending receipt before mutation, starts PostgreSQL/Redis,
+provisions restricted roles and dedicated TLS storage, and prompts for native
+Shamir 3/5 initialization/unseal, exact material delivery and private first
+administrator. It then registers the internal provider, starts application
+services and reuses existing server verification. Keep the terminal private;
+initialization material must never enter logs or chat. No automatic replay,
+reset, cutover, or active release receipt is permitted.
+
+The same tuple supports `--native-doctor`, `--native-stop`, and
+`--native-start` for the exact qualified candidate. Stop fences web/Beat and
+requires ten drained workers and empty ready broker before stopping services.
+Start uses existing containers without recreation, original unseal shares and
+verified provider identity. External writers must be independently excluded.
+This is a bounded source candidate: host material preparation, independent
+paired recovery, upgrade and actual human/runtime qualification are still
+required before native server activation. Preserve pending state on failure.

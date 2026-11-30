@@ -94,11 +94,12 @@ export KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
 load_release_env_file "$KAORI_RELEASE_ENV_FILE" || fail 'invalid candidate release identity'
 [[ "$KAORI_IMAGE" == "$image" && "$APP_BUILD_SHA" == "$sha" && "$APP_VERSION" == "${version#v}" &&
    "$APP_BUILD_DATE" == "$created" ]] || fail 'release receipt and candidate mismatch'
-docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env" \
-  --profile operator-bootstrap -f "$ROOT_DIR/compose.production.yml" \
-  -f "$SCRIPT_DIR/compose.server.yml" -f "$SCRIPT_DIR/compose.native-startup.yml" \
-  -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml" \
-  -f "$SCRIPT_DIR/secret-store/compose.native-storage.yml" \
-  -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml" config --quiet ||
+compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+  --project-name "$project" --profile operator-bootstrap -f "$ROOT_DIR/compose.production.yml"
+  -f "$SCRIPT_DIR/compose.server.yml" -f "$SCRIPT_DIR/compose.native-startup.yml"
+  -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml"
+  -f "$SCRIPT_DIR/secret-store/compose.native-storage.yml"
+  -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml")
+"${compose[@]}" config --quiet ||
   fail 'native candidate Compose render failed'
 printf 'NATIVE_SERVER_PREFLIGHT=PASS; target=%s; source=%s; read-only configuration evidence only\n' "$project" "$sha"
