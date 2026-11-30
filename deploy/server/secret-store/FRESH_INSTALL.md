@@ -174,3 +174,38 @@ The guided native bootstrap checkpoints schema/grants before administrator input
 The CLI uses semantic status icons and Violet terminal accents on interactive supported terminals, with textual PASS/FAIL/ACTION/INFO always present. `NO_COLOR` disables ANSI color; redirected output and non-UTF-8 terminals use plain status text. Progress shows the current stage, not fabricated percentage completion; installation handoff does not claim HTTP or browser acceptance before actual readiness checks. Native recovery and password prompts are never captured or decorated.
 
 For a completed native CLI installation, `./kaori start`, `./kaori stop` and `./kaori restart` use the same project selector and guarded lifecycle. Stop foreground web with Ctrl+C first and drain jobs; no volumes are deleted. Restart requires original unseal shares if the Vault server is sealed. These commands are local candidates, not production release commands.
+
+
+### Local CLI acceptance boundary (#5636)
+
+The already recovered `kaori-dev-fresh-native02` target remains pinned to
+its installed source. Do not reinstall it or change its source receipt.
+Maintainer evidence confirms all ten named workers and Beat started,
+canonical registration ID 1, dedicated schema/TLS, app schema/runtime ACL,
+frontend assets and web admission. These are existing native lifecycle
+results, not proof of the revised single-command wizard or actual queue
+execution.
+
+For the final fresh CLI qualification, use one separate clean checkout of
+the reviewed CLI candidate and one unused local project/loopback port.
+Run `./kaori install --project NAME --port PORT` in a private terminal,
+then `./kaori doctor --project NAME` in a second terminal while web is
+serving. After browser acceptance and Ctrl+C, exercise stop/start/restart
+on that same target (no reinstall). The CLI retries only read-only provider
+status while the service becomes available; existing lifecycle must never
+initialize a provider. Existing-state handoff preserves the administrator.
+Use original shares for unseal. Retain all existing targets until explicit
+cleanup approval. Local executable tests and human acceptance precede CI;
+no CI dispatch, staging promotion or production mutation during this review.
+
+
+### Service diagnostics
+
+Use `./kaori logs --project NAME --service beat --tail 100` for bounded
+Compose service output, or select one named worker, workspace, db, redis,
+or secret-store. Tail defaults to 100 and accepts 1–1000 lines; no arbitrary
+Compose flags or all-project aggregation. Logs require a private terminal
+and may contain sensitive data; do not record or share raw output. No
+redaction guarantee is implied. The foreground Flask process writes to
+its original terminal rather than the Compose workspace container log.
+Like status/doctor, logs do not acquire the lifecycle writer lock.

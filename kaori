@@ -21,12 +21,15 @@ Usage: ./kaori COMMAND [OPTIONS]
   restart    Stop then start an installed target
   status     Display target container state without secret values
   doctor     Verify worker replies, Beat and local HTTP readiness
+  logs       Inspect recent logs for one named local service (private terminal)
   version    Display checkout product version
   help       Display this help
 
-Options for install/resume/start/stop/restart/status/doctor:
+Options for install/resume/start/stop/restart/status/doctor/logs:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (default: 5500; install only)
+  --service NAME   Required for logs (one runtime service)
+  --tail N         1-1000 log lines (default: 100; logs only)
 
 Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
 
@@ -39,7 +42,10 @@ stage=preflight
 fail_stage() {
   cli_status FAIL "$stage. Preserve the target; no reset or automatic rollback." >&2
   printf 'Inspect: ./kaori status --project %s\n' "$project" >&2
-  printf 'Resume only an admitted boundary: ./kaori resume --project %s\n' "$project" >&2
+  case "$command_name" in
+    stop|restart|start) printf 'Inspect lifecycle state before start/resume; no automatic retry.\n' >&2 ;;
+    *) printf 'Resume only an admitted boundary: ./kaori resume --project %s\n' "$project" >&2 ;;
+  esac
 }
 step() { stage="$2"; cli_stage "$1" 5 "$stage"; }
 ok() { cli_status PASS "$stage"; }
@@ -52,10 +58,16 @@ native() {
     env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
 }
 observe_native() {
-  local rc
-  native_status=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T secret-store \
-    env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao status -format=json) && rc=0 || rc=$?
-  [[ "$rc" = 0 || "$rc" = 2 ]] || abort 'native status unavailable'
+  local rc attempt
+  # Compose start is asynchronous. Retry only native status transport, never
+  # initialization, unseal writes, provisioning or schema operations.
+  for ((attempt=1; attempt<=15; attempt++)); do
+    native_status=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T secret-store \
+      env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+    [[ "$rc" = 0 || "$rc" = 2 ]] && break
+    if [[ "$attempt" != 15 ]]; then sleep 2; fi
+  done
+  [[ "$rc" = 0 || "$rc" = 2 ]] || abort 'native TLS/status unavailable; inspect the Secret Store service'
   if grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' <<< "$native_status"; then
     native_initialized=false
   elif grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$native_status"; then
@@ -100,19 +112,43 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|start|stop|restart|status|doctor) ;;
+  install|resume|start|stop|restart|status|doctor|logs) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
 port=5500
+log_service=''
+log_tail=100
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) [[ $# -ge 2 && "$2" != --* ]] || abort 'missing project'; project_name="$2"; shift 2 ;;
     --port) [[ "$command_name" = install && $# -ge 2 && "$2" != --* ]] || abort 'port is install-only'; port="$2"; shift 2 ;;
+    --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
+    --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
     *) abort 'unknown option' ;;
   esac
 done
 fresh_context "$project_name"
+if [[ "$command_name" = logs ]]; then
+  # Logs may contain sensitive provider/application data. Do not persist,
+  # aggregate, export or claim to redact arbitrary service log output.
+  case "$log_service" in
+    workspace|db|redis|secret-store|beat|inventory-worker|registry-security-worker|maintenance-worker|runtime-worker|validation-worker|analytics-worker|reports-worker|forecasting-worker|resolver-execution-worker|resolver-maintenance-worker) ;;
+    *) abort 'select one named runtime service with --service' ;;
+  esac
+  [[ -t 0 && -t 1 && -t 2 ]] || abort 'logs require a private interactive terminal; do not redirect or record'
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'native target identity unavailable'
+  cli_banner "Local service logs"
+  cli_field Target "$project"
+  cli_field Service "$log_service"
+  cli_status ACTION "Output may contain sensitive data; do not share raw logs."
+  if [[ "$log_service" = workspace ]]; then
+    cli_status INFO "Foreground Flask output remains in its original terminal."
+  fi
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" logs --tail "$log_tail" "$log_service"
+  exit 0
+fi
 if [[ "$command_name" = status ]]; then
   inspect_target
   exit 0
@@ -161,7 +197,11 @@ if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = res
   life start
   cli_status PASS "Existing infrastructure started; no initialization or migration"
 fi
-cli_banner "Native-first local installation"
+if [[ "$command_name" = install ]]; then
+  cli_banner "Native-first local installation"
+else
+  cli_banner "Native-first local lifecycle continuation"
+fi
 cli_field "Target" "$project"
 cli_field "Version" "$(cat "$root/VERSION")"
 cli_field "Deployment" "Local development"
@@ -192,7 +232,10 @@ step 2 "Secret Store (Vault server) initialization and recovery custody"
 printf '  Provider: OpenBao (bundled)\n'
 observe_native
 if [[ "$native_initialized" = false ]]; then
-  [[ ! -e "$state/installed-source" && ! -e "$state/wizard-bootstrap-attempted" ]] ||
+  [[ "$command_name" = install || "$command_name" = resume ]] ||
+    abort 'existing lifecycle cannot initialize a provider'
+  [[ ! -e "$state/installed-source" && ! -e "$state/cluster-id" &&
+     ! -e "$state/native-schema-ready" && ! -e "$state/wizard-bootstrap-attempted" ]] ||
     abort 'unexpected uninitialized provider after bootstrap boundary'
   printf 'Vault server initialization displays five unseal shares and a root token ONCE.\n'
   cli_status ACTION 'Arrange independent protected custody before continuing. Never record this terminal.'
@@ -214,7 +257,9 @@ done
 ok
 
 step 3 "Application secrets, database schema and administrator"
+existing_install=false
 if [[ -f "$state/installed-source" && -f "$state/cluster-id" ]]; then
+  existing_install=true
   [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster receipt mismatch'
 else
   [[ ! -e "$state/installed-source" && ! -e "$state/cluster-id" ]] ||
@@ -239,7 +284,7 @@ ok
 step 5 "Web admission and handoff"
 # The existing lifecycle web action performs the remaining admission checks.
 # Do not mark web PASS before it is serving; doctor provides actual proof.
-cli_banner "Installation handoff"
+cli_banner "Application handoff"
 cli_field "Target" "$project"
 cli_field "Application" "http://localhost:$port"
 cli_field "Vault server" "Initialized, unsealed"
@@ -247,7 +292,11 @@ cli_field "Provider" "OpenBao"
 cli_field "Storage" "Local (Report and Archive)"
 cli_field "Workers" "10/10 verified"
 cli_field "Scheduler" "Container running"
-cli_status ACTION "First login and mandatory password change"
+if [[ "$existing_install" = false ]]; then
+  cli_status ACTION "First login and mandatory password change"
+else
+  cli_status INFO "Existing administrator and application state preserved"
+fi
 cli_status INFO "Foreground development server; Ctrl+C stops web"
 cli_status INFO "Web readiness and browser acceptance remain to be verified"
 printf '\n'
