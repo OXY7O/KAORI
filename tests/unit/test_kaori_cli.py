@@ -174,8 +174,166 @@ def test_upgrade_requires_exact_target_and_private_terminal(args):
     assert 'ABORT' in result.stderr
 
 
-def test_partial_recovery_and_upgrade_do_not_resume():
+def test_partial_recovery_and_upgrade_do_not_replay_writes():
     source = (ROOT / 'kaori').read_text()
     assert 'life native-stop-failed-recovery' in source
     assert 'life native-stop-failed-upgrade' in source
     assert 'pending upgrade or recovery; inspect or stop target, never resume partial mutation' in source
+
+
+def test_config_inspection_is_read_only_and_explicit():
+    help_result = cli('config', '--help')
+    assert help_result.returncode == 0
+    assert 'show|validate|diff' in help_result.stdout
+    for args in (('config', 'apply'), ('config', 'show'), ('config', 'validate', '--project', 'kaori-dev')):
+        result = cli(*args)
+        assert result.returncode != 0
+        assert 'ABORT' in result.stderr
+    script = read_config_inspection_source()
+    assert 'REPORT_STORAGE_STATUS_CACHE_SECONDS' in script
+    assert '(( $1 <= 300 ))' in script
+    assert 'unsupported ENV additions or removals' in script
+    assert 'unsupported ENV change' in script
+    assert 'duplicate ENV assignment' in script
+    assert 'custom host override outside the supported default profile' in script
+    assert 'baseline already enrolled; never overwrite it to hide drift' in script
+    assert 'ln -- "$temporary" "$receipt"' in script
+    assert 'printenv "$key"' in script
+    assert 'checkout differs from installed source' in script
+    assert 'configuration mutation requires a private interactive terminal' in script
+    assert 'config-$operation' in script
+    assert 'docker_local compose' not in script
+    assert 'source "$root/.env"' not in script
+
+
+def read_config_inspection_source():
+    return (ROOT / 'scripts/devcontainer/configuration.sh').read_text()
+
+
+@pytest.fixture
+def config_profile(tmp_path, monkeypatch):
+    """Minimal isolated Git/ENV fixture; no Docker or real credentials."""
+    root = tmp_path / 'source'
+    scripts = root / 'scripts/devcontainer'
+    scripts.mkdir(parents=True)
+    for name in ('configuration.sh', 'fresh-common.sh'):
+        (scripts / name).write_text((ROOT / 'scripts/devcontainer' / name).read_text())
+    (root / '.env.example').write_text(
+        'APP_ENV=development\nKAORI_DEV_RUNTIME_MODE=env\n'
+        'KAORI_PUBLIC_BASE_URL=http://localhost:5000\nREPORT_STORAGE_STATUS_CACHE_SECONDS=15\n'
+        'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\n'
+    )
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+    subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+    subprocess.run(
+        ['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+         'commit', '-qm', 'fixture'], check=True,
+    )
+    sha = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    project = 'kaori-dev-fresh-config-test'
+    home = tmp_path / 'home'
+    state = home / '.kaori-dev/fresh' / project
+    state.mkdir(mode=0o700, parents=True)
+    for name, value in {
+        'checkout': str(root), 'install-mode': 'native', 'installed-source': sha,
+        'cluster-id': '00000000-0000-0000-0000-000000000001', 'web-port': '5500',
+    }.items():
+        (state / name).write_text(value + '\n')
+    env = root / '.env'
+    env.write_text(
+        'APP_ENV=development\nKAORI_DEV_RUNTIME_MODE=openbao\n'
+        'KAORI_PUBLIC_BASE_URL=http://localhost:5500\nREPORT_STORAGE_STATUS_CACHE_SECONDS=30\n'
+        'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\n'
+        'FLASK_OPENBAO_VERSION=1\nINTEGRATION_OPENBAO_VERSION=1\n'
+        'RESOLVER_OPENBAO_VERSION=1\nDATABASE_OPENBAO_VERSION=1\n'
+    )
+    env.chmod(0o600)
+    override = root / 'secrets/devcontainer/compose.host-overrides.yml'
+    override.parent.mkdir(parents=True)
+    override.write_text('services: {}\n')
+    override.chmod(0o600)
+    monkeypatch.setenv('HOME', str(home))
+
+    def validate():
+        return subprocess.run(
+            ['bash', str(scripts / 'configuration.sh'), 'validate', '--project', project],
+            capture_output=True, text=True, check=False,
+        )
+
+    return env, override, state, validate
+
+
+def test_default_native_config_profile_validation(config_profile):
+    _, _, state, validate = config_profile
+    result = validate()
+    assert result.returncode == 0, result.stderr
+    assert 'CONFIG_PROFILE_VALIDATION=PASS' in result.stdout
+    assert 'Candidate: 30' in result.stdout
+    assert not (state / 'config-baseline').exists()
+
+
+@pytest.mark.parametrize('old,new', [
+    ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=true'),
+    ('FLASK_OPENBAO_VERSION=1', 'FLASK_OPENBAO_VERSION=2'),
+    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=301'),
+    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nSECRET_KEY=private-test-value'),
+    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nREPORT_STORAGE_STATUS_CACHE_SECONDS=31'),
+    ('APP_ENV=development', 'export APP_ENV=development'),
+])
+def test_config_profile_refuses_unsupported_changes(config_profile, old, new):
+    env, _, _, validate = config_profile
+    env.write_text(env.read_text().replace(old, new))
+    result = validate()
+    assert result.returncode != 0
+    assert 'ABORT' in result.stderr
+    assert 'private-test-value' not in result.stdout + result.stderr
+
+
+def test_config_profile_refuses_custom_override(config_profile):
+    _, override, _, validate = config_profile
+    override.write_text('services:\n  workspace: {}\n')
+    result = validate()
+    assert result.returncode != 0
+    assert 'custom host override' in result.stderr
+
+
+def test_configuration_transaction_uses_guarded_existing_lifecycle():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    transaction = lifecycle.split('  config-apply|config-rollback)', 1)[1].split('  native-checkpoint)', 1)[0]
+    assert 'require_same_source' in transaction
+    assert 'verify-baseline' in transaction
+    assert 'config-pending' in transaction
+    assert transaction.index('ln -- "$temporary" "$pending"') < transaction.index('stop beat')
+    assert transaction.index('CONFIG_WORKER_DRAIN=PASS') < transaction.index('stop "${app_services[@]}"')
+    assert 'verify-candidate' in transaction
+    assert 'infrastructure_ids' in transaction
+    assert transaction.index('verify-candidate') < transaction.index('mv -T -- "$temporary" "$state/config-baseline"')
+    assert transaction.index('config-last-transition') < transaction.index('rm -- "$pending"')
+    assert 'rm -- "$pending"' in transaction
+    assert 'stop redis db' not in transaction
+    assert 'operator init' not in transaction
+    assert 'db-bootstrap' not in transaction
+    assert 'partial worker availability' in transaction
+    assert 'pending configuration transaction' in lifecycle
+
+
+def test_recovery_resume_uses_only_completed_boundaries():
+    source = (ROOT / 'kaori').read_text()
+    resume = source.split('cli_banner "Native independent recovery continuation"', 1)[1].split(
+        'if [[ "$command_name" = start', 1
+    )[0]
+    assert 'native-material-ready' in resume
+    assert '! -e "$state/native-material-attempted"' in resume
+    assert 'partial material write or inconsistent receipt' in resume
+    assert 'life native-recover-material' in resume
+    assert 'life native-admit-recovery' in resume
+    assert 'life native-restore-data' not in resume
+    assert 'life prepare-native-recovery' not in resume
+    assert 'life bootstrap' not in resume
+    assert 'workers and web not started' in resume
+    guard = source.split('# Resume only after data restore', 1)[1].split(
+        'cli_banner "Native independent recovery continuation"', 1
+    )[0]
+    for receipt in ('native-restore-data-ready', 'native-admission-attempted', 'prepared-source', 'upgrade-pending'):
+        assert receipt in guard
+    assert '"$project_explicit" = true' in guard

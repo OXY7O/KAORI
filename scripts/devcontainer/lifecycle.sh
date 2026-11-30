@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Consolidated local lifecycle entrypoint (#5577). Never target production.
+set +x
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -92,6 +93,10 @@ require_clean() {
 require_installed() {
   [[ ! -e "$state/upgrade-pending" && ! -e "$state/native-restore-pending" ]] ||
     abort 'incomplete upgrade or recovery; inspect paired checkpoint before activation'
+  if [[ "$action" != config-rollback ]]; then
+    [[ ! -e "$state/config-pending" && ! -L "$state/config-pending" ]] ||
+      abort 'pending configuration transaction; inspect or use guarded configuration rollback'
+  fi
   [[ -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
     abort 'complete first bootstrap/registration before existing-state operation'
   installed_sha=$(cat "$state/installed-source")
@@ -392,8 +397,10 @@ unseal_existing_native() {
       grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
         abort 'unqualified recovery seal state'
       echo 'Use an original authorized recovery share in the hidden native prompt.'
-      "${compose[@]}" exec secret-store env \
-        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal
+      if ! "${compose[@]}" exec secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal; then
+        abort 'unseal failed; do not initialize or replay restore. Recovery may resume only at a verified boundary; pending upgrades require independent rollback.'
+      fi
       status=$("${compose[@]}" exec -T secret-store env \
         BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
         bao status -format=json 2>/dev/null) && rc=0 || rc=$?
@@ -612,6 +619,161 @@ except Exception:
     flock -u 8
     exec 8>&-
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000
+    ;;
+
+  config-apply|config-rollback)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 && "$(cat "$state/install-mode")" = native ]] ||
+      abort 'configuration transaction requires a completed native target and private terminal'
+    require_same_source
+    [[ ! -e "$state/worker-recreate-pending" && ! -L "$state/worker-recreate-pending" ]] ||
+      abort 'complete pending application upgrade before configuration'
+    config=(bash "$root/scripts/devcontainer/configuration.sh")
+    # This is the existing exact-profile validator; no arbitrary ENV sourcing.
+    profile=$("${config[@]}" validate --project "$project")
+    candidate=$(sed -n 's/^Candidate: //p' <<< "$profile")
+    baseline=$(sed -n 's/^Enrolled baseline: //p' <<< "$profile")
+    valid_config_value() {
+      [[ "$1" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( $1 <= 300 ))
+    }
+    valid_config_value "$candidate" && valid_config_value "$baseline" ||
+      abort 'validated configuration and enrolled baseline required'
+    pending="$state/config-pending"
+    running_id() {
+      local id
+      id=$(docker_local ps -q --no-trunc --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$1") || abort 'container discovery failed'
+      [[ "$id" =~ ^[0-9a-f]{64}$ ]] || abort "expected one running service: $1"
+      printf '%s' "$id"
+    }
+    infrastructure_ids() {
+      local db_id redis_id store_id
+      db_id=$(running_id db) || return 1
+      redis_id=$(running_id redis) || return 1
+      store_id=$(running_id secret-store) || return 1
+      printf '%s %s %s' "$db_id" "$redis_id" "$store_id"
+    }
+    infra=$(infrastructure_ids)
+    verify_peer_inactive
+    verify_native_ready
+    verify_storage
+    app_services=(workspace "${workers[@]}")
+    task_workers=("${workers[@]:0:10}")
+    if [[ "$action" = config-apply ]]; then
+      [[ "$candidate" != "$baseline" ]] || abort 'configuration unchanged'
+      "${config[@]}" verify-baseline --project "$project"
+      verify_app
+      verify_registration
+      old="$baseline"
+      new="$candidate"
+      confirm 'Confirm stopped web, approved configuration diff, drained broker and excluded external writers'
+      # Write pending receipt before the first service mutation. No secrets.
+      temporary=$(mktemp "$state/config-pending.XXXXXXXX")
+      printf '%s %s %s %s %s\n' "$source_sha" "$cluster_id" "$old" "$new" "$infra" > "$temporary"
+      ln -- "$temporary" "$pending" || abort 'configuration transaction already exists'
+      rm -- "$temporary"
+      desired="$new"
+    else
+      [[ -f "$pending" && ! -L "$pending" &&
+         "$(stat -c %u "$pending")" = "$(id -u)" && "$(stat -c %a "$pending")" = 600 ]] ||
+        abort 'private pending configuration receipt required'
+      read -r saved_sha saved_cluster old new db_id redis_id store_id extra < "$pending"
+      [[ "$saved_sha" = "$source_sha" && "$saved_cluster" = "$cluster_id" && -z "$extra" &&
+         "$infra" = "$db_id $redis_id $store_id" &&
+         ( "$baseline" = "$old" || "$baseline" = "$new" ) &&
+         ( "$candidate" = "$old" || "$candidate" = "$new" ) ]] &&
+        valid_config_value "$old" && valid_config_value "$new" && [[ "$old" != "$new" ]] &&
+        cmp -s "$pending" <(printf '%s %s %s %s %s\n' "$source_sha" "$cluster_id" "$old" "$new" "$infra") ||
+        abort 'configuration rollback receipt mismatch; preserve target for inspection'
+      confirm 'Confirm stopped web, rollback to previous admitted value, drained broker and excluded external writers'
+      desired="$old"
+    fi
+    printf 'CONFIG_TRANSACTION_PENDING: %s -> %s; preserve receipt on failure.\n' "$baseline" "$desired"
+    # Reject unexpected services; no cross-project or infrastructure changes.
+    running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' --filter "label=com.docker.compose.project=$project")
+    while IFS= read -r service; do
+      case "$service" in ''|db|redis|secret-store|workspace|beat) continue ;; esac
+      [[ " ${task_workers[*]} " = *" $service "* ]] || abort 'unexpected active service during configuration'
+    done <<< "$running"
+    "${compose[@]}" stop beat
+    count=0
+    for service in "${task_workers[@]}"; do
+      id=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")
+      if [[ -n "$id" ]]; then
+        [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || abort 'ambiguous worker state'
+        count=$((count+1))
+      fi
+    done
+    if [[ "$count" = 10 ]]; then
+      running_id workspace >/dev/null
+      "${compose[@]}" exec -T -u vscode workspace python -c '
+from celery_worker import celery_app
+try:
+    inspect = celery_app.control.inspect(timeout=5)
+    replies = [inspect.active(), inspect.reserved(), inspect.scheduled()]
+    assert all(isinstance(r, dict) and len(r) == 10 and all(v == [] for v in r.values()) for r in replies)
+    assert all(set(r) == set(replies[0]) for r in replies)
+except Exception:
+    raise SystemExit("ABORT: worker drain not verified; preserve pending configuration") from None
+print("CONFIG_WORKER_DRAIN=PASS 10/10")
+'
+    elif [[ "$count" = 0 && "$action" = config-rollback ]]; then
+      echo 'CONFIG_WORKERS_STOPPED=PASS; operator must confirm broker and external writer exclusion'
+    else
+      abort 'partial worker availability; inspect before any further configuration recreation'
+    fi
+    # No automatic queue purge. Ready broker messages are not attested by
+    # worker inspect; the explicit operator confirmation covers that boundary.
+    "${compose[@]}" stop "${app_services[@]}"
+    if [[ "$action" = config-rollback && "$candidate" != "$desired" ]]; then
+      # Candidate was validated against the default non-secret profile.
+      # Change only the exact selected assignment; preserve all other lines.
+      temporary=$(mktemp "$root/.env.config.XXXXXXXX")
+      sed "s/^REPORT_STORAGE_STATUS_CACHE_SECONDS=.*/REPORT_STORAGE_STATUS_CACHE_SECONDS=$desired/" "$root/.env" > "$temporary"
+      chmod 0600 "$temporary"
+      mv -T -- "$temporary" "$root/.env"
+    fi
+    profile=$("${config[@]}" validate --project "$project")
+    [[ "$(sed -n 's/^Candidate: //p' <<< "$profile")" = "$desired" ]] ||
+      abort 'configuration changed during transaction'
+    "${compose[@]}" config --quiet
+    "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate workspace
+    prepare_frontend
+    verify_app
+    verify_registration
+    verify_storage
+    "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${task_workers[@]}"
+    "${compose[@]}" exec -T -u vscode workspace python -c '
+import time
+from celery_worker import celery_app
+for _ in range(12):
+    replies = celery_app.control.ping(timeout=5)
+    if len(replies) == 10 and all(len(r) == 1 and next(iter(r.values())).get("ok") == "pong" for r in replies) and len({next(iter(r)) for r in replies}) == 10:
+        print("WORKER_ADMISSION=PASS 10/10")
+        break
+    time.sleep(3)
+else:
+    raise SystemExit("ABORT: worker admission failed")
+'
+    "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
+    "${config[@]}" verify-candidate --project "$project"
+    [[ "$(infrastructure_ids)" = "$infra" ]] || abort 'infrastructure container identity changed'
+    verify_registration
+    # Commit the new selected value only after the runtime checks pass.
+    temporary=$(mktemp "$state/config-baseline.XXXXXXXX")
+    printf '%s %s %s\n' "$source_sha" "$cluster_id" "$desired" > "$temporary"
+    mv -T -- "$temporary" "$state/config-baseline"
+    # Retain the previous and resulting non-secret values for an explicitly
+    # reviewed reversal after success. The pending receipt is cleared last.
+    temporary=$(mktemp "$state/config-last-transition.XXXXXXXX")
+    printf '%s %s %s %s %s\n' "$source_sha" "$cluster_id" "$old" "$new" "$desired" > "$temporary"
+    mv -T -- "$temporary" "$state/config-last-transition"
+    rm -- "$pending"
+    if [[ "$action" = config-apply ]]; then
+      echo 'CONFIG_APPLY=PASS; application consumers recreated; database, Redis and Secret Store preserved.'
+    else
+      echo 'CONFIG_ROLLBACK=PASS; previous selected value restored.'
+    fi
+    echo 'Foreground web remains stopped. Use start and doctor; verify browser and actual scheduled tasks.'
     ;;
 
   native-checkpoint)

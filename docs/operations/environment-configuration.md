@@ -41,3 +41,65 @@ Review names and source selectors without printing values. Run the relevant Comp
 The root `.env.example` contains user-facing non-secret configuration only. Startup material and optional S3/identity credential values have no assignment (including commented placeholders) in this template. Native version selectors, provider IDs, RoleIDs and protected paths are deployment outputs, not user input. The compatibility initializer still generates its minimum private ENV startup values for the separately supported legacy mode; the governed server and standalone adapter contracts are separate and must not be copied into native local configuration.
 
 For optional storage or identity activation today, an authorized OpenBao operator provisions the exact typed native scope, then explicitly admits its runtime delivery (see REPORT_RUNTIME.md). The current native-first fresh overlay starts with Local storage and no identity instance; it does not yet support generic optional activation. The desired domain-specific KAORI workflow is to accept credentials once, write only to OpenBao under independent narrowly scoped authorization, verify the exact version and connectivity, commit only non-secret references/evidence and activate after qualification. No dual-write, raw credential readback or root authority in web/worker processes. This is a target contract, not an existing UI capability.
+
+## Bounded local configuration inspection and baseline candidate (#5643)
+
+On a completed isolated native Development installation of the exact
+installed source, `./kaori config show|validate|diff --project PROJECT`
+currently supports only `REPORT_STORAGE_STATUS_CACHE_SECONDS` (canonical
+decimal integer 0–300 seconds). The entire ENV assignment set must match
+the tracked default template plus the known fresh-native initializer
+outputs, except for this selected key. Unknown, missing, duplicate or
+changed assignments outside the scope, noncanonical syntax, rotated
+startup selectors and custom host overrides are refused. This first
+profile is deliberately narrow: it does not support customized native
+environments. Show/diff alone does not attest other runtime values.
+
+Show/diff compares the candidate with each of the twelve running
+application consumers' container ENV, not the loaded process configuration.
+Only the typed selected value is printed; arbitrary ENV values are
+neither emitted nor stored, and secret values are not hashed.
+
+For a completed default-profile target with foreground web stopped and
+all twelve consumers running, explicitly enroll the baseline before
+editing the supported setting:
+
+    ./kaori config enroll --project PROJECT
+
+Enrollment requires a private terminal, lifecycle locks, a typed target
+confirmation, the reviewed profile keys and the selected fresh configuration
+import in all twelve consumers. It atomically records only the selected non-secret value and
+source/cluster binding in the private target state. It refuses to overwrite
+an existing baseline or enroll drift. A stale or malformed receipt requires
+inspection, not editing. This is not a runtime configuration admission.
+
+For the same bounded default profile, the local candidate now implements
+`config apply` and `config rollback`. Stop foreground web and ensure broker
+jobs and external writers are excluded before applying. Do not edit ENV or
+host overrides while a transaction is running. The lifecycle checks the
+reviewed profile keys and selected fresh configuration import in all twelve
+consumers, records a pending non-secret receipt, stops Beat, verifies ten
+workers' active/reserved/scheduled replies are empty, stops and recreates
+only application consumers, and verifies infrastructure container IDs and
+runtime admission before committing the selected value. Broker ready-message
+absence is an operator-confirmed prerequisite, not independently attested by
+worker inspect. Web and real scheduled execution still require separate
+verification. Do not treat this as a general configuration or secret rotation
+mechanism.
+
+    ./kaori config apply --project PROJECT
+
+If the transaction fails, retain the pending receipt and unchanged source.
+The guarded rollback command restores the prior selected value only when the
+same infrastructure is running and all ten workers can be drained or all
+workers are stopped. Partial worker availability requires inspection; no
+automatic rollback, queue purge, volume deletion or receipt editing.
+
+    ./kaori config rollback --project PROJECT
+
+After a successful apply, the private last-transition receipt retains the
+old, candidate and admitted non-secret values. A later reversal is a new
+reviewed apply of the previous value. Ordinary restart is not an ENV apply mechanism. This
+implementation is a source-review candidate pending executable and actual
+functional qualification; server and normal DevContainer contracts are
+unchanged.
