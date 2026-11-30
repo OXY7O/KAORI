@@ -93,3 +93,17 @@ def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monk
     assert not (directory / 'application-env-before-three-role.bak').exists()
     with pytest.raises(SystemExit):
         initializer.main()
+
+
+def test_root_example_has_no_application_secret_assignment_placeholders():
+    import re
+
+    template = (Path(__file__).resolve().parents[2] / '.env.example').read_text()
+    keys = {
+        'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
+        'RESOLVER_TOKEN_SIGNING_KEY', 'DATABASE_URL', 'ADMIN_PASSWORD',
+        'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+        'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+        'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
+    }
+    assert not keys.intersection(re.findall(r'^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=', template, re.M))

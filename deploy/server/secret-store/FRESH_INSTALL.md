@@ -17,7 +17,7 @@ Use the same isolated Linux/WSL checkout and distinct project/port described bel
 bash scripts/devcontainer/lifecycle.sh fresh-native kaori-dev-fresh-native01 5500
 ```
 
-Expected `FRESH_NATIVE_PREINIT=PASS`: only PostgreSQL, Redis and the pinned uninitialized OpenBao are started. The three PostgreSQL role roots and dedicated provider storage/TLS are independent. Application schema, admin and workers are not started. The generated application `.env` contains non-secret behavior and exact initial-version selectors, not the four startup values. Report and Archive use local storage; LDAP and OAuth are not preconfigured. Do not use old provider IDs.
+Expected `FRESH_NATIVE_PREINIT=PASS`: only PostgreSQL, Redis and the pinned uninitialized OpenBao are started. The three PostgreSQL role roots and dedicated provider storage/TLS are independent. Application schema, admin and workers are not started. The generated application `.env` contains non-secret behavior and exact initial-version selectors, not the four startup values. The root example contains no secret assignment placeholders; optional credentials are not entered in both places. Native optional activation is separately governed and not yet available as a generic fresh-target UI workflow. Report and Archive use local storage; LDAP and OAuth are not preconfigured. Do not use old provider IDs.
 
 From a protected operator terminal:
 
