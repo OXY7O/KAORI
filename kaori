@@ -6,6 +6,7 @@ set -euo pipefail
 umask 077
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$root/scripts/devcontainer/fresh-common.sh"
+source "$root/scripts/devcontainer/cli-presentation.sh"
 
 usage() {
   cat <<'EOF'
@@ -33,12 +34,12 @@ EOF
 
 stage=preflight
 fail_stage() {
-  printf '\n[FAIL] %s. Preserve the target; no reset or automatic rollback.\n' "$stage" >&2
+  cli_status FAIL "$stage. Preserve the target; no reset or automatic rollback." >&2
   printf 'Inspect: ./kaori status --project %s\n' "$project" >&2
   printf 'Resume only an admitted boundary: ./kaori resume --project %s\n' "$project" >&2
 }
-step() { stage="$2"; printf '\n[%s/5] %s\n' "$1" "$2"; }
-ok() { printf '[PASS] %s\n' "$stage"; }
+step() { stage="$2"; cli_stage "$1" 5 "$stage"; }
+ok() { cli_status PASS "$stage"; }
 life() { bash "$root/scripts/devcontainer/lifecycle.sh" "$1" "$project" "${@:2}"; }
 # Foreground web holds the lifecycle writer lock. Read-only diagnostics must
 # not attempt to acquire that lock or change the running service model.
@@ -138,7 +139,10 @@ mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
 exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
-printf '\nKAORI | Native-first local installation\nProject: %s\n' "$project"
+cli_banner "Native-first local installation"
+cli_field "Target" "$project"
+cli_field "Version" "$(cat "$root/VERSION")"
+cli_field "Deployment" "Local development"
 step 1 "Infrastructure and configuration"
 if [[ "$command_name" = install ]]; then
   check_port "$port"
@@ -164,7 +168,7 @@ if [[ "$native_initialized" = false ]]; then
   [[ ! -e "$state/installed-source" && ! -e "$state/wizard-bootstrap-attempted" ]] ||
     abort 'unexpected uninitialized provider after bootstrap boundary'
   printf 'Vault server initialization displays five unseal shares and a root token ONCE.\n'
-  printf 'Arrange independent protected custody before continuing. Never record this terminal.\n'
+  cli_status ACTION 'Arrange independent protected custody before continuing. Never record this terminal.'
   read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
   [[ "$answer" = INITIALIZE ]] || abort 'initialization not confirmed'
   native operator init -key-shares=5 -key-threshold=3
@@ -173,6 +177,7 @@ if [[ "$native_initialized" = false ]]; then
 fi
 for ((attempt=0; attempt<5; attempt++)); do
   [[ "$native_sealed" = true ]] || break
+  cli_status ACTION "Unseal the Vault server using an authorized recovery share."
   native operator unseal
   observe_native
 done
@@ -207,11 +212,16 @@ ok
 step 5 "Web admission and handoff"
 # The existing lifecycle web action performs the remaining admission checks.
 # Do not mark web PASS before it is serving; doctor provides actual proof.
-printf '\nKAORI | Installation summary\n'
-printf '  Project       %s\n  Application   http://localhost:%s\n' "$project" "$port"
-printf '  Vault server  Ready (initialized, unsealed)\n  Provider      OpenBao\n'
-printf '  Storage       Local (Report and Archive)\n'
-printf '  Next          First login, change initial password, configure providers in KAORI UI\n'
-printf '  Web mode      Foreground development server; Ctrl+C stops web\n'
-printf '  Readiness     Web admission below; actual browser and Beat scheduling UAT remain required\n\n'
+cli_banner "Installation handoff"
+cli_field "Target" "$project"
+cli_field "Application" "http://localhost:$port"
+cli_field "Vault server" "Initialized, unsealed"
+cli_field "Provider" "OpenBao"
+cli_field "Storage" "Local (Report and Archive)"
+cli_field "Workers" "10/10 verified"
+cli_field "Scheduler" "Container running"
+cli_status ACTION "First login and mandatory password change"
+cli_status INFO "Foreground development server; Ctrl+C stops web"
+cli_status INFO "Web readiness and browser acceptance remain to be verified"
+printf '\n'
 life web

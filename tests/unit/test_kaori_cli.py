@@ -42,3 +42,17 @@ def test_read_only_diagnostics_do_not_take_lifecycle_writer_lock():
     assert 'life inspect' not in source
     assert 'ps -a' in source
     assert '--noproxy "*" ' in source
+
+
+def test_presentation_plain_output_has_no_ansi_or_unicode(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
+    script = ROOT / 'scripts/devcontainer/cli-presentation.sh'
+    result = subprocess.run(
+        ['bash', '-c', 'set -eu; source "$1"; cli_banner Setup; cli_stage 2 5 Vault; cli_status PASS Ready; cli_field Provider OpenBao', 'test', str(script)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert '\\x1b' not in result.stdout
+    assert result.stdout.isascii()
+    assert '[#>---] 2/5 - Vault' in result.stdout
+    assert '[PASS] Ready' in result.stdout
