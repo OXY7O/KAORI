@@ -101,6 +101,8 @@ services:
       - ${KAORI_APP_ENV_FILE:-/etc/kaori/app.env}
       - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply target-native selectors}
       - ${KAORI_RELEASE_ENV_FILE:-/var/lib/kaori/deploy-state/release.env}
+    environment:
+      WAIT_FOR_SCHEMA: "false"
     command: ["flask", "--app", "run:app", "bootstrap-admin", "--prompt-password"]
     volumes:
       - *flask-signing
