@@ -11,7 +11,9 @@ def test_native_checkpoint_reuses_quiesced_capture_and_checksums():
     assert 'verify_registration' in action
     assert 'verify_app' in action
     assert 'retired application secret assignments' in action
-    assert 'read_protected_material' in action
+    assert 'qualify_native_checkpoint_material' in action
+    assert 'read_protected_material' in source
+    assert 'native-startup-compare --compare' in source
     assert action.index('stop_writers') < action.index('\n    checkpoint\n')
     assert 'manifest+=(checkpoint-format startup-versions web-port)' in source
     assert 'sha256sum "${manifest[@]}"' in source
@@ -20,7 +22,7 @@ def test_native_checkpoint_reuses_quiesced_capture_and_checksums():
 
 def test_native_restore_upgrade_still_refused():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    assert 'backup|upgrade|restore) abort "native paired recovery/upgrade' in source
+    assert 'backup|restore) abort "native paired recovery/upgrade' in source
 
 
 def test_lifecycle_shell_syntax():
@@ -89,9 +91,11 @@ def test_native_material_recovery_preserves_original_identity():
     action = source.split('  native-recover-material)\n', 1)[1].split('  native-restore-data)\n', 1)[0]
     assert 'native-restore-data-ready' in action
     assert 'original recovery source must remain stopped' in action
-    assert 'bao operator unseal' in action
+    assert 'unseal_existing_native' in action
     assert 'bao operator init' not in action
-    assert 'verify_native_ready' in action
+    unseal = source.split('unseal_existing_native() {', 1)[1].split('qualify_native_checkpoint_material() {', 1)[0]
+    assert 'bao operator unseal' in unseal
+    assert 'verify_native_ready' in unseal
     assert action.index('native-material-attempted"') < action.index('native-startup-recover --recover')
     assert 'up -d --no-deps --no-recreate secret-store' in action
     assert 'native-material-ready' in action
@@ -121,3 +125,26 @@ def test_native_prepare_preflights_checkpoint_before_allocating_resources():
     validator = source.split('validate_native_backup() {', 1)[1].split('case "$action" in', 1)[0]
     assert 'check_port "$recovery_port"' in validator
     assert 'cat "$state/web-port"' not in validator
+
+
+def test_native_upgrade_retains_paired_checkpoint_and_requires_compatibility():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  upgrade)\n', 1)[1].split('  native-stop-failed-upgrade)\n', 1)[0]
+    assert 'merge-base --is-ancestor' in action
+    assert 'native upgrade changes deployment or startup authority' in action
+    assert 'existing migration history changed' in action
+    assert action.index('qualify_native_checkpoint_material') < action.index('stop_writers')
+    assert action.index('\n    checkpoint\n') < action.index('git -C "$root" switch --detach')
+    assert 'db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only' in action
+    assert action.index('verify_registration', action.index('unseal_existing_native')) < action.index('installed-source.tmp')
+    assert 'worker-recreate-pending' in action
+
+
+def test_failed_upgrade_shutdown_retains_checkpoint_without_downgrade():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-stop-failed-upgrade)\n', 1)[1].split('  native-admit-recovery)\n', 1)[0]
+    assert 'upgrade-checkpoint' in action
+    assert 'label=com.docker.compose.project=$project' in action
+    assert 'docker_local stop "${ids[@]}"' in action
+    assert 'git switch' not in action
+    assert 'restore into a new target' in action

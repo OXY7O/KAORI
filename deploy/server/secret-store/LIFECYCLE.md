@@ -331,3 +331,24 @@ handoff is admitted application configuration with workers/web stopped,
 not human recovery acceptance. No automatic retry of partially mutated
 targets. Native upgrade remains separately held. See FRESH_INSTALL.md
 for the supported local candidate workflow and remaining UAT.
+
+
+### Native upgrade and independent rollback candidate
+
+The canonical upgrade command supports only a reviewed descendant of the
+installed source with unchanged deployment/startup authority and existing
+migration history. Both backup and upgrade now compare four local startup
+envelopes with current exact provider KV values before capture, via a
+read-only mount and scoped short-lived tokens. Token issuance/revocation
+is the only provider write in the comparison job. Keep the external
+writer exclusion in force until the paired checkpoint is complete.
+
+Native upgrade retains the original SHA and checkpoint before switching
+source. After migration and application checks it starts the same pinned
+provider and guides original-share unseal, verifies registration and
+publishes the new installed source. Workers require explicit start and
+recreation; no claim of actual UI or scheduler acceptance. Failed upgrade
+shutdown keeps all receipts and data, and rollback uses the independent
+native restore path at the original exact checkpoint SHA. Do not reset
+the pending marker, downgrade in place or activate a duplicate UUID.
+CI and production remain HOLD.

@@ -161,13 +161,13 @@ def _recovery_versions(references: list[str]) -> dict[str, int]:
     return versions
 
 
-def recover(cluster_id: str, root: str, references: list[str]) -> None:
-    """Re-deliver restored exact KV values using existing read-only policies."""
+def recover(cluster_id: str, root: str, references: list[str], *, compare_only: bool = False) -> None:
+    """Re-deliver or compare exact KV values using existing read-only policies."""
     _require(os.getenv('APP_ENV') == 'development' and str(UUID(cluster_id)) == cluster_id)
     versions = _recovery_versions(references)
     info = OUTPUT.lstat()
     _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
-             and stat.S_IMODE(info.st_mode) == 0o700 and not any(OUTPUT.iterdir()))
+             and stat.S_IMODE(info.st_mode) == 0o700 and (compare_only or not any(OUTPUT.iterdir())))
     transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
         allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
         ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
@@ -209,6 +209,12 @@ def recover(cluster_id: str, root: str, references: list[str]) -> None:
         finally:
             bootstrap._write(transport, root, '/v1/auth/token/revoke-accessor', {'accessor': accessor})
     _require_current_cluster(transport, cluster_id=cluster_id)
+    if compare_only:
+        for scope, material in recovered.items():
+            local = read_protected_material(str(OUTPUT / f'{scope}.json'), version=versions[scope])
+            _require(local == material)
+        print('NATIVE_STARTUP_EQUIVALENCE=PASS 4/4; no material displayed')
+        return
     for scope, material in recovered.items():
         fd = os.open(OUTPUT / f'{scope}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -285,8 +291,9 @@ def main() -> None:
             reconcile_runtime(parse_version(sys.argv[2]))
             return
         _require(sys.stdin.isatty())
-        if len(sys.argv) == 7 and sys.argv[1] == '--recover':
-            recover(sys.argv[2], getpass('Transient native recovery root token: '), sys.argv[3:])
+        if len(sys.argv) == 7 and sys.argv[1] in ('--recover', '--compare'):
+            recover(sys.argv[2], getpass('Transient native operator root token: '), sys.argv[3:],
+                    compare_only=sys.argv[1] == '--compare')
         else:
             _require(len(sys.argv) == 2)
             provision(sys.argv[1], getpass('Transient native bootstrap root token: '))

@@ -24,6 +24,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   logs       Inspect recent logs for one named local service (private terminal)
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
   restore    Recover into a separate virgin target (local candidate)
+  upgrade    Upgrade reviewed descendant application/schema (local candidate)
   version    Display checkout product version
   help       Display this help
 
@@ -31,6 +32,7 @@ Options for local lifecycle:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (install default: 5500; explicit for restore)
   --checkpoint PATH  Canonical absolute native checkpoint directory (restore only)
+  --to SHA        Exact reviewed descendant source SHA (upgrade only)
   --service NAME   Required for logs (one runtime service)
   --tail N         1-1000 log lines (default: 100; logs only)
 
@@ -38,7 +40,7 @@ Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
 
 Local review candidate only. Existing production and primary DevContainer
 are not targeted. Native backup/restore require consolidated local UAT.
-Native upgrade is not available yet.
+Native upgrade requires a clean isolated detached checkout and unchanged deployment contract.
 EOF
 }
 
@@ -47,7 +49,7 @@ fail_stage() {
   cli_status FAIL "$stage. Preserve the target; no reset or automatic rollback." >&2
   printf 'Inspect: ./kaori status --project %s\n' "$project" >&2
   case "$command_name" in
-    stop|restart|start|backup|restore) printf 'Inspect lifecycle state and retained receipts; no automatic retry.\n' >&2 ;;
+    stop|restart|start|backup|restore|upgrade) printf 'Inspect lifecycle state and retained receipts; no automatic retry.\n' >&2 ;;
     *) printf 'Resume only an admitted boundary: ./kaori resume --project %s\n' "$project" >&2 ;;
   esac
 }
@@ -116,7 +118,7 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|start|stop|restart|status|doctor|logs|backup|restore) ;;
+  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
@@ -124,12 +126,14 @@ port=5500
 project_explicit=false
 port_explicit=false
 checkpoint_path=''
+upgrade_sha=''
 log_service=''
 log_tail=100
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) [[ $# -ge 2 && "$2" != --* && "$project_explicit" = false ]] || abort 'supply one project'; project_name="$2"; project_explicit=true; shift 2 ;;
     --port) [[ ( "$command_name" = install || "$command_name" = restore ) && $# -ge 2 && "$2" != --* && "$port_explicit" = false ]] || abort 'port is install/restore-only'; port="$2"; port_explicit=true; shift 2 ;;
+    --to) [[ "$command_name" = upgrade && $# -ge 2 && "$2" =~ ^[0-9a-f]{40}$ && -z "$upgrade_sha" ]] || abort 'upgrade requires one exact target SHA'; upgrade_sha="$2"; shift 2 ;;
     --checkpoint) [[ "$command_name" = restore && $# -ge 2 && "$2" = /* && -z "$checkpoint_path" ]] || abort 'supply one absolute restore checkpoint path'; checkpoint_path="$2"; shift 2 ;;
     --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
     --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
@@ -137,6 +141,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 fresh_context "$project_name"
+if [[ "$command_name" = upgrade ]]; then
+  [[ "$project_explicit" = true && -n "$upgrade_sha" ]] || abort 'upgrade requires explicit --project and --to'
+fi
 if [[ "$command_name" = restore ]]; then
   [[ "$project_explicit" = true && "$port_explicit" = true && -n "$checkpoint_path" ]] ||
     abort 'restore requires explicit --project, --port and --checkpoint'
@@ -191,12 +198,33 @@ mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
 exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
+if [[ "$command_name" = upgrade ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'upgrade requires a completed native target'
+  cli_banner "Native application upgrade"
+  cli_field Target "$project"
+  cli_field "Reviewed source" "$upgrade_sha"
+  cli_status ACTION "Exit web, drain queues, and retain original recovery custody."
+  stage="Compatibility, paired checkpoint and application upgrade"
+  life upgrade "$upgrade_sha"
+  cli_status PASS "Application schema and registration admitted; workers/web not started."
+  cli_field "Rollback checkpoint" "$(cat "$state/upgrade-checkpoint")"
+  cli_status ACTION "Use ./kaori start --project $project from the upgraded checkout after review."
+  exit 0
+fi
+if [[ "$command_name" = stop && -f "$state/upgrade-pending" ]]; then
+  stage="Failed upgrade shutdown"
+  life native-stop-failed-upgrade
+  cli_status INFO "Preserve the failed target; use independent restore at the checkpoint source."
+  exit 0
+fi
 if [[ "$command_name" = backup ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
      "$(cat "$state/install-mode")" = native ]] || abort 'backup requires a completed native target'
   cli_banner "Native paired backup"
   cli_field Target "$project"
   cli_status ACTION "Stop foreground web, drain queues and exclude external writers before capture."
+  cli_status ACTION "Live startup equivalence requires transient native root authority; never record input."
   stage="Quiesced checkpoint capture"
   life native-checkpoint
   cli_status PASS "Checkpoint captured; recoverability still requires local restore UAT"

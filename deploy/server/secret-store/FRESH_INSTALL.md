@@ -236,3 +236,26 @@ The original source must remain stopped. No automated replay of partial
 recovery, no native initialization, no raw ENV recovery. Retain failed
 targets and receipts for diagnosis. This is source implementation pending
 local executable tests and consolidated recovery UAT, not CI admission.
+
+
+### Native application upgrade candidate (#5640)
+
+    ./kaori upgrade --project SOURCE_PROJECT --to REVIEWED_DESCENDANT_SHA
+
+Use a clean isolated detached checkout at the recorded installed source.
+This is an application/schema upgrade only: changes to the local deployment
+contract, provider startup authority, dependencies or existing migration
+history are refused. Confirm job drain and original custody; live startup
+material equivalence is checked against exact current native KV values
+using transient scoped read tokens before quiesced capture. After the
+paired checkpoint, the explicit descendant is checked out and the existing
+migration-only job runs. Provider unseal with original shares, registration,
+schema/runtime ACL and frontend checks precede final source publication.
+Workers and web remain stopped; start explicitly after review.
+
+On partial upgrade failure, preserve the marker and checkpoint. Use
+`./kaori stop --project SOURCE_PROJECT` to stop the failed target without
+deleting anything. Restore the retained checkpoint in a new checkout of
+the original source with a unique project and port; never downgrade the
+mutated database in place. Native provider image upgrades remain out of
+scope. This is a local source candidate; no actual UAT or CI admission.

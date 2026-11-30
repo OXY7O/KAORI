@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -375,9 +375,74 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
       abort 'restored canonical identity does not match checkpoint'
 }
 
+unseal_existing_native() {
+  local status rc attempt
+    for ((attempt=0; attempt<15; attempt++)); do
+      status=$("${compose[@]}" exec -T secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+      [[ "$rc" = 0 || "$rc" = 2 ]] && break
+      sleep 2
+    done
+    for ((attempt=0; attempt<5; attempt++)); do
+      [[ "$rc" = 0 || "$rc" = 2 ]] &&
+        grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
+        abort 'restored OpenBao must be initialized; never initialize recovery storage'
+      if [[ "$rc" = 0 ]]; then break; fi
+      grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
+        abort 'unqualified recovery seal state'
+      echo 'Use an original authorized recovery share in the hidden native prompt.'
+      "${compose[@]}" exec secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal
+      status=$("${compose[@]}" exec -T secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+    done
+    verify_native_ready
+}
+
+qualify_native_checkpoint_material() {
+    # Reject retired application inputs; arbitrary ENV is never archived.
+    [[ -f "$root/.env" && ! -L "$root/.env" && -r "$root/.env" ]] ||
+      abort 'native application configuration unavailable'
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS|RESOLVER_TOKEN_SIGNING_KEY|DATABASE_URL|ADMIN_PASSWORD|REPORT_S3_ACCESS_KEY_ID|REPORT_S3_SECRET_ACCESS_KEY|ARCHIVE_S3_ACCESS_KEY_ID|ARCHIVE_S3_SECRET_ACCESS_KEY|KAORI_LDAP_BIND_PASSWORD|KAORI_GOOGLE_CLIENT_SECRET|KAORI_GITHUB_CLIENT_SECRET)[[:space:]]*=' "$root/.env"; then
+      abort 'retired application secret assignments present in native ENV'
+    fi
+    native_versions=$("${compose[@]}" exec -T -u vscode workspace python -c '
+from run import app
+from app.security.protected_startup_material import parse_version, read_protected_material
+from app.security.flask_signing_key import qualify_signing_payload as flask_key
+from app.security.integration_keyring_material import qualify_keyring_payload
+from app.security.resolver_signing_key import qualify_signing_payload as resolver_key
+from app.security.runtime_connection_material import qualify_database_payload
+scopes = (
+    ("FLASK", "FLASK_SIGNING_KEY_FILE", flask_key),
+    ("INTEGRATION", "INTEGRATION_KEYRING_FILE", qualify_keyring_payload),
+    ("RESOLVER", "RESOLVER_SIGNING_KEY_FILE", resolver_key),
+    ("DATABASE", "DATABASE_MATERIAL_FILE", qualify_database_payload),
+)
+try:
+    for prefix, path_key, qualify in scopes:
+        version = parse_version(app.config[prefix + "_OPENBAO_VERSION"])
+        qualify(read_protected_material(app.config[path_key], version=version))
+        print(f"{prefix}_OPENBAO_VERSION={version}")
+except Exception:
+    raise SystemExit("ABORT: native startup delivery is unqualified") from None
+')
+    # Require exactly one reference for each scope, no extra output.
+    [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'unexpected native version reference output'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+      [[ $(grep -Ec "^$prefix"_OPENBAO_VERSION'=[1-9][0-9]*$' <<< "$native_versions") = 1 ]] ||
+        abort 'unexpected native version reference output'
+    done
+    mapfile -t version_refs <<< "$native_versions"
+    [[ -t 0 && -t 1 && -t 2 ]] || abort 'native checkpoint requires private terminal for live KV equivalence'
+    "${compose[@]}" run --rm --no-deps native-startup-compare --compare "$cluster_id" "${version_refs[@]}"
+}
+
 if [[ "$(cat "$state/install-mode")" = native ]]; then
   case "$action" in
-    backup|upgrade|restore) abort "native paired recovery/upgrade must be separately admitted; do not use ENV checkpoint/restore" ;;
+    backup|restore) abort "native paired recovery/upgrade must be separately admitted; do not use ENV checkpoint/restore" ;;
   esac
 fi
 
@@ -554,39 +619,7 @@ except Exception:
     verify_registration
     verify_storage
     verify_app
-    # Reject retired application inputs; arbitrary ENV is never archived.
-    [[ -f "$root/.env" && ! -L "$root/.env" && -r "$root/.env" ]] ||
-      abort 'native application configuration unavailable'
-    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS|RESOLVER_TOKEN_SIGNING_KEY|DATABASE_URL|ADMIN_PASSWORD|REPORT_S3_ACCESS_KEY_ID|REPORT_S3_SECRET_ACCESS_KEY|ARCHIVE_S3_ACCESS_KEY_ID|ARCHIVE_S3_SECRET_ACCESS_KEY|KAORI_LDAP_BIND_PASSWORD|KAORI_GOOGLE_CLIENT_SECRET|KAORI_GITHUB_CLIENT_SECRET)[[:space:]]*=' "$root/.env"; then
-      abort 'retired application secret assignments present in native ENV'
-    fi
-    native_versions=$("${compose[@]}" exec -T -u vscode workspace python -c '
-from run import app
-from app.security.protected_startup_material import parse_version, read_protected_material
-from app.security.flask_signing_key import qualify_signing_payload as flask_key
-from app.security.integration_keyring_material import qualify_keyring_payload
-from app.security.resolver_signing_key import qualify_signing_payload as resolver_key
-from app.security.runtime_connection_material import qualify_database_payload
-scopes = (
-    ("FLASK", "FLASK_SIGNING_KEY_FILE", flask_key),
-    ("INTEGRATION", "INTEGRATION_KEYRING_FILE", qualify_keyring_payload),
-    ("RESOLVER", "RESOLVER_SIGNING_KEY_FILE", resolver_key),
-    ("DATABASE", "DATABASE_MATERIAL_FILE", qualify_database_payload),
-)
-try:
-    for prefix, path_key, qualify in scopes:
-        version = parse_version(app.config[prefix + "_OPENBAO_VERSION"])
-        qualify(read_protected_material(app.config[path_key], version=version))
-        print(f"{prefix}_OPENBAO_VERSION={version}")
-except Exception:
-    raise SystemExit("ABORT: native startup delivery is unqualified") from None
-')
-    # Require exactly one reference for each scope, no extra output.
-    [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'unexpected native version reference output'
-    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
-      [[ $(grep -Ec "^$prefix"_OPENBAO_VERSION'=[1-9][0-9]*$' <<< "$native_versions") = 1 ]] ||
-        abort 'unexpected native version reference output'
-    done
+    qualify_native_checkpoint_material
     confirm 'Confirm web stopped, job drain, external writer exclusion and private checkpoint custody'
     stop_writers
     checkpoint
@@ -612,26 +645,81 @@ except Exception:
       abort 'target source is unavailable; fetch reviewed source first'
     git -C "$root" merge-base --is-ancestor "$installed_sha" "$target_sha" ||
       abort 'upgrade source must descend from recorded installation'
+    native_upgrade=false
+    if [[ "$(cat "$state/install-mode")" = native ]]; then
+      native_upgrade=true
+      [[ -t 0 && -t 1 && -t 2 ]] || abort 'native upgrade requires private terminal'
+      # Bounded application/schema upgrade, not a deployment/provider transition.
+      git -C "$root" diff --quiet "$installed_sha" "$target_sha" -- \
+        .devcontainer deploy scripts/devcontainer scripts/init_db.sh scripts/wait_for_db.py \
+        Dockerfile docker compose.yml .env.example .env.production.example requirements kaori \
+        app/security app/config app/integrations/secrets_management/secrets_pki/providers/openbao ||
+        abort 'native upgrade changes deployment or startup authority; separate admission required'
+      git -C "$root" diff --quiet --diff-filter=DMRTUXB "$installed_sha" "$target_sha" -- migrations ||
+        abort 'existing migration history changed; separate admission required'
+    fi
     verify_storage
     verify_app
     verify_registration
     confirm 'Confirm job drain, reviewed app upgrade and retained paired checkpoint'
+    if [[ "$native_upgrade" = true ]]; then qualify_native_checkpoint_material; fi
     stop_writers
     # Do not use a command substitution: failures inside checkpoint must
     # propagate under errexit before any migration or source transition.
     checkpoint
     backup=$(cat "$state/latest-checkpoint")
     printf 'Pre-upgrade paired checkpoint: %s\n' "$backup"
+    if [[ "$native_upgrade" = true ]]; then
+      printf '%s\n' "$installed_sha" > "$state/upgrade-source-before"
+      printf '%s\n' "$backup" > "$state/upgrade-checkpoint"
+    fi
     printf '%s\n' "$target_sha" > "$state/upgrade-pending"
     git -C "$root" switch --detach "$target_sha"
+    "${compose[@]}" config --quiet
     "${compose[@]}" run --rm --no-deps --build db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
     "${compose[@]}" up -d --no-deps --build --force-recreate workspace
     prepare_frontend
     verify_app
-    printf '%s\n' "$target_sha" > "$state/installed-source"
+    if [[ "$native_upgrade" = true ]]; then
+      # The checkpoint sealed OpenBao. Qualify original identity before
+      # publishing the new source; never initialize or replace the cluster.
+      "${compose[@]}" up -d --no-deps --no-recreate secret-store
+      unseal_existing_native
+      verify_registration
+      verify_storage
+      verify_app
+      printf '%s %s\n' "$target_sha" "$cluster_id" > "$state/native-upgrade-admitted"
+    fi
+    printf '%s\n' "$target_sha" > "$state/installed-source.tmp"
+    mv -- "$state/installed-source.tmp" "$state/installed-source"
     : > "$state/worker-recreate-pending"
     rm -f -- "$state/upgrade-pending"
-    echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
+    echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, then verify actual worker and web UAT.'
+    ;;
+  native-stop-failed-upgrade)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       "$(cat "$state/install-mode")" = native &&
+       -f "$state/upgrade-pending" && -f "$state/upgrade-source-before" &&
+       -f "$state/upgrade-checkpoint" ]] ||
+      abort 'failed native upgrade shutdown requires retained upgrade receipts'
+    before=$(cat "$state/upgrade-source-before")
+    pending=$(cat "$state/upgrade-pending")
+    [[ "$before" =~ ^[0-9a-f]{40}$ && "$pending" =~ ^[0-9a-f]{40}$ &&
+       ( "$source_sha" = "$before" || "$source_sha" = "$pending" ) ]] ||
+      abort 'failed upgrade source identity mismatch'
+    require_clean
+    confirm 'Confirm failed upgrade shutdown for independent rollback; retain all data and receipts'
+    # Use reviewed project labels rather than the potentially changed
+    # application model. Stop only containers carrying the exact target.
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    if [[ -n "$running" ]]; then
+      mapfile -t ids <<< "$running"
+      docker_local stop "${ids[@]}"
+    fi
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    [[ -z "$running" ]] || abort 'failed upgrade target still active'
+    printf 'Rollback checkpoint: %s\n' "$(cat "$state/upgrade-checkpoint")"
+    echo 'FAILED_UPGRADE_STOPPED=PASS; restore into a new target at checkpoint source; no in-place downgrade.'
     ;;
   native-admit-recovery)
     [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
@@ -734,28 +822,7 @@ except Exception:
     confirm 'Confirm original unseal shares, recovery root custody and continued source exclusion'
     verify_storage
     "${compose[@]}" up -d --no-deps --no-recreate secret-store
-    for ((attempt=0; attempt<15; attempt++)); do
-      status=$("${compose[@]}" exec -T secret-store env \
-        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
-        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
-      [[ "$rc" = 0 || "$rc" = 2 ]] && break
-      sleep 2
-    done
-    for ((attempt=0; attempt<5; attempt++)); do
-      [[ "$rc" = 0 || "$rc" = 2 ]] &&
-        grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
-        abort 'restored OpenBao must be initialized; never initialize recovery storage'
-      if [[ "$rc" = 0 ]]; then break; fi
-      grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
-        abort 'unqualified recovery seal state'
-      echo 'Use an original authorized recovery share in the hidden native prompt.'
-      "${compose[@]}" exec secret-store env \
-        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal
-      status=$("${compose[@]}" exec -T secret-store env \
-        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
-        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
-    done
-    verify_native_ready
+    unseal_existing_native
     verify_peer_inactive
     : > "$state/native-material-attempted"
     "${compose[@]}" run --rm --no-deps native-startup-recover --recover "$cluster_id" "${versions[@]}"

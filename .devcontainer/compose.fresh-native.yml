@@ -259,3 +259,29 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: "no"
+
+  native-startup-compare:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"

@@ -19,7 +19,7 @@ def test_shell_syntax():
 def test_help_and_version_do_not_require_docker():
     help_result = cli('--help')
     assert help_result.returncode == 0
-    assert all(name in help_result.stdout for name in ('install', 'resume', 'status', 'doctor', 'logs', 'backup', 'restore'))
+    assert all(name in help_result.stdout for name in ('install', 'resume', 'status', 'doctor', 'logs', 'backup', 'restore', 'upgrade'))
     version = cli('--version')
     assert version.returncode == 0
     assert version.stdout.strip() == (ROOT / 'VERSION').read_text().strip()
@@ -159,3 +159,16 @@ def test_backup_restore_wiring_uses_existing_guarded_lifecycle():
     assert 'workers and web not started' in restore
     assert 'life bootstrap' not in restore
     assert 'operator init' not in restore
+
+
+@pytest.mark.parametrize('args', [
+    ('upgrade', '--project', 'kaori-dev-fresh-example'),
+    ('upgrade', '--to', 'a' * 40),
+    ('upgrade', '--project', 'kaori-dev-fresh-example', '--to', 'main'),
+    ('upgrade', '--project', 'kaori-dev-fresh-example', '--to', 'a' * 40),
+    ('status', '--to', 'a' * 40),
+])
+def test_upgrade_requires_exact_target_and_private_terminal(args):
+    result = cli(*args)
+    assert result.returncode != 0
+    assert 'ABORT' in result.stderr
