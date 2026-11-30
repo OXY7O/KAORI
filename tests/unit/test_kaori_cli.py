@@ -19,7 +19,7 @@ def test_shell_syntax():
 def test_help_and_version_do_not_require_docker():
     help_result = cli('--help')
     assert help_result.returncode == 0
-    assert all(name in help_result.stdout for name in ('install', 'resume', 'status', 'doctor', 'logs'))
+    assert all(name in help_result.stdout for name in ('install', 'resume', 'status', 'doctor', 'logs', 'backup', 'restore'))
     version = cli('--version')
     assert version.returncode == 0
     assert version.stdout.strip() == (ROOT / 'VERSION').read_text().strip()
@@ -122,3 +122,40 @@ def test_logs_use_only_scoped_compose_without_writer_lock():
     assert 'Foreground Flask output remains in its original terminal' in logs
     assert 'flock' not in logs
     assert 'life ' not in logs
+
+
+@pytest.mark.parametrize('args', [
+    ('restore', '--project', 'kaori-dev-fresh-recovery'),
+    ('restore', '--port', '5501', '--checkpoint', '/private/checkpoint'),
+    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501'),
+    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5000', '--checkpoint', '/private/checkpoint'),
+    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--checkpoint', 'relative'),
+    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--checkpoint', '/private/checkpoint'),
+    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--port', '5502'),
+    ('backup', '--checkpoint', '/private/checkpoint'),
+    ('backup', '--port', '5501'),
+    ('backup',),
+])
+def test_backup_restore_argument_and_private_terminal_guards(args):
+    result = cli(*args)
+    assert result.returncode != 0
+    assert 'ABORT' in result.stderr
+
+
+def test_backup_restore_wiring_uses_existing_guarded_lifecycle():
+    source = (ROOT / 'kaori').read_text()
+    backup = source.split('if [[ "$command_name" = backup ]]; then', 1)[1].split('if [[ "$command_name" = restore ]]; then', 1)[0]
+    assert 'life native-checkpoint' in backup
+    assert 'latest-checkpoint' in backup
+    assert 'recoverability still requires local restore UAT' in backup
+    restore = source.split('cli_banner "Native independent restore"', 1)[1].split('if [[ "$command_name" = start', 1)[0]
+    stages = (
+        'life prepare-native-recovery "$port" "$checkpoint_path"',
+        'life native-restore-data "$checkpoint_path"',
+        'life native-recover-material',
+        'life native-admit-recovery',
+    )
+    assert [restore.index(stage) for stage in stages] == sorted(restore.index(stage) for stage in stages)
+    assert 'workers and web not started' in restore
+    assert 'life bootstrap' not in restore
+    assert 'operator init' not in restore

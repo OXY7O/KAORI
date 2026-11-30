@@ -209,3 +209,30 @@ and may contain sensitive data; do not record or share raw output. No
 redaction guarantee is implied. The foreground Flask process writes to
 its original terminal rather than the Compose workspace container log.
 Like status/doctor, logs do not acquire the lifecycle writer lock.
+
+
+### Native paired backup and restore CLI (#5640)
+
+Local candidate only; do not use on the primary DevContainer or production.
+On a completed native target, exit foreground Flask, drain jobs and exclude
+external writers before `./kaori backup --project SOURCE_PROJECT`. This
+captures the private paired checkpoint and leaves the app/Secret Store
+stopped with PostgreSQL and Redis running. Keep the checkpoint path and
+independent original recovery shares/root custody. Use `./kaori stop` on
+the source before restoring, or `./kaori start` if returning it to service.
+
+In a separate clean checkout of the exact checkpoint SHA, choose a new
+project and explicit unused port, and use:
+
+    ./kaori restore --project NEW_PROJECT --port NEW_PORT --checkpoint /absolute/private/checkpoint
+
+The wizard preflights the private native manifest before allocating a
+target, revalidates at data restore, then guides original-share unseal,
+protected re-delivery and restricted database role reconciliation. A
+successful restore admits the existing application but leaves workers and
+foreground web stopped; after non-secret configuration review, use
+`./kaori start --project NEW_PROJECT` and verify original login and doctor.
+The original source must remain stopped. No automated replay of partial
+recovery, no native initialization, no raw ENV recovery. Retain failed
+targets and receipts for diagnosis. This is source implementation pending
+local executable tests and consolidated recovery UAT, not CI admission.

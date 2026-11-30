@@ -245,7 +245,7 @@ The engineering-only recovery preparation uses a new checkout of the exact
 checkpoint source and a distinct project and loopback port. Stop every
 source container first; retain the original target and recovery shares.
 
-    bash scripts/devcontainer/lifecycle.sh prepare-native-recovery NEW_PROJECT NEW_PORT
+    bash scripts/devcontainer/lifecycle.sh prepare-native-recovery NEW_PROJECT NEW_PORT /absolute/private/checkpoint
     bash scripts/devcontainer/lifecycle.sh native-restore-data NEW_PROJECT /absolute/private/checkpoint
 
 Preparation creates independent PostgreSQL roots, TLS and empty storage,
@@ -316,3 +316,18 @@ and verify original login, actual worker replies, Beat execution and browser
 acceptance. Additional non-secret configuration and external integrations
 require independent review before activation. This candidate is not actual
 local UAT or production admission. CI remains HOLD.
+
+
+### Canonical local CLI integration
+
+Use `./kaori backup` and `./kaori restore --project NEW_PROJECT --port NEW_PORT
+--checkpoint /absolute/private/checkpoint` from the exact respective
+source and recovery checkouts. The CLI delegates to the existing guarded
+lifecycle; it is not another mutation engine. Preparation validates the
+checkpoint before allocating a new target and restore revalidates it
+before database writes. Backup leaves DB/Redis running, so fully stop the
+source before activating the recovery peer. The successful restore
+handoff is admitted application configuration with workers/web stopped,
+not human recovery acceptance. No automatic retry of partially mutated
+targets. Native upgrade remains separately held. See FRESH_INSTALL.md
+for the supported local candidate workflow and remaining UAT.

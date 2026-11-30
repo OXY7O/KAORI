@@ -7,9 +7,58 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 action="$1"
 fresh_context "$2"
 shift 2
+source_sha=$(git -C "$root" rev-parse HEAD)
+
+validate_native_backup() {
+  local requested="$1" recovery_port="$2" file prefix
+  local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image checkpoint-format startup-versions web-port)
+  backup=$(cd -- "$requested" && pwd -P)
+  [[ "$requested" = "$backup" && "$requested" = /* && ! -L "$requested" &&
+     "$(stat -c %u "$backup")" = "$(id -u)" && "$(stat -c %a "$backup")" = 700 ]] ||
+    abort 'native checkpoint requires a canonical absolute owner-only directory'
+  for file in "${manifest[@]}" SHA256SUMS; do
+    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" &&
+       "$(stat -c %u "$backup/$file")" = "$(id -u)" && "$(stat -c %a "$backup/$file")" = 600 ]] ||
+      abort 'native checkpoint is incomplete or not private'
+  done
+  [[ $(find "$backup" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l) = 11 ]] ||
+    abort 'unexpected native checkpoint files'
+  (cd "$backup"; sha256sum "${manifest[@]}" | cmp -s - SHA256SUMS) ||
+    abort 'native checkpoint checksum mismatch'
+  [[ "$(cat "$backup/checkpoint-format")" = native-v1 &&
+     "$(cat "$backup/provider-image")" = "$image" &&
+     "$(cat "$backup/source-sha")" = "$source_sha" ]] ||
+    abort 'native restore requires exact format, source and pinned provider image'
+  source_project=$(cat "$backup/source-project")
+  cluster_id=$(cat "$backup/cluster-id")
+  [[ "$source_project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$source_project" != "$project" &&
+     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'invalid or same-target native recovery identity'
+  check_port "$(cat "$backup/web-port")"
+  check_port "$recovery_port"
+  [[ "$(cat "$backup/web-port")" != "$recovery_port" ]] ||
+    abort 'native recovery requires a separate loopback port'
+  native_versions=$(cat "$backup/startup-versions")
+  [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'invalid native version references'
+  for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+    [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" <<< "$native_versions") = 1 ]] ||
+      abort 'invalid native version references'
+  done
+  local running
+  running=$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")
+  [[ -z "$running" ]] || abort 'stop all source target containers before native recovery'
+}
+
 case "$action" in
   fresh|fresh-native|prepare-recovery|prepare-native-recovery)
-    [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
+    if [[ "$action" = prepare-native-recovery ]]; then
+      [[ $# -eq 2 ]] || abort 'supply alternate loopback web port and absolute native checkpoint'
+      git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+        abort 'native recovery preparation requires a clean exact source'
+      validate_native_backup "$2" "$1"
+    else
+      [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
+    fi
     options=()
     if [[ "$action" = prepare-recovery ]]; then options=(--prepare-recovery); fi
     if [[ "$action" = fresh-native ]]; then options=(--native); fi
@@ -30,7 +79,6 @@ compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 workers=(inventory-worker registry-security-worker maintenance-worker runtime-worker validation-worker
   analytics-worker reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker beat)
 writers=(workspace "${workers[@]}" db-first-run db-bootstrap secret-store)
-source_sha=$(git -C "$root" rev-parse HEAD)
 
 require_clean() {
   git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
@@ -238,45 +286,6 @@ validate_backup() {
     abort 'stop the source target before restoring its provider identity'
 }
 
-validate_native_backup() {
-  local requested="$1" file prefix
-  local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image checkpoint-format startup-versions web-port)
-  backup=$(cd -- "$requested" && pwd -P)
-  [[ "$requested" = "$backup" && "$requested" = /* && ! -L "$requested" &&
-     "$(stat -c %u "$backup")" = "$(id -u)" && "$(stat -c %a "$backup")" = 700 ]] ||
-    abort 'native checkpoint requires a canonical absolute owner-only directory'
-  for file in "${manifest[@]}" SHA256SUMS; do
-    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" &&
-       "$(stat -c %u "$backup/$file")" = "$(id -u)" && "$(stat -c %a "$backup/$file")" = 600 ]] ||
-      abort 'native checkpoint is incomplete or not private'
-  done
-  [[ $(find "$backup" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l) = 11 ]] ||
-    abort 'unexpected native checkpoint files'
-  (cd "$backup"; sha256sum "${manifest[@]}" | cmp -s - SHA256SUMS) ||
-    abort 'native checkpoint checksum mismatch'
-  [[ "$(cat "$backup/checkpoint-format")" = native-v1 &&
-     "$(cat "$backup/provider-image")" = "$image" &&
-     "$(cat "$backup/source-sha")" = "$source_sha" ]] ||
-    abort 'native restore requires exact format, source and pinned provider image'
-  source_project=$(cat "$backup/source-project")
-  cluster_id=$(cat "$backup/cluster-id")
-  [[ "$source_project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$source_project" != "$project" &&
-     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
-    abort 'invalid or same-target native recovery identity'
-  check_port "$(cat "$backup/web-port")"
-  [[ "$(cat "$backup/web-port")" != "$(cat "$state/web-port")" ]] ||
-    abort 'native recovery requires a separate loopback port'
-  native_versions=$(cat "$backup/startup-versions")
-  [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'invalid native version references'
-  for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
-    [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" <<< "$native_versions") = 1 ]] ||
-      abort 'invalid native version references'
-  done
-  local running
-  running=$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")
-  [[ -z "$running" ]] || abort 'stop all source target containers before native recovery'
-}
-
 restore_keys() {
   # Keep the new target DB authentication and port. Preserve exact key
   # assignments from the checkpoint without printing or passing values in argv.
@@ -474,7 +483,8 @@ except Exception:
     confirm 'Confirm web stopped, queues drained, and external writers disconnected'
     stop_writers
     "${compose[@]}" stop redis db
-    [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    [[ -z "$running" ]] ||
       abort 'unexpected running target services; inspect before continuing'
     echo 'TARGET_STOPPED=PASS; containers, volumes and recovery custody preserved.'
     ;;
@@ -756,7 +766,7 @@ except Exception:
       abort 'native restore requires a separately prepared virgin native recovery target'
     require_clean
     [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
-    validate_native_backup "$1"
+    validate_native_backup "$1" "$(cat "$state/web-port")"
     verify_peer_inactive
     confirm 'Confirm isolated native data restore, original recovery custody and stopped source'
     restore_payloads

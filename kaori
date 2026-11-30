@@ -22,19 +22,23 @@ Usage: ./kaori COMMAND [OPTIONS]
   status     Display target container state without secret values
   doctor     Verify worker replies, Beat and local HTTP readiness
   logs       Inspect recent logs for one named local service (private terminal)
+  backup     Capture a private, quiesced native paired checkpoint (local candidate)
+  restore    Recover into a separate virgin target (local candidate)
   version    Display checkout product version
   help       Display this help
 
-Options for install/resume/start/stop/restart/status/doctor/logs:
+Options for local lifecycle:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
-  --port PORT      Local web port (default: 5500; install only)
+  --port PORT      Local web port (install default: 5500; explicit for restore)
+  --checkpoint PATH  Canonical absolute native checkpoint directory (restore only)
   --service NAME   Required for logs (one runtime service)
   --tail N         1-1000 log lines (default: 100; logs only)
 
 Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
 
 Local review candidate only. Existing production and primary DevContainer
-are not targeted. Native backup/restore/upgrade are not admitted yet.
+are not targeted. Native backup/restore require consolidated local UAT.
+Native upgrade is not available yet.
 EOF
 }
 
@@ -43,7 +47,7 @@ fail_stage() {
   cli_status FAIL "$stage. Preserve the target; no reset or automatic rollback." >&2
   printf 'Inspect: ./kaori status --project %s\n' "$project" >&2
   case "$command_name" in
-    stop|restart|start) printf 'Inspect lifecycle state before start/resume; no automatic retry.\n' >&2 ;;
+    stop|restart|start|backup|restore) printf 'Inspect lifecycle state and retained receipts; no automatic retry.\n' >&2 ;;
     *) printf 'Resume only an admitted boundary: ./kaori resume --project %s\n' "$project" >&2 ;;
   esac
 }
@@ -112,23 +116,32 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|start|stop|restart|status|doctor|logs) ;;
+  install|resume|start|stop|restart|status|doctor|logs|backup|restore) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
 port=5500
+project_explicit=false
+port_explicit=false
+checkpoint_path=''
 log_service=''
 log_tail=100
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --project) [[ $# -ge 2 && "$2" != --* ]] || abort 'missing project'; project_name="$2"; shift 2 ;;
-    --port) [[ "$command_name" = install && $# -ge 2 && "$2" != --* ]] || abort 'port is install-only'; port="$2"; shift 2 ;;
+    --project) [[ $# -ge 2 && "$2" != --* && "$project_explicit" = false ]] || abort 'supply one project'; project_name="$2"; project_explicit=true; shift 2 ;;
+    --port) [[ ( "$command_name" = install || "$command_name" = restore ) && $# -ge 2 && "$2" != --* && "$port_explicit" = false ]] || abort 'port is install/restore-only'; port="$2"; port_explicit=true; shift 2 ;;
+    --checkpoint) [[ "$command_name" = restore && $# -ge 2 && "$2" = /* && -z "$checkpoint_path" ]] || abort 'supply one absolute restore checkpoint path'; checkpoint_path="$2"; shift 2 ;;
     --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
     --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
     *) abort 'unknown option' ;;
   esac
 done
 fresh_context "$project_name"
+if [[ "$command_name" = restore ]]; then
+  [[ "$project_explicit" = true && "$port_explicit" = true && -n "$checkpoint_path" ]] ||
+    abort 'restore requires explicit --project, --port and --checkpoint'
+  check_port "$port"
+fi
 if [[ "$command_name" = logs ]]; then
   # Logs may contain sensitive provider/application data. Do not persist,
   # aggregate, export or claim to redact arbitrary service log output.
@@ -178,6 +191,49 @@ mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
 exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
+if [[ "$command_name" = backup ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'backup requires a completed native target'
+  cli_banner "Native paired backup"
+  cli_field Target "$project"
+  cli_status ACTION "Stop foreground web, drain queues and exclude external writers before capture."
+  stage="Quiesced checkpoint capture"
+  life native-checkpoint
+  cli_status PASS "Checkpoint captured; recoverability still requires local restore UAT"
+  cli_field Checkpoint "$(cat "$state/latest-checkpoint")"
+  cli_status INFO "Application writers and Secret Store stopped; PostgreSQL and Redis remain running."
+  cli_status INFO "Use stop before restoring to another target, or start to return this source to service."
+  exit 0
+fi
+if [[ "$command_name" = restore ]]; then
+  [[ ! -e "$state" && ! -L "$state" ]] ||
+    abort 'restore requires an unused target; preserve any existing or partial recovery'
+  cli_banner "Native independent restore"
+  cli_field Target "$project"
+  cli_field "Application port" "$port"
+  cli_status ACTION "Use a clean checkout of the checkpoint source; stop all original target containers."
+  cli_status ACTION "Keep original recovery shares and root authority in independent custody."
+  stage="Checkpoint validation and isolated preparation"
+  cli_stage 1 4 "$stage"
+  life prepare-native-recovery "$port" "$checkpoint_path"
+  ok
+  stage="Paired data restoration"
+  cli_stage 2 4 "$stage"
+  life native-restore-data "$checkpoint_path"
+  ok
+  stage="Secret Store unseal and protected material recovery"
+  cli_stage 3 4 "$stage"
+  life native-recover-material
+  ok
+  stage="Runtime role reconciliation and application admission"
+  cli_stage 4 4 "$stage"
+  life native-admit-recovery
+  ok
+  cli_status INFO "Recovered application admitted; workers and web not started."
+  cli_status ACTION "Review configuration, then use ./kaori start --project $project and verify original login."
+  cli_status INFO "Keep the source stopped; actual local restore and scheduler UAT remain required."
+  exit 0
+fi
 if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = restart ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
      "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" && -f "$state/installed-source" && -f "$state/cluster-id" ]] ||

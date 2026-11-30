@@ -64,7 +64,7 @@ def test_native_data_restore_reuses_existing_restore_without_startup():
 
 def test_native_checkpoint_validation_precedes_restore_and_rejects_legacy():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    validator = source.split('validate_native_backup() {', 1)[1].split('restore_keys() {', 1)[0]
+    validator = source.split('validate_native_backup() {', 1)[1].split('case "$action" in', 1)[0]
     assert 'sha256sum "${manifest[@]}" | cmp -s - SHA256SUMS' in validator
     assert 'native-v1' in validator
     assert 'source-sha' in validator
@@ -111,3 +111,13 @@ def test_native_recovery_admission_requires_role_and_registration_before_publica
     assert 'db-first-run' not in action
     assert 'up -d --no-deps workspace' in action
     assert 'workers remain stopped' in action
+
+
+def test_native_prepare_preflights_checkpoint_before_allocating_resources():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    prepare = source.split('case "$action" in', 1)[1].split('[[ -d "$state"', 1)[0]
+    assert 'validate_native_backup "$2" "$1"' in prepare
+    assert prepare.index('validate_native_backup "$2" "$1"') < prepare.index('exec bash')
+    validator = source.split('validate_native_backup() {', 1)[1].split('case "$action" in', 1)[0]
+    assert 'check_port "$recovery_port"' in validator
+    assert 'cat "$state/web-port"' not in validator
