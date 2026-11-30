@@ -691,3 +691,24 @@ full native host Compose model, actual consumer UID, drained selective
 recreation, native reads, Report regression, historical archive verification/
 download and rollback before acceptance. Do not reset or recreate DB/Redis.
 Consolidate the temporary overlay and retire migration-only tooling under #5624.
+
+
+### Coordinated DevContainer runtime cutover (#5626)
+
+All seven identified application scopes have operator publication and comparison
+evidence; only Report was persistently active at this checkpoint. The temporary
+startup overlay appends after Report and Archive overlays, scopes LDAP ID 1 to
+workspace, and selects four qualified protected startup envelopes across the
+workspace, ten workers and Beat. Process-only loading prevents a second dotenv
+read. Existing PostgreSQL wait/schema gate reads the same pinned protected
+runtime envelope without exporting its URI; independent migration/bootstrap
+jobs retain their existing source and are not recreated. Existing mandatory
+Compose interpolation remains transitional until #5624. No database role,
+schema, password, Redis or OpenBao storage mutation. Do not activate before
+actual consumer UID/mount, source checkpoint, native expiry, drain, isolated
+startup and LDAP bind qualification. Staged files are protected deployment
+copies, not a native refresh/recovery system; independent recovery and durable
+version-aware delivery remain required. Redis URLs are unauthenticated in
+this development environment and are not migrated as secrets. Google/GitHub
+absent; ADMIN_PASSWORD is bootstrap-only and must be retired from steady-state
+consumers after acceptance. No production admission.
