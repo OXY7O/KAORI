@@ -25,7 +25,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
   restore    Recover into a separate virgin target (local candidate)
   upgrade    Upgrade reviewed descendant application/schema (local candidate)
-  config     Inspect/validate/diff/enroll bounded local configuration (candidate)
+  config     Inspect/enroll/apply/rollback bounded local configuration (candidate)
   version    Display checkout product version
   help       Display this help
 
@@ -183,7 +183,8 @@ fi
 if [[ "$command_name" = doctor ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
      "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" &&
-     ! -e "$state/upgrade-pending" && -f "$state/installed-source" && -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable'
+     ! -e "$state/upgrade-pending" && ! -e "$state/config-pending" && ! -L "$state/config-pending" &&
+     -f "$state/installed-source" && -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable or configuration transaction pending'
   [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
     abort 'checkout differs from installed source'
   port=$(cat "$state/web-port")
@@ -295,6 +296,9 @@ if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = res
   stage="Existing infrastructure startup"
   life start
   cli_status PASS "Existing infrastructure started; no initialization or migration"
+fi
+if [[ -e "$state/config-pending" || -L "$state/config-pending" ]]; then
+  abort 'pending configuration transaction; inspect and use config rollback only at a verified boundary'
 fi
 if [[ -e "$state/upgrade-pending" || -e "$state/native-restore-pending" ]]; then
   abort 'pending upgrade or recovery; inspect or stop target, never resume partial mutation'

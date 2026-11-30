@@ -73,8 +73,32 @@ source/cluster binding in the private target state. It refuses to overwrite
 an existing baseline or enroll drift. A stale or malformed receipt requires
 inspection, not editing. This is not a runtime configuration admission.
 
-Configuration apply is still explicitly refused until controlled drain,
-targeted recreation, effective runtime verification and configuration
-rollback are implemented and qualified. Do not use ordinary restart as
-an ENV apply mechanism. This candidate does not change server or normal
-DevContainer contracts.
+For the same bounded default profile, the local candidate now implements
+`config apply` and `config rollback`. Stop foreground web and ensure broker
+jobs and external writers are excluded before applying. Do not edit ENV or
+host overrides while a transaction is running. The lifecycle checks the
+reviewed profile keys and selected fresh configuration import in all twelve
+consumers, records a pending non-secret receipt, stops Beat, verifies ten
+workers' active/reserved/scheduled replies are empty, stops and recreates
+only application consumers, and verifies infrastructure container IDs and
+runtime admission before committing the selected value. Broker ready-message
+absence is an operator-confirmed prerequisite, not independently attested by
+worker inspect. Web and real scheduled execution still require separate
+verification. Do not treat this as a general configuration or secret rotation
+mechanism.
+
+    ./kaori config apply --project PROJECT
+
+If the transaction fails, retain the pending receipt and unchanged source.
+The guarded rollback command restores the prior selected value only when the
+same infrastructure is running and all ten workers can be drained or all
+workers are stopped. Partial worker availability requires inspection; no
+automatic rollback, queue purge, volume deletion or receipt editing.
+
+    ./kaori config rollback --project PROJECT
+
+After a successful apply, a later reversal is a new reviewed apply of the
+previous value. Ordinary restart is not an ENV apply mechanism. This
+implementation is a source-review candidate pending executable and actual
+functional qualification; server and normal DevContainer contracts are
+unchanged.

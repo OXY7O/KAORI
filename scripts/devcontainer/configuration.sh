@@ -6,9 +6,9 @@ umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 
 usage() {
-  printf '%s\n' 'Usage: ./kaori config show|validate|diff|enroll --project PROJECT' \
+  printf '%s\n' 'Usage: ./kaori config show|validate|diff|enroll|apply|rollback --project PROJECT' \
     'Candidate: REPORT_STORAGE_STATUS_CACHE_SECONDS (0-300 seconds).' \
-    'Only the generated default native profile is supported; enroll records a non-secret baseline. No apply.'
+    'Only the generated default native profile is supported. Apply/rollback require a stopped web and private terminal.'
 }
 [[ $# -gt 0 ]] || { usage; abort 'select a configuration operation'; }
 if [[ "$1" = help || "$1" = --help ]]; then
@@ -17,9 +17,17 @@ if [[ "$1" = help || "$1" = --help ]]; then
   exit 0
 fi
 operation="$1"
-case "$operation" in show|validate|diff|enroll) ;; apply) abort 'configuration apply is not yet admitted';; *) abort 'unknown configuration operation';; esac
+case "$operation" in show|validate|diff|enroll|apply|rollback|verify-baseline|verify-candidate) ;; *) abort 'unknown configuration operation';; esac
 [[ $# = 3 && "$2" = --project ]] || abort 'configuration requires explicit --project'
 fresh_context "$3"
+if [[ "$operation" = apply || "$operation" = rollback ]]; then
+  [[ -t 0 && -t 1 && -t 2 ]] || abort 'configuration mutation requires a private interactive terminal'
+  [[ -d "$state" && ! -L "$state" ]] || abort 'target state unavailable'
+  command -v flock >/dev/null || abort 'flock required'
+  exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
+  flock -n 7 || abort 'another installation wizard is active'
+  exec bash "$root/scripts/devcontainer/lifecycle.sh" "config-$operation" "$project"
+fi
 [[ -d "$state" && ! -L "$state" &&
    "$(stat -c %u "$state")" = "$(id -u)" && "$(stat -c %a "$state")" = 700 &&
    -f "$state/checkout" && ! -L "$state/checkout" && "$(cat "$state/checkout")" = "$root" &&
@@ -30,6 +38,7 @@ fresh_context "$3"
    ! -e "$state/native-restore-pending" && ! -L "$state/native-restore-pending" ]] ||
   abort 'completed native target without pending lifecycle operations required'
 if [[ "$operation" = enroll ]]; then
+  [[ ! -e "$state/config-pending" && ! -L "$state/config-pending" ]] || abort 'configuration transaction pending'
   [[ -t 0 && -t 1 && -t 2 ]] || abort 'baseline enrollment requires a private interactive terminal'
   command -v flock >/dev/null || abort 'flock required'
   exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
@@ -97,7 +106,8 @@ for name in "${!expected[@]}"; do
   [[ "$name" = "$key" || "${actual[$name]}" = "${expected[$name]}" ]] ||
     abort 'unsupported ENV change; separate configuration review required'
 done
-unset actual expected
+unset actual
+# Expected non-secret profile retained in memory for runtime qualification.
 override="$root/secrets/devcontainer/compose.host-overrides.yml"
 [[ -f "$override" && ! -L "$override" &&
    "$(stat -c %u "$override")" = "$(id -u)" &&
@@ -132,6 +142,37 @@ if [[ "$operation" = enroll && -n "$baseline" ]]; then
   abort 'baseline already enrolled; never overwrite it to hide drift'
 fi
 
+# Internal read-only qualification: compare all generated profile keys and
+# explicit runtime overrides without displaying arbitrary container values.
+# Compare a fresh application configuration import, not a claim about an
+# already running process's internal state. The same exact-source Compose
+# model is used for recreation; no secret value is persisted or hashed.
+if [[ "$operation" = verify-baseline || "$operation" = verify-candidate || "$operation" = enroll ]]; then
+  runtime_expected="$candidate"
+  if [[ "$operation" = verify-baseline ]]; then
+    [[ -n "$baseline" ]] || abort 'configuration baseline required'
+    runtime_expected="$baseline"
+  fi
+  expected[$key]="$runtime_expected"
+  expected[KAORI_CONFIG_ENV_MODE]=process
+  expected[FLASK_SKIP_DOTENV]=1
+  expected[POSTGRES_HOST]=db
+  expected[POSTGRES_INTERNAL_PORT]=5432
+  expected[REPORT_S3_CREDENTIAL_SOURCE]=env
+  expected[ARCHIVE_S3_CREDENTIAL_SOURCE]=env
+  expected[SECRET_KEY_SOURCE]=protected-file
+  expected[FLASK_SIGNING_KEY_FILE]=/run/kaori/startup/flask-signing.json
+  expected[INTEGRATION_CREDENTIAL_KEY_SOURCE]=protected-file
+  expected[INTEGRATION_KEYRING_FILE]=/run/kaori/startup/integration-keyring.json
+  expected[RESOLVER_TOKEN_SIGNING_KEY_SOURCE]=protected-file
+  expected[RESOLVER_SIGNING_KEY_FILE]=/run/kaori/startup/resolver-signing.json
+  expected[DATABASE_URL_SOURCE]=protected-file
+  expected[DATABASE_MATERIAL_FILE]=/run/kaori/startup/postgresql-runtime.json
+  for empty in DATABASE_URL SECRET_KEY INTEGRATION_CREDENTIAL_KEY INTEGRATION_CREDENTIAL_PREVIOUS_KEYS RESOLVER_TOKEN_SIGNING_KEY ADMIN_PASSWORD REPORT_S3_ACCESS_KEY_ID REPORT_S3_SECRET_ACCESS_KEY ARCHIVE_S3_ACCESS_KEY_ID ARCHIVE_S3_SECRET_ACCESS_KEY KAORI_LDAP_BIND_PASSWORD KAORI_GOOGLE_CLIENT_SECRET KAORI_GITHUB_CLIENT_SECRET; do
+    expected[$empty]=''
+  done
+fi
+
 # Inspect one typed variable from each running, exact-label consumer.
 # The result is container ENV, not proof of the loaded app configuration.
 # No resolved Compose model, raw ENV dump, or container mutation.
@@ -145,6 +186,40 @@ for service in "${services[@]}"; do
   active=$(docker_local exec "$container" printenv "$key" 2>/dev/null) ||
     abort "supported setting unavailable in consumer: $service"
   valid_value "$active" || abort "consumer setting is not a supported integer: $service"
+  if [[ "$operation" = verify-baseline || "$operation" = verify-candidate || "$operation" = enroll ]]; then
+    [[ "$active" = "$runtime_expected" ]] || abort "selected runtime value differs: $service"
+    # These are the reviewed service-specific overrides of template keys.
+    if [[ "$service" = workspace ]]; then
+      expected[WAIT_FOR_DB]=false
+      expected[WAIT_FOR_SCHEMA]=false
+      expected[KAORI_DEV_SESSION_NAMESPACE]="$project"
+      expected[KAORI_INTERNAL_SECRET_STORE_PROVIDER]=openbao
+      expected[KAORI_INTERNAL_SECRET_STORE_ENDPOINT]=https://secret-store:8200
+      expected[INTEGRATION_OPENBAO_ALLOWED_ORIGINS]=https://secret-store:8200
+      expected[INTEGRATION_OPENBAO_CA_BUNDLE]=/run/kaori/openbao-ca.crt
+    else
+      unset 'expected[KAORI_DEV_SESSION_NAMESPACE]'
+      expected[WAIT_FOR_DB]=true
+      expected[WAIT_FOR_SCHEMA]=true
+      expected[KAORI_INTERNAL_SECRET_STORE_PROVIDER]=''
+      expected[KAORI_INTERNAL_SECRET_STORE_ENDPOINT]=''
+      expected[INTEGRATION_OPENBAO_ALLOWED_ORIGINS]=''
+      expected[INTEGRATION_OPENBAO_CA_BUNDLE]=''
+    fi
+    names=("${!expected[@]}")
+    # Preserve trailing empty values with a constant sentinel. Output stays
+    # in memory; on failure report only the service and generic boundary.
+    observed=$(docker_local exec "$container" sh -ec 'printenv "$@"; printf "%s" "__KAORI_END__"' sh "${names[@]}" 2>/dev/null) ||
+      abort "runtime profile observation failed: $service"
+    wanted=$(for name in "${names[@]}"; do printf '%s\n' "${expected[$name]}"; done; printf '%s' '__KAORI_END__')
+    [[ "$observed" = "$wanted" ]] || abort "runtime profile drift: $service"
+    unset observed wanted
+    effective=$(docker_local exec -u vscode "$container" python -c '
+from app.config import DevelopmentConfig
+print(DevelopmentConfig.REPORT_STORAGE_STATUS_CACHE_SECONDS)
+' 2>/dev/null) || abort "configuration import failed: $service"
+    [[ "$effective" = "$runtime_expected" ]] || abort "effective configuration import mismatch: $service"
+  fi
   if [[ "$active" != "$candidate" ]]; then
     changed=$((changed+1))
     printf '%s: %s -> %s (different)\n' "$service" "$active" "$candidate"
@@ -152,10 +227,13 @@ for service in "${services[@]}"; do
     printf '%s: %s (matches)\n' "$service" "$active"
   fi
 done
+if [[ "$operation" = verify-baseline || "$operation" = verify-candidate || "$operation" = enroll ]]; then
+  printf 'CONFIG_RUNTIME_PROFILE=PASS 12/12; container ENV and fresh configuration import verified.\n'
+fi
 printf 'CONFIG_CONTAINER_ENV_DIFF=%s/%s consumers; not an application admission.\n' "$changed" "${#services[@]}"
 if [[ "$operation" = enroll ]]; then
   [[ "$changed" = 0 ]] || abort 'candidate differs from running consumers; cannot enroll drift'
-  printf 'Only the selected non-secret value will be recorded. Other live runtime values are not attested.\n'
+  printf 'Only the selected non-secret value will be recorded. Reviewed profile keys verified; arbitrary image ENV is outside scope.\n'
   read -r -p "Confirm default profile baseline [type $project]: " answer
   [[ "$answer" = "$project" ]] || abort 'operator confirmation did not match target'
   # Never replace an existing receipt. Link a private complete temporary

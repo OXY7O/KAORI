@@ -200,7 +200,8 @@ def test_config_inspection_is_read_only_and_explicit():
     assert 'ln -- "$temporary" "$receipt"' in script
     assert 'printenv "$key"' in script
     assert 'checkout differs from installed source' in script
-    assert 'configuration apply is not yet admitted' in script
+    assert 'configuration mutation requires a private interactive terminal' in script
+    assert 'config-$operation' in script
     assert 'docker_local compose' not in script
     assert 'source "$root/.env"' not in script
 
@@ -294,3 +295,22 @@ def test_config_profile_refuses_custom_override(config_profile):
     result = validate()
     assert result.returncode != 0
     assert 'custom host override' in result.stderr
+
+
+def test_configuration_transaction_uses_guarded_existing_lifecycle():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    transaction = lifecycle.split('  config-apply|config-rollback)', 1)[1].split('  native-checkpoint)', 1)[0]
+    assert 'require_same_source' in transaction
+    assert 'verify-baseline' in transaction
+    assert 'config-pending' in transaction
+    assert transaction.index('ln -- "$temporary" "$pending"') < transaction.index('stop beat')
+    assert transaction.index('CONFIG_WORKER_DRAIN=PASS') < transaction.index('stop "${app_services[@]}"')
+    assert 'verify-candidate' in transaction
+    assert 'infrastructure_ids' in transaction
+    assert transaction.index('verify-candidate') < transaction.index('mv -T -- "$temporary" "$state/config-baseline"')
+    assert 'rm -- "$pending"' in transaction
+    assert 'stop redis db' not in transaction
+    assert 'operator init' not in transaction
+    assert 'db-bootstrap' not in transaction
+    assert 'partial worker availability' in transaction
+    assert 'pending configuration transaction' in lifecycle
