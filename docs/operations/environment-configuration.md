@@ -41,3 +41,21 @@ Review names and source selectors without printing values. Run the relevant Comp
 The root `.env.example` contains user-facing non-secret configuration only. Startup material and optional S3/identity credential values have no assignment (including commented placeholders) in this template. Native version selectors, provider IDs, RoleIDs and protected paths are deployment outputs, not user input. The compatibility initializer still generates its minimum private ENV startup values for the separately supported legacy mode; the governed server and standalone adapter contracts are separate and must not be copied into native local configuration.
 
 For optional storage or identity activation today, an authorized OpenBao operator provisions the exact typed native scope, then explicitly admits its runtime delivery (see REPORT_RUNTIME.md). The current native-first fresh overlay starts with Local storage and no identity instance; it does not yet support generic optional activation. The desired domain-specific KAORI workflow is to accept credentials once, write only to OpenBao under independent narrowly scoped authorization, verify the exact version and connectivity, commit only non-secret references/evidence and activate after qualification. No dual-write, raw credential readback or root authority in web/worker processes. This is a target contract, not an existing UI capability.
+
+## Bounded local configuration inspection candidate (#5643)
+
+On a completed isolated native Development installation of the exact
+installed source, `./kaori config show|validate|diff --project PROJECT`
+currently inspects only `REPORT_STORAGE_STATUS_CACHE_SECONDS` (canonical
+decimal integer 0–300 seconds). This initial read-only slice checks the
+one assignment, private ENV ownership/mode, exact target and source,
+and for show/diff compares the candidate with each of the twelve running
+application consumers' container ENV. It does not prove the loaded
+application configuration or validate other settings. No raw ENV or
+resolved Compose model is emitted.
+
+Configuration apply is explicitly refused until full baseline enrollment,
+unsupported-change detection, controlled recreation, effective runtime
+validation and configuration rollback are implemented and qualified.
+Do not use ordinary restart as an ENV apply mechanism. This candidate
+does not change the existing server or normal DevContainer contracts.

@@ -179,3 +179,25 @@ def test_partial_recovery_and_upgrade_do_not_resume():
     assert 'life native-stop-failed-recovery' in source
     assert 'life native-stop-failed-upgrade' in source
     assert 'pending upgrade or recovery; inspect or stop target, never resume partial mutation' in source
+
+
+def test_config_inspection_is_read_only_and_explicit():
+    help_result = cli('config', '--help')
+    assert help_result.returncode == 0
+    assert 'show|validate|diff' in help_result.stdout
+    for args in (('config', 'apply'), ('config', 'show'), ('config', 'validate', '--project', 'kaori-dev')):
+        result = cli(*args)
+        assert result.returncode != 0
+        assert 'ABORT' in result.stderr
+    script = read_config_inspection_source()
+    assert 'REPORT_STORAGE_STATUS_CACHE_SECONDS' in script
+    assert '(( $1 <= 300 ))' in script
+    assert 'printenv "$key"' in script
+    assert 'checkout differs from installed source' in script
+    assert 'configuration apply is not yet admitted' in script
+    assert 'docker_local compose' not in script
+    assert 'source "$root/.env"' not in script
+
+
+def read_config_inspection_source():
+    return (ROOT / 'scripts/devcontainer/configuration.sh').read_text()

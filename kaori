@@ -25,6 +25,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
   restore    Recover into a separate virgin target (local candidate)
   upgrade    Upgrade reviewed descendant application/schema (local candidate)
+  config     Inspect/validate/diff supported non-secret local configuration (candidate)
   version    Display checkout product version
   help       Display this help
 
@@ -112,6 +113,12 @@ else:
   [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
   printf 'BEAT_CONTAINER=PASS\n'
 }
+
+# Configuration inspection is deliberately separate from the writer lifecycle.
+if [[ "${1:-}" = config ]]; then
+  shift
+  exec bash "$root/scripts/devcontainer/configuration.sh" "$@"
+fi
 
 command_name="${1:-help}"
 if [[ $# -gt 0 ]]; then shift; fi
