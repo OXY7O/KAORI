@@ -211,3 +211,9 @@ source/image and its paired checkpoint, not an image-only in-place downgrade.
 Source fencing is retained until a separately reviewed recovery disposition.
 Forward upgrade and cross-host recovery, external object-store backup, actual
 runtime admission and formal checks remain separate gates.
+
+## Bounded native server upgrade and independent rollback (#5661)
+
+Use `deploy.sh --native-upgrade OLD_IMAGE OLD_SHA OLD_VERSION NEW_IMAGE NEW_SHA NEW_VERSION` on a clean detached qualification checkout. Both exact images must already exist locally; the new source must descend from the old. Deployment/provider/startup changes or rewritten migration history require separate admission. The candidate graph is checked offline, then the paired checkpoint is captured and the source stopped. A private pending transition and previous receipt/checkpoint are retained before switching source and candidate identity. Only restricted migration and app recreation follow, with original provider identity, infrastructure container identity and worker/web verification before Beat. No active release receipt is written.
+
+If the upgrade is incomplete, ordinary actions are fenced. Use `--native-stop-failed-upgrade IMAGE SHA VERSION` with the exact currently selected candidate identity after inspecting the pending transition. Partial worker availability requires independent drain rather than forced shutdown. Use `--native-rollback OLD_IMAGE OLD_SHA OLD_VERSION CHECKPOINT` on an independently prepared virgin target at the old source. It reuses paired recovery and the prior upgrade receipt, fences the stopped source and never downgrades in place. Resume uses the old identity and same checkpoint before material writes only. Ordinary restart invalidates the latest recovery eligibility pointer, not the checkpoint payload. One bounded upgrade per target until rollback disposition; no cross-host, production activation, or independent UAT claim.

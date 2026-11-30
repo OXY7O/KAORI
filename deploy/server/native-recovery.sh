@@ -121,8 +121,19 @@ validate_native_checkpoint() {
     fail 'same-host source state and lock required'
   exec 9<>"$source_state/native-lifecycle.lock"
   flock -n 9 || fail 'source lifecycle is active'
-  private_checkpoint_file "$source_state/native-qualified"
-  read -r sp ss si sh sc extra < "$source_state/native-qualified"
+  # Ordinary recovery requires a still-current stopped source. Rollback binds
+  # the explicitly retained pre-upgrade receipt, even after the new source was admitted.
+  source_receipt="$source_state/native-qualified"
+  source_pointer="$source_state/latest-native-checkpoint"
+  if [[ "$action" = --native-rollback || ( "$action" = --native-resume && -f "$source_state/native-upgrade-checkpoint" && "$(cat "$source_state/native-upgrade-checkpoint")" = "$checkpoint" ) ]]; then
+    source_receipt="$source_state/native-upgrade-previous"
+    source_pointer="$source_state/native-upgrade-checkpoint"
+    private_checkpoint_file "$source_state/native-upgrade-transition"
+  fi
+  private_checkpoint_file "$source_receipt"
+  private_checkpoint_file "$source_pointer"
+  [[ "$(cat "$source_pointer")" = "$checkpoint" ]] || fail 'checkpoint no longer eligible for this recovery action'
+  read -r sp ss si sh sc extra < "$source_receipt"
   [[ "$sp $ss $si $sc" = "$source_project $sha $image $cluster" && -z "$extra" &&
      -z "$(docker ps -q --filter "label=com.docker.compose.project=$source_project")" &&
      -n "$(docker ps -aq --filter "label=com.docker.compose.project=$source_project")" ]] ||
@@ -131,7 +142,6 @@ validate_native_checkpoint() {
 restore_native_checkpoint() {
   check_virgin
   validate_native_checkpoint
-  [[ "$(cat "$source_state/latest-native-checkpoint")" = "$checkpoint" ]] || fail 'restore requires the source latest completed checkpoint'
   [[ ! -e "$source_state/native-recovery-fence" && ! -L "$source_state/native-recovery-fence" ]] || fail 'source already fenced'
   confirm 'Restore independently into virgin target with original recovery custody; source remains fenced'
   # Write source fence while holding its lock, before any target mutation.

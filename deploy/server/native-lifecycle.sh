@@ -4,13 +4,14 @@ set +x
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume ) ) ]] || { echo 'Usage: deploy.sh --native-install|--native-start|--native-stop|--native-doctor|--native-backup|--native-restore|--native-resume IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback ) ) || ( $# -eq 7 && "$1" = --native-upgrade ) ]] || { echo 'Usage: deploy.sh --native-install|--native-start|--native-stop|--native-doctor|--native-backup|--native-restore|--native-resume IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT]' >&2; exit 1; }
 action="$1"
 shift
 identity=("$1" "$2" "$3")
 requested_checkpoint="${4:-}"
 case "$action" in
-  --native-restore|--native-resume) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
+  --native-restore|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
+  --native-upgrade) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
 source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
@@ -54,6 +55,7 @@ record() {
   rm -- "$tmp"
 }
 require_qualified() {
+  [[ ! -e "$KAORI_STATE_DIR/native-upgrade-pending" && ! -L "$KAORI_STATE_DIR/native-upgrade-pending" ]] || fail 'pending upgrade; no ordinary lifecycle action'
   [[ ! -e "$KAORI_STATE_DIR/native-recovery-fence" && ! -L "$KAORI_STATE_DIR/native-recovery-fence" ]] || fail 'source fenced by independent recovery; no activation'
   [[ ! -e "$pending" && ! -L "$pending" && -f "$qualified" && ! -L "$qualified" &&
      "$(stat -c %a "$qualified")" = 600 && "$(stat -c %u "$qualified")" = "$(id -u)" ]] ||
@@ -196,10 +198,14 @@ print("NATIVE_WORKER_DRAIN=PASS 10/10")
   "${compose[@]}" stop "${workers[@]}"
 }
 source "$SCRIPT_DIR/native-recovery.sh"
+source "$SCRIPT_DIR/native-upgrade.sh"
 case "$action" in
   --native-backup) capture_native_checkpoint ;;
   --native-restore) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
+  --native-upgrade) upgrade_native_candidate ;;
+  --native-rollback) restore_native_checkpoint ;;
+  --native-stop-failed-upgrade) stop_failed_native_upgrade ;;
   --native-install)
     check_virgin
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
@@ -239,6 +245,7 @@ case "$action" in
     verify_container_identity
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'start requires fully stopped target'
     confirm 'Start the exact stopped qualified target without recreation'
+    invalidate_latest_checkpoint
     "${compose[@]}" start postgres redis
     wait_infra
     "${compose[@]}" start secret-store
