@@ -34,3 +34,11 @@ def test_invalid_or_noninteractive_install_fails_closed(args):
     result = cli(*args)
     assert result.returncode != 0
     assert 'ABORT' in result.stderr
+
+
+def test_read_only_diagnostics_do_not_take_lifecycle_writer_lock():
+    source = (ROOT / 'kaori').read_text()
+    assert 'inspect_target()' in source
+    assert 'life inspect' not in source
+    assert 'ps -a' in source
+    assert '--noproxy "*" ' in source

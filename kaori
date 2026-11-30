@@ -40,6 +40,9 @@ fail_stage() {
 step() { stage="$2"; printf '\n[%s/5] %s\n' "$1" "$2"; }
 ok() { printf '[PASS] %s\n' "$stage"; }
 life() { bash "$root/scripts/devcontainer/lifecycle.sh" "$1" "$project" "${@:2}"; }
+# Foreground web holds the lifecycle writer lock. Read-only diagnostics must
+# not attempt to acquire that lock or change the running service model.
+inspect_target() { bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps -a; }
 native() {
   bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec secret-store \
     env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
@@ -73,7 +76,10 @@ import time
 from celery_worker import celery_app
 for attempt in range(12):
     replies = celery_app.control.ping(timeout=5)
-    if len(replies) == 10:
+    if len(replies) == 10 and all(
+        len(reply) == 1 and next(iter(reply.values())).get("ok") == "pong"
+        for reply in replies
+    ) and len({next(iter(reply)) for reply in replies}) == 10:
         print("WORKER_ADMISSION=PASS 10/10")
         break
     time.sleep(3)
@@ -104,7 +110,7 @@ while [[ $# -gt 0 ]]; do
 done
 fresh_context "$project_name"
 if [[ "$command_name" = status ]]; then
-  life inspect
+  inspect_target
   exit 0
 fi
 if [[ "$command_name" = doctor ]]; then
@@ -115,13 +121,13 @@ if [[ "$command_name" = doctor ]]; then
     abort 'checkout differs from installed source'
   port=$(cat "$state/web-port")
   check_port "$port"
-  life inspect
+  inspect_target
   observe_native
   [[ "$native_initialized" = true && "$native_sealed" = false &&
      "$cluster_id" = "$(cat "$state/cluster-id")" ]] || abort 'OpenBao identity or seal state failed'
   printf 'OPENBAO_STATUS=PASS\n'
   verify_workers
-  curl --fail --silent --show-error --max-time 10 --output /dev/null "http://localhost:$port/health/ready"
+  curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
   printf 'HTTP_READINESS=PASS\n'
   exit 0
 fi
@@ -194,6 +200,8 @@ verify_workers
 ok
 
 step 5 "Web admission and handoff"
+# The existing lifecycle web action performs the remaining admission checks.
+# Do not mark web PASS before it is serving; doctor provides actual proof.
 printf '\nKAORI | Installation summary\n'
 printf '  Project       %s\n  Application   http://localhost:%s\n' "$project" "$port"
 printf '  Secret store  OpenBao (initialized, unsealed)\n'
