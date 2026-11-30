@@ -12,8 +12,10 @@ KAORI | Environment setup
 Usage: ./kaori setup
        ./kaori COMMAND --environment staging|production --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
-Commands: preflight, install, start, stop, restart, doctor, backup,
+Commands: prepare, preflight, install, start, stop, restart, doctor, backup,
           restore, resume, upgrade, rollback, stop-failed-upgrade
+Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
+         --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
 Restore/resume/rollback: --checkpoint ABSOLUTE_PATH
 Upgrade: --next-image IMAGE@sha256:DIGEST --to SHA --next-release VERSION
 Server actions require a separately prepared distinct target and private
@@ -62,6 +64,11 @@ if [[ "${1:-}" = setup ]]; then
   read -r -p 'Immutable application image: ' image
   read -r -p 'Exact source SHA: ' sha
   read -r -p 'Release version (vX.Y.Z or RC): ' release
+  if [[ ! -e "/etc/kaori/targets/$target/deploy.env" ]]; then
+    cli_status ACTION 'Fresh target: use ./kaori prepare --help via setup help; prepare independently approved TLS first.'
+    cli_status INFO 'No target configuration exists; installation has not started.'
+    exit 0
+  fi
   read -r -p 'Type QUALIFY to run read-only preflight: ' answer
   [[ "$answer" = QUALIFY ]] || abort 'qualification not confirmed'
   bash "$root/kaori" preflight --environment "$environment" --qualification --target "$target" --image "$image" --source "$sha" --release "$release"
@@ -76,7 +83,7 @@ environment="$3"
 shift 3
 case "$environment" in staging|production) ;; *) abort 'unsupported server environment' ;; esac
 case "$command_name" in
-  preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
+  prepare|preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()
@@ -86,7 +93,7 @@ while (($#)); do
     --qualification)
       [[ "$qualification" = false ]] || abort 'duplicate qualification flag'
       qualification=true; shift ;;
-    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release)
+    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
       options["$1"]="$2"; shift 2 ;;
     *) abort 'unknown server option' ;;
@@ -103,6 +110,11 @@ release="${options[--release]:-}"
   abort 'exact immutable image, source and release required'
 args=("$image" "$sha" "$release")
 case "$command_name" in
+  prepare)
+    [[ ${#options[@]} = 10 && "${options[--tls-dir]:-}" = /* ]] || abort 'prepare requires immutable infrastructure images and approved TLS/hostname/admin inputs'
+    for name in --postgres-image --redis-image --provider-image --hostname --admin-email; do
+      [[ -n "${options[$name]:-}" ]] || abort 'missing host preparation input'
+    done ;;
   restore|resume|rollback)
     [[ "${options[--checkpoint]:-}" = /* && ${#options[@]} = 5 ]] || abort 'one absolute checkpoint required'
     args+=("${options[--checkpoint]}") ;;
@@ -127,6 +139,11 @@ cli_field Target "$target"
 cli_field Source "$sha"
 cli_field Release "$release"
 cli_status INFO 'Isolated candidate only; no active release or public ingress activation.'
+if [[ "$command_name" = prepare ]]; then
+  exec python3 "$root/deploy/server/prepare-native-host.py" --target "$target" --image "$image" --source "$sha" --release "$release" \
+    --postgres-image "${options[--postgres-image]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
+    --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}"
+fi
 if [[ "$command_name" = restart ]]; then
   # Adapter owns each guarded action and requires confirmation at both boundaries.
   bash "$root/deploy/server/deploy.sh" --native-stop "${args[@]}"

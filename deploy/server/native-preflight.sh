@@ -30,6 +30,12 @@ set +a
 source "$SCRIPT_DIR/release-state.sh"
 kaori_validate_target_config native-candidate || fail 'target or secret mode not qualified'
 project="$KAORI_COMPOSE_PROJECT"
+# Qualification host custody spans runtime-owned 0600 bind sources.
+[[ "$(id -u)" = 0 && -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}" &&
+   "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
+  fail 'local qualification host administrator required'
+[[ ! -e "$KAORI_STATE_DIR/host-prepare-pending" && ! -L "$KAORI_STATE_DIR/host-prepare-pending" ]] ||
+  fail 'partial host preparation; preserve target'
 config_root="/etc/kaori/targets/$project"
 state_root="/var/lib/kaori/targets/$project"
 [[ "$deploy_env" = "$config_root/deploy.env" ]] || fail 'config/project mismatch'
