@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -617,6 +617,72 @@ except Exception:
     : > "$state/worker-recreate-pending"
     rm -f -- "$state/upgrade-pending"
     echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
+    ;;
+  native-recover-material)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       "$(cat "$state/install-mode")" = native-recovery &&
+       -f "$state/native-restore-pending" && -f "$state/native-restore-data-ready" &&
+       ! -e "$state/installed-source" && ! -e "$state/native-material-attempted" &&
+       ! -e "$state/native-material-ready" ]] ||
+      abort 'native recovery material requires a verified data restore and private terminal'
+    require_clean
+    cluster_id=$(cat "$state/cluster-id")
+    recovery_source=$(cat "$state/recovery-source-project")
+    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+       "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ &&
+       "$recovery_source" != "$project" &&
+       "$(cat "$state/native-restore-data-ready")" = "$source_sha $cluster_id" ]] ||
+      abort 'native data restore receipt mismatch'
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")
+    [[ -z "$running" ]] || abort 'original recovery source must remain stopped'
+    verify_peer_inactive
+    running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' \
+      --filter "label=com.docker.compose.project=$project")
+    while IFS= read -r service; do
+      case "$service" in ''|db|redis|secret-store) ;; *) abort 'unexpected active recovery service' ;; esac
+    done <<< "$running"
+    [[ -d "$state/startup" && ! -L "$state/startup" &&
+       -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+      abort 'native recovery startup directory is not empty'
+    [[ -f "$state/recovery-startup-versions" && ! -L "$state/recovery-startup-versions" ]] ||
+      abort 'native recovery version receipt unavailable'
+    mapfile -t versions < "$state/recovery-startup-versions"
+    [[ "${#versions[@]}" = 4 ]] || abort 'native recovery version count mismatch'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+      [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$state/recovery-startup-versions") = 1 ]] ||
+        abort 'invalid native recovery version reference'
+    done
+    confirm 'Confirm original unseal shares, recovery root custody and continued source exclusion'
+    verify_storage
+    "${compose[@]}" up -d --no-deps --no-recreate secret-store
+    for ((attempt=0; attempt<15; attempt++)); do
+      status=$("${compose[@]}" exec -T secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+      [[ "$rc" = 0 || "$rc" = 2 ]] && break
+      sleep 2
+    done
+    for ((attempt=0; attempt<5; attempt++)); do
+      [[ "$rc" = 0 || "$rc" = 2 ]] &&
+        grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
+        abort 'restored OpenBao must be initialized; never initialize recovery storage'
+      if [[ "$rc" = 0 ]]; then break; fi
+      grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
+        abort 'unqualified recovery seal state'
+      echo 'Use an original authorized recovery share in the hidden native prompt.'
+      "${compose[@]}" exec secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal
+      status=$("${compose[@]}" exec -T secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+    done
+    verify_native_ready
+    verify_peer_inactive
+    : > "$state/native-material-attempted"
+    "${compose[@]}" run --rm --no-deps native-startup-recover --recover "$cluster_id" "${versions[@]}"
+    printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-material-ready.tmp"
+    mv -- "$state/native-material-ready.tmp" "$state/native-material-ready"
+    echo 'NATIVE_RECOVERY_MATERIAL=PASS; role reconciliation and application admission still pending.'
     ;;
   native-restore-data)
     [[ $# -eq 1 && "$(cat "$state/install-mode")" = native-recovery &&

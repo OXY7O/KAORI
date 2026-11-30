@@ -82,3 +82,17 @@ def test_native_recovery_preparation_never_starts_provider():
     assert 'up -d' not in recovery
     compose = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text()
     assert '[[ "$mode" = native || "$mode" = native-recovery ]]' in compose
+
+
+def test_native_material_recovery_preserves_original_identity():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-recover-material)\n', 1)[1].split('  native-restore-data)\n', 1)[0]
+    assert 'native-restore-data-ready' in action
+    assert 'original recovery source must remain stopped' in action
+    assert 'bao operator unseal' in action
+    assert 'bao operator init' not in action
+    assert 'verify_native_ready' in action
+    assert action.index('native-material-attempted"') < action.index('native-startup-recover --recover')
+    assert 'up -d --no-deps --no-recreate secret-store' in action
+    assert 'native-material-ready' in action
+    assert 'role reconciliation and application admission still pending' in action

@@ -165,14 +165,14 @@ services:
       - *postgresql-runtime
   native-startup-provision:
     profiles: [operator-bootstrap]
-    build:
+    build: &startup-build
       context: .
       dockerfile: Dockerfile
       target: development
     user: "1000:1000"
     working_dir: /workspace/kaori
-    entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]
-    environment:
+    entrypoint: &startup-entrypoint ["python", "-m", "scripts.devcontainer.provision_native_startup"]
+    environment: &startup-env
       APP_ENV: development
       KAORI_CONFIG_ENV_MODE: process
       FLASK_SKIP_DOTENV: "1"
@@ -188,6 +188,31 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-startup-recover:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
       - type: bind
         source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
         target: /run/kaori/openbao-ca.crt

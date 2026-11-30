@@ -263,3 +263,28 @@ re-delivery, restricted database role reconciliation and registration
 verification must be implemented and locally qualified before activation.
 Do not use the legacy restore or the fresh installer to complete it.
 CI and promotion remain HOLD.
+
+
+### Native material re-delivery candidate (#5640)
+
+After verified native data restore, keep the original source fully stopped
+and use a private terminal:
+
+    bash scripts/devcontainer/lifecycle.sh native-recover-material NEW_PROJECT
+
+This starts only restored OpenBao and guides unseal with the original shares.
+It never initializes the restored storage. The exact restored cluster UUID
+and local peer exclusion are required before secret retrieval. A dedicated
+one-shot recovery service verifies existing exact-path read policies, uses
+short-lived nonrenewable read-only tokens, reads the checkpoint's four current
+KV versions with metadata and cluster checks, revokes the tokens and writes
+only qualified owner-private 0600 envelopes into the target startup directory.
+No startup KV values are generated, republished or copied to ENV. The recovery
+service does not mount the independently generated bootstrap DB input.
+A failed or partial material-delivery attempt is retained; do not delete
+receipts or retry against partial delivery. The application and workers
+remain stopped. DB role reconciliation, actual native version selector
+application, registration and application admission still require separate
+implementation and local UAT. The temporary read-token lifecycle is the only
+provider write in this delivery step; original root/share custody stays
+independent. No CI or production deployment.

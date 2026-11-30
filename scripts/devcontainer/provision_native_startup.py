@@ -26,6 +26,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
     runtime_token,
 )
 from app.security import flask_signing_key, integration_keyring_material, resolver_signing_key
+from app.security.protected_startup_material import parse_version
 from app.security.runtime_connection_material import DATABASE_DATA_PATH, DATABASE_SCHEMA, qualify_database_payload
 
 OUTPUT = Path('/run/kaori/native-startup')
@@ -141,12 +142,92 @@ def provision(cluster_id: str, root: str) -> None:
     print('NATIVE_STARTUP_PROVISIONED=PASS 4/4; exact version 1, no material displayed')
 
 
+def _recovery_versions(references: list[str]) -> dict[str, int]:
+    expected = {
+        'FLASK_OPENBAO_VERSION': 'flask-signing',
+        'INTEGRATION_OPENBAO_VERSION': 'integration-keyring',
+        'RESOLVER_OPENBAO_VERSION': 'resolver-signing',
+        'DATABASE_OPENBAO_VERSION': 'postgresql-runtime',
+    }
+    versions: dict[str, int] = {}
+    _require(len(references) == len(expected))
+    for reference in references:
+        key, separator, value = reference.partition('=')
+        _require(separator == '=' and key in expected and expected[key] not in versions)
+        version = parse_version(value)
+        _require(str(version) == value)
+        versions[expected[key]] = version
+    _require(set(versions) == set(expected.values()))
+    return versions
+
+
+def recover(cluster_id: str, root: str, references: list[str]) -> None:
+    """Re-deliver restored exact KV values using existing read-only policies."""
+    _require(os.getenv('APP_ENV') == 'development' and str(UUID(cluster_id)) == cluster_id)
+    versions = _recovery_versions(references)
+    info = OUTPUT.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+             and stat.S_IMODE(info.st_mode) == 0o700 and not any(OUTPUT.iterdir()))
+    transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
+        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
+    _require(authority is not None and authority.get('policies') == ['root'])
+    scopes = {
+        'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload),
+        'integration-keyring': (integration_keyring_material.DATA_PATH, integration_keyring_material.qualify_keyring_payload),
+        'resolver-signing': (resolver_signing_key.DATA_PATH, resolver_signing_key.qualify_signing_payload),
+        'postgresql-runtime': (DATABASE_DATA_PATH, qualify_database_payload),
+    }
+    # Do not repair, create, publish or update restored provider policies/KV.
+    for scope, (path, _) in scopes.items():
+        policy = f'kaori-startup-{scope}-read'
+        current = bootstrap._data(transport, root, '/v1/sys/policies/acl/' + policy)
+        _require(current is not None and bootstrap._policy_matches(current, _policy(path, write=False)))
+    recovered: dict[str, object] = {}
+    for scope, (path, qualify) in scopes.items():
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        policy = f'kaori-startup-{scope}-read'
+        code, result = transport._request('/v1/auth/token/create', method='POST', token=root,
+            payload={'policies': [policy], 'no_default_policy': True, 'ttl': '5m',
+                     'explicit_max_ttl': '5m', 'renewable': False, 'type': 'service'})
+        auth = result.get('auth')
+        _require(code == 200 and isinstance(auth, dict))
+        token = auth.get('client_token')
+        accessor = auth.get('accessor')
+        _require(isinstance(token, str) and bool(token) and isinstance(accessor, str) and bool(accessor))
+        try:
+            runtime_token(transport, token, policy=policy)
+
+            def exact(value: object) -> object:
+                qualify(value)
+                return value
+
+            recovered[scope] = read_exact_material(transport, token, versions[scope], cluster_id,
+                data_path=path, metadata_path=path.replace('/data/', '/metadata/'), qualify=exact)
+        finally:
+            bootstrap._write(transport, root, '/v1/auth/token/revoke-accessor', {'accessor': accessor})
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    for scope, material in recovered.items():
+        fd = os.open(OUTPUT / f'{scope}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump({'version': versions[scope], 'material': material}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+    print('NATIVE_STARTUP_RECOVERED=PASS 4/4; exact native versions; no material displayed')
+
+
 def main() -> None:
     try:
-        _require(len(sys.argv) == 2 and sys.stdin.isatty())
-        provision(sys.argv[1], getpass('Transient native bootstrap root token: '))
+        _require(sys.stdin.isatty())
+        if len(sys.argv) == 7 and sys.argv[1] == '--recover':
+            recover(sys.argv[2], getpass('Transient native recovery root token: '), sys.argv[3:])
+        else:
+            _require(len(sys.argv) == 2)
+            provision(sys.argv[1], getpass('Transient native bootstrap root token: '))
     except Exception:
-        raise SystemExit('ABORT: native startup provisioning incomplete; preserve target and review native state.') from None
+        raise SystemExit('ABORT: native startup delivery incomplete; preserve target and review native state.') from None
 
 
 if __name__ == '__main__':
