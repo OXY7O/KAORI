@@ -6,6 +6,8 @@ KAORI development uses VS Code Dev Containers and Docker Compose. Python, Flask,
 PostgreSQL, Redis, Node.js, Tailwind, and development linters run inside Linux
 containers. A host `.venv` is not required.
 
+See the [environment configuration guide](operations/environment-configuration.md) before editing `.env`. Existing admitted native OpenBao deployments use persistent protected delivery; simple virgin development and the [isolated native-first OpenBao lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md) are distinct. Native fresh provisioning is a review candidate; native paired recovery and explicit upgrade remain gated. Do not regenerate signing/encryption material or assume provider IDs on a new target.
+
 ## Host prerequisites
 
 - Docker Desktop with the WSL2 backend on Windows, or Docker Desktop on macOS.

@@ -3,15 +3,16 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|prepare-recovery|inspect|bootstrap|rotate-registration|start|resume|web|backup|upgrade|restore PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|inspect|bootstrap|rotate-registration|start|resume|web|backup|upgrade|restore PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
 case "$action" in
-  fresh|prepare-recovery)
+  fresh|fresh-native|prepare-recovery)
     [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
     options=()
     if [[ "$action" = prepare-recovery ]]; then options=(--prepare-recovery); fi
+    if [[ "$action" = fresh-native ]]; then options=(--native); fi
     exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
     ;;
 esac
@@ -229,13 +230,42 @@ restore_keys() {
   mv -- "$tmp" "$root/.env"
 }
 
+if [[ "$(cat "$state/install-mode")" = native ]]; then
+  case "$action" in
+    backup|upgrade|restore) abort "native paired recovery/upgrade must be separately admitted; do not use ENV checkpoint/restore" ;;
+  esac
+fi
+
 case "$action" in
   inspect)
     [[ $# -eq 0 ]] || abort 'inspect takes no additional arguments'
     "${compose[@]}" ps -a
     ;;
   bootstrap)
-    [[ $# -eq 1 && "$(cat "$state/install-mode")" = fresh && -f "$state/installed-source" ]] ||
+    if [[ "$(cat "$state/install-mode")" = native && ! -f "$state/installed-source" ]]; then
+      [[ $# -eq 1 && -f "$state/native-preinit" && "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort "native pre-init source/cluster argument missing"
+      require_clean
+      cluster_id="$1"
+      [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || abort "invalid native cluster UUID"
+      verify_peer_inactive
+      verify_native_ready
+      verify_storage
+      [[ "$(query kaori "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')")" = 0 ]] || abort "native fresh schema is not empty; inspect partial state"
+      confirm "Confirm native startup provisioning and virgin first-admin bootstrap"
+      "${compose[@]}" run --rm --no-deps native-startup-provision "$cluster_id"
+      rm -- "$state/postgres-runtime.input"
+      "${compose[@]}" up -d --no-deps workspace
+      prepare_frontend
+      "${compose[@]}" run --rm --no-deps -e KAORI_NATIVE_FRESH_BOOTSTRAP=1 db-first-run
+      verify_app
+      "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster_id"
+      verify_registration
+      printf "%s\n" "$cluster_id" > "$state/cluster-id"
+      printf "%s\n" "$source_sha" > "$state/installed-source"
+      echo "FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT."
+      exit 0
+    fi
+    [[ $# -eq 1 && ( "$(cat "$state/install-mode")" = fresh || "$(cat "$state/install-mode")" = native ) && -f "$state/installed-source" ]] ||
       abort 'bootstrap requires a completed fresh pre-init target and native cluster UUID'
     require_clean
     [[ "$(cat "$state/installed-source")" = "$source_sha" ]] || abort 'source differs from installed target'

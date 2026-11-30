@@ -10,9 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import defer
 
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
-    OpenBaoClient,
     _verify_inspection_authority,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
@@ -67,7 +66,7 @@ def protected_secret_id(path: str) -> str:
     return value
 
 
-def metadata_current(client: OpenBaoClient, token: str, version: int, *, metadata_path: str) -> None:
+def metadata_current(client: KV2HTTPTransport, token: str, version: int, *, metadata_path: str) -> None:
     status, response = client._request('/v1/' + metadata_path, token=token)
     data = response.get('data')
     if status != 200 or not isinstance(data, dict) or type(data.get('current_version')) is not int:
@@ -84,7 +83,7 @@ def metadata_current(client: OpenBaoClient, token: str, version: int, *, metadat
 
 
 def read_exact_material[Material](
-    client: OpenBaoClient,
+    client: KV2HTTPTransport,
     token: str,
     version: int,
     cluster_id: str,
@@ -114,7 +113,7 @@ def read_exact_material[Material](
     return material
 
 
-def runtime_token(client: OpenBaoClient, token: str, *, policy: str) -> None:
+def runtime_token(client: KV2HTTPTransport, token: str, *, policy: str) -> None:
     _verify_inspection_authority(client, token, max_ttl=300)
     status, response = client._request('/v1/auth/token/lookup-self', token=token)
     data = response.get('data')

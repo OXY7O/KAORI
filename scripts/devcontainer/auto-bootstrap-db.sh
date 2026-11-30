@@ -60,8 +60,11 @@ SELECT CASE
 case "$database_state" in
     virgin)
         if [ "${DATABASE_URL_SOURCE:-env}" = protected-file ]; then
-            echo 'ABORT: native runtime delivery cannot automatically bootstrap a virgin schema' >&2
-            exit 1
+            if [ "${KAORI_NATIVE_FRESH_BOOTSTRAP:-}" != 1 ]; then
+                echo 'ABORT: native virgin bootstrap requires explicit isolated operator admission' >&2
+                exit 1
+            fi
+            exec sh scripts/devcontainer/bootstrap-db.sh --fresh-native
         fi
         echo 'KAORI DevContainer: virgin schema verified; running one-shot bootstrap'
         exec sh scripts/devcontainer/bootstrap-db.sh

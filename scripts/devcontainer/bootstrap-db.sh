@@ -11,10 +11,13 @@ fi
 case "${1:-}" in
     "") bootstrap_admin=true ;;
     --upgrade-only) bootstrap_admin=false ;;
-    *) echo 'Usage: bootstrap-db.sh [--upgrade-only]' >&2; exit 2 ;;
+    --fresh-native)
+        [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "${KAORI_NATIVE_FRESH_BOOTSTRAP:-}" = 1 ] || exit 1
+        bootstrap_admin=true ;;
+    *) echo 'Usage: bootstrap-db.sh [--upgrade-only|--fresh-native]' >&2; exit 2 ;;
 esac
 
-if [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "$bootstrap_admin" = true ]; then
+if [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "$bootstrap_admin" = true ] && [ "${1:-}" != --fresh-native ]; then
     echo 'ABORT: native runtime requires explicit --upgrade-only; first-admin bootstrap is independent' >&2
     exit 1
 fi
@@ -53,7 +56,11 @@ unset migration_password KAORI_DB_MIGRATION_URL
 # First KAORI administrator and RBAC catalog are application-domain operations.
 # This Flask process uses canonical DATABASE_URL as kaori_runtime, not migrator.
 if [ "$bootstrap_admin" = true ]; then
-  flask --app run:app bootstrap-admin
+  if [ "${1:-}" = --fresh-native ]; then
+    flask --app run:app bootstrap-admin --prompt-password
+  else
+    flask --app run:app bootstrap-admin
+  fi
 else
   flask --app run:app seed-rbac
 fi

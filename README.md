@@ -52,6 +52,8 @@ docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml run --rm
 
 Refresh the local sign-in page and use the development admin account configured in your private `.env`. Do not use production credentials.
 
+For configuration ownership, required/optional settings and secret delivery, read the [environment configuration guide](docs/operations/environment-configuration.md). The simple development quick start and the [isolated native-first OpenBao fresh lifecycle](deploy/server/secret-store/FRESH_INSTALL.md#native-first-fresh-install-5629-review-candidate) are distinct; the native-first candidate requires isolated UAT and native recovery admission.
+
 For setup details and troubleshooting, see [Development](docs/DEVELOPMENT.md) and [PostgreSQL first run](docs/operations/devcontainer-postgres-first-run.md). For an isolated laptop runtime using a pinned release-candidate image, see [Standalone KAORI example](example/kaori/README.md).
 
 ## Integration examples

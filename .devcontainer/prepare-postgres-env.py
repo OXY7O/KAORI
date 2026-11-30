@@ -154,8 +154,11 @@ def main() -> None:
     mode = values.get('KAORI_DEV_RUNTIME_MODE', 'env')
     if mode not in ('env', 'openbao'):
         abort('unsupported DevContainer runtime mode')
-    native = mode == 'openbao'
-    if native and not data_exists:
+    fresh_native = os.getenv('KAORI_DEV_FRESH_NATIVE') == '1'
+    if fresh_native and (data_exists or APP_ENV.exists() or ADMIN_ENV.exists() or MIGRATOR_ENV.exists() or RUNTIME_OVERRIDES.exists()):
+        abort('native first provisioning requires a virgin isolated target')
+    native = mode == 'openbao' or fresh_native
+    if native and not data_exists and not fresh_native:
         abort('OpenBao runtime mode requires an independently provisioned populated database')
     if not native and RUNTIME_OVERRIDES.exists() and RUNTIME_OVERRIDES.read_text(encoding='utf-8') != 'services: {}\n':
         abort('existing native runtime overlay; explicit recovery/reconfiguration required')
@@ -222,7 +225,23 @@ def main() -> None:
     source = drop_value(source, 'KAORI_DEV_RUNTIME_DATABASE_URL')
     source = set_value(source, 'POSTGRES_DB', 'kaori')
     source = set_value(source, 'POSTGRES_USER', 'postgres')
-    if native:
+    if fresh_native:
+        # Isolated lifecycle provides its own native startup-only overlay.
+        # No application credentials are generated into shared ENV.
+        for key in (
+            'DATABASE_URL', 'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY',
+            'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS', 'RESOLVER_TOKEN_SIGNING_KEY',
+            'ADMIN_PASSWORD', 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+            'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+            'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
+        ):
+            source = drop_value(source, key)
+        source = set_value(source, 'KAORI_DEV_RUNTIME_MODE', 'openbao')
+        for key in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE'):
+            source = set_value(source, f'{key}_OPENBAO_VERSION', '1')
+        mode = 'openbao'
+        overlay = 'services: {}\n'
+    elif native:
         # Native startup envelopes are provisioned independently of this job.
         # Never recreate legacy application material in a populated installation.
         if not CANONICAL_OPENBAO.is_file():

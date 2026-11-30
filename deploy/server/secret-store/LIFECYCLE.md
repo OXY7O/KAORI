@@ -195,3 +195,7 @@ explicit removal of temporary resources. Qualify Report/Archive against the
 primary environment's independently approved storage profile (#5532), not
 new real credentials copied into disposable targets. Official CI and branch
 hygiene dispatch remain on explicit maintainer hold.
+
+## Native-first target boundary (#5629)
+
+The explicit `fresh-native` candidate uses the same isolated target adapter for `bootstrap`, `start`, `resume` and `web`. Do not apply the historical ENV checkpoint/restore or upgrade procedure to it: those actions are blocked for native targets until paired native recovery and upgrade are independently admitted. Use [FRESH_INSTALL.md](FRESH_INSTALL.md) for the candidate sequence. The original `fresh` mode retains its existing paired lifecycle contract and is not native-first.

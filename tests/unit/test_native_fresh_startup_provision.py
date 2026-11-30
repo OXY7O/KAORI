@@ -1,0 +1,109 @@
+"""Native-first generation contracts without a live provider or primary DB."""
+from pathlib import Path
+
+import pytest
+
+from scripts.devcontainer import provision_native_startup as native
+
+
+def test_new_payloads_use_only_restricted_role_and_new_keys(tmp_path, monkeypatch):
+    source = tmp_path / 'postgres-runtime.input'
+    source.write_text('KAORI_RUNTIME_PASSWORD=' + 'p' * 36 + '\n', encoding='utf-8')
+    source.chmod(0o600)
+    monkeypatch.setattr(native, 'DB_ROOT', source)
+    monkeypatch.setenv('SECRET_KEY', 'old-env-key-must-not-be-used')
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://wrong:wrong@other/other')
+    first = native._fresh_payloads()
+    second = native._fresh_payloads()
+    assert set(first) == {'flask-signing', 'integration-keyring', 'resolver-signing', 'postgresql-runtime'}
+    for path, qualify, payload in first.values():
+        assert path.startswith('kaori-config/data/')
+        qualify(payload)
+    for scope in ('flask-signing', 'integration-keyring', 'resolver-signing'):
+        assert first[scope][2] != second[scope][2]
+    assert first['integration-keyring'][2]['previous'] == []
+    assert first['postgresql-runtime'][2]['DATABASE_URL'].endswith('@db:5432/kaori')
+    assert 'old-env-key-must-not-be-used' not in str(first)
+
+
+@pytest.mark.parametrize('mode', [0o644, 0o640, 0o400])
+def test_provision_denies_noncanonical_input_mode(tmp_path, monkeypatch, mode):
+    source = tmp_path / 'postgres-runtime.input'
+    source.write_text('KAORI_RUNTIME_PASSWORD=' + 'p' * 36 + '\n', encoding='utf-8')
+    source.chmod(mode)
+    monkeypatch.setattr(native, 'DB_ROOT', source)
+    with pytest.raises(RuntimeError):
+        native._fresh_payloads()
+
+
+def test_initial_policy_never_updates_or_deletes():
+    path = 'kaori-config/data/application/flask-signing-key'
+    publish = native._policy(path, write=True)
+    read = native._policy(path, write=False)
+    assert '"create", "read"' in publish
+    assert 'update' not in publish and 'delete' not in publish and '*' not in publish
+    assert 'create' not in read and 'update' not in read and '*' not in read
+
+
+def test_fresh_overlay_has_no_existing_identity_or_storage_selectors():
+    overlay = (Path(__file__).resolve().parents[2] / '.devcontainer/compose.fresh-native.yml').read_text()
+    assert 'REPORT_STORAGE_BACKEND: local' in overlay
+    assert 'ARCHIVE_STORAGE_BACKEND: local' in overlay
+    assert 'KAORI_IDP_1_' not in overlay
+    assert 'REPORT_OPENBAO_PROVIDER_ID' not in overlay
+    assert 'ARCHIVE_OPENBAO_PROVIDER_ID' not in overlay
+    assert 'DATABASE_URL_SOURCE: protected-file' in overlay
+    assert 'ADMIN_PASSWORD: ""' in overlay
+    assert 'postgres-bootstrap.env' not in overlay
+
+
+def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monkeypatch):
+    import importlib.util
+    import shutil
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location('native_initializer', root / '.devcontainer/prepare-postgres-env.py')
+    assert spec and spec.loader
+    initializer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(initializer)
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    shutil.copyfile(root / '.env.example', workspace / '.env.example')
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+    directory = workspace / 'secrets/devcontainer'
+    for name, path in {
+        'ROOT': workspace, 'PG_DATA': pgdata, 'APP_ENV': workspace / '.env',
+        'SECRET_DIR': directory, 'ADMIN_ENV': directory / 'postgres-bootstrap.env',
+        'MIGRATOR_ENV': directory / 'postgres-migrate.env',
+        'BACKUP_ENV': directory / 'application-env-before-three-role.bak',
+        'HOST_OVERRIDES': directory / 'compose.host-overrides.yml',
+        'RUNTIME_OVERRIDES': directory / 'compose.runtime-overrides.yml',
+    }.items():
+        monkeypatch.setattr(initializer, name, path)
+    monkeypatch.setenv('KAORI_DEV_DOCKER_INIT', '1')
+    monkeypatch.setenv('KAORI_DEV_FRESH_NATIVE', '1')
+    initializer.main()
+    values = initializer.env_values((workspace / '.env').read_text())
+    assert values['KAORI_DEV_RUNTIME_MODE'] == 'openbao'
+    assert all(values[f'{scope}_OPENBAO_VERSION'] == '1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE'))
+    assert not {'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'DATABASE_URL', 'RESOLVER_TOKEN_SIGNING_KEY', 'ADMIN_PASSWORD'} & values.keys()
+    assert (directory / 'postgres-bootstrap.env').is_file()
+    assert (directory / 'postgres-migrate.env').is_file()
+    assert not (directory / 'application-env-before-three-role.bak').exists()
+    with pytest.raises(SystemExit):
+        initializer.main()
+
+
+def test_root_example_has_no_application_secret_assignment_placeholders():
+    import re
+
+    template = (Path(__file__).resolve().parents[2] / '.env.example').read_text()
+    keys = {
+        'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
+        'RESOLVER_TOKEN_SIGNING_KEY', 'DATABASE_URL', 'ADMIN_PASSWORD',
+        'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+        'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+        'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
+    }
+    assert not keys.intersection(re.findall(r'^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=', template, re.M))

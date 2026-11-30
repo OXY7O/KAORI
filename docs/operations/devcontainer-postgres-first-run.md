@@ -2,6 +2,10 @@
 
 **Authority:** #1427 and the #1405 immutable Capsule ledger contract. **Scope:** trusted, disposable **local** `kaori-dev` on Docker Desktop. This is not the production/DBA provisioning procedure. Do not apply any local bootstrap command to external PostgreSQL.
 
+## Configuration boundary
+
+The workflow below describes the simple ENV-compatible first-run mode. An existing admitted OpenBao runtime uses protected PostgreSQL material and read-only existing-schema admission; it never recreates the retired application ENV. A virgin isolated native-first candidate is available through [FRESH_INSTALL.md](../../deploy/server/secret-store/FRESH_INSTALL.md) (#5629). Do not use the default fixed-project initializer or legacy recovery commands for that isolated target. See [environment configuration](environment-configuration.md).
+
 ## Standard operator workflow
 
 1. Open the Windows or Linux checkout in VS Code and run **Dev Containers →
