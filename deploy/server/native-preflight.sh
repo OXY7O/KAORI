@@ -89,6 +89,11 @@ private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
   fail 'missing canonical provider CA'
 [[ -f "$KAORI_APP_ENV_FILE" && ! -L "$KAORI_APP_ENV_FILE" && -r "$KAORI_APP_ENV_FILE" &&
    "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" ]] || fail 'unsafe application config'
+# Optional activation is not yet admitted to the canonical native lifecycle.
+# A hand-edited S3 backend must not bypass independent delivery/recovery gates.
+if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?(REPORT_STORAGE_BACKEND|ARCHIVE_STORAGE_BACKEND)[[:space:]]*=[[:space:]]*['\"]?s3(['\"[:space:]#]|$)" "$KAORI_APP_ENV_FILE"; then
+  fail 'native optional S3 lifecycle not admitted; preserve Local profile'
+fi
 # Reject legacy material assignment in app.env; do not print values.
 if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS|RESOLVER_TOKEN_SIGNING_KEY|DATABASE_URL|REDIS_URL|REDIS_PASSWORD|CELERY_BROKER_URL|CELERY_RESULT_BACKEND|RATELIMIT_STORAGE_URI|ADMIN_PASSWORD|POSTGRES_PASSWORD|KAORI_RUNTIME_PASSWORD|KAORI_MIGRATOR_PASSWORD|KAORI_DB_MIGRATION_URL|BAO_PG_CONNECTION_URL|REPORT_S3_ACCESS_KEY_ID|REPORT_S3_SECRET_ACCESS_KEY|ARCHIVE_S3_ACCESS_KEY_ID|ARCHIVE_S3_SECRET_ACCESS_KEY|KAORI_LDAP_BIND_PASSWORD|KAORI_GOOGLE_CLIENT_SECRET|KAORI_GITHUB_CLIENT_SECRET)[[:space:]]*=' "$KAORI_APP_ENV_FILE"; then
   fail 'retired or privileged assignment in application config'
