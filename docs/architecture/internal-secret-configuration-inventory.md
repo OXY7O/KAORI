@@ -712,3 +712,28 @@ version-aware delivery remain required. Redis URLs are unauthenticated in
 this development environment and are not migrated as secrets. Google/GitHub
 absent; ADMIN_PASSWORD is bootstrap-only and must be retired from steady-state
 consumers after acceptance. No production admission.
+
+
+### Steady-state DevContainer delivery (#5624)
+
+Consolidated runtime cutover and maintainer Human UAT 7/7 accepted at
+356acf4fc. The canonical opt-in compose.openbao.yml combines the three
+temporary overlays, pins explicit startup KV versions, blanks retired
+application secret ENV inputs for all twelve normal services, and grants
+only the previously admitted Report (three), Archive (two) and LDAP (one)
+SecretID mounts. Report-only worker gets structural Archive declaration,
+not Archive material. The first-run and operator bootstrap jobs remain
+outside the normal runtime overlay. Native OpenBao and independent database
+bootstrap/migration authorities are unchanged. Legacy overlays remain
+available only until verified rollback/recovery and final retirement.
+
+Before removing shared .env inputs or migration-only commands, prove
+independent native read and recovery of all four startup envelopes without
+Flask/database registration, qualify recovered files, and validate the
+canonical Compose model and actual worker/Beat re-admission. The existing
+DevContainer initializeCommand still requires legacy database/signing/
+encryption/admin inputs for populated data; reconcile this supported startup
+and independent bootstrap path before deleting the shared legacy values.
+Explicit Compose restart and VS Code automatic Reopen/Rebuild admission
+are distinct. Do not infer native SecretID expiry, unattended rotation,
+identity-provider revision lifecycle or recovery from a successful login.
