@@ -8,7 +8,9 @@ if [[ -t 1 && -t 2 && "${TERM:-dumb}" != dumb && ! -v NO_COLOR ]]; then
   cli_color=true
 fi
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" in
-  *UTF-8*|*utf8*|*utf-8*) [[ -t 1 && "${TERM:-dumb}" != dumb ]] && cli_unicode=true ;;
+  *UTF-8*|*utf8*|*utf-8*)
+    if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then cli_unicode=true; fi
+    ;;
 esac
 cli_violet=''
 cli_green=''
