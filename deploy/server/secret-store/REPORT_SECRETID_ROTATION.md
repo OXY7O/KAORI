@@ -49,7 +49,7 @@ direct Flask launch. The bounded operator-assisted lifecycle was executed and ac
    approved local interpolation input (only paths, no SecretID values). Keep
    the same in-container mount path and logical selectors. Validate the full
    previously admitted Compose model via config --quiet. On Windows preserve
-   the qualified native host path syntax and PostgreSQL ENV access.
+   the qualified native host path syntax and protected PostgreSQL startup delivery.
 4. Selectively recreate workspace, reports-worker, maintenance-worker with
    the complete admitted Compose model, no-deps, no-build, pull never and
    force-recreate. Do not reset db/Redis, remove orphans or recreate unrelated
@@ -100,9 +100,7 @@ native issue/revoke ACL, protected host delivery and expiry alerting, bounded
 retry/overlap, atomic receipt and selective recreation with drain, operator
 acceptance and safe rollback. Do not use an unrestricted token, root token,
 or grant runtime role self-issuance to implement automation. A scheduler or
-timer alone is not a rotation system. Keep legacy Report ENV rollback custody
-until persistent startup, rotation, and rollback pass and all actual consumers
-are accounted for; removal remains separately gated.
+timer alone is not a rotation system. Keep independently valid native rollback custody; do not restore retired ENV credentials.
 
 Record per-consumer issuance/mount/verification status, unchanged fingerprint,
 expiry, old-accessor retirement, functional UAT and rollback evidence in #5595

@@ -1,6 +1,5 @@
 """Archive source selection and historical destination boundary (#5609)."""
 
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
