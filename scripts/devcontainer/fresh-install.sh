@@ -179,7 +179,7 @@ done
 if [[ "$mode" = native ]]; then
   : > "$state/native-preinit"
   echo 'FRESH_NATIVE_PREINIT=PASS; application schema and workers not started.'
-  echo 'Initialize/unseal natively, enable the approved audit device, then lifecycle bootstrap PROJECT CLUSTER_ID.'
+  echo 'Initialize/unseal natively, then lifecycle bootstrap PROJECT CLUSTER_ID. The approved audit device is declarative; bootstrap verifies it.'
   exit 0
 fi
 printf '%s\n' "$source_sha" > "$state/installed-source"

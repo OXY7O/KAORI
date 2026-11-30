@@ -69,9 +69,10 @@ If uninitialized, perform native one-time initialization and independently
 held recovery custody in a protected operator terminal. If sealed, use native
 interactive `bao operator unseal` with authorized share holders. Never put
 unseal shares or root token in commands, files in Git, chat or CI evidence.
-Do not initialize an existing store. Verify active health and non-raw audit;
-configure separately approved KV v2 mounts and AppRole policies under native
-operator custody. Retire the bootstrap root token after verified recovery.
+Do not initialize an existing store. The approved HCL declares the non-raw
+`kaori-operator` file audit device; do not enable it through the API. Canonical
+bootstrap verifies the device and configures separately approved KV v2 mounts
+and AppRole policies under native operator custody. Retire the bootstrap root token after verified recovery.
 
 ## 3. Connect KAORI to the internal provider
 

@@ -26,7 +26,7 @@ fresh=(bash scripts/devcontainer/fresh-compose.sh kaori-dev-fresh-native01)
 "${fresh[@]}" exec secret-store sh
 ```
 
-Use the native init/unseal and recovery custody procedure in [DEVCONTAINER.md](DEVCONTAINER.md). Configure the approved `kaori-operator` non-raw file audit device (`bao audit enable -path=kaori-operator file file_path=/openbao/audit/audit.jsonl`) with transient native operator authority. Independently observe the new cluster UUID; do not paste credentials, root token or unseal shares into tickets or chat. Then exit the provider shell and run:
+Use the native init/unseal and recovery custody procedure in [DEVCONTAINER.md](DEVCONTAINER.md). The installer already copies the approved HCL with declarative `audit "file" "kaori-operator"`, path `/openbao/audit/audit.jsonl` and non-raw logging. Do not run `bao audit enable`: OpenBao 2.7.3 rejects API audit management under this configuration. Canonical bootstrap verifies the exact device automatically; use `bao audit list` only for privileged diagnosis. Independently observe the new cluster UUID; do not paste credentials, root token or unseal shares into tickets or chat. Then exit the provider shell and run:
 
 ```bash
 bash scripts/devcontainer/lifecycle.sh bootstrap kaori-dev-fresh-native01 "$CLUSTER_ID"
