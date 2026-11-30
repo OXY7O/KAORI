@@ -671,3 +671,23 @@ Actual native policy creation and token issuance remain operator-owned.
 This is development-only first relocation, not post-cutover refresh
 or an independent recovery mechanism; retain native CLI recovery.
 Archive and identity provider scope/lifecycle admission remains separate.
+
+
+### Archive persistent delivery admission (#5609)
+
+Operator evidence: independent native publication and exact comparison at
+version 1, native AppRole read, S3 head_bucket, existing Report read, temporary
+file cleanup and probe SecretID destruction all passed. No persistent
+runtime switch is implied. The temporary .devcontainer/compose.archive-openbao.yml
+overlay appends after the accepted Report overlay, preserves its CA and scope,
+and targets workspace and maintenance-worker only (actual maintenance routing
+confirmed). Distinct 24h Archive SecretIDs, 5m batch tokens, owner-only 0600
+files outside worktree, private accessor/expiry receipts and independent issuer
+authority follow the accepted Report pattern. No new Report-worker Archive
+material grant: its structural independence dependency and legacy pair remain
+transitional until the remaining direct consumer audit and final retirement.
+Do not remove shared legacy inputs yet. Qualify exact source checkpoint,
+full native host Compose model, actual consumer UID, drained selective
+recreation, native reads, Report regression, historical archive verification/
+download and rollback before acceptance. Do not reset or recreate DB/Redis.
+Consolidate the temporary overlay and retire migration-only tooling under #5624.
