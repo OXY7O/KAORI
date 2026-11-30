@@ -125,7 +125,7 @@ if [[ "$command_name" = doctor ]]; then
   observe_native
   [[ "$native_initialized" = true && "$native_sealed" = false &&
      "$cluster_id" = "$(cat "$state/cluster-id")" ]] || abort 'OpenBao identity or seal state failed'
-  printf 'OPENBAO_STATUS=PASS\n'
+  printf 'SECRET_STORE_STATUS=PASS\n'
   verify_workers
   curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
   printf 'HTTP_READINESS=PASS\n'
@@ -157,12 +157,13 @@ git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
   abort 'tracked source changes are not allowed'
 ok
 
-step 2 "OpenBao initialization and recovery custody"
+step 2 "Secret Store (Vault server) initialization and recovery custody"
+printf '  Provider: OpenBao (bundled)\n'
 observe_native
 if [[ "$native_initialized" = false ]]; then
   [[ ! -e "$state/installed-source" && ! -e "$state/wizard-bootstrap-attempted" ]] ||
     abort 'unexpected uninitialized provider after bootstrap boundary'
-  printf 'Native init displays five unseal shares and a root token ONCE.\n'
+  printf 'Vault server initialization displays five unseal shares and a root token ONCE.\n'
   printf 'Arrange independent protected custody before continuing. Never record this terminal.\n'
   read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
   [[ "$answer" = INITIALIZE ]] || abort 'initialization not confirmed'
@@ -180,7 +181,7 @@ done
   abort 'native unseal incomplete; preserve original shares and resume'
 ok
 
-step 3 "Native secrets, schema and administrator"
+step 3 "Application secrets, database schema and administrator"
 if [[ -f "$state/installed-source" && -f "$state/cluster-id" ]]; then
   [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster receipt mismatch'
 else
@@ -204,7 +205,7 @@ step 5 "Web admission and handoff"
 # Do not mark web PASS before it is serving; doctor provides actual proof.
 printf '\nKAORI | Installation summary\n'
 printf '  Project       %s\n  Application   http://localhost:%s\n' "$project" "$port"
-printf '  Secret store  OpenBao (initialized, unsealed)\n'
+printf '  Vault server  Ready (initialized, unsealed)\n  Provider      OpenBao\n'
 printf '  Storage       Local (Report and Archive)\n'
 printf '  Next          First login, change initial password, configure providers in KAORI UI\n'
 printf '  Web mode      Foreground development server; Ctrl+C stops web\n'

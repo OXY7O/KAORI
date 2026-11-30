@@ -164,3 +164,7 @@ password visibility. Public liveness/readiness probes remain independent of
 the restricted browser session. Existing upgraded/recovered accounts are
 not retroactively marked. Keep the new password in operator custody, not
 Git, screenshots, shell history or issue comments.
+
+### Installer terminology and input validation
+
+Use **Secret Store (Vault server)** for the capability in user-facing progress and summaries, and **OpenBao** for the selected provider, version, native diagnostic commands and product-specific behavior. Do not imply that HashiCorp Vault is the deployed product. First-admin password input explains the canonical Local Database password policy and retries invalid or mismatched input without repeating infrastructure, secret provisioning or schema work. Cancellation or technical failures remain subject to the guarded recovery boundary; never delete a partially installed target to retry a password.
