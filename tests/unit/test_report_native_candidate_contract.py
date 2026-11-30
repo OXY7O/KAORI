@@ -26,3 +26,16 @@ def test_candidate_does_not_publish_active_readiness():
     source = (ROOT / 'app/reports/storage/service.py').read_text()
     assert 'publish_readiness: bool = True' in source
     assert source.count('if publish_readiness:') >= 2
+
+
+def test_private_ca_overlay_is_candidate_only():
+    path = ROOT / 'deploy/server/secret-store/compose.report-candidate-ca.yml'
+    services = yaml.safe_load(path.read_text())['services']
+    assert set(services) == {'native-report-candidate'}
+    service = services['native-report-candidate']
+    assert service['environment'] == {'AWS_CA_BUNDLE': '/run/kaori/report-s3/ca.crt'}
+    mount, = service['volumes']
+    assert mount['target'] == '/run/kaori/report-s3/ca.crt'
+    assert mount['read_only'] is True
+    assert mount['bind']['create_host_path'] is False
+    assert path.name not in (ROOT / 'deploy/server/native-preflight.sh').read_text()

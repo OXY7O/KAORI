@@ -381,3 +381,20 @@ replayed. The attempt receipt preserves both identities; normal qualification is
 committed only after full admission. An interrupted attempt is not retryable
 without independent inspection. Do not hand-edit receipts or use this path for
 an earlier failed provisioning boundary.
+
+### Report candidate private S3 trust (#5675)
+
+The isolated Report candidate defaults to SDK system trust. For an approved
+private HTTPS S3 endpoint, set `REPORT_S3_CA_MODE=private-ca` in the target's
+`report-candidate/settings.env` and independently deliver only the public PEM CA
+bundle as `report-candidate/s3-ca.crt` (root-owned, regular, single link, 0644;
+parent directory remains 0700). Never include a private key. The operator-only
+CA overlay mounts that file read-only and sets `AWS_CA_BUNDLE` for the candidate
+job only. It does not change the OpenBao CA, active Local profile, normal
+consumers, or shared readiness. System mode rejects a stray CA file; private
+mode requires an explicit HTTPS endpoint and a validated CA bundle. Receipt
+identity binds the trust mode and SHA-256 of the public bundle; changing trust
+invalidates staged evidence. TLS hostname and certificate verification remain
+required. A TLS proxy terminating into HTTP is a bounded lab topology, not
+end-to-end TLS or production admission. Exact source/image admission still
+applies; do not retrofit a qualified runtime or edit its receipts.

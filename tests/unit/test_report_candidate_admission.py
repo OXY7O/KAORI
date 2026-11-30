@@ -25,6 +25,8 @@ def test_accepts_exact_nonsecret_profile():
     VALID.replace('https://', 'http://'), VALID.replace('kaori/reports', 'kaori/../reports'),
     VALID.replace('ARCHIVE_S3_BUCKET=', 'ARCHIVE_S3_BUCKET=archive'),
     VALID.replace('role-id', '${TOKEN}'), VALID.replace('VERSION=1', 'VERSION=2'),
+    VALID + 'REPORT_S3_CA_MODE=insecure\n',
+    VALID.replace('https://s3.internal', '') + 'REPORT_S3_CA_MODE=private-ca\n',
 ])
 def test_rejects_unqualified_input(value):
     with pytest.raises(ValueError):
@@ -37,3 +39,26 @@ def test_receipt_after_actual_candidate_probe():
     assert source.index('run --rm') < source.index('record "$KAORI_STATE_DIR/report-candidate-verified"')
     assert 'sha256sum "$reader"' not in source
     assert 'Local remains active' in source
+
+
+def test_explicit_private_ca_is_required_and_system_rejects_stray_file(tmp_path):
+    path = tmp_path / 's3-ca.crt'
+    system = parser.parse_candidate(VALID)
+    private = parser.parse_candidate(VALID + 'REPORT_S3_CA_MODE=private-ca\n')
+    assert parser.trust_identity(system, path) == 'system'
+    with pytest.raises(OSError):
+        parser.trust_identity(private, path)
+    path.write_text('not a certificate')
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+        parser.trust_identity(system, path)
+    with pytest.raises(ValueError):
+        parser.trust_identity(private, path)
+
+
+def test_trust_bound_to_both_candidate_receipts():
+    source = (ROOT / 'deploy/server/native-report-candidate.sh').read_text()
+    assert '"$settings" "$s3_ca"' in source
+    assert 'before="$binding $cluster $selectors $candidate_hash $generation"' in source
+    assert source.count('  report_candidate_compose_trust\n') == 2
+    assert source.count('  report_candidate_context\n') == 4

@@ -1,7 +1,11 @@
 """Strict non-secret Report candidate config; called before Compose interpolation."""
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import ssl
+import stat
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,6 +17,9 @@ KEYS = frozenset({
 })
 
 
+OPTIONAL_KEYS = frozenset({'REPORT_S3_CA_MODE'})
+
+
 def parse_candidate(raw: str) -> dict[str, str]:
     if len(raw) > 8192 or not raw.isascii():
         raise ValueError('Unqualified candidate settings')
@@ -21,10 +28,10 @@ def parse_candidate(raw: str) -> dict[str, str]:
         if not line or line.startswith('#'):
             continue
         key, sep, value = line.partition('=')
-        if not sep or key not in KEYS or key in values or not re.fullmatch(r'[A-Za-z0-9._:/-]*', value):
+        if not sep or key not in KEYS | OPTIONAL_KEYS or key in values or not re.fullmatch(r'[A-Za-z0-9._:/-]*', value):
             raise ValueError('Unqualified candidate assignment')
         values[key] = value
-    if set(values) != KEYS:
+    if not KEYS <= values.keys():
         raise ValueError('Incomplete candidate settings')
     for key in ('REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION'):
         if not re.fullmatch(r'[1-9][0-9]{0,9}', values[key]) or int(values[key]) > 2147483647:
@@ -49,7 +56,35 @@ def parse_candidate(raw: str) -> dict[str, str]:
             raise ValueError('Unqualified endpoint port')
     if values['REPORT_S3_FORCE_PATH_STYLE'] not in ('true', 'false'):
         raise ValueError('Unqualified path style')
+    if values.get('REPORT_S3_CA_MODE', 'system') not in ('system', 'private-ca'):
+        raise ValueError('Unqualified S3 trust mode')
+    if values.get('REPORT_S3_CA_MODE') == 'private-ca' and not endpoint:
+        raise ValueError('Private CA requires an explicit HTTPS endpoint')
     return values
+
+
+def trust_identity(values: dict[str, str], path: Path) -> str:
+    if values.get('REPORT_S3_CA_MODE', 'system') == 'system':
+        if os.path.lexists(path):
+            raise ValueError('Unexpected private CA in system trust mode')
+        return 'system'
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError('Noncanonical CA input')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o644 or not 0 < info.st_size <= 1048576):
+            raise ValueError('Unqualified public CA file')
+        raw = handle.read(1048577)
+    if len(raw) > 1048576 or not re.fullmatch(
+            rb'\s*(?:-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+', raw):
+        raise ValueError('Only public PEM certificates are admitted')
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=raw.decode('ascii'))
+    if not context.get_ca_certs():
+        raise ValueError('No CA certificates admitted')
+    return 'private-ca:' + hashlib.sha256(raw).hexdigest()
 
 
 if __name__ == '__main__':
@@ -57,6 +92,7 @@ if __name__ == '__main__':
         path = Path(sys.argv[1])
         with path.open('rb') as handle:
             values = parse_candidate(handle.read(8193).decode('ascii'))
-        print(values['REPORT_OPENBAO_PROVIDER_ID'], values['REPORT_OPENBAO_VERSION'])
+        identity = trust_identity(values, Path(sys.argv[2]))
+        print(values['REPORT_OPENBAO_PROVIDER_ID'], values['REPORT_OPENBAO_VERSION'], identity)
     except (IndexError, OSError, ValueError):
         raise SystemExit('ABORT: unqualified non-secret Report candidate settings') from None
