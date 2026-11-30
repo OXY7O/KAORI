@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Mapping
-from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 TRUE_VALUES = {'1', 'true', 'yes', 'y', 'on'}
@@ -31,75 +29,6 @@ def _contains_placeholder(value: str) -> bool:
     return any(fragment in lowered for fragment in PLACEHOLDER_FRAGMENTS)
 
 
-# Native server candidate. Deliberately not wired into main() or deployment
-# until the server adapter, migrations and all runtime consumers are admitted.
-@dataclass(frozen=True, slots=True, repr=False)
-class NativeStartupMaterial:
-    values: dict[str, str] = field(repr=False)
-
-
-def read_native_startup_material(env: Mapping[str, str]) -> NativeStartupMaterial:
-    """Read the five exact protected scopes; never mutate process ENV or log values."""
-    from app.security.flask_signing_key import select_startup_signing_key as select_flask
-    from app.security.integration_keyring_material import select_protected_keyring
-    from app.security.protected_startup_material import parse_version, read_protected_material
-    from app.security.resolver_signing_key import select_startup_signing_key as select_resolver
-    from app.security.runtime_connection_material import REDIS_KEYS, qualify_database_payload, qualify_redis_payload
-
-    def require(condition: bool) -> None:
-        if not condition:
-            raise ValueError('Native production startup material is unqualified.')
-
-    def read(scope: str) -> object:
-        return read_protected_material(
-            env[f'{scope}_MATERIAL_FILE'],
-            version=parse_version(env.get(f'{scope}_OPENBAO_VERSION')),
-        )
-
-    try:
-        require(env.get('APP_ENV') == 'production')
-        require(env.get('KAORI_CONFIG_ENV_MODE') == 'process' and env.get('FLASK_SKIP_DOTENV') == '1')
-        require(all(env.get(name) == 'protected-file' for name in (
-            'SECRET_KEY_SOURCE', 'INTEGRATION_CREDENTIAL_KEY_SOURCE',
-            'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'DATABASE_URL_SOURCE', 'REDIS_CONNECTION_SOURCE',
-        )))
-        # Independent bootstrap inputs are never a normal server runtime source.
-        require(not any(env.get(name) for name in (
-            'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
-            'RESOLVER_TOKEN_SIGNING_KEY', 'DATABASE_URL', *REDIS_KEYS, 'REDIS_PASSWORD',
-            'ADMIN_PASSWORD', 'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD',
-            'KAORI_MIGRATOR_PASSWORD', 'KAORI_DB_MIGRATION_URL', 'BAO_PG_CONNECTION_URL',
-            'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-            'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
-            'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
-        )))
-        flask = select_flask(env)
-        require(isinstance(flask, str))
-        assert isinstance(flask, str)
-        keyring = select_protected_keyring(env)
-        resolver = select_resolver(env)
-        keys = (flask, keyring.current, *keyring.previous, resolver)
-        require(all(len(key) >= 32 and not _contains_placeholder(key) for key in keys))
-        require(len(set(keys)) == len(keys))
-        database = qualify_database_payload(read('DATABASE'))
-        require(not _contains_placeholder(database))
-        redis = qualify_redis_payload(read('REDIS'))
-        values = {
-            'SECRET_KEY': flask,
-            'INTEGRATION_CREDENTIAL_KEY': keyring.current,
-            'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS': ','.join(keyring.previous),
-            'RESOLVER_TOKEN_SIGNING_KEY': resolver,
-            'DATABASE_URL': database,
-        }
-        for name in REDIS_KEYS:
-            value = redis[name]
-            if not isinstance(value, str) or not urlparse(value).password or _contains_placeholder(value):
-                raise ValueError('Native production Redis authentication is unqualified.')
-            values[name] = value
-        return NativeStartupMaterial(values)
-    except Exception:
-        raise ValueError('Native production startup material is unqualified.') from None
-
 
 def _validate_int_range(
     errors: list[str],
@@ -123,6 +52,25 @@ def _validate_int_range(
 def main() -> int:
     errors: list[str] = []
     warnings: list[str] = []
+    # Keep existing non-secret validation; never export resolved material.
+    native_values: dict[str, str] = {}
+    if any(os.getenv(name, 'env') != 'env' for name in (
+        'SECRET_KEY_SOURCE', 'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+        'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'DATABASE_URL_SOURCE', 'REDIS_CONNECTION_SOURCE',
+    )):
+        try:
+            from app.security.native_server_startup import read_native_startup_material
+
+            native_values = read_native_startup_material(os.environ).values
+        except ValueError:
+            print('ERROR: Native production startup material is unqualified.', file=sys.stderr)
+            return 1
+
+    def material_value(name: str) -> str:
+        if name in native_values:
+            return native_values[name]
+        return _value(name)
+
 
     if _value('APP_ENV') != 'production':
         errors.append('APP_ENV must be production.')
@@ -135,13 +83,13 @@ def main() -> int:
     elif image.endswith(':latest') or ':' not in image.rsplit('/', 1)[-1]:
         warnings.append('Use an immutable version or commit-SHA image tag, not an untagged/latest image.')
 
-    secret_key = _value('SECRET_KEY')
+    secret_key = material_value('SECRET_KEY')
     if len(secret_key) < 32:
         errors.append('SECRET_KEY must contain at least 32 characters; 64+ is recommended.')
     elif _contains_placeholder(secret_key):
         errors.append('SECRET_KEY still contains a placeholder value.')
 
-    credential_key = _value('INTEGRATION_CREDENTIAL_KEY')
+    credential_key = material_value('INTEGRATION_CREDENTIAL_KEY')
     if len(credential_key) < 32:
         errors.append('INTEGRATION_CREDENTIAL_KEY must contain at least 32 characters.')
     elif _contains_placeholder(credential_key):
@@ -150,7 +98,7 @@ def main() -> int:
         errors.append('INTEGRATION_CREDENTIAL_KEY must be independent from SECRET_KEY.')
 
     previous_credential_keys = [
-        value.strip() for value in _value('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS').split(',') if value.strip()
+        value.strip() for value in material_value('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS').split(',') if value.strip()
     ]
     for index, previous_key in enumerate(previous_credential_keys, start=1):
         if len(previous_key) < 32:
@@ -184,7 +132,7 @@ def main() -> int:
             'RESOLVER_ENABLED_ACTIONS contains unsupported actions: ' + ', '.join(unknown_resolver_actions) + '.'
         )
     if resolver_actions:
-        resolver_key = _value('RESOLVER_TOKEN_SIGNING_KEY')
+        resolver_key = material_value('RESOLVER_TOKEN_SIGNING_KEY')
         if len(resolver_key) < 32:
             errors.append(
                 'RESOLVER_TOKEN_SIGNING_KEY must contain at least 32 characters when resolver actions are enabled.'
@@ -201,7 +149,7 @@ def main() -> int:
                 'RESOLVER_KUBERNETES_ALLOWED_NAMESPACES is required when Kubernetes resolver actions are enabled.'
             )
 
-    database_url = _value('DATABASE_URL')
+    database_url = material_value('DATABASE_URL')
     if not database_url:
         errors.append('DATABASE_URL is required.')
     elif urlparse(database_url).scheme not in {'postgresql', 'postgres'}:
@@ -231,18 +179,18 @@ def main() -> int:
         errors.append('AUTH_BREAK_GLASS_RECOVERY_ALLOWED must remain false in persistent production configuration.')
 
     if _is_true('RATELIMIT_ENABLED', True):
-        storage_uri = _value('RATELIMIT_STORAGE_URI')
+        storage_uri = material_value('RATELIMIT_STORAGE_URI')
         if not storage_uri:
             errors.append('RATELIMIT_STORAGE_URI is required when rate limiting is enabled.')
         elif storage_uri.startswith('memory://'):
             errors.append('RATELIMIT_STORAGE_URI must not use memory:// in production.')
 
-    redis_url = _value('REDIS_URL')
+    redis_url = material_value('REDIS_URL')
     if not redis_url:
         errors.append('REDIS_URL is required for production readiness and shared state.')
 
-    celery_broker_url = _value('CELERY_BROKER_URL')
-    celery_result_backend = _value('CELERY_RESULT_BACKEND')
+    celery_broker_url = material_value('CELERY_BROKER_URL')
+    celery_result_backend = material_value('CELERY_RESULT_BACKEND')
 
     for name, value in (
         ('CELERY_BROKER_URL', celery_broker_url),

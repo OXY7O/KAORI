@@ -46,6 +46,11 @@ def create_app(config_name: str | None = None) -> Flask:
         raise ValueError(f'Invalid APP_ENV: {environment}. Must be one of: {choices}')
 
     app.config.from_object(CONFIG_MAP[environment])
+    if environment == 'production':
+        from app.security.native_server_startup import native_startup_selected, read_native_startup_material
+
+        if native_startup_selected(os.environ):
+            read_native_startup_material(os.environ)
     if app.config.get('SECRET_KEY_SOURCE', 'env') != 'env':
         from app.security.flask_signing_key import select_startup_signing_key
 

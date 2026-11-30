@@ -124,8 +124,16 @@ def init_runtime_connections(app: Flask) -> None:
     if db_source == redis_source == 'env':
         return
     try:
-        if config.get('APP_ENV') != 'development' or config.get('TESTING'):
+        if config.get('TESTING') or config.get('APP_ENV') not in ('development', 'production'):
             raise _deny()
+        if config.get('APP_ENV') == 'production':
+            import os
+
+            from app.security.native_server_startup import read_native_startup_material
+
+            read_native_startup_material(os.environ)
+            if db_source != 'protected-file' or redis_source != 'protected-file':
+                raise _deny()
         if db_source not in ('env', 'protected-file') or redis_source not in ('env', 'protected-file'):
             raise _deny()
         updates: dict[str, object] = {}

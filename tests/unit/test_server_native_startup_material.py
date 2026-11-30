@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from scripts.validate_production_env import read_native_startup_material
+from app.security.native_server_startup import native_startup_selected, read_native_startup_material
 
 
 @pytest.fixture
@@ -70,3 +70,30 @@ def test_native_material_negative_cases(native_env, change):
         path.write_text(json.dumps(document))
     with pytest.raises(ValueError, match='Native production startup material is unqualified'):
         read_native_startup_material(native_env)
+
+
+def test_partial_selection_requires_complete_native_contract(native_env):
+    assert native_startup_selected(native_env)
+    assert not native_startup_selected({'APP_ENV': 'production'})
+    assert native_startup_selected({'DATABASE_URL_SOURCE': 'protected-file'})
+    with pytest.raises(ValueError):
+        read_native_startup_material({'APP_ENV': 'production', 'DATABASE_URL_SOURCE': 'protected-file'})
+
+
+def test_native_db_wait_reads_protected_dsn(native_env, monkeypatch):
+    from scripts.wait_for_db import _database_url
+
+    for name, value in native_env.items():
+        monkeypatch.setenv(name, value)
+    for name in read_native_startup_material(native_env).values:
+        monkeypatch.delenv(name, raising=False)
+    for name in ('REDIS_PASSWORD', 'ADMIN_PASSWORD', 'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD',
+                 'KAORI_MIGRATOR_PASSWORD', 'KAORI_DB_MIGRATION_URL', 'BAO_PG_CONNECTION_URL',
+                 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY', 'ARCHIVE_S3_ACCESS_KEY_ID',
+                 'ARCHIVE_S3_SECRET_ACCESS_KEY', 'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET',
+                 'KAORI_GITHUB_CLIENT_SECRET'):
+        monkeypatch.delenv(name, raising=False)
+    assert _database_url() == read_native_startup_material(native_env).values['DATABASE_URL']
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://legacy:legacy@other/other')
+    with pytest.raises(RuntimeError):
+        _database_url()
