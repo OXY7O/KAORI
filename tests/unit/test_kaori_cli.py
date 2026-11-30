@@ -56,3 +56,16 @@ def test_presentation_plain_output_has_no_ansi_or_unicode(monkeypatch):
     assert result.stdout.isascii()
     assert '[#>---] 2/5 - Vault' in result.stdout
     assert '[PASS] Ready' in result.stdout
+
+
+def test_lifecycle_commands_reuse_target_guard():
+    script = (ROOT / 'kaori').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'life stop' in script
+    assert 'life start' in script
+    assert 'lifecycle requires a completed native installation' in script
+    stop = lifecycle.split('  stop)\n', 1)[1].split('  start)', 1)[0]
+    assert 'stop_writers' in stop
+    assert 'stop redis db' in stop
+    assert 'down' not in stop.replace('shutdown', '')
+    assert 'flock -u 8' in lifecycle

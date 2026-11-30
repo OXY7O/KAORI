@@ -16,12 +16,15 @@ Usage: ./kaori COMMAND [OPTIONS]
 
   install    Guided native-first installation on an isolated Linux/WSL target
   resume     Continue a verified installation boundary (never retry partial writes)
+  start      Start an installed target; guided unseal when required
+  stop       Stop a drained installed target, preserve all data
+  restart    Stop then start an installed target
   status     Display target container state without secret values
   doctor     Verify worker replies, Beat and local HTTP readiness
   version    Display checkout product version
   help       Display this help
 
-Options for install/resume/status/doctor:
+Options for install/resume/start/stop/restart/status/doctor:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (default: 5500; install only)
 
@@ -97,7 +100,7 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|status|doctor) ;;
+  install|resume|start|stop|restart|status|doctor) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
@@ -132,13 +135,32 @@ if [[ "$command_name" = doctor ]]; then
   printf 'HTTP_READINESS=PASS\n'
   exit 0
 fi
-[[ -t 0 && -t 1 && -t 2 ]] || abort 'install/resume require a private interactive terminal; never redirect or record secret prompts'
+[[ -t 0 && -t 1 && -t 2 ]] || abort 'installation and lifecycle require a private interactive terminal; never redirect or record secret prompts'
 [[ "$(id -u)" = 1000 && "$(id -g)" = 1000 ]] || abort 'local runtime requires UID/GID 1000'
 command -v flock >/dev/null || abort 'flock required'
 mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
 exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
+if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = restart ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native && -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
+    abort "lifecycle requires a completed native installation"
+  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort "checkout differs from installed source"
+  cli_banner "Local lifecycle: $command_name"
+  cli_field Target "$project"
+  if [[ "$command_name" = stop || "$command_name" = restart ]]; then
+    stage="Controlled shutdown"
+    cli_status ACTION "Stop foreground web with Ctrl+C and drain queues before confirmation."
+    life stop
+    cli_status PASS "Target stopped; all data retained"
+    [[ "$command_name" != stop ]] || exit 0
+  fi
+  stage="Existing infrastructure startup"
+  life start
+  cli_status PASS "Existing infrastructure started; no initialization or migration"
+fi
 cli_banner "Native-first local installation"
 cli_field "Target" "$project"
 cli_field "Version" "$(cat "$root/VERSION")"
@@ -155,8 +177,13 @@ else
   port=$(cat "$state/web-port")
   check_port "$port"
 fi
-[[ "$(cat "$state/prepared-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
-  abort 'source changed; use the originally prepared source'
+if [[ -f "$state/installed-source" ]]; then
+  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort "source changed; use the installed source"
+else
+  [[ "$(cat "$state/prepared-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort "source changed; use the originally prepared source"
+fi
 git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
   abort 'tracked source changes are not allowed'
 ok

@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|inspect|bootstrap|rotate-registration|start|resume|web|backup|upgrade|restore PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|upgrade|restore PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -336,6 +336,16 @@ except Exception:
       rotate-internal-openbao-registration --cluster-id "$cluster_id"
     verify_registration
     ;;
+  stop)
+    [[ $# -eq 0 ]] || abort 'stop takes no additional arguments'
+    require_same_source
+    confirm 'Confirm web stopped, queues drained, and external writers disconnected'
+    stop_writers
+    "${compose[@]}" stop redis db
+    [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
+      abort 'unexpected running target services; inspect before continuing'
+    echo 'TARGET_STOPPED=PASS; containers, volumes and recovery custody preserved.'
+    ;;
   start)
     [[ $# -eq 0 ]] || abort 'start takes no additional arguments'
     require_same_source
@@ -383,6 +393,11 @@ except Exception:
     done
     prepare_frontend
     echo 'WEB_ADMISSION=PASS; local development server only.'
+    # Keep the per-target lock while web is serving, but allow unrelated
+    # projects to perform their own lifecycle actions. Peer fencing checks
+    # active containers and cluster receipts under the global lock.
+    flock -u 8
+    exec 8>&-
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000
     ;;
 
