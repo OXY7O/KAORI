@@ -12,10 +12,11 @@ KAORI | Environment setup
 Usage: ./kaori setup
        ./kaori COMMAND --environment staging|production --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
-Commands: prepare, preflight, install, start, stop, restart, doctor, backup,
+Commands: prepare, prepare-recovery, preflight, install, start, stop, restart, doctor, backup,
           restore, resume, upgrade, rollback, stop-failed-upgrade
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
          --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
+Prepare-recovery: same prepare flags plus --checkpoint PATH --custody-dir PATH
 Restore/resume/rollback: --checkpoint ABSOLUTE_PATH
 Upgrade: --next-image IMAGE@sha256:DIGEST --to SHA --next-release VERSION
 Server actions require a separately prepared distinct target and private
@@ -83,7 +84,7 @@ environment="$3"
 shift 3
 case "$environment" in staging|production) ;; *) abort 'unsupported server environment' ;; esac
 case "$command_name" in
-  prepare|preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
+  prepare|prepare-recovery|preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()
@@ -93,7 +94,7 @@ while (($#)); do
     --qualification)
       [[ "$qualification" = false ]] || abort 'duplicate qualification flag'
       qualification=true; shift ;;
-    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email)
+    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
       options["$1"]="$2"; shift 2 ;;
     *) abort 'unknown server option' ;;
@@ -110,8 +111,13 @@ release="${options[--release]:-}"
   abort 'exact immutable image, source and release required'
 args=("$image" "$sha" "$release")
 case "$command_name" in
-  prepare)
-    [[ ${#options[@]} = 10 && "${options[--tls-dir]:-}" = /* ]] || abort 'prepare requires immutable infrastructure images and approved TLS/hostname/admin inputs'
+  prepare|prepare-recovery)
+    expected=10
+    if [[ "$command_name" = prepare-recovery ]]; then
+      expected=12
+      [[ "${options[--checkpoint]:-}" = /* && "${options[--custody-dir]:-}" = /* ]] || abort 'absolute checkpoint and custody paths required'
+    fi
+    [[ ${#options[@]} = "$expected" && "${options[--tls-dir]:-}" = /* ]] || abort 'prepare requires immutable infrastructure images and approved TLS/hostname/admin inputs'
     for name in --postgres-image --redis-image --provider-image --hostname --admin-email; do
       [[ -n "${options[$name]:-}" ]] || abort 'missing host preparation input'
     done ;;
@@ -139,10 +145,14 @@ cli_field Target "$target"
 cli_field Source "$sha"
 cli_field Release "$release"
 cli_status INFO 'Isolated candidate only; no active release or public ingress activation.'
-if [[ "$command_name" = prepare ]]; then
+if [[ "$command_name" = prepare || "$command_name" = prepare-recovery ]]; then
+  recovery_args=()
+  if [[ "$command_name" = prepare-recovery ]]; then
+    recovery_args=(--checkpoint "${options[--checkpoint]}" --custody-dir "${options[--custody-dir]}")
+  fi
   exec python3 "$root/deploy/server/prepare-native-host.py" --target "$target" --image "$image" --source "$sha" --release "$release" \
     --postgres-image "${options[--postgres-image]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
-    --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}"
+    --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}" "${recovery_args[@]}"
 fi
 if [[ "$command_name" = restart ]]; then
   # Adapter owns each guarded action and requires confirmation at both boundaries.

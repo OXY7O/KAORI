@@ -131,6 +131,73 @@ def selectors() -> str:
     return source
 
 
+CHECKPOINT_FILES = (
+    'kaori.dump', 'openbao.dump', 'instance.tar', 'source-project', 'source-sha', 'app-image',
+    'provider-image', 'postgres-image', 'redis-image', 'cluster-id', 'startup-versions',
+    'app-config.sha256', 'checkpoint-format',
+)
+
+
+def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
+    """Read independent custody before creating target roots. No provider writes."""
+    checkpoint = Path(args.checkpoint)
+    custody = Path(args.custody_dir)
+    for directory_path in (checkpoint, custody):
+        canonical(directory_path)
+        info = directory_path.stat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
+                stat.S_IMODE(info.st_mode) == 0o700, 'Private checkpoint/custody directory required')
+    require(set(p.name for p in checkpoint.iterdir()) == set(CHECKPOINT_FILES) | {'SHA256SUMS'},
+            'Unexpected checkpoint file set')
+    require(set(p.name for p in custody.iterdir()) == {'app.env', 'postgres-runtime.input', 'redis.env'},
+            'Unexpected independent custody file set')
+    hashes = []
+    for name in CHECKPOINT_FILES:
+        path = checkpoint / name
+        canonical(path)
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and
+                stat.S_IMODE(info.st_mode) == 0o600 and info.st_size > 0, 'Unqualified checkpoint file')
+        with path.open('rb') as handle:
+            digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+        hashes.append(f'{digest}  {name}\n')
+    manifest = ''.join(hashes).encode()
+    require(source_file(checkpoint / 'SHA256SUMS', private=True) == manifest, 'Checkpoint checksum mismatch')
+    expected = {
+        'checkpoint-format': 'native-server-v1', 'source-sha': args.source,
+        'app-image': args.image, 'provider-image': args.provider_image,
+        'postgres-image': args.postgres_image, 'redis-image': args.redis_image,
+    }
+    for name, value in expected.items():
+        require(source_file(checkpoint / name, private=True).decode() == value + '\n',
+                'Exact recovery image/source contract required')
+    source_project = source_file(checkpoint / 'source-project', private=True).decode().strip()
+    require(PROJECT.fullmatch(source_project) is not None and source_project != args.target,
+            'Independent target required')
+    # Existing recovery adapter admits only the five virgin version-1 selectors.
+    references = ''.join(f'{scope}_OPENBAO_VERSION=1\n' for scope in
+                         ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'))
+    require(source_file(checkpoint / 'startup-versions', private=True).decode() == references,
+            'Recovery selector profile is not admitted')
+    application = source_file(custody / 'app.env', private=True)
+    require(hashlib.sha256(application).hexdigest() + '\n' ==
+            source_file(checkpoint / 'app-config.sha256', private=True).decode(),
+            'Original application configuration fingerprint differs')
+    require(application.decode().splitlines().count(f'KAORI_PUBLIC_BASE_URL=https://{args.hostname}') == 1
+            and application.decode().splitlines().count(f'ADMIN_EMAIL={args.admin_email}') == 1,
+            'Recovery hostname/admin metadata must match original configuration')
+    def root(name: str, key: str) -> str:
+        value = source_file(custody / name, private=True).decode()
+        match = re.fullmatch(rf'{key}=([A-Za-z0-9_-]{{32,256}})\n', value)
+        require(match is not None, 'Independent root format is unqualified')
+        assert match is not None
+        return match.group(1)
+    runtime = root('postgres-runtime.input', 'KAORI_RUNTIME_PASSWORD')
+    redis = root('redis.env', 'REDIS_PASSWORD')
+    require(runtime != redis, 'Independent roots must differ')
+    return application.decode(), runtime, redis, hashlib.sha256(manifest).hexdigest()
+
+
 def prepare(args: argparse.Namespace) -> None:
     require(PROJECT.fullmatch(args.target) is not None and len(args.target) <= 48,
             'Distinct target namespace required')
@@ -176,7 +243,15 @@ def prepare(args: argparse.Namespace) -> None:
     require(not volumes.intersection({args.target + suffix for suffix in
             ('-instance', '-postgres-data', '-redis-data')}) and args.target not in networks,
             'Target volume or network already exists')
-    application = app_config(args.hostname, args.admin_email)
+    recovering = bool(args.checkpoint or args.custody_dir)
+    require(not recovering or bool(args.checkpoint and args.custody_dir),
+            'Recovery requires both checkpoint and independent custody')
+    recovery_hash = ''
+    if recovering:
+        application, runtime, redis, recovery_hash = recovery_inputs(args)
+    else:
+        application = app_config(args.hostname, args.admin_email)
+        runtime, redis = (secrets.token_hex(32) for _ in range(2))
     native = selectors()
     require(input(f'Confirm virgin isolated target {args.target}: ') == args.target, 'Target not confirmed')
     # Exclusive roots reserve the target. Any failure leaves partial state for
@@ -194,7 +269,7 @@ def prepare(args: argparse.Namespace) -> None:
     directory(cfg / 'postgres-tls')
     directory(cfg / 'secret-store', owner=bao_owner)
     directory(cfg / 'secret-store/tls', owner=bao_owner)
-    admin, migration, runtime, redis, storage = (secrets.token_hex(32) for _ in range(5))
+    admin, migration, storage = (secrets.token_hex(32) for _ in range(3))
     require(len({admin, migration, runtime, redis, storage}) == 5, 'Independent root generation failed')
     write(cfg / 'postgres-admin.env', env_text({'POSTGRES_PASSWORD': admin}))
     write(cfg / 'postgres-migrate.env', env_text({
@@ -261,6 +336,8 @@ def prepare(args: argparse.Namespace) -> None:
     # No activation, no active release receipt. The canonical preflight will
     # independently check the generated paths and Compose model.
     write(state / 'deploy-state/host-prepared', f'{args.target} {args.source} {args.image}\n')
+    if recovering:
+        write(state / 'deploy-state/host-recovery-intent', recovery_hash + '\n')
     (state / 'deploy-state/host-prepare-pending').unlink()
     print('NATIVE_HOST_PREPARED=PASS; private material created; no services started')
     print(f'Target: {args.target}; retain independent recovery custody before install')
@@ -271,6 +348,8 @@ def main() -> None:
     for name in ('target', 'image', 'source', 'release', 'postgres-image', 'redis-image',
                  'provider-image', 'tls-dir', 'hostname', 'admin-email'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--checkpoint')
+    parser.add_argument('--custody-dir')
     try:
         prepare(parser.parse_args())
     except RuntimeError as error:

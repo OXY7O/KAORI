@@ -207,6 +207,7 @@ case "$action" in
   --native-rollback) restore_native_checkpoint ;;
   --native-stop-failed-upgrade) stop_failed_native_upgrade ;;
   --native-install)
+    [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
     record "$pending" "$binding"

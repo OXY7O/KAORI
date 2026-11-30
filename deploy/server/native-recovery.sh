@@ -113,6 +113,8 @@ validate_native_checkpoint() {
   [[ "$(printf '%s\n' "${refs[@]}")" = "$(cat "$checkpoint/startup-versions")" ]] || fail 'exact version selectors differ'
   validate_instance_archive "$checkpoint/instance.tar"
   checkpoint_hash="$(sha256sum "$checkpoint/SHA256SUMS" | cut -d ' ' -f1)"
+  private_checkpoint_file "$KAORI_STATE_DIR/host-recovery-intent"
+  [[ "$(cat "$KAORI_STATE_DIR/host-recovery-intent")" = "$checkpoint_hash" ]] || fail 'prepared recovery intent differs from checkpoint'
   recovery_binding="$binding $cluster $source_project $checkpoint_hash"
   source_state="/var/lib/kaori/targets/$source_project/deploy-state"
   [[ -d "$source_state" && ! -L "$source_state" && "$(readlink -f -- "$source_state")" = "$source_state" &&
