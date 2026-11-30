@@ -88,7 +88,7 @@ def test_operator_jobs_have_no_shared_env_and_compare_readonly():
         mounts = {mount['target']: mount for mount in service['volumes']}
         assert mounts['/run/kaori/operator-ca.crt']['read_only'] is True
         assert mounts['/run/kaori/redis-auth.input']['read_only'] is True
-        assert ('/run/kaori/postgres-runtime.input' in mounts) == (name == 'native-startup-provision')
+        assert mounts['/run/kaori/postgres-runtime.input']['read_only'] is True
         assert mounts['/run/kaori/native-startup'].get('read_only', False) == (name == 'native-startup-compare')
     assert 'compose.native-operator.yml' not in (ROOT / 'deploy/server/deploy.sh').read_text()
 
@@ -114,3 +114,11 @@ def test_pre_envelope_role_bootstrap_rejects_reused_role_root(independent_inputs
     monkeypatch.setenv('KAORI_DB_MIGRATION_URL', 'postgresql://kaori_migrator:' + 'm' * 48 + '@postgres:5432/kaori')
     with pytest.raises(RuntimeError, match='independent'):
         native_fresh_role_bootstrap()
+
+
+def test_recovery_rejects_wrong_independent_database_root(independent_inputs):
+    database, _ = independent_inputs
+    _, qualify, payload = startup._fresh_payloads(server=True)['postgresql-runtime']
+    database.write_text('KAORI_RUNTIME_PASSWORD=' + 'z' * 48 + '\n')
+    with pytest.raises(RuntimeError):
+        qualify(payload)
