@@ -9,6 +9,7 @@ import struct
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from uuid import UUID
 
 from app.security.authority_files import read_authority_file
@@ -68,9 +69,15 @@ def send_frame(connection: socket.socket, data: dict[str, object]) -> None:
 
 
 def read_frame(connection: socket.socket) -> dict[str, object]:
+    deadline = monotonic() + 15
+
     def read_exact(length: int) -> bytes:
         chunks = bytearray()
         while len(chunks) < length:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Publication frame deadline expired')
+            connection.settimeout(remaining)
             chunk = connection.recv(length - len(chunks))
             if not chunk:
                 raise ValueError('Incomplete publication frame')
@@ -80,7 +87,10 @@ def read_frame(connection: socket.socket) -> dict[str, object]:
     length = struct.unpack('!I', read_exact(4))[0]
     if not 0 < length <= MAX_FRAME:
         raise ValueError('Invalid publication frame')
-    data = json.loads(read_exact(length))
+    raw = read_exact(length)
+    data = json.loads(raw)
+    if json.dumps(data, separators=(',', ':'), ensure_ascii=True).encode('ascii') != raw:
+        raise ValueError('Noncanonical publication frame')
     if not isinstance(data, dict):
         raise ValueError('Invalid publication frame')
     return data

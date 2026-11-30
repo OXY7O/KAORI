@@ -174,7 +174,6 @@ failed retirement is uncertain, not retryable or activation authority.
 
 No default mounts, writer deployment, authority provisioning, or activation are
 enabled by this source candidate. The independent adapter must prove distinct
-UID and socket group isolation, trusted read-only intent, single-use operation
-custody (no relaunch with the same intent), bounded transport timing, native
+UID and socket group isolation, trusted read-only intent, durable writer-owned attempted-marker storage (never delete to replay an intent), bounded transport timing, native
 audit and actual revocation before exposure. Production/Kubernetes portability
 requires adapter-specific qualification. No S3 backend change occurs here.

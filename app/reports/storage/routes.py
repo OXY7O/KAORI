@@ -1,13 +1,10 @@
 import logging
 from datetime import UTC, datetime
 
-from flask import current_app, session
-from flask_login import login_fresh
-from flask_wtf.csrf import validate_csrf
-
-from flask import make_response, redirect, render_template, request, url_for
+from flask import current_app, make_response, redirect, render_template, request, session, url_for
 from flask.typing import ResponseReturnValue
-from flask_login import current_user
+from flask_login import current_user, login_fresh
+from flask_wtf.csrf import validate_csrf
 from werkzeug.exceptions import HTTPException
 
 from app.access.rbac.decorators import permission_required
@@ -51,7 +48,10 @@ def storage() -> ResponseReturnValue:
             retry_url=url_for('reports.storage'),
         )
     approved = handoff.intent() if payload.get('active_backend') == 'local' else None
-    publication_ready = bool(approved and approved.actor == int(current_user.id) and login_fresh() and not current_user.is_external and handoff.socket_ready(approved))
+    publication_ready = bool(
+        approved and approved.actor == int(current_user.id) and login_fresh()
+        and not current_user.is_external and handoff.socket_ready(approved)
+    )
     response = make_response(render_template('reports/storage/index.html', payload=payload, publication_ready=publication_ready))
     if publication_ready:
         response.headers['Cache-Control'] = 'no-store, max-age=0'

@@ -36,6 +36,19 @@ def main() -> None:
         verify_policy(transport, root, approved.cluster)
         if handoff.intent() != approved:
             raise ValueError('Publication authority expired')
+        # Exclusive durable attempt marker; the adapter must preserve this
+        # writer-owned directory across one-shot process recreation.
+        marker = handoff.SOCKET_PATH.parent / (approved.operation + '.attempted')
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w') as handle:
+            handle.write('attempted\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        dir_fd = os.open(handoff.SOCKET_PATH.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             os.umask(0o117)
             listener.bind(str(handoff.SOCKET_PATH))
