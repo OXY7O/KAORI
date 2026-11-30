@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Environment selection/presentation only. Existing lifecycle adapters mutate.
+set +x
+set -Eeuo pipefail
+umask 077
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$root/scripts/devcontainer/cli-presentation.sh"
+abort() { printf 'ABORT: %s\n' "$*" >&2; exit 1; }
+usage() {
+  cat <<'EOF'
+KAORI | Environment setup
+Usage: ./kaori setup
+       ./kaori COMMAND --environment staging|production --qualification
+         --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
+Commands: preflight, install, start, stop, restart, doctor, backup,
+          restore, resume, upgrade, rollback, stop-failed-upgrade
+Restore/resume/rollback: --checkpoint ABSOLUTE_PATH
+Upgrade: --next-image IMAGE@sha256:DIGEST --to SHA --next-release VERSION
+Server actions require a separately prepared distinct target and private
+candidate-release.env, exact local image and clean checkout. Environment
+selection expresses intent only; qualification never activates live releases.
+Development: ./kaori install --environment development [local options]
+Normal VS Code DevContainer: Reopen in Container (see docs/DEVELOPMENT.md).
+EOF
+}
+private_terminal() {
+  [[ -t 0 && -t 1 && -t 2 ]] || abort 'private interactive terminal required'
+}
+if [[ "${1:-}" = setup ]]; then
+  shift
+  if [[ "${1:-}" = --help && $# = 1 ]]; then usage; exit 0; fi
+  [[ $# = 0 ]] || abort 'setup takes no options; use explicit lifecycle command for automation'
+  private_terminal
+  cli_banner 'Setup environment'
+  printf '  1) Development — local DevContainer / Linux/WSL\n  2) Staging — governed server qualification\n  3) Production — governed server qualification\n'
+  read -r -p 'Select environment [1-3]: ' selection
+  case "$selection" in
+    1)
+      printf '  1) Normal VS Code DevContainer\n  2) Isolated native CLI\n'
+      read -r -p 'Select Development adapter [1-2]: ' adapter
+      case "$adapter" in
+        1)
+          cli_status ACTION 'In VS Code, open the repository and select Dev Containers: Reopen in Container.'
+          cli_status INFO 'Use existing DevContainer hooks; see docs/DEVELOPMENT.md. No CLI target was created.'
+          exit 0 ;;
+        2) ;;
+        *) abort 'invalid Development adapter' ;;
+      esac
+      cli_status INFO 'Isolated native CLI requires Linux/WSL, UID/GID 1000, Docker Compose, clean checkout and independent recovery custody.'
+      read -r -p 'Isolated project [kaori-dev-fresh-local]: ' project
+      read -r -p 'Local web port [5500]: ' port
+      exec bash "$root/kaori" install --project "${project:-kaori-dev-fresh-local}" --port "${port:-5500}" ;;
+    2) environment=staging ;;
+    3) environment=production ;;
+    *) abort 'invalid environment selection' ;;
+  esac
+  cli_banner 'Governed server qualification'
+  cli_status INFO 'Selecting Production does not authorize production activation.'
+  cli_status ACTION 'Prepare a distinct target, immutable images, approved TLS, private independent roots and candidate identity using the server runbook.'
+  cli_status ACTION 'Do not run the legacy default host bootstrap against an active target.'
+  read -r -p 'Distinct project (kaori-app-*): ' target
+  read -r -p 'Immutable application image: ' image
+  read -r -p 'Exact source SHA: ' sha
+  read -r -p 'Release version (vX.Y.Z or RC): ' release
+  read -r -p 'Type QUALIFY to run read-only preflight: ' answer
+  [[ "$answer" = QUALIFY ]] || abort 'qualification not confirmed'
+  bash "$root/kaori" preflight --environment "$environment" --qualification --target "$target" --image "$image" --source "$sha" --release "$release"
+  cli_status PASS 'Read-only preflight completed; no runtime has been started.'
+  read -r -p 'Type INSTALL to enter the guarded native installation: ' answer
+  [[ "$answer" = INSTALL ]] || { cli_status INFO 'Preflight only; no installation performed.'; exit 0; }
+  exec bash "$root/kaori" install --environment "$environment" --qualification --target "$target" --image "$image" --source "$sha" --release "$release"
+fi
+command_name="${1:-}"
+[[ $# -ge 3 && "$2" = --environment ]] || abort 'explicit environment required'
+environment="$3"
+shift 3
+case "$environment" in staging|production) ;; *) abort 'unsupported server environment' ;; esac
+case "$command_name" in
+  preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
+  *) abort 'command is not admitted for the server candidate' ;;
+esac
+declare -A options=()
+qualification=false
+while (($#)); do
+  case "$1" in
+    --qualification)
+      [[ "$qualification" = false ]] || abort 'duplicate qualification flag'
+      qualification=true; shift ;;
+    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release)
+      [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
+      options["$1"]="$2"; shift 2 ;;
+    *) abort 'unknown server option' ;;
+  esac
+done
+[[ "$qualification" = true ]] || abort 'explicit --qualification required; live server activation is not admitted'
+target="${options[--target]:-}"
+image="${options[--image]:-}"
+sha="${options[--source]:-}"
+release="${options[--release]:-}"
+[[ "$target" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ ]] || abort 'distinct target required'
+[[ "$image" == */* && "$image" =~ @sha256:[0-9a-f]{64}$ &&
+   "$sha" =~ ^[0-9a-f]{40}$ && "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
+  abort 'exact immutable image, source and release required'
+args=("$image" "$sha" "$release")
+case "$command_name" in
+  restore|resume|rollback)
+    [[ "${options[--checkpoint]:-}" = /* && ${#options[@]} = 5 ]] || abort 'one absolute checkpoint required'
+    args+=("${options[--checkpoint]}") ;;
+  upgrade)
+    [[ ${#options[@]} = 7 && "${options[--next-image]:-}" == */* &&
+       "${options[--next-image]:-}" =~ @sha256:[0-9a-f]{64}$ &&
+       "${options[--to]:-}" =~ ^[0-9a-f]{40}$ &&
+       "${options[--next-release]:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
+      abort 'upgrade requires exact next image, source and release'
+    args+=("${options[--next-image]}" "${options[--to]}" "${options[--next-release]}") ;;
+  *) [[ ${#options[@]} = 4 ]] || abort 'unexpected lifecycle option' ;;
+esac
+# Derive the authority path from the explicit target, not ambient configuration.
+selected="/etc/kaori/targets/$target/deploy.env"
+[[ -z "${KAORI_DEPLOY_ENV_FILE:-}" || "$KAORI_DEPLOY_ENV_FILE" = "$selected" ]] ||
+  abort 'ambient deployment target conflicts with explicit target'
+export KAORI_DEPLOY_ENV_FILE="$selected"
+if [[ "$command_name" != preflight && "$command_name" != doctor ]]; then private_terminal; fi
+cli_banner 'Governed server qualification'
+case "$environment" in staging) cli_field Environment Staging ;; production) cli_field Environment Production ;; esac
+cli_field Target "$target"
+cli_field Source "$sha"
+cli_field Release "$release"
+cli_status INFO 'Isolated candidate only; no active release or public ingress activation.'
+if [[ "$command_name" = restart ]]; then
+  # Adapter owns each guarded action and requires confirmation at both boundaries.
+  bash "$root/deploy/server/deploy.sh" --native-stop "${args[@]}"
+  exec bash "$root/deploy/server/deploy.sh" --native-start "${args[@]}"
+fi
+exec bash "$root/deploy/server/deploy.sh" "--native-$command_name" "${args[@]}"
