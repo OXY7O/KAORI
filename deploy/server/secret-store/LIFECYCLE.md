@@ -206,4 +206,34 @@ For an installed native CLI target, stop the foreground web with Ctrl+C, drain j
 
 ### Native paired checkpoint candidate (#5640)
 
-The isolated native `lifecycle.sh native-checkpoint PROJECT` action captures a private quiesced checkpoint using the existing paired PostgreSQL/instance archive path. It requires the exact installed source, active registration, runtime ACL and four protected startup envelopes, rejects the retired application ENV assignments, records a `native-v1` format marker and exact local startup version references, and includes them in the checksum manifest. It does not archive startup envelopes or root/unseal credentials. The private application configuration must still be handled as sensitive. Preserve original Shamir custody, independent audit evidence, infrastructure roots and external artifacts separately. Capture alone is not proof of recoverability: native independent restore, credential re-delivery, database role reconciliation and upgrade remain blocked until qualified; legacy ENV restore explicitly rejects the new format. This is an engineering candidate and is not yet an advertised `kaori backup` workflow.
+The isolated native engineering action reuses the existing paired PostgreSQL and
+instance archive path:
+
+    bash scripts/devcontainer/lifecycle.sh native-checkpoint PROJECT
+
+Use only a completed native target at its exact clean installed source. Stop
+foreground web with Ctrl+C, drain queues, exclude external writers and confirm
+private custody. The action requires the exact registered cluster, current
+schema/runtime ACL and all four qualified protected startup envelopes. Beat,
+workers, workspace and OpenBao are stopped; remaining database sessions block
+capture. PostgreSQL and Redis remain running; the target is quiesced, not serving.
+On failure, preserve the target and any incomplete checkpoint. Never reset or
+automatically restart; inspect before using the existing start/unseal/resume path.
+
+The native-v1 manifest covers application database, encrypted OpenBao storage,
+local instance archive, exact source/project/provider/cluster receipts, the
+four startup version references and validated loopback port. It does not copy
+arbitrary application ENV, raw startup envelopes, infrastructure role passwords,
+root tokens or Shamir shares. Retired application secret assignments are rejected.
+The local delivery versions are not proof of live native KV readback. Additional
+non-secret configuration, original Shamir custody, independent audit evidence,
+infrastructure roots and external artifacts must be preserved separately.
+No Redis/broker replay. The checkpoint contains sensitive data, is owner-only
+(0700 directory, 0600 files) and is not an encrypted offsite backup. A successful
+checksum readback precedes atomic publication of latest-checkpoint.
+
+Capture alone is not proof of recoverability: native independent restore,
+credential re-delivery, database role reconciliation and upgrade remain blocked
+until qualified; legacy ENV restore explicitly rejects the new format. The
+engineering action is not yet an advertised `kaori backup` workflow. Never use
+a candidate checkout to change a previously pinned installed source.
