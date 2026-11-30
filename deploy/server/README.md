@@ -4,6 +4,10 @@
 
 The deployment workflow supplies an immutable RC image digest and exact admitted source SHA. The adapter preserves pinned SSH trust, pre-migration backup, database migration, application/worker verification, and retained release-state evidence. Public Nginx/Certbot, certificates, DNS, and host 80/443 are outside the KAORI deployment boundary.
 
+## Native secret ownership transition (#5632)
+
+The maintainer has selected native-first OpenBao for the governed server as well as local installation. Routine post-install S3 and identity credentials must be entered once through KAORI domain workflows (#5631), not duplicated in ENV or manually entered in the provider by ordinary users. Native CLI remains an independent technical trust/recovery/diagnostic surface. The existing server adapter still uses its admitted ENV contract until the replacement is independently qualified; planned downtime does not authorize data reset, bypassed admission or direct production mutation. The review-only `deploy/env/native-startup.env.example` is a deployment output, not an active server mode. #5633 wires the five-scope protected contract into the production validator, Flask startup and database wait when explicitly selected; the default ENV mode remains unchanged. Do not activate a native server yet: the dedicated migrator, Redis server authority, provider registration, server Compose/deploy integration and paired recovery remain pending. Authenticated Redis server credentials, PostgreSQL bootstrap/migrator, OpenBao storage/TLS and recovery roots remain independently scoped. Server native lifecycle, optional UI activation, paired recovery, migration and cutover remain gated under #5632.
+
 ## Canonical files
 
 - `compose.server.yml` — KAORI server infrastructure overlay.
