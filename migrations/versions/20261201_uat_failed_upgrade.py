@@ -14,6 +14,7 @@ def upgrade() -> None:
         'uat_failed_upgrade_probe',
         sa.Column('id', sa.Integer(), primary_key=True),
     )
+    print('UAT_FAILED_UPGRADE_5661_INTENTIONAL', flush=True)
     raise RuntimeError('UAT_FAILED_UPGRADE_5661_INTENTIONAL')
 
 
