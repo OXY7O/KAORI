@@ -6,6 +6,17 @@ KAORI_ACTIVE_RELEASE_ENV_FILE="${KAORI_ACTIVE_RELEASE_ENV_FILE:-/var/lib/kaori/d
 # Runtime target identity comes from operator-selected Environment configuration.
 # No slot-count mode. A custom project must own all persistent data and receipts.
 kaori_validate_target_config() {
+  local expected_secret_mode="${1:-env}"
+  local selected_secret_mode="${KAORI_SERVER_SECRET_MODE:-env}"
+  if [[ "$expected_secret_mode" != env && "$expected_secret_mode" != native-candidate ]] ||
+     [[ "$selected_secret_mode" != "$expected_secret_mode" ]]; then
+    printf 'Server secret mode mismatch; native candidate requires its explicit preflight and independent lifecycle admission\n' >&2
+    return 1
+  fi
+  if [[ "$selected_secret_mode" = native-candidate && "${KAORI_COMPOSE_PROJECT:-kaori-production}" = kaori-production ]]; then
+    printf 'Native candidate is restricted to a distinct qualification target\n' >&2
+    return 1
+  fi
   KAORI_COMPOSE_PROJECT="${KAORI_COMPOSE_PROJECT:-kaori-production}"
   KAORI_NETWORK_NAME="${KAORI_NETWORK_NAME:-kaori-production}"
   KAORI_INSTANCE_VOLUME="${KAORI_INSTANCE_VOLUME:-kaori-production-instance}"
