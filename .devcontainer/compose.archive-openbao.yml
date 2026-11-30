@@ -1,0 +1,32 @@
+# Temporary local Archive cutover (#5609). Append after the existing Report
+# overlay; preserve Report selectors and CA. Consolidate at #5624 acceptance.
+# Only actual Archive consumers receive material. Report-only consumers retain
+# their previous configuration until the remaining dependency audit is admitted.
+x-archive-openbao-env: &archive-openbao-env
+  ARCHIVE_S3_CREDENTIAL_SOURCE: openbao
+  ARCHIVE_OPENBAO_PROVIDER_ID: ${ARCHIVE_OPENBAO_PROVIDER_ID:?Supply canonical internal provider ID}
+  ARCHIVE_OPENBAO_VERSION: ${ARCHIVE_OPENBAO_VERSION:?Supply exact current KV version}
+  ARCHIVE_OPENBAO_ROLE_ID: ${ARCHIVE_OPENBAO_ROLE_ID:?Supply scoped Archive runtime RoleID}
+  ARCHIVE_OPENBAO_SECRET_ID_FILE: /run/kaori/archive-openbao/secret-id
+  ARCHIVE_S3_ACCESS_KEY_ID: ""
+  ARCHIVE_S3_SECRET_ACCESS_KEY: ""
+
+services:
+  workspace:
+    environment: *archive-openbao-env
+    volumes:
+      - type: bind
+        source: ${KAORI_ARCHIVE_OPENBAO_WEB_SECRET_ID_FILE:?Supply protected workspace Archive SecretID}
+        target: /run/kaori/archive-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+  maintenance-worker:
+    environment: *archive-openbao-env
+    volumes:
+      - type: bind
+        source: ${KAORI_ARCHIVE_OPENBAO_MAINTENANCE_SECRET_ID_FILE:?Supply protected maintenance Archive SecretID}
+        target: /run/kaori/archive-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
