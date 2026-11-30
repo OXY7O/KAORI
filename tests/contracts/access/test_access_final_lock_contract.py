@@ -217,3 +217,59 @@ def test_activity_audit_register_uses_canonical_pagination_and_literal_search() 
     assert 'noscript_submit=true' in content and 'noscript_submit=true' in administrative
     assert 'Apply Filters' in card and 'Apply Filters' in administrative
     assert 'No Activity Register records match' in content
+
+
+def test_identity_provider_registry_mutations_stage_success_before_commit() -> None:
+    service = read('app/access/identity_providers/service.py')
+    routes = read('app/access/identity_providers/routes.py')
+    notifications = read('app/access/identity_providers/notifications.py')
+    create = service.split('def create_identity_provider(', 1)[1].split('class ProviderIdentityRebindError', 1)[0]
+    update = service.split('def update_identity_provider(', 1)[1].split('def commit_identity_projection(', 1)[0]
+    for mutation in (create, update):
+        assert mutation.index('stage_identity_provider_mutation(') < mutation.index('db.session.commit()')
+        assert 'IdentityProviderEvidenceError' in mutation
+        assert 'db.session.rollback()' in mutation
+    assert create.index('db.session.flush()') < create.index('stage_identity_provider_mutation(')
+    assert update.index('revoke_disabled_provider_session_generations(provider)') < update.index(
+        'stage_identity_provider_mutation('
+    )
+    assert routes.count('queue_operational_feedback(feedback)') == 2
+    assert "event_type='identity_provider_created'" not in routes
+    assert "event_type='identity_provider_updated'" not in routes
+    assert "event_type='identity_provider_created' if created else 'identity_provider_updated'" in notifications
+
+
+def test_identity_provider_atomic_evidence_failure_rolls_back_create_and_update() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    import pytest
+
+    from app.access.identity_providers import service
+
+    actor = Mock()
+    provider = Mock(enabled=False, authentication_revision=5)
+    configuration = Mock()
+    for create in (True, False):
+        session = Mock()
+        session.execute.return_value.scalar_one.return_value = True
+        with (
+            patch.object(service, 'db', SimpleNamespace(session=session)),
+            patch.object(service, 'IdentityProvider', return_value=provider),
+            patch.object(service, 'apply_identity_provider_configuration'),
+            patch.object(service, 'ensure_provider_identity_continuity'),
+            patch.object(service, 'revoke_disabled_provider_session_generations', return_value=3),
+            patch.object(service, 'select'),
+            patch.object(
+                service, 'stage_identity_provider_mutation',
+                side_effect=service.IdentityProviderEvidenceError('synthetic stage failure'),
+            ) as stage,
+            pytest.raises(service.IdentityProviderEvidenceError),
+        ):
+            if create:
+                service.create_identity_provider(configuration, actor=actor)
+            else:
+                service.update_identity_provider(provider, configuration, actor=actor)
+        stage.assert_called_once()
+        session.commit.assert_not_called()
+        session.rollback.assert_called_once()
