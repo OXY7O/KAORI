@@ -39,6 +39,9 @@ x-native-redis: &native-redis
     create_host_path: false
 
 services:
+  secret-store:
+    user: ${KAORI_NATIVE_PROVIDER_USER:?Supply measured non-root provider UID/GID}
+
   native-startup-provision:
     <<: *native-operator
     volumes:

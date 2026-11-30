@@ -22,6 +22,18 @@ mode="$(stat -c %a "$deploy_env")"
 [[ "$mode" = 600 || "$mode" = 640 ]] || fail 'unsafe deployment config mode'
 [[ "$(stat -c %u "$deploy_env")" = "$(id -u)" || "$(stat -c %u "$deploy_env")" = 0 ]] ||
   fail 'deployment config owner is not trusted'
+# Qualification host custody spans runtime-owned 0600 bind sources.
+[[ "$(id -u)" = 0 && -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}" &&
+   "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
+  fail 'local qualification host administrator required'
+# Root must not source a deployment file through an untrusted parent.
+for parent in /etc /etc/kaori /etc/kaori/targets "$(dirname "$deploy_env")"; do
+  [[ -d "$parent" && ! -L "$parent" && "$(stat -c %u "$parent")" = 0 ]] ||
+    fail 'untrusted deployment config parent'
+  permissions="$(stat -c %a "$parent")"
+  (( (8#$permissions & 022) == 0 )) || fail 'writable deployment config parent'
+done
+[[ "$(stat -c %u "$deploy_env")" = 0 ]] || fail 'root-owned deployment configuration required'
 # Existing governed adapter treats deploy.env as trusted host configuration.
 set -a
 source "$deploy_env"
@@ -30,6 +42,14 @@ set +a
 source "$SCRIPT_DIR/release-state.sh"
 kaori_validate_target_config native-candidate || fail 'target or secret mode not qualified'
 project="$KAORI_COMPOSE_PROJECT"
+[[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}" &&
+   "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
+  fail 'deployment configuration redirected Docker authority'
+security_options="$(docker info --format '{{json .SecurityOptions}}')" || fail 'Docker security options unavailable'
+[[ "$security_options" != *rootless* && "$security_options" != *userns* ]] || fail 'unqualified UID mapping'
+[[ "${KAORI_NATIVE_PROVIDER_USER:-}" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || fail 'measured provider UID/GID required'
+[[ ! -e "$KAORI_STATE_DIR/host-prepare-pending" && ! -L "$KAORI_STATE_DIR/host-prepare-pending" ]] ||
+  fail 'partial host preparation; preserve target'
 config_root="/etc/kaori/targets/$project"
 state_root="/var/lib/kaori/targets/$project"
 [[ "$deploy_env" = "$config_root/deploy.env" ]] || fail 'config/project mismatch'

@@ -242,3 +242,40 @@ independent roots and a reviewed candidate receipt; dedicated native host
 material preparation is still required. Selection of Production is not a
 production cutover approval. Optional provider credentials belong to their
 respective domain workflows, not the environment selector.
+
+## Native qualification host preparation (#5665)
+
+On an already prepared, dedicated Linux Docker host, an authorized host
+administrator can use `./kaori prepare --environment staging --qualification`
+with the target, image/source/release, three immutable infrastructure image
+references, approved hostname/administrator email and absolute --tls-dir.
+See `./kaori setup --help` for flags. Existing target parents under /etc/kaori,
+ /var/lib/kaori and /opt/kaori must be administrator-created, root-owned and not
+group/world writable. No existing target roots may be present. Use the exact
+clean candidate checkout and locally available reviewed images. No pull,
+package/SSH/firewall change or live release activation is performed.
+
+The approved TLS input directory has `postgres/` and `openbao/` children,
+each containing server.crt, server.key and ca.crt. Certificates must have
+exact DNS SAN postgres and secret-store respectively, valid chain, matching
+leaf key and at least 24 hours of remaining validity. No CA private key is
+copied or generated. TLS issuance stays with the independent CA authority.
+The preparer measures the real non-root application, postgres, redis and
+openbao image identities; the qualification provider is explicitly run under
+the measured UID/GID. Runtime-owned files are 0600, and protected directories
+0700. The dedicated qualification host administrator retains filesystem
+custody and uses the local rootful Docker daemon; no user-namespace remapping
+or remote daemon. This is a bounded candidate decision, not a change to the
+existing non-root governed deployment account. Do not use this path on an
+active production host.
+
+Fresh-only preparation generates five distinct independent roots, hashed Redis
+ACL, Local report storage, exact virgin selectors and private candidate release
+identity. It does not create shared secrets.env, root tokens, recovery shares or
+an active release receipt. A partial target is retained; never rerun to
+overwrite or regenerate. Before installation, independently preserve original
+runtime-role and Redis roots and the exact application configuration through
+approved protected custody. The fresh generator is not a recovery preparer:
+a recovery target requires the original runtime/Redis credentials and matching
+non-secret application config rather than newly generated replacements.
+Preflight and actual runtime admission remain mandatory.

@@ -72,6 +72,8 @@ def test_server_recovery_requires_all_five_exact_versions():
 def test_operator_jobs_have_no_shared_env_and_compare_readonly():
     overlay = ROOT / 'deploy/server/secret-store/compose.native-operator.yml'
     services = yaml.safe_load(overlay.read_text())['services']
+    provider = services.pop('secret-store')
+    assert 'KAORI_NATIVE_PROVIDER_USER' in provider['user']
     role_job = services.pop('native-db-roles')
     assert role_job['command'] == ['native-bootstrap']
     assert len(role_job['env_file']) == 2
