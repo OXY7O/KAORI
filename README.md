@@ -42,6 +42,14 @@ See the [architecture guide](docs/architecture/README.md) for data ownership, se
 
 ## Quick Start
 
+For an isolated native-first installation review candidate (Linux/WSL, Docker, UID/GID 1000), clone a clean checkout and run:
+
+```bash
+./kaori install
+```
+
+The guided CLI orchestrates the existing lifecycle, including native init/unseal with independent operator custody, provisioning, schema/admin and web startup. Use `./kaori --help`, `./kaori status` and `./kaori resume` at verified boundaries. This is not the governed server installer and does not replace the existing VS Code development entrypoint until admitted. See [Fresh installation](deploy/server/secret-store/FRESH_INSTALL.md).
+
 The recommended development environment is the **VS Code Dev Container**. Start Docker Desktop (Linux containers), open this repository in VS Code, and choose **Dev Containers: Reopen in Container**. The first-run setup prepares the local development environment.
 
 Press **F5** to start KAORI. If the application displays **Database Setup Required**, set your local `ADMIN_EMAIL` in `.env`, then run this one-time bootstrap command from **Windows PowerShell on the host**:
