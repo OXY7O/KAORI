@@ -27,7 +27,7 @@ status() {
 }
 
 case "${1:-}" in
-  --native-install|--native-start|--native-stop|--native-doctor)
+  --native-install|--native-start|--native-stop|--native-doctor|--native-backup|--native-restore|--native-resume)
     exec bash "$SCRIPT_DIR/native-lifecycle.sh" "$@" ;;
 esac
 

@@ -184,3 +184,30 @@ verified provider identity. External writers must be independently excluded.
 This is a bounded source candidate: host material preparation, independent
 paired recovery, upgrade and actual human/runtime qualification are still
 required before native server activation. Preserve pending state on failure.
+
+## Native server paired recovery candidate (#5659)
+
+The same immutable identity tuple supports `--native-backup`, and
+`--native-restore` / `--native-resume` with an additional absolute checkpoint
+directory. Backup proves all five native values match local delivery, drains
+writers, stops the provider, captures application and encrypted provider data
+plus persistent instance files, and stops the source. The owner-only manifest
+pins exact images, source, cluster, five version references and a digest of
+the application configuration. Raw ENV and startup envelopes, recovery shares,
+and Redis broker data are not archived. Keep the exact application config
+independently; restore refuses a mismatched fingerprint instead of defaulting.
+Independent Redis and original runtime DB roots remain operator custody inputs.
+
+Restore requires an unused target on the same host, original shares, matching
+immutable identity/configuration and a stopped source under its own lifecycle
+lock. It fences source activation before writes, prepares roles/storage, restores
+both databases and the instance archive, then unseals and recovers exact native
+values. A private data-ready receipt permits resume only before material
+delivery has been attempted. Never repeat pg_restore after an interrupted
+attempt or initialize the restored provider. Restore does not automatically
+rotate a role or registration credential. Expired AppRole credentials need
+a separately qualified repair. Independent rollback uses the old exact
+source/image and its paired checkpoint, not an image-only in-place downgrade.
+Source fencing is retained until a separately reviewed recovery disposition.
+Forward upgrade and cross-host recovery, external object-store backup, actual
+runtime admission and formal checks remain separate gates.

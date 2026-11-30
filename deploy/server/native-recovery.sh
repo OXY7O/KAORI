@@ -1,0 +1,214 @@
+# Shared server candidate checkpoint/recovery actions (#5659).
+# Loaded only by native-lifecycle.sh after target preflight and lock.
+checkpoint_manifest=(kaori.dump openbao.dump instance.tar source-project source-sha app-image
+  provider-image postgres-image redis-image cluster-id startup-versions app-config.sha256 checkpoint-format)
+private_checkpoint_file() {
+  [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %u "$1")" = "$(id -u)" &&
+     "$(stat -c %a "$1")" = 600 ]] || fail 'checkpoint file is incomplete or not private'
+}
+version_refs() {
+  local prefix line
+  refs=()
+  for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
+    line="$(grep "^${prefix}_OPENBAO_VERSION=" "$KAORI_NATIVE_STARTUP_ENV_FILE")"
+    [[ "$line" =~ ^[A-Z]+_OPENBAO_VERSION=[1-9][0-9]{0,9}$ ]] || fail 'invalid exact version selector'
+    refs+=("$line")
+  done
+}
+query_db() {
+  "${compose[@]}" exec -T postgres sh -ec 'psql -X -w -U "$POSTGRES_USER" -d "$1" -At -v ON_ERROR_STOP=1 -c "$2"' sh "$1" "$2"
+}
+assert_no_writers() {
+  local running
+  running="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}')"
+  while IFS= read -r service; do
+    case "$service" in ''|postgres|redis|secret-store) ;; *) fail 'unexpected running writer';; esac
+  done <<< "$running"
+}
+# Use exact local app image, no network, no runtime ENV or implicit volume creation.
+instance_archive() {
+  docker volume inspect "$KAORI_INSTANCE_VOLUME" >/dev/null || fail 'instance volume absent'
+  docker run --rm --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/data,readonly" \
+    --entrypoint tar "$image" -C /data -cf - .
+}
+validate_instance_archive() {
+  python3 - "$1" <<'PY'
+import pathlib, sys, tarfile
+with tarfile.open(sys.argv[1], "r:") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+PY
+}
+capture_native_checkpoint() {
+  require_qualified
+  verify_container_identity
+  observe || fail 'provider unavailable'
+  verify_all
+  confirm 'Capture paired checkpoint and stop source; external writers fenced, independent custody ready'
+  version_refs
+  # Verify exact native material, not merely local selector syntax.
+  "${compose[@]}" run --rm --no-deps --pull never native-startup-compare --server-compare "$cluster" "${refs[@]}"
+  drain
+  "${compose[@]}" stop secret-store
+  assert_no_writers
+  [[ "$(query_db kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster" ]] ||
+    fail 'canonical registration differs from provider identity'
+  [[ -d "$KAORI_BACKUP_DIR" && ! -L "$KAORI_BACKUP_DIR" &&
+     "$(readlink -f -- "$KAORI_BACKUP_DIR")" = "$KAORI_BACKUP_DIR" &&
+     "$(stat -c %u "$KAORI_BACKUP_DIR")" = "$(id -u)" &&
+     "$(stat -c %a "$KAORI_BACKUP_DIR")" = 700 ]] || fail 'private backup directory required'
+  checkpoint="$(mktemp -d "$KAORI_BACKUP_DIR/checkpoint.XXXXXXXX")"
+  printf '%s\n' "$project" > "$checkpoint/source-project"
+  printf '%s\n' "$sha" > "$checkpoint/source-sha"
+  printf '%s\n' "$image" > "$checkpoint/app-image"
+  printf '%s\n' "$KAORI_SECRET_STORE_IMAGE" > "$checkpoint/provider-image"
+  printf '%s\n' "$KAORI_POSTGRES_IMAGE" > "$checkpoint/postgres-image"
+  printf '%s\n' "$KAORI_REDIS_IMAGE" > "$checkpoint/redis-image"
+  printf '%s\n' "$cluster" > "$checkpoint/cluster-id"
+  printf '%s\n' "${refs[@]}" > "$checkpoint/startup-versions"
+  sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1 > "$checkpoint/app-config.sha256"
+  printf '%s\n' native-server-v1 > "$checkpoint/checkpoint-format"
+  "${compose[@]}" exec -T postgres sh -ec 'pg_dump -U "$POSTGRES_USER" -d kaori --format=custom --no-owner --no-acl' > "$checkpoint/kaori.dump"
+  "${compose[@]}" exec -T postgres sh -ec 'pg_dump -U "$POSTGRES_USER" -d kaori_secret_store --format=custom --data-only --table=public.openbao_kv_store --no-owner --no-acl' > "$checkpoint/openbao.dump"
+  "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/kaori.dump" >/dev/null
+  "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/openbao.dump" >/dev/null
+  instance_archive > "$checkpoint/instance.tar"
+  validate_instance_archive "$checkpoint/instance.tar"
+  assert_no_writers
+  for file in "${checkpoint_manifest[@]}"; do private_checkpoint_file "$checkpoint/$file"; done
+  (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" > SHA256SUMS; sha256sum -c --status SHA256SUMS)
+  "${compose[@]}" stop postgres redis
+  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'source not fully stopped'
+  # Publish only the completed private checkpoint; never overwrite an old pointer until complete.
+  pointer="$(mktemp "$KAORI_STATE_DIR/.latest-checkpoint.XXXXXX")"
+  printf '%s\n' "$checkpoint" > "$pointer"
+  mv -T -- "$pointer" "$KAORI_STATE_DIR/latest-native-checkpoint"
+  printf 'NATIVE_SERVER_CHECKPOINT=PASS; source stopped; %s\n' "$checkpoint"
+}
+validate_native_checkpoint() {
+  checkpoint="$requested_checkpoint"
+  [[ "$checkpoint" = /* && -d "$checkpoint" && ! -L "$checkpoint" &&
+     "$(readlink -f -- "$checkpoint")" = "$checkpoint" &&
+     "$(stat -c %u "$checkpoint")" = "$(id -u)" && "$(stat -c %a "$checkpoint")" = 700 ]] ||
+    fail 'canonical owner-only checkpoint directory required'
+  for file in "${checkpoint_manifest[@]}" SHA256SUMS; do private_checkpoint_file "$checkpoint/$file"; done
+  [[ "$(find "$checkpoint" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = "$((${#checkpoint_manifest[@]}+1))" ]] ||
+    fail 'unexpected checkpoint files'
+  (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) || fail 'checkpoint checksum mismatch'
+  [[ "$(cat "$checkpoint/checkpoint-format")" = native-server-v1 &&
+     "$(cat "$checkpoint/source-sha")" = "$sha" && "$(cat "$checkpoint/app-image")" = "$image" &&
+     "$(cat "$checkpoint/provider-image")" = "$KAORI_SECRET_STORE_IMAGE" &&
+     "$(cat "$checkpoint/postgres-image")" = "$KAORI_POSTGRES_IMAGE" &&
+     "$(cat "$checkpoint/redis-image")" = "$KAORI_REDIS_IMAGE" &&
+     "$(cat "$checkpoint/app-config.sha256")" = "$(sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1)" ]] ||
+    fail 'exact checkpoint image/source/configuration continuity required'
+  source_project="$(cat "$checkpoint/source-project")"
+  cluster="$(cat "$checkpoint/cluster-id")"
+  [[ "$source_project" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ && "$source_project" != "$project" &&
+     "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'invalid or same-target recovery'
+  version_refs
+  [[ "$(printf '%s\n' "${refs[@]}")" = "$(cat "$checkpoint/startup-versions")" ]] || fail 'exact version selectors differ'
+  validate_instance_archive "$checkpoint/instance.tar"
+  checkpoint_hash="$(sha256sum "$checkpoint/SHA256SUMS" | cut -d ' ' -f1)"
+  recovery_binding="$binding $cluster $source_project $checkpoint_hash"
+  source_state="/var/lib/kaori/targets/$source_project/deploy-state"
+  [[ -d "$source_state" && ! -L "$source_state" && "$(readlink -f -- "$source_state")" = "$source_state" &&
+     "$(stat -c %u "$source_state")" = "$(id -u)" && "$(stat -c %a "$source_state")" = 700 &&
+     -f "$source_state/native-lifecycle.lock" && ! -L "$source_state/native-lifecycle.lock" ]] ||
+    fail 'same-host source state and lock required'
+  exec 9<>"$source_state/native-lifecycle.lock"
+  flock -n 9 || fail 'source lifecycle is active'
+  private_checkpoint_file "$source_state/native-qualified"
+  read -r sp ss si sh sc extra < "$source_state/native-qualified"
+  [[ "$sp $ss $si $sc" = "$source_project $sha $image $cluster" && -z "$extra" &&
+     -z "$(docker ps -q --filter "label=com.docker.compose.project=$source_project")" &&
+     -n "$(docker ps -aq --filter "label=com.docker.compose.project=$source_project")" ]] ||
+    fail 'source identity or stopped state not proven'
+}
+restore_native_checkpoint() {
+  check_virgin
+  validate_native_checkpoint
+  [[ "$(cat "$source_state/latest-native-checkpoint")" = "$checkpoint" ]] || fail 'restore requires the source latest completed checkpoint'
+  [[ ! -e "$source_state/native-recovery-fence" && ! -L "$source_state/native-recovery-fence" ]] || fail 'source already fenced'
+  confirm 'Restore independently into virgin target with original recovery custody; source remains fenced'
+  # Write source fence while holding its lock, before any target mutation.
+  (set -o noclobber; printf '%s\n' "$project $cluster $checkpoint_hash" > "$source_state/native-recovery-fence")
+  record "$pending" "$recovery_binding"
+  "${compose[@]}" up -d --no-deps --pull never postgres redis
+  wait_infra
+  "${compose[@]}" run --rm --no-deps --pull never -T native-db-roles
+  "${compose[@]}" run --rm --no-deps --pull never native-storage prepare
+  assert_no_writers
+  [[ "$(query_db kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
+     "$(query_db kaori "SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace")" = 0 &&
+     "$(query_db kaori "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace")" = 0 &&
+     "$(query_db kaori_secret_store "SELECT count(*) FROM public.openbao_kv_store")" = 0 ]] ||
+    fail 'destination is not empty'
+  "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/kaori.dump" >/dev/null
+  "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/openbao.dump" >/dev/null
+  # Explicitly create only the virgin target volume using canonical Compose labels.
+  # Mount at the image's existing instance path to seed non-root ownership.
+  docker volume create --label "com.docker.compose.project=$project" \
+    --label com.docker.compose.volume=kaori_production_instance "$KAORI_INSTANCE_VOLUME" >/dev/null
+  docker run --rm --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
+    --entrypoint sh "$image" -ec 'test -w /app/instance; test -z "$(find /app/instance -mindepth 1 ! -type d -print -quit)"'
+  "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori --role=kaori_migrator --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/kaori.dump"
+  "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori_secret_store --role=kaori_secret_store_owner --data-only --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/openbao.dump"
+  # Non-root extraction into the freshly created app instance volume. Never replay Beat state.
+  docker run --rm -i --pull never --network none --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
+    --entrypoint python "$image" -c '
+import pathlib, sys, tarfile
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported archive member")
+        if path.parts and path.parts[0] == "celery-beat":
+            continue
+        archive.extract(member, path="/app/instance", filter="data")
+' < "$checkpoint/instance.tar"
+  [[ "$(query_db kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster" ]] || fail 'restored registration identity mismatch'
+  "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+  record "$KAORI_STATE_DIR/native-restore-data-ready" "$recovery_binding"
+  finish_native_recovery
+}
+resume_native_checkpoint() {
+  validate_native_checkpoint
+  [[ -f "$pending" && ! -L "$pending" && "$(cat "$pending")" = "$recovery_binding" &&
+     -f "$KAORI_STATE_DIR/native-restore-data-ready" && ! -L "$KAORI_STATE_DIR/native-restore-data-ready" &&
+     "$(cat "$KAORI_STATE_DIR/native-restore-data-ready")" = "$recovery_binding" &&
+     -f "$source_state/native-recovery-fence" && ! -L "$source_state/native-recovery-fence" &&
+     "$(cat "$source_state/native-recovery-fence")" = "$project $cluster $checkpoint_hash" &&
+     ! -e "$qualified" && ! -L "$qualified" ]] || fail 'no verified recovery boundary'
+  confirm 'Resume original unseal and material recovery; no database replay'
+  finish_native_recovery
+}
+finish_native_recovery() {
+  [[ ! -e "$KAORI_STATE_DIR/native-restore-material-attempted" &&
+     ! -L "$KAORI_STATE_DIR/native-restore-material-attempted" &&
+     -z "$(find "$KAORI_NATIVE_STARTUP_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+    fail 'partial material recovery; independent inspection required'
+  assert_no_writers
+  "${compose[@]}" up -d --no-deps --no-recreate --pull never secret-store
+  unseal
+  [[ "$observed_cluster" = "$cluster" ]] || fail 'restored native identity mismatch'
+  record "$KAORI_STATE_DIR/native-restore-material-attempted" "$recovery_binding"
+  "${compose[@]}" run --rm --no-deps --pull never native-startup-recover --server-recover "$cluster" "${refs[@]}"
+  # Restored DB role is pre-provisioned from independently held original runtime password;
+  # prove material and grants rather than rotating or overwriting credentials.
+  "${compose[@]}" run --rm --no-deps --pull never -T migrate python -m scripts.server_database_boundary grant
+  "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+  verify_registration
+  "${compose[@]}" run --rm --no-deps --pull never -T validate
+  "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
+  verify_before_beat
+  "${compose[@]}" up -d --no-deps --pull never beat
+  verify_container_identity
+  verify_all
+  record "$qualified" "$binding $cluster"
+  rm -- "$pending"
+  echo 'NATIVE_SERVER_RECOVERY=PASS; source fenced; login and actual scheduled execution pending'
+}
