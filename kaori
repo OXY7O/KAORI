@@ -21,12 +21,15 @@ Usage: ./kaori COMMAND [OPTIONS]
   restart    Stop then start an installed target
   status     Display target container state without secret values
   doctor     Verify worker replies, Beat and local HTTP readiness
+  logs       Inspect recent logs for one named local service (private terminal)
   version    Display checkout product version
   help       Display this help
 
-Options for install/resume/start/stop/restart/status/doctor:
+Options for install/resume/start/stop/restart/status/doctor/logs:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (default: 5500; install only)
+  --service NAME   Required for logs (one runtime service)
+  --tail N         1-1000 log lines (default: 100; logs only)
 
 Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
 
@@ -109,19 +112,43 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|start|stop|restart|status|doctor) ;;
+  install|resume|start|stop|restart|status|doctor|logs) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
 port=5500
+log_service=''
+log_tail=100
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) [[ $# -ge 2 && "$2" != --* ]] || abort 'missing project'; project_name="$2"; shift 2 ;;
     --port) [[ "$command_name" = install && $# -ge 2 && "$2" != --* ]] || abort 'port is install-only'; port="$2"; shift 2 ;;
+    --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
+    --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
     *) abort 'unknown option' ;;
   esac
 done
 fresh_context "$project_name"
+if [[ "$command_name" = logs ]]; then
+  # Logs may contain sensitive provider/application data. Do not persist,
+  # aggregate, export or claim to redact arbitrary service log output.
+  case "$log_service" in
+    workspace|db|redis|secret-store|beat|inventory-worker|registry-security-worker|maintenance-worker|runtime-worker|validation-worker|analytics-worker|reports-worker|forecasting-worker|resolver-execution-worker|resolver-maintenance-worker) ;;
+    *) abort 'select one named runtime service with --service' ;;
+  esac
+  [[ -t 0 && -t 1 && -t 2 ]] || abort 'logs require a private interactive terminal; do not redirect or record'
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'native target identity unavailable'
+  cli_banner "Local service logs"
+  cli_field Target "$project"
+  cli_field Service "$log_service"
+  cli_status ACTION "Output may contain sensitive data; do not share raw logs."
+  if [[ "$log_service" = workspace ]]; then
+    cli_status INFO "Foreground Flask output remains in its original terminal."
+  fi
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" logs --tail "$log_tail" "$log_service"
+  exit 0
+fi
 if [[ "$command_name" = status ]]; then
   inspect_target
   exit 0
