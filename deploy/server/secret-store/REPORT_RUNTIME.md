@@ -151,3 +151,29 @@ credential digest or value is persisted. This receipt is not activation
 authority, is not reusable across changed settings/delivery, and requires fresh
 verification and independent human acceptance before activation. No UI handoff,
 normal worker credential distribution or activation is enabled by this action.
+
+### One-shot UI handoff candidate (#5679)
+
+The existing Reports Storage overview contains a conditional Publish Candidate
+form only when a deployment-owned read-only authority and a live independent
+writer socket are present for the exact user. The POST requires the existing
+storage permission, fresh session, CSRF, rate limit and strict Local Database
+primary assurance on the locked actor. Attempt evidence must commit before
+handoff. No credentials enter the audit, queue, session or settings.
+
+The fixed authority file /run/kaori/report-publication-authority/intent.json
+must be root-owned on an actual read-only mount, containing operation and
+cluster UUIDs, actor ID, distinct positive web_uid and writer_uid, and UTC
+expires (maximum five minutes). Both peers re-read it; the bounded Unix socket
+protocol checks actual peer UID. The separately launched one-shot
+scripts.report_publication_handoff_writer accepts one connection, removes the
+socket immediately, reuses the independent operator exact-policy issuance and
+revocation workflow, and returns metadata only. Root exists only in the
+independent operator process, never the normal web/worker. A lost response or
+failed retirement is uncertain, not retryable or activation authority.
+
+No default mounts, writer deployment, authority provisioning, or activation are
+enabled by this source candidate. The independent adapter must prove distinct
+UID and socket group isolation, trusted read-only intent, durable writer-owned attempted-marker storage (never delete to replay an intent), bounded transport timing, native
+audit and actual revocation before exposure. Production/Kubernetes portability
+requires adapter-specific qualification. No S3 backend change occurs here.
