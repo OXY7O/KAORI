@@ -138,7 +138,14 @@ first-run role provisioning and checks both actual restricted sessions. No
 application runtime DSN is persisted or delivered through general ENV. Only then
 prepare the dedicated provider storage/TLS and perform native startup delivery.
 
-Remaining prerequisites: dedicated storage/TLS preparation, server-mode
-canonical provider registration (currently development-only), target-bound host
+After migration and private first-admin setup, the explicit native-registration
+job reuses the canonical bootstrap/verification commands, with all five exact
+protected scopes and the private provider CA. Its default command is read-only
+plan. Explicit apply requires independently observed cluster UUID, target
+confirmation and transient root authority; all reviewed provider resources must
+already exist. Existing canonical identity is verified, never replaced. External
+registration and server registration rotation remain separately gated.
+
+Remaining prerequisites: dedicated storage/TLS preparation, target-bound host
 adapter, paired checkpoint/recovery, and actual production-equivalent UAT.
 The operator job is not a complete installation path or production admission.

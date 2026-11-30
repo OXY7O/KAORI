@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -39,6 +40,30 @@ def local_provider_enabled() -> bool:
     )
 
 
+def internal_provider_enabled() -> bool:
+    """Keep external registration local; qualify only an explicit native server job."""
+    if local_provider_enabled():
+        return True
+    if not (
+        has_app_context()
+        and os.getenv('APP_ENV') == 'production'
+        and current_app.config.get('APP_ENV') == 'production'
+        and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
+                         os.getenv('KAORI_SERVER_NATIVE_TARGET', ''))
+        and os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER') == 'openbao'
+        and os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT') == _INTERNAL
+        and os.getenv(OpenBaoClient.ca_bundle_env, '').strip()
+    ):
+        return False
+    try:
+        from app.security.native_server_startup import read_native_startup_material
+
+        read_native_startup_material(os.environ)
+    except ValueError:
+        return False
+    return True
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class OpenBaoConnectionInput:
     name: str
@@ -51,8 +76,9 @@ class OpenBaoConnectionInput:
 
 
 def _require_connection(values: OpenBaoConnectionInput) -> None:
-    if not local_provider_enabled() or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
-        raise SecretProviderError('OpenBao local development and explicit CA trust are required.')
+    enabled = internal_provider_enabled() if values.ownership == 'internal' else local_provider_enabled()
+    if not enabled or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
+        raise SecretProviderError('Qualified OpenBao environment and explicit CA trust are required.')
     if values.ownership not in ('internal', 'external'):
         raise SecretProviderError('Explicit ownership is required.')
     if values.ownership == 'internal':
@@ -78,8 +104,9 @@ def _require_connection(values: OpenBaoConnectionInput) -> None:
 
 
 def verify_health(row: OpenBaoInstance) -> None:
-    if not local_provider_enabled() or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
-        raise SecretProviderError('OpenBao local development and explicit CA trust are required.')
+    enabled = internal_provider_enabled() if row.ownership == 'internal' else local_provider_enabled()
+    if not enabled or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
+        raise SecretProviderError('Qualified OpenBao environment and explicit CA trust are required.')
     if row.ownership == 'internal' and (
         os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER') != 'openbao'
         or os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT') != _INTERNAL
@@ -147,7 +174,7 @@ def register_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
             event_type='openbao_connection_registered',
             status='success',
             title='OpenBao connection registered',
-            message='Local connection verified; independent credential authority remains pending.',
+            message='Connection verified; independent credential authority remains pending.',
             metadata={'integration_instance_id': identity.id, 'provider': 'openbao', 'ownership': values.ownership},
             delivery_policy='audit_only',
         )
