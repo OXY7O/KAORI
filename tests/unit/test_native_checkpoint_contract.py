@@ -10,7 +10,8 @@ def test_native_checkpoint_reuses_quiesced_capture_and_checksums():
     action = source.split('  native-checkpoint)\n', 1)[1].split('  backup)', 1)[0]
     assert 'verify_registration' in action
     assert 'verify_app' in action
-    assert 'retired application secret assignments' in action
+    qualification = source.split('qualify_native_checkpoint_material() {', 1)[1].split('case "$action" in', 1)[0]
+    assert 'retired application secret assignments' in qualification
     assert 'qualify_native_checkpoint_material' in action
     assert 'read_protected_material' in source
     assert 'native-startup-compare --compare' in source
@@ -20,7 +21,7 @@ def test_native_checkpoint_reuses_quiesced_capture_and_checksums():
     assert 'native checkpoint is not an ENV restore input' in source
 
 
-def test_native_restore_upgrade_still_refused():
+def test_legacy_native_backup_restore_still_refused():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     assert 'backup|restore) abort "native paired recovery/upgrade' in source
 
@@ -150,3 +151,15 @@ def test_failed_upgrade_shutdown_retains_checkpoint_without_downgrade():
     assert 'docker_local stop "${ids[@]}"' in action
     assert 'git switch' not in action
     assert 'restore into a new target' in action
+
+
+def test_partial_recovery_shutdown_preserves_receipts_and_data():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-stop-failed-recovery)\n', 1)[1].split('  native-stop-failed-upgrade)\n', 1)[0]
+    assert 'recovery-prepared' in action
+    assert 'prepared-source' in action
+    assert 'native-restore-pending' in action
+    assert 'docker_local stop "${ids[@]}"' in action
+    assert 'docker_local rm' not in action
+    assert 'rm --' not in action
+    assert 'no retry or deletion authorized' in action

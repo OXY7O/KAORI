@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -573,8 +573,10 @@ except Exception:
     require_same_source
     if [[ -f "$state/recovery-source-project" ]]; then
       recovery_source=$(cat "$state/recovery-source-project")
-      [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")" ]] ||
-        abort 'original recovered provider target is active'
+      [[ "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$recovery_source" != "$project" ]] ||
+        abort 'invalid recovery source receipt'
+      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")
+      [[ -z "$running" ]] || abort 'original recovered provider target is active'
     fi
     verify_peer_inactive
     verify_native_ready
@@ -716,6 +718,24 @@ print("NATIVE_MIGRATION_GRAPH=PASS")
     : > "$state/worker-recreate-pending"
     rm -f -- "$state/upgrade-pending"
     echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, then verify actual worker and web UAT.'
+    ;;
+  native-stop-failed-recovery)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       -f "$state/recovery-prepared" && ! -L "$state/recovery-prepared" &&
+       "$(cat "$state/prepared-source")" = "$source_sha" &&
+       ( "$(cat "$state/install-mode")" = native-recovery ||
+         ( "$(cat "$state/install-mode")" = native && -f "$state/native-restore-pending" ) ) ]] ||
+      abort 'partial native recovery shutdown requires exact prepared source and recovery receipt'
+    require_clean
+    confirm 'Confirm partial recovery shutdown; retain data and all receipts for inspection'
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    if [[ -n "$running" ]]; then
+      mapfile -t ids <<< "$running"
+      docker_local stop "${ids[@]}"
+    fi
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    [[ -z "$running" ]] || abort 'partial recovery target still active'
+    echo 'PARTIAL_RECOVERY_STOPPED=PASS; no retry or deletion authorized.'
     ;;
   native-stop-failed-upgrade)
     [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&

@@ -259,3 +259,8 @@ deleting anything. Restore the retained checkpoint in a new checkout of
 the original source with a unique project and port; never downgrade the
 mutated database in place. Native provider image upgrades remain out of
 scope. This is a local source candidate; no actual UAT or CI admission.
+
+If the recovery wizard stops after preparation, `./kaori stop --project
+NEW_PROJECT` at the exact prepared source stops that partial target without
+deleting volumes or resetting its receipts. Review the failure separately;
+do not retry restore against an already prepared/mutated target.

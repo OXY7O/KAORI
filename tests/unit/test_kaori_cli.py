@@ -172,3 +172,10 @@ def test_upgrade_requires_exact_target_and_private_terminal(args):
     result = cli(*args)
     assert result.returncode != 0
     assert 'ABORT' in result.stderr
+
+
+def test_partial_recovery_and_upgrade_do_not_resume():
+    source = (ROOT / 'kaori').read_text()
+    assert 'life native-stop-failed-recovery' in source
+    assert 'life native-stop-failed-upgrade' in source
+    assert 'pending upgrade or recovery; inspect or stop target, never resume partial mutation' in source

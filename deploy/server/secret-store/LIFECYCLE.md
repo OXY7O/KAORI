@@ -357,3 +357,10 @@ The candidate migration graph must have one head and contain every recorded
 DB head before DDL; Git ancestry alone is insufficient. Original provider
 identity is unsealed before migration and verified again afterward. Doctor
 also refuses a pending upgrade receipt.
+
+Partial native recovery with a prepared-target receipt can be stopped via
+`./kaori stop --project NEW_PROJECT` at its exact prepared source. This
+uses target-scoped labels, preserves all receipts and data, and never
+replays a failed operation. A missing or ambiguous preparation receipt
+requires operator inspection. Normal resume refuses pending recovery or
+upgrade before provider interaction.

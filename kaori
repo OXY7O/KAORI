@@ -212,6 +212,14 @@ if [[ "$command_name" = upgrade ]]; then
   cli_status ACTION "Use ./kaori start --project $project from the upgraded checkout after review."
   exit 0
 fi
+if [[ "$command_name" = stop && -d "$state" && ! -L "$state" &&
+      -f "$state/recovery-prepared" &&
+      ( -f "$state/native-restore-pending" || "$(cat "$state/install-mode")" = native-recovery ) ]]; then
+  stage="Partial recovery shutdown"
+  life native-stop-failed-recovery
+  cli_status INFO "Preserve all receipts; do not retry a partial recovery."
+  exit 0
+fi
 if [[ "$command_name" = stop && -f "$state/upgrade-pending" ]]; then
   stage="Failed upgrade shutdown"
   life native-stop-failed-upgrade
@@ -280,6 +288,9 @@ if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = res
   stage="Existing infrastructure startup"
   life start
   cli_status PASS "Existing infrastructure started; no initialization or migration"
+fi
+if [[ -e "$state/upgrade-pending" || -e "$state/native-restore-pending" ]]; then
+  abort 'pending upgrade or recovery; inspect or stop target, never resume partial mutation'
 fi
 if [[ "$command_name" = install ]]; then
   cli_banner "Native-first local installation"
