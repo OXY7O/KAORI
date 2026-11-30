@@ -26,6 +26,11 @@ status() {
   printf '%s %s\n' "$icon" "$*"
 }
 
+case "${1:-}" in
+  --native-install|--native-start|--native-stop|--native-doctor)
+    exec bash "$SCRIPT_DIR/native-lifecycle.sh" "$@" ;;
+esac
+
 if [[ "${1:-}" = --native-preflight ]]; then
   shift
   exec bash "$SCRIPT_DIR/native-preflight.sh" "$@"
