@@ -365,3 +365,19 @@ immutable OCI digest (or use an independently provided digest). A local tag or
 image ID is not a registry manifest digest. Do not push to production registry
 namespaces or substitute an older image. No automatic registry publication or
 runtime UAT is included in this review candidate.
+
+### Late pre-Beat installation continuation (#5683)
+
+For a pending installation that reached all 14 original containers but failed
+only in the runtime role verifier invocation, use `resume-install` with the
+original image/source/release flags and explicit `--next-image`, `--to`,
+`--next-release` for the exact clean repaired checkout and image. This bounded
+path admits only the verifier and continuation plumbing delta, rejects any
+existing Beat or prior repair attempt, checks original pending and host receipts,
+revalidates native storage, registration, startup material and every original
+consumer, drains workers, then recreates application services with the repaired
+immutable image. No initialization, migration, grants, or admin bootstrap is
+replayed. The attempt receipt preserves both identities; normal qualification is
+committed only after full admission. An interrupted attempt is not retryable
+without independent inspection. Do not hand-edit receipts or use this path for
+an earlier failed provisioning boundary.

@@ -4,14 +4,14 @@ set +x
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback ) ) || ( $# -eq 7 && "$1" = --native-upgrade ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 shift
 identity=("$1" "$2" "$3")
 requested_checkpoint="${4:-}"
 case "$action" in
   --native-restore|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
-  --native-upgrade) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
+  --native-upgrade|--native-resume-install) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
 source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
@@ -23,8 +23,12 @@ command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 an
    "$(stat -c %u "$KAORI_STATE_DIR")" = "$(id -u)" ]] ||
   fail 'qualification state must be private and operator owned'
 # Candidate scripts and exact immutable image must come from the same checkout.
-[[ "$(git -C "$ROOT_DIR" rev-parse HEAD)" = "$sha" ]] &&
-  git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet ||
+checkout_sha="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+expected_checkout="$sha"
+if [[ "$action" = --native-resume-install ]]; then expected_checkout="${next_identity[1]}"; fi
+[[ "$checkout_sha" = "$expected_checkout" ]] &&
+  git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet &&
+  [[ -z "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard)" ]] ||
   fail 'exact clean source required for qualification'
 lock="$KAORI_STATE_DIR/native-lifecycle.lock"
 [[ ! -L "$lock" ]] || fail 'unsafe lifecycle lock'
@@ -227,7 +231,9 @@ assert_broker_empty() {
 source "$SCRIPT_DIR/native-report-candidate.sh"
 source "$SCRIPT_DIR/native-recovery.sh"
 source "$SCRIPT_DIR/native-upgrade.sh"
+source "$SCRIPT_DIR/native-resume-install.sh"
 case "$action" in
+  --native-resume-install) resume_pending_install ;;
   --native-report-verify) verify_native_report_candidate ;;
   --native-report-stage) stage_native_report_activation ;;
   --native-backup) capture_native_checkpoint ;;

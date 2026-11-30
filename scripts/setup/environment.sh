@@ -13,11 +13,12 @@ Usage: ./kaori setup
        ./kaori COMMAND --environment staging|production --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
 Commands: prepare, prepare-recovery, report-verify, report-stage, preflight, install, start, stop, restart, doctor, backup,
-          restore, resume, upgrade, rollback, stop-failed-upgrade
+          restore, resume, resume-install, upgrade, rollback, stop-failed-upgrade
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
          --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
 Prepare-recovery: same prepare flags plus --checkpoint PATH --custody-dir PATH
 Restore/resume/rollback: --checkpoint ABSOLUTE_PATH
+Resume-install: late pre-Beat verifier-only repair; same next-identity flags as upgrade.
 Upgrade: --next-image IMAGE@sha256:DIGEST --to SHA --next-release VERSION
 Server actions require a separately prepared distinct target and private
 candidate-release.env, exact local image and clean checkout. Environment
@@ -84,7 +85,7 @@ environment="$3"
 shift 3
 case "$environment" in staging|production) ;; *) abort 'unsupported server environment' ;; esac
 case "$command_name" in
-  prepare|prepare-recovery|report-verify|report-stage|preflight|install|start|stop|restart|doctor|backup|restore|resume|upgrade|rollback|stop-failed-upgrade) ;;
+  prepare|prepare-recovery|report-verify|report-stage|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|upgrade|rollback|stop-failed-upgrade) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()
@@ -124,7 +125,7 @@ case "$command_name" in
   restore|resume|rollback)
     [[ "${options[--checkpoint]:-}" = /* && ${#options[@]} = 5 ]] || abort 'one absolute checkpoint required'
     args+=("${options[--checkpoint]}") ;;
-  upgrade)
+  upgrade|resume-install)
     [[ ${#options[@]} = 7 && "${options[--next-image]:-}" == */* &&
        "${options[--next-image]:-}" =~ @sha256:[0-9a-f]{64}$ &&
        "${options[--to]:-}" =~ ^[0-9a-f]{40}$ &&

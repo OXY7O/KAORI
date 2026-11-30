@@ -41,3 +41,15 @@ def test_runtime_verification_uses_module_execution():
     source = (SERVER / 'verify.sh').read_text()
     assert 'docker exec -w /app "$cid" python -m scripts.server_database_boundary runtime' in source
     assert 'python scripts/server_database_boundary.py runtime' not in source
+
+
+def test_late_install_resume_requires_original_boundary_and_no_replay():
+    source = (SERVER / 'native-resume-install.sh').read_text()
+    assert 'original pending install identity differs' in source
+    assert 'Beat already created' in source
+    assert 'repair changes exceed late-install verifier scope' in source
+    assert source.index('--server-compare') < source.index('record "$transition"') < source.index('  drain')
+    assert source.index('verify_before_beat') < source.index('up -d --no-deps --pull never beat')
+    assert source.index('verify_all') < source.index('record "$qualified"') < source.index('rm -- "$pending"')
+    for forbidden in ('operator init', 'native-storage prepare', 'native-startup-provision', 'db-bootstrap-admin', 'pg_restore'):
+        assert forbidden not in source
