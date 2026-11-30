@@ -11,7 +11,7 @@ from app.config.environment import (
     _env_str,
     _load_environment_files,
 )
-from app.config.storage_helpers import _normalize_storage_backend, _resolve_path
+from app.config.storage_helpers import _archive_legacy_credentials, _normalize_storage_backend, _resolve_path
 from app.integrations.delivery.notification_channels.config import build_notification_beat_schedule
 from app.intelligence.alert_signals.config import build_alert_signal_beat_schedule
 
@@ -113,10 +113,13 @@ class Config:
         'development',
     )
 
+    SECRET_KEY_SOURCE = _env_str('SECRET_KEY_SOURCE', 'env')
     SECRET_KEY = _env_str(
         'SECRET_KEY',
-        'change-me',
+        'change-me' if SECRET_KEY_SOURCE == 'env' else '',
     )
+    FLASK_OPENBAO_VERSION = _env_optional_str('FLASK_OPENBAO_VERSION')
+    FLASK_SIGNING_KEY_FILE = _env_optional_str('FLASK_SIGNING_KEY_FILE')
 
     # ProxyFix remains disabled outside the production configuration unless
     # a deployment explicitly opts in. Defining the full contract here keeps
@@ -128,6 +131,9 @@ class Config:
     PROXY_FIX_X_PORT = _env_int('PROXY_FIX_X_PORT', 1)
     PROXY_FIX_X_PREFIX = _env_int('PROXY_FIX_X_PREFIX', 0)
 
+    INTEGRATION_CREDENTIAL_KEY_SOURCE = _env_str('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env')
+    INTEGRATION_OPENBAO_VERSION = _env_optional_str('INTEGRATION_OPENBAO_VERSION')
+    INTEGRATION_KEYRING_FILE = _env_optional_str('INTEGRATION_KEYRING_FILE')
     INTEGRATION_CREDENTIAL_KEY = _env_optional_str(
         'INTEGRATION_CREDENTIAL_KEY',
     )
@@ -135,6 +141,13 @@ class Config:
         'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
         '',
     )
+
+    DATABASE_URL_SOURCE = _env_str('DATABASE_URL_SOURCE', 'env')
+    DATABASE_OPENBAO_VERSION = _env_optional_str('DATABASE_OPENBAO_VERSION')
+    DATABASE_MATERIAL_FILE = _env_optional_str('DATABASE_MATERIAL_FILE')
+    REDIS_CONNECTION_SOURCE = _env_str('REDIS_CONNECTION_SOURCE', 'env')
+    REDIS_OPENBAO_VERSION = _env_optional_str('REDIS_OPENBAO_VERSION')
+    REDIS_MATERIAL_FILE = _env_optional_str('REDIS_MATERIAL_FILE')
 
     SQLALCHEMY_DATABASE_URI = _env_str(
         'DATABASE_URL',
@@ -148,12 +161,12 @@ class Config:
 
     CELERY_BROKER_URL = _env_str(
         'CELERY_BROKER_URL',
-        REDIS_URL or 'redis://redis:6379/1',
+        (REDIS_URL or 'redis://redis:6379/1') if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     CELERY_RESULT_BACKEND = _env_str(
         'CELERY_RESULT_BACKEND',
-        REDIS_URL or 'redis://redis:6379/3',
+        (REDIS_URL or 'redis://redis:6379/3') if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     CELERY_RESULT_EXPIRES_SECONDS = _env_int(
@@ -273,6 +286,9 @@ class Config:
     RESOLVER_ENABLED_ACTIONS = _env_str('RESOLVER_ENABLED_ACTIONS', '')
     RESOLVER_KUBERNETES_ALLOWED_NAMESPACES = _env_str('RESOLVER_KUBERNETES_ALLOWED_NAMESPACES', '')
     RESOLVER_TOKEN_SIGNING_KEY = _env_optional_str('RESOLVER_TOKEN_SIGNING_KEY')
+    RESOLVER_TOKEN_SIGNING_KEY_SOURCE = _env_str('RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'env')
+    RESOLVER_OPENBAO_VERSION = _env_optional_str('RESOLVER_OPENBAO_VERSION')
+    RESOLVER_SIGNING_KEY_FILE = _env_optional_str('RESOLVER_SIGNING_KEY_FILE')
     JOB_MAX_ACTIVE_PER_USER = _env_int('JOB_MAX_ACTIVE_PER_USER', 5)
     JOB_MAX_HEAVY_PER_USER = _env_int('JOB_MAX_HEAVY_PER_USER', 1)
     JOB_MAX_ACTIVE_PER_RESOURCE = _env_int('JOB_MAX_ACTIVE_PER_RESOURCE', 2)
@@ -484,7 +500,7 @@ class Config:
 
     RATELIMIT_STORAGE_URI = _env_str(
         'RATELIMIT_STORAGE_URI',
-        'memory://',
+        'memory://' if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     # Explicit environment authorization; never activate lockout on deployment.
@@ -638,12 +654,7 @@ class Config:
     )
     ARCHIVE_S3_BUCKET = _env_str('ARCHIVE_S3_BUCKET', _env_str('REPORT_S3_BUCKET', ''))
     ARCHIVE_S3_REGION = _env_str('ARCHIVE_S3_REGION', _env_str('REPORT_S3_REGION', 'us-east-1'))
-    ARCHIVE_S3_ACCESS_KEY_ID = _env_optional_str('ARCHIVE_S3_ACCESS_KEY_ID') or _env_optional_str(
-        'REPORT_S3_ACCESS_KEY_ID'
-    )
-    ARCHIVE_S3_SECRET_ACCESS_KEY = _env_optional_str('ARCHIVE_S3_SECRET_ACCESS_KEY') or _env_optional_str(
-        'REPORT_S3_SECRET_ACCESS_KEY'
-    )
+    ARCHIVE_S3_ACCESS_KEY_ID, ARCHIVE_S3_SECRET_ACCESS_KEY = _archive_legacy_credentials()
     ARCHIVE_S3_ENDPOINT_URL = _env_optional_str('ARCHIVE_S3_ENDPOINT_URL') or _env_optional_str(
         'REPORT_S3_ENDPOINT_URL'
     )

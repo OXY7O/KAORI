@@ -12,6 +12,11 @@ from ldap3 import ALL, BASE, SUBTREE, Connection, Server, Tls
 from ldap3.core.exceptions import LDAPException
 from ldap3.utils.conv import escape_filter_chars
 
+from app.access.authentication.identity_provider.credential_source import (
+    IdentityCredentialUnavailable,
+    credential_source,
+    provider_owned_secret,
+)
 from app.access.authentication.identity_provider.directory import ExternalIdentity
 from app.models import IdentityProvider
 
@@ -147,8 +152,10 @@ class LdapDirectoryClient:
         if self.transport.start_tls and not connection.start_tls():
             raise ExternalProviderError('LDAP StartTLS negotiation failed.')
 
-    def _bound_connection(self, *, user: str | None, password: str | None) -> Connection:
+    def _bound_connection(self, *, user: str | None, password: str | None, allow_referrals: bool = True) -> Connection:
         connection = self._new_connection(user=user, password=password)
+        if not allow_referrals:
+            connection.auto_referrals = False
         try:
             self._open_and_secure(connection)
             if not connection.bind():
@@ -162,6 +169,17 @@ class LdapDirectoryClient:
             raise
 
     def _service_connection(self) -> Connection:
+        source = credential_source(self.provider)
+        if source == 'openbao':
+            if self.config != dict(self.provider.configuration_json or {}):
+                raise ExternalProviderError('Identity provider configuration changed.')
+            try:
+                password = provider_owned_secret(self.provider)
+            except IdentityCredentialUnavailable:
+                raise ExternalProviderError('Identity provider service credential is unavailable.') from None
+            return self._bound_connection(user=self._text('bind_dn'), password=password, allow_referrals=False)
+        if source != 'env':
+            raise ExternalProviderError('Unsupported identity provider credential source.')
         secret_name = self._text('bind_password_env') or ''
         password = os.getenv(secret_name, '') if secret_name else ''
         bind_dn = self._text('bind_dn')
@@ -242,7 +260,6 @@ class LdapDirectoryClient:
         finally:
             connection.unbind()
 
-
     def reauthenticate_linked_identity(self, distinguished_name: str, password: str, subject: str) -> bool:
         """Strict user bind and stable identity readback on the same secured connection."""
         if not (self.transport.use_ssl or self.transport.start_tls):
@@ -262,13 +279,16 @@ class LdapDirectoryClient:
                 if connection.result.get('description') == 'invalidCredentials':
                     return False
                 raise ExternalProviderError('LDAP reauthentication is unavailable.')
-            if not connection.search(
-                search_base=distinguished_name,
-                search_filter='(objectClass=*)',
-                search_scope=BASE,
-                attributes=[attribute],
-                size_limit=1,
-            ) or len(connection.entries) != 1:
+            if (
+                not connection.search(
+                    search_base=distinguished_name,
+                    search_filter='(objectClass=*)',
+                    search_scope=BASE,
+                    attributes=[attribute],
+                    size_limit=1,
+                )
+                or len(connection.entries) != 1
+            ):
                 raise ExternalProviderError('LDAP stable identity readback is unavailable.')
             return _stable_subject(_attribute_value(connection.entries[0], attribute)) == subject
         except LDAPException as exc:

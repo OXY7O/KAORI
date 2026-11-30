@@ -48,7 +48,7 @@ def test_runtime_does_not_fall_back(monkeypatch):
     monkeypatch.setattr(credentials, 'credential_source', lambda: 'openbao')
     monkeypatch.setattr(credentials, 'require_archive_independence', Mock())
     monkeypatch.setattr(credentials, '_registered_target', Mock(side_effect=SecretProviderError('synthetic-secret')))
-    monkeypatch.setattr(credentials, 'legacy_material', Mock(side_effect=AssertionError('ENV fallback')))
+    assert not hasattr(credentials, 'legacy_material')
     with pytest.raises(SecretProviderError, match='unavailable or unqualified') as exc:
         credentials.resolve_runtime_credentials()
     assert 'synthetic-secret' not in str(exc.value)

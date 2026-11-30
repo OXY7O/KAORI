@@ -5,6 +5,47 @@ migration, upgrade, production installer, or authority to remove existing data.
 Use the same canonical DevContainer, first-run DB/admin and OpenBao profile
 as the ordinary checkout. The existing `kaori-dev` project remains untouched.
 
+## Configuration boundary
+
+Two explicit modes exist. The original `fresh` path remains ENV-compatible for existing lifecycle/recovery qualification. The `fresh-native` candidate (#5629) creates new startup values natively before application schema, with no legacy ENV import. It requires actual isolated UAT before being the default. See the [environment configuration guide](../../../docs/operations/environment-configuration.md).
+
+## Native-first fresh install (#5629, review candidate)
+
+### Guided CLI candidate (#5636)
+
+Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin Linux/WSL checkout in a private, non-recorded interactive terminal. The CLI invokes native init and hidden unseal prompts directly, never requiring a provider shell. The native init output contains secrets: arrange protected independent custody first. The existing bootstrap prompts are preserved. Progress and a non-secret summary are displayed; the local web process remains foreground. Use `./kaori status` for inspection, `./kaori doctor` in a second terminal for native status, worker ping, Beat container and HTTP readiness, and `./kaori resume` for a completed pre-init or installed boundary. Read-only status/doctor use target-scoped Compose inspection rather than the writer lock held by foreground web. Doctor verifies ten unique worker pong replies. Beat container presence is not scheduler execution proof. A failed or interrupted bootstrap attempt must be reviewed; it is never silently rerun. No source switching, automatic reset, unattended trust initialization, or production support. Actual CLI install/UAT is pending.
+
+### Technical fallback (engineering and troubleshooting)
+
+Use the same isolated Linux/WSL checkout and distinct project/port described below. Select `fresh-native` rather than `fresh`; do not reuse a populated DB, copied ENV, credentials or provider IDs.
+
+```bash
+bash scripts/devcontainer/lifecycle.sh fresh-native kaori-dev-fresh-native01 5500
+```
+
+Expected `FRESH_NATIVE_PREINIT=PASS`: only PostgreSQL, Redis and the pinned uninitialized OpenBao are started. The three PostgreSQL role roots and dedicated provider storage/TLS are independent. Application schema, admin and workers are not started. The generated application `.env` contains non-secret behavior and exact initial-version selectors, not the four startup values. The root example contains no secret assignment placeholders; optional credentials are not entered in both places. Native optional activation is separately governed and not yet available as a generic fresh-target UI workflow. Report and Archive use local storage; LDAP and OAuth are not preconfigured. Do not use old provider IDs.
+
+From a protected operator terminal:
+
+```bash
+fresh=(bash scripts/devcontainer/fresh-compose.sh kaori-dev-fresh-native01)
+"${fresh[@]}" exec secret-store sh
+```
+
+Use the native init/unseal and recovery custody procedure in [DEVCONTAINER.md](DEVCONTAINER.md). The installer already copies the approved HCL with declarative `audit "file" "kaori-operator"`, path `/openbao/audit/audit.jsonl` and non-raw logging. Do not run `bao audit enable`: OpenBao 2.7.3 rejects API audit management under this configuration. Canonical bootstrap verifies the exact device automatically; use `bao audit list` only for privileged diagnosis. Independently observe the new cluster UUID; do not paste credentials, root token or unseal shares into tickets or chat. Then exit the provider shell and run:
+
+```bash
+bash scripts/devcontainer/lifecycle.sh bootstrap kaori-dev-fresh-native01 "$CLUSTER_ID"
+bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-native01
+bash scripts/devcontainer/lifecycle.sh web kaori-dev-fresh-native01
+```
+
+Bootstrap explicitly confirms the isolated target and uses a hidden transient root prompt to create/verify canonical provider objects and four exact-path initial-write/read policies. Each startup value is created CAS 0 through a separate bounded non-root token; current KV version 1 is independently read back, qualified and delivered as owner-only 0600 envelopes outside the worktree. Scoped tokens are revoked. The restricted PostgreSQL input comes from its new independent role, not application ENV; the one-shot input is removed after provisioning. A separate hidden initial-admin password prompt is used by the guarded virgin schema job. After schema/admin, canonical provider registration reuses its established bootstrap command (second hidden operator prompt); no existing integration ID is assumed. Expected markers `NATIVE_STARTUP_PROVISIONED=PASS`, `FRESH_NATIVE_BOOTSTRAP=PASS`. The same `start`, `resume` and `web` actions support existing native restart; no implicit reinitialization. Change the initial password on first login.
+
+This review candidate has not established native paired backup/restore or explicit upgrade. The old ENV checkpoint/recovery mechanism is deliberately refused for native targets. Do not use it to recover native signing/encryption keys or to change the DB password. On partial provisioning/bootstrap failure preserve the target and inspect; never retry by overwriting KV or dropping data. Actual native init/unseal, first-login, worker/Beat, restart and recovery acceptance remain mandatory. This is not production admission.
+
+## Existing ENV-compatible isolated installer
+
 ## Start
 
 From a Linux/WSL host with Docker Compose v2, Git, OpenSSL, UID/GID 1000 and
@@ -123,3 +164,103 @@ password visibility. Public liveness/readiness probes remain independent of
 the restricted browser session. Existing upgraded/recovered accounts are
 not retroactively marked. Keep the new password in operator custody, not
 Git, screenshots, shell history or issue comments.
+
+### Installer terminology and input validation
+
+Use **Secret Store (Vault server)** for the capability in user-facing progress and summaries, and **OpenBao** for the selected provider, version, native diagnostic commands and product-specific behavior. Do not imply that HashiCorp Vault is the deployed product. First-admin password input explains the canonical Local Database password policy and retries invalid or mismatched input without repeating infrastructure, secret provisioning or schema work. Cancellation or technical failures remain subject to the guarded recovery boundary; never delete a partially installed target to retry a password.
+
+The guided native bootstrap checkpoints schema/grants before administrator input. `kaori resume` accepts this exact source/cluster receipt, verifies schema head, restricted ACL and immutable ledger independently of administrator presence, then creates the first administrator only if no users exist; a verified existing initial admin is preserved. Registration is verified before attempting canonical create-or-compare. Partial provisioning/DDL without a schema receipt remains fail-closed. No generated receipt may be fabricated to bypass admission.
+
+The CLI uses semantic status icons and Violet terminal accents on interactive supported terminals, with textual PASS/FAIL/ACTION/INFO always present. `NO_COLOR` disables ANSI color; redirected output and non-UTF-8 terminals use plain status text. Progress shows the current stage, not fabricated percentage completion; installation handoff does not claim HTTP or browser acceptance before actual readiness checks. Native recovery and password prompts are never captured or decorated.
+
+For a completed native CLI installation, `./kaori start`, `./kaori stop` and `./kaori restart` use the same project selector and guarded lifecycle. Stop foreground web with Ctrl+C first and drain jobs; no volumes are deleted. Restart requires original unseal shares if the Vault server is sealed. These commands are local candidates, not production release commands.
+
+
+### Local CLI acceptance boundary (#5636)
+
+The already recovered `kaori-dev-fresh-native02` target remains pinned to
+its installed source. Do not reinstall it or change its source receipt.
+Maintainer evidence confirms all ten named workers and Beat started,
+canonical registration ID 1, dedicated schema/TLS, app schema/runtime ACL,
+frontend assets and web admission. These are existing native lifecycle
+results, not proof of the revised single-command wizard or actual queue
+execution.
+
+For the final fresh CLI qualification, use one separate clean checkout of
+the reviewed CLI candidate and one unused local project/loopback port.
+Run `./kaori install --project NAME --port PORT` in a private terminal,
+then `./kaori doctor --project NAME` in a second terminal while web is
+serving. After browser acceptance and Ctrl+C, exercise stop/start/restart
+on that same target (no reinstall). The CLI retries only read-only provider
+status while the service becomes available; existing lifecycle must never
+initialize a provider. Existing-state handoff preserves the administrator.
+Use original shares for unseal. Retain all existing targets until explicit
+cleanup approval. Local executable tests and human acceptance precede CI;
+no CI dispatch, staging promotion or production mutation during this review.
+
+
+### Service diagnostics
+
+Use `./kaori logs --project NAME --service beat --tail 100` for bounded
+Compose service output, or select one named worker, workspace, db, redis,
+or secret-store. Tail defaults to 100 and accepts 1–1000 lines; no arbitrary
+Compose flags or all-project aggregation. Logs require a private terminal
+and may contain sensitive data; do not record or share raw output. No
+redaction guarantee is implied. The foreground Flask process writes to
+its original terminal rather than the Compose workspace container log.
+Like status/doctor, logs do not acquire the lifecycle writer lock.
+
+
+### Native paired backup and restore CLI (#5640)
+
+Local candidate only; do not use on the primary DevContainer or production.
+On a completed native target, exit foreground Flask, drain jobs and exclude
+external writers before `./kaori backup --project SOURCE_PROJECT`. This
+captures the private paired checkpoint and leaves the app/Secret Store
+stopped with PostgreSQL and Redis running. Keep the checkpoint path and
+independent original recovery shares/root custody. Use `./kaori stop` on
+the source before restoring, or `./kaori start` if returning it to service.
+
+In a separate clean checkout of the exact checkpoint SHA, choose a new
+project and explicit unused port, and use:
+
+    ./kaori restore --project NEW_PROJECT --port NEW_PORT --checkpoint /absolute/private/checkpoint
+
+The wizard preflights the private native manifest before allocating a
+target, revalidates at data restore, then guides original-share unseal,
+protected re-delivery and restricted database role reconciliation. A
+successful restore admits the existing application but leaves workers and
+foreground web stopped; after non-secret configuration review, use
+`./kaori start --project NEW_PROJECT` and verify original login and doctor.
+The original source must remain stopped. No automated replay of partial
+recovery, no native initialization, no raw ENV recovery. Retain failed
+targets and receipts for diagnosis. This is source implementation pending
+local executable tests and consolidated recovery UAT, not CI admission.
+
+
+### Native application upgrade candidate (#5640)
+
+    ./kaori upgrade --project SOURCE_PROJECT --to REVIEWED_DESCENDANT_SHA
+
+Use a clean isolated detached checkout at the recorded installed source.
+This is an application/schema upgrade only: changes to the local deployment
+contract, provider startup authority, dependencies or existing migration
+history are refused. Confirm job drain and original custody; live startup
+material equivalence is checked against exact current native KV values
+using transient scoped read tokens before quiesced capture. After the
+paired checkpoint, the explicit descendant is checked out and the existing
+migration-only job runs. Provider unseal with original shares, registration,
+schema/runtime ACL and frontend checks precede final source publication.
+Workers and web remain stopped; start explicitly after review.
+
+On partial upgrade failure, preserve the marker and checkpoint. Use
+`./kaori stop --project SOURCE_PROJECT` to stop the failed target without
+deleting anything. Restore the retained checkpoint in a new checkout of
+the original source with a unique project and port; never downgrade the
+mutated database in place. Native provider image upgrades remain out of
+scope. This is a local source candidate; no actual UAT or CI admission.
+
+If the recovery wizard stops after preparation, `./kaori stop --project
+NEW_PROJECT` at the exact prepared source stops that partial target without
+deleting volumes or resetting its receipts. Review the failure separately;
+do not retry restore against an already prepared/mutated target.

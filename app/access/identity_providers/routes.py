@@ -17,6 +17,7 @@ from app.access.authentication.identity_provider.configuration import (
     apply_identity_provider_configuration,
     validate_identity_provider,
 )
+from app.access.authentication.identity_provider.credential_source import credential_source
 from app.access.authentication.identity_provider.directory import DirectoryProviderError, ExternalIdentity
 from app.access.authentication.identity_provider.registry import get_directory_provider_adapter
 from app.access.authentication.sso import SsoAdmissionError
@@ -239,6 +240,11 @@ def test_configuration(provider_id: int | None = None):
             candidate = IdentityProvider()
             apply_identity_provider_configuration(candidate, configuration_from_form(form))
             try:
+                if provider is not None and credential_source(provider) != 'env':
+                    raise ExternalProviderError(
+                        'Unsaved connection tests require separate credential qualification. '
+                        'Validate the committed provider instead.'
+                    )
                 message = validate_identity_provider(candidate)
             except (ExternalProviderError, SsoProviderError, SsoAdmissionError) as exc:
                 title, message = 'Connection Test Failed', str(exc)

@@ -1,6 +1,7 @@
 from flask import Flask
 
 from app.commands.admin import bootstrap_admin, reset_admin_password
+from app.commands.archive_credentials import archive_credentials_store
 from app.commands.authentication import (
     cleanup_pending_mfa_command,
     recover_bot_protection_command,
@@ -35,6 +36,7 @@ def register_commands(app: Flask) -> None:
     app.cli.add_command(seed_rbac)
     app.cli.add_command(run_report_schedules)
     app.cli.add_command(report_credentials_store)
+    app.cli.add_command(archive_credentials_store)
     app.cli.add_command(archive_retention)
     app.cli.add_command(refresh_integration_runtime_command)
     app.cli.add_command(import_internal_pki)

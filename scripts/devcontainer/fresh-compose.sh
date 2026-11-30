@@ -50,6 +50,12 @@ elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
   done
 fi
 
+native_overlay=()
+mode=$(cat "$state/install-mode")
+if [[ "$mode" = native || "$mode" = native-recovery ]]; then
+  native_overlay=(-f "$root/.devcontainer/compose.fresh-native.yml")
+fi
+KAORI_FRESH_NATIVE_DIR="$state/startup" \
 KAORI_FRESH_PROJECT="$project" \
 KAORI_FRESH_WEB_PORT="$port" \
 KAORI_FRESH_DB_ENV_FILE="$state/postgres-secret-store.env" \
@@ -67,4 +73,4 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/secrets/devcontainer/compose.host-overrides.yml" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
-  "${profile[@]}" "$@"
+  "${native_overlay[@]}" "${profile[@]}" "$@"

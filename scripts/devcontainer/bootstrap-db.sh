@@ -11,15 +11,24 @@ fi
 case "${1:-}" in
     "") bootstrap_admin=true ;;
     --upgrade-only) bootstrap_admin=false ;;
-    *) echo 'Usage: bootstrap-db.sh [--upgrade-only]' >&2; exit 2 ;;
+    --fresh-native)
+        [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "${KAORI_NATIVE_FRESH_BOOTSTRAP:-}" = 1 ] || exit 1
+        bootstrap_admin=true ;;
+    *) echo 'Usage: bootstrap-db.sh [--upgrade-only|--fresh-native]' >&2; exit 2 ;;
 esac
+
+if [ "${DATABASE_URL_SOURCE:-env}" = protected-file ] && [ "$bootstrap_admin" = true ] && [ "${1:-}" != --fresh-native ]; then
+    echo 'ABORT: native runtime requires explicit --upgrade-only; first-admin bootstrap is independent' >&2
+    exit 1
+fi
 
 migration_password="$KAORI_MIGRATOR_PASSWORD"
 KAORI_DB_MIGRATION_URL="$(KAORI_MIGRATOR_PASSWORD="$migration_password" python - <<'PY'
 import os
 import sys
 from sqlalchemy.engine import URL, make_url
-runtime = make_url(os.getenv('DATABASE_URL', ''))
+from scripts.wait_for_db import _database_url
+runtime = make_url(_database_url())
 if runtime.username != 'kaori_runtime' or runtime.host != 'db' or runtime.database != 'kaori':
     sys.exit('ABORT: bootstrap requires canonical restricted DevContainer runtime database')
 print(URL.create(
@@ -44,10 +53,21 @@ PGPASSWORD="$migration_password" PGAPPNAME=kaori-devcontainer-runtime-grants \
   -f scripts/devcontainer/grant_postgres_runtime.sql
 unset migration_password KAORI_DB_MIGRATION_URL
 
+# Native wizard checkpoints schema independently before prompting for admin.
+if [ "${KAORI_NATIVE_SCHEMA_ONLY:-}" = 1 ]; then
+    [ "${1:-}" = --fresh-native ] || exit 1
+    echo "NATIVE_SCHEMA_ONLY=PASS"
+    exit 0
+fi
+
 # First KAORI administrator and RBAC catalog are application-domain operations.
 # This Flask process uses canonical DATABASE_URL as kaori_runtime, not migrator.
 if [ "$bootstrap_admin" = true ]; then
-  flask --app run:app bootstrap-admin
+  if [ "${1:-}" = --fresh-native ]; then
+    flask --app run:app bootstrap-admin --prompt-password
+  else
+    flask --app run:app bootstrap-admin
+  fi
 else
   flask --app run:app seed-rbac
 fi

@@ -1,0 +1,287 @@
+# Isolated native-first startup only; never append to the primary project (#5629).
+x-runtime-env: &runtime-env
+  KAORI_CONFIG_ENV_MODE: process
+  FLASK_SKIP_DOTENV: "1"
+  REPORT_S3_CREDENTIAL_SOURCE: env
+  ARCHIVE_S3_CREDENTIAL_SOURCE: env
+  REPORT_STORAGE_BACKEND: local
+  ARCHIVE_STORAGE_BACKEND: local
+  REPORT_S3_ACCESS_KEY_ID: ""
+  REPORT_S3_SECRET_ACCESS_KEY: ""
+  ARCHIVE_S3_ACCESS_KEY_ID: ""
+  ARCHIVE_S3_SECRET_ACCESS_KEY: ""
+  KAORI_LDAP_BIND_PASSWORD: ""
+  KAORI_GOOGLE_CLIENT_SECRET: ""
+  KAORI_GITHUB_CLIENT_SECRET: ""
+  ADMIN_PASSWORD: ""
+  SECRET_KEY_SOURCE: protected-file
+  FLASK_OPENBAO_VERSION: ${FLASK_OPENBAO_VERSION:?Supply admitted exact KV version}
+  FLASK_SIGNING_KEY_FILE: /run/kaori/startup/flask-signing.json
+  SECRET_KEY: ""
+  INTEGRATION_CREDENTIAL_KEY_SOURCE: protected-file
+  INTEGRATION_OPENBAO_VERSION: ${INTEGRATION_OPENBAO_VERSION:?Supply admitted exact KV version}
+  INTEGRATION_KEYRING_FILE: /run/kaori/startup/integration-keyring.json
+  INTEGRATION_CREDENTIAL_KEY: ""
+  INTEGRATION_CREDENTIAL_PREVIOUS_KEYS: ""
+  RESOLVER_TOKEN_SIGNING_KEY_SOURCE: protected-file
+  RESOLVER_OPENBAO_VERSION: ${RESOLVER_OPENBAO_VERSION:?Supply admitted exact KV version}
+  RESOLVER_SIGNING_KEY_FILE: /run/kaori/startup/resolver-signing.json
+  RESOLVER_TOKEN_SIGNING_KEY: ""
+  DATABASE_URL_SOURCE: protected-file
+  DATABASE_OPENBAO_VERSION: ${DATABASE_OPENBAO_VERSION:?Supply admitted exact KV version}
+  DATABASE_MATERIAL_FILE: /run/kaori/startup/postgresql-runtime.json
+  DATABASE_URL: ""
+
+x-flask-signing: &flask-signing
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/flask-signing.json
+  target: /run/kaori/startup/flask-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-integration-keyring: &integration-keyring
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/integration-keyring.json
+  target: /run/kaori/startup/integration-keyring.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-resolver-signing: &resolver-signing
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/resolver-signing.json
+  target: /run/kaori/startup/resolver-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-postgresql-runtime: &postgresql-runtime
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/postgresql-runtime.json
+  target: /run/kaori/startup/postgresql-runtime.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  workspace:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  inventory-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  registry-security-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  maintenance-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  runtime-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  validation-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  analytics-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  reports-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  forecasting-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  resolver-execution-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  resolver-maintenance-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  beat:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  db-first-run:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  db-bootstrap:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+  native-startup-provision:
+    profiles: [operator-bootstrap]
+    build: &startup-build
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: &startup-entrypoint ["python", "-m", "scripts.devcontainer.provision_native_startup"]
+    environment: &startup-env
+      APP_ENV: development
+      KAORI_CONFIG_ENV_MODE: process
+      FLASK_SKIP_DOTENV: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-runtime.input
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-startup-recover:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-runtime-reconcile:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ./secrets/devcontainer/postgres-bootstrap.env
+        target: /run/kaori/recovery-db-admin.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/postgresql-runtime.json
+        target: /run/kaori/native-startup/postgresql-runtime.json
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-startup-compare:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"

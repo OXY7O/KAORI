@@ -69,9 +69,10 @@ If uninitialized, perform native one-time initialization and independently
 held recovery custody in a protected operator terminal. If sealed, use native
 interactive `bao operator unseal` with authorized share holders. Never put
 unseal shares or root token in commands, files in Git, chat or CI evidence.
-Do not initialize an existing store. Verify active health and non-raw audit;
-configure separately approved KV v2 mounts and AppRole policies under native
-operator custody. Retire the bootstrap root token after verified recovery.
+Do not initialize an existing store. The approved HCL declares the non-raw
+`kaori-operator` file audit device; do not enable it through the API. Canonical
+bootstrap verifies the device and configures separately approved KV v2 mounts
+and AppRole policies under native operator custody. Retire the bootstrap root token after verified recovery.
 
 ## 3. Connect KAORI to the internal provider
 
@@ -150,10 +151,11 @@ publication uses CAS 0; subsequent exact readback does not overwrite.
 The provider owns the versioned document; KAORI owns the canonical host and
 source identity and commits only the receipt. No SSH or provisioning.
 
-## 5. Configuration cutover order
+## 5. Historical configuration cutover order
 
-After actual OpenBao activation and inventory UAT, #5206 owns staged
-platform consumer migration. First establish explicit Report and Archive
+Historical context only: #5206 owned staged platform consumer migration. For existing admitted native runtime follow persistent delivery; for a new target follow [FRESH_INSTALL.md](FRESH_INSTALL.md). Do not rerun ENV relocation.
+
+Before the accepted migration, First establish explicit Report and Archive
 credential ownership (#5532), then scoped typed versioned component
 configuration, read/compare, opt-in consumption, recovery and removal of
 legacy copies after acceptance. Keep deployment identity, independent
@@ -163,4 +165,4 @@ silent fallback. The initial activation overlay is not a runtime cutover.
 
 ## 6. First application ENV relocation: Report storage (#5532)
 
-Follow [REPORT_RUNTIME.md](REPORT_RUNTIME.md) after activation and inventory qualification. The opt-in local consumer uses the existing registered internal provider, a dedicated read-only AppRole, exact current KV version, independent Archive credentials, and explicit rollback.
+Follow [REPORT_RUNTIME.md](REPORT_RUNTIME.md) for the admitted canonical local runtime delivery: separate read-only AppRoles, exact versions, independent Archive and native rollback. Historical migration steps are not steady-state procedures.

@@ -46,6 +46,21 @@ def create_app(config_name: str | None = None) -> Flask:
         raise ValueError(f'Invalid APP_ENV: {environment}. Must be one of: {choices}')
 
     app.config.from_object(CONFIG_MAP[environment])
+    if app.config.get('SECRET_KEY_SOURCE', 'env') != 'env':
+        from app.security.flask_signing_key import select_startup_signing_key
+
+        app.config['SECRET_KEY'] = select_startup_signing_key(app.config)
+
+    from app.security.credentials import init_integration_keyring
+
+    init_integration_keyring(app)
+    if (
+        app.config.get('DATABASE_URL_SOURCE', 'env') != 'env'
+        or app.config.get('REDIS_CONNECTION_SOURCE', 'env') != 'env'
+    ):
+        from app.security.runtime_connection_material import init_runtime_connections
+
+        init_runtime_connections(app)
     _apply_proxy_fix(app)
     _initialize_extensions(app)
 

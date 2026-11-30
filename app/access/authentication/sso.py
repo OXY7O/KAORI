@@ -8,6 +8,10 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.access.authentication.identity_provider.browser import SsoIdentity
 from app.access.authentication.identity_provider.catalog import AuthProviderFamily, provider_definition
+from app.access.authentication.identity_provider.credential_source import (
+    credential_source,
+    provider_owned_configuration_present,
+)
 from app.access.authentication.identity_provider.proof import lock_provider_revision
 from app.access.authentication.identity_provider.registry import registered_browser_sso_adapter_keys
 from app.access.authentication.results import (
@@ -59,6 +63,11 @@ def enabled_sso_providers() -> list[IdentityProvider]:
 
 def _browser_configuration_ready(provider: IdentityProvider) -> bool:
     configuration = provider.configuration_json or {}
+    source = credential_source(provider)
+    if source == 'openbao':
+        return provider_owned_configuration_present(provider)
+    if source != 'env':
+        return False
     secret_env = str(configuration.get('client_secret_env') or '').strip()
     return bool(configuration.get('client_id') and secret_env and os.getenv(secret_env))
 

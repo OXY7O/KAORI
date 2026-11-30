@@ -1,0 +1,399 @@
+#!/usr/bin/env bash
+# KAORI product CLI: local native-first installation candidate (#5636).
+# Existing lifecycle remains the mutation authority. Never enable shell tracing.
+set +x
+set -euo pipefail
+umask 077
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$root/scripts/devcontainer/fresh-common.sh"
+source "$root/scripts/devcontainer/cli-presentation.sh"
+
+usage() {
+  cat <<'EOF'
+KAORI | Installation and lifecycle
+
+Usage: ./kaori COMMAND [OPTIONS]
+
+  install    Guided native-first installation on an isolated Linux/WSL target
+  resume     Continue a verified installation boundary (never retry partial writes)
+  start      Start an installed target; guided unseal when required
+  stop       Stop a drained installed target, preserve all data
+  restart    Stop then start an installed target
+  status     Display target container state without secret values
+  doctor     Verify worker replies, Beat and local HTTP readiness
+  logs       Inspect recent logs for one named local service (private terminal)
+  backup     Capture a private, quiesced native paired checkpoint (local candidate)
+  restore    Recover into a separate virgin target (local candidate)
+  upgrade    Upgrade reviewed descendant application/schema (local candidate)
+  version    Display checkout product version
+  help       Display this help
+
+Options for local lifecycle:
+  --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
+  --port PORT      Local web port (install default: 5500; explicit for restore)
+  --checkpoint PATH  Canonical absolute native checkpoint directory (restore only)
+  --to SHA        Exact reviewed descendant source SHA (upgrade only)
+  --service NAME   Required for logs (one runtime service)
+  --tail N         1-1000 log lines (default: 100; logs only)
+
+Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
+
+Local review candidate only. Existing production and primary DevContainer
+are not targeted. Native backup/restore require consolidated local UAT.
+Native upgrade requires a clean isolated detached checkout and unchanged deployment contract.
+EOF
+}
+
+stage=preflight
+fail_stage() {
+  cli_status FAIL "$stage. Preserve the target; no reset or automatic rollback." >&2
+  printf 'Inspect: ./kaori status --project %s\n' "$project" >&2
+  case "$command_name" in
+    stop|restart|start|backup|restore|upgrade) printf 'Inspect lifecycle state and retained receipts; no automatic retry.\n' >&2 ;;
+    *) printf 'Resume only an admitted boundary: ./kaori resume --project %s\n' "$project" >&2 ;;
+  esac
+}
+step() { stage="$2"; cli_stage "$1" 5 "$stage"; }
+ok() { cli_status PASS "$stage"; }
+life() { bash "$root/scripts/devcontainer/lifecycle.sh" "$1" "$project" "${@:2}"; }
+# Foreground web holds the lifecycle writer lock. Read-only diagnostics must
+# not attempt to acquire that lock or change the running service model.
+inspect_target() { bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps -a; }
+native() {
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec secret-store \
+    env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
+}
+observe_native() {
+  local rc attempt
+  # Compose start is asynchronous. Retry only native status transport, never
+  # initialization, unseal writes, provisioning or schema operations.
+  for ((attempt=1; attempt<=15; attempt++)); do
+    native_status=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T secret-store \
+      env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+    [[ "$rc" = 0 || "$rc" = 2 ]] && break
+    if [[ "$attempt" != 15 ]]; then sleep 2; fi
+  done
+  [[ "$rc" = 0 || "$rc" = 2 ]] || abort 'native TLS/status unavailable; inspect the Secret Store service'
+  if grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' <<< "$native_status"; then
+    native_initialized=false
+  elif grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$native_status"; then
+    native_initialized=true
+  else
+    abort 'native initialization state is unknown'
+  fi
+  if grep -Eq '"sealed"[[:space:]]*:[[:space:]]*false' <<< "$native_status"; then
+    native_sealed=false
+  elif grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$native_status"; then
+    native_sealed=true
+  else
+    abort 'native seal state is unknown'
+  fi
+  cluster_id=$(sed -nE 's/^[[:space:]]*"cluster_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' <<< "$native_status")
+}
+
+verify_workers() {
+  local running_beat
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace python -c '
+import time
+from celery_worker import celery_app
+for attempt in range(12):
+    replies = celery_app.control.ping(timeout=5)
+    if len(replies) == 10 and all(
+        len(reply) == 1 and next(iter(reply.values())).get("ok") == "pong"
+        for reply in replies
+    ) and len({next(iter(reply)) for reply in replies}) == 10:
+        print("WORKER_ADMISSION=PASS 10/10")
+        break
+    time.sleep(3)
+else:
+    raise SystemExit("WORKER_ADMISSION=FAIL; inspect worker health")
+'
+  running_beat=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps --status running --services beat)
+  [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
+  printf 'BEAT_CONTAINER=PASS\n'
+}
+
+command_name="${1:-help}"
+if [[ $# -gt 0 ]]; then shift; fi
+case "$command_name" in
+  help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
+  version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
+  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade) ;;
+  *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
+esac
+project_name=kaori-dev-fresh-local
+port=5500
+project_explicit=false
+port_explicit=false
+checkpoint_path=''
+upgrade_sha=''
+log_service=''
+log_tail=100
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project) [[ $# -ge 2 && "$2" != --* && "$project_explicit" = false ]] || abort 'supply one project'; project_name="$2"; project_explicit=true; shift 2 ;;
+    --port) [[ ( "$command_name" = install || "$command_name" = restore ) && $# -ge 2 && "$2" != --* && "$port_explicit" = false ]] || abort 'port is install/restore-only'; port="$2"; port_explicit=true; shift 2 ;;
+    --to) [[ "$command_name" = upgrade && $# -ge 2 && "$2" =~ ^[0-9a-f]{40}$ && -z "$upgrade_sha" ]] || abort 'upgrade requires one exact target SHA'; upgrade_sha="$2"; shift 2 ;;
+    --checkpoint) [[ "$command_name" = restore && $# -ge 2 && "$2" = /* && -z "$checkpoint_path" ]] || abort 'supply one absolute restore checkpoint path'; checkpoint_path="$2"; shift 2 ;;
+    --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
+    --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
+    *) abort 'unknown option' ;;
+  esac
+done
+fresh_context "$project_name"
+if [[ "$command_name" = upgrade ]]; then
+  [[ "$project_explicit" = true && -n "$upgrade_sha" ]] || abort 'upgrade requires explicit --project and --to'
+fi
+if [[ "$command_name" = restore ]]; then
+  [[ "$project_explicit" = true && "$port_explicit" = true && -n "$checkpoint_path" ]] ||
+    abort 'restore requires explicit --project, --port and --checkpoint'
+  check_port "$port"
+fi
+if [[ "$command_name" = logs ]]; then
+  # Logs may contain sensitive provider/application data. Do not persist,
+  # aggregate, export or claim to redact arbitrary service log output.
+  case "$log_service" in
+    workspace|db|redis|secret-store|beat|inventory-worker|registry-security-worker|maintenance-worker|runtime-worker|validation-worker|analytics-worker|reports-worker|forecasting-worker|resolver-execution-worker|resolver-maintenance-worker) ;;
+    *) abort 'select one named runtime service with --service' ;;
+  esac
+  [[ -t 0 && -t 1 && -t 2 ]] || abort 'logs require a private interactive terminal; do not redirect or record'
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'native target identity unavailable'
+  cli_banner "Local service logs"
+  cli_field Target "$project"
+  cli_field Service "$log_service"
+  cli_status ACTION "Output may contain sensitive data; do not share raw logs."
+  if [[ "$log_service" = workspace ]]; then
+    cli_status INFO "Foreground Flask output remains in its original terminal."
+  fi
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" logs --tail "$log_tail" "$log_service"
+  exit 0
+fi
+if [[ "$command_name" = status ]]; then
+  inspect_target
+  exit 0
+fi
+if [[ "$command_name" = doctor ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" &&
+     ! -e "$state/upgrade-pending" && -f "$state/installed-source" && -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable'
+  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort 'checkout differs from installed source'
+  port=$(cat "$state/web-port")
+  check_port "$port"
+  inspect_target
+  observe_native
+  [[ "$native_initialized" = true && "$native_sealed" = false &&
+     "$cluster_id" = "$(cat "$state/cluster-id")" ]] || abort 'OpenBao identity or seal state failed'
+  printf 'SECRET_STORE_STATUS=PASS\n'
+  verify_workers
+  curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
+  printf 'HTTP_READINESS=PASS\n'
+  exit 0
+fi
+[[ -t 0 && -t 1 && -t 2 ]] || abort 'installation and lifecycle require a private interactive terminal; never redirect or record secret prompts'
+[[ "$(id -u)" = 1000 && "$(id -g)" = 1000 ]] || abort 'local runtime requires UID/GID 1000'
+command -v flock >/dev/null || abort 'flock required'
+mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
+exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
+flock -n 7 || abort 'another installation wizard is active'
+trap fail_stage ERR
+if [[ "$command_name" = upgrade ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'upgrade requires a completed native target'
+  cli_banner "Native application upgrade"
+  cli_field Target "$project"
+  cli_field "Reviewed source" "$upgrade_sha"
+  cli_status ACTION "Exit web, drain queues, and retain original recovery custody."
+  stage="Compatibility, paired checkpoint and application upgrade"
+  life upgrade "$upgrade_sha"
+  cli_status PASS "Application schema and registration admitted; workers/web not started."
+  cli_field "Rollback checkpoint" "$(cat "$state/upgrade-checkpoint")"
+  cli_status ACTION "Use ./kaori start --project $project from the upgraded checkout after review."
+  exit 0
+fi
+if [[ "$command_name" = stop && -d "$state" && ! -L "$state" &&
+      -f "$state/recovery-prepared" &&
+      ( -f "$state/native-restore-pending" || "$(cat "$state/install-mode")" = native-recovery ) ]]; then
+  stage="Partial recovery shutdown"
+  life native-stop-failed-recovery
+  cli_status INFO "Preserve all receipts; do not retry a partial recovery."
+  exit 0
+fi
+if [[ "$command_name" = stop && -f "$state/upgrade-pending" ]]; then
+  stage="Failed upgrade shutdown"
+  life native-stop-failed-upgrade
+  cli_status INFO "Preserve the failed target; use independent restore at the checkpoint source."
+  exit 0
+fi
+if [[ "$command_name" = backup ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'backup requires a completed native target'
+  cli_banner "Native paired backup"
+  cli_field Target "$project"
+  cli_status ACTION "Stop foreground web, drain queues and exclude external writers before capture."
+  cli_status ACTION "Live startup equivalence requires transient native root authority; never record input."
+  stage="Quiesced checkpoint capture"
+  life native-checkpoint
+  cli_status PASS "Checkpoint captured; recoverability still requires local restore UAT"
+  cli_field Checkpoint "$(cat "$state/latest-checkpoint")"
+  cli_status INFO "Application writers and Secret Store stopped; PostgreSQL and Redis remain running."
+  cli_status INFO "Use stop before restoring to another target, or start to return this source to service."
+  exit 0
+fi
+if [[ "$command_name" = restore ]]; then
+  [[ ! -e "$state" && ! -L "$state" ]] ||
+    abort 'restore requires an unused target; preserve any existing or partial recovery'
+  cli_banner "Native independent restore"
+  cli_field Target "$project"
+  cli_field "Application port" "$port"
+  cli_status ACTION "Use a clean checkout of the checkpoint source; stop all original target containers."
+  cli_status ACTION "Keep original recovery shares and root authority in independent custody."
+  stage="Checkpoint validation and isolated preparation"
+  cli_stage 1 4 "$stage"
+  life prepare-native-recovery "$port" "$checkpoint_path"
+  ok
+  stage="Paired data restoration"
+  cli_stage 2 4 "$stage"
+  life native-restore-data "$checkpoint_path"
+  ok
+  stage="Secret Store unseal and protected material recovery"
+  cli_stage 3 4 "$stage"
+  life native-recover-material
+  ok
+  stage="Runtime role reconciliation and application admission"
+  cli_stage 4 4 "$stage"
+  life native-admit-recovery
+  ok
+  cli_status INFO "Recovered application admitted; workers and web not started."
+  cli_status ACTION "Review configuration, then use ./kaori start --project $project and verify original login."
+  cli_status INFO "Keep the source stopped; actual local restore and scheduler UAT remain required."
+  exit 0
+fi
+if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = restart ]]; then
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" && -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
+    abort "lifecycle requires a completed native installation"
+  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort "checkout differs from installed source"
+  cli_banner "Local lifecycle: $command_name"
+  cli_field Target "$project"
+  if [[ "$command_name" = stop || "$command_name" = restart ]]; then
+    stage="Controlled shutdown"
+    cli_status ACTION "Stop foreground web with Ctrl+C and drain queues before confirmation."
+    life stop
+    cli_status PASS "Target stopped; all data retained"
+    [[ "$command_name" != stop ]] || exit 0
+  fi
+  stage="Existing infrastructure startup"
+  life start
+  cli_status PASS "Existing infrastructure started; no initialization or migration"
+fi
+if [[ -e "$state/upgrade-pending" || -e "$state/native-restore-pending" ]]; then
+  abort 'pending upgrade or recovery; inspect or stop target, never resume partial mutation'
+fi
+if [[ "$command_name" = install ]]; then
+  cli_banner "Native-first local installation"
+else
+  cli_banner "Native-first local lifecycle continuation"
+fi
+cli_field "Target" "$project"
+cli_field "Version" "$(cat "$root/VERSION")"
+cli_field "Deployment" "Local development"
+step 1 "Infrastructure and configuration"
+if [[ "$command_name" = install ]]; then
+  check_port "$port"
+  [[ ! -e "$state" && ! -L "$state" ]] || abort 'target exists; use resume only at a verified boundary'
+  life fresh-native "$port"
+else
+  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
+     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" &&
+     ( -f "$state/native-preinit" || ( -f "$state/native-recovery-admitted" && -f "$state/installed-source" && -f "$state/cluster-id" ) ) ]] ||
+    abort 'no complete native pre-init receipt for this checkout'
+  port=$(cat "$state/web-port")
+  check_port "$port"
+fi
+if [[ -f "$state/installed-source" ]]; then
+  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort "source changed; use the installed source"
+else
+  [[ "$(cat "$state/prepared-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
+    abort "source changed; use the originally prepared source"
+fi
+git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+  abort 'tracked source changes are not allowed'
+ok
+
+step 2 "Secret Store (Vault server) initialization and recovery custody"
+printf '  Provider: OpenBao (bundled)\n'
+observe_native
+if [[ "$native_initialized" = false ]]; then
+  [[ "$command_name" = install || "$command_name" = resume ]] ||
+    abort 'existing lifecycle cannot initialize a provider'
+  [[ ! -e "$state/installed-source" && ! -e "$state/cluster-id" &&
+     ! -e "$state/native-schema-ready" && ! -e "$state/wizard-bootstrap-attempted" ]] ||
+    abort 'unexpected uninitialized provider after bootstrap boundary'
+  printf 'Vault server initialization displays five unseal shares and a root token ONCE.\n'
+  cli_status ACTION 'Arrange independent protected custody before continuing. Never record this terminal.'
+  read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
+  [[ "$answer" = INITIALIZE ]] || abort 'initialization not confirmed'
+  native operator init -key-shares=5 -key-threshold=3
+  observe_native
+  [[ "$native_initialized" = true ]] || abort 'native initialization not verified'
+fi
+for ((attempt=0; attempt<5; attempt++)); do
+  [[ "$native_sealed" = true ]] || break
+  cli_status ACTION "Unseal the Vault server using an authorized recovery share."
+  native operator unseal
+  observe_native
+done
+[[ "$native_initialized" = true && "$native_sealed" = false &&
+   "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+  abort 'native unseal incomplete; preserve original shares and resume'
+ok
+
+step 3 "Application secrets, database schema and administrator"
+existing_install=false
+if [[ -f "$state/installed-source" && -f "$state/cluster-id" ]]; then
+  existing_install=true
+  [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster receipt mismatch'
+else
+  [[ ! -e "$state/installed-source" && ! -e "$state/cluster-id" ]] ||
+    abort 'incomplete final receipt; inspect before resume'
+  if [[ -e "$state/wizard-bootstrap-attempted" ]]; then
+    [[ -f "$state/native-schema-ready" && ! -L "$state/native-schema-ready" ]] ||
+      abort 'partial bootstrap without verified schema checkpoint; operator inspection required'
+  else
+    [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+      abort 'partial native provisioning; operator inspection required'
+    : > "$state/wizard-bootstrap-attempted"
+  fi
+  life bootstrap "$cluster_id"
+fi
+ok
+
+step 4 "Application worker startup"
+life resume
+verify_workers
+ok
+
+step 5 "Web admission and handoff"
+# The existing lifecycle web action performs the remaining admission checks.
+# Do not mark web PASS before it is serving; doctor provides actual proof.
+cli_banner "Application handoff"
+cli_field "Target" "$project"
+cli_field "Application" "http://localhost:$port"
+cli_field "Vault server" "Initialized, unsealed"
+cli_field "Provider" "OpenBao"
+cli_field "Storage" "Local (Report and Archive)"
+cli_field "Workers" "10/10 verified"
+cli_field "Scheduler" "Container running"
+if [[ "$existing_install" = false ]]; then
+  cli_status ACTION "First login and mandatory password change"
+else
+  cli_status INFO "Existing administrator and application state preserved"
+fi
+cli_status INFO "Foreground development server; Ctrl+C stops web"
+cli_status INFO "Web readiness and browser acceptance remain to be verified"
+printf '\n'
+life web
