@@ -36,7 +36,16 @@ if [[ "${1:-}" = setup ]]; then
   read -r -p 'Select environment [1-3]: ' selection
   case "$selection" in
     1)
-      cli_status INFO 'Normal VS Code DevContainer uses Reopen in Container.'
+      printf '  1) Normal VS Code DevContainer\n  2) Isolated native CLI\n'
+      read -r -p 'Select Development adapter [1-2]: ' adapter
+      case "$adapter" in
+        1)
+          cli_status ACTION 'In VS Code, open the repository and select Dev Containers: Reopen in Container.'
+          cli_status INFO 'Use existing DevContainer hooks; see docs/DEVELOPMENT.md. No CLI target was created.'
+          exit 0 ;;
+        2) ;;
+        *) abort 'invalid Development adapter' ;;
+      esac
       cli_status INFO 'Isolated native CLI requires Linux/WSL, UID/GID 1000, Docker Compose, clean checkout and independent recovery custody.'
       read -r -p 'Isolated project [kaori-dev-fresh-local]: ' project
       read -r -p 'Local web port [5500]: ' port
