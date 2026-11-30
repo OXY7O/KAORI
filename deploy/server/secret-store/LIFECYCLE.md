@@ -203,3 +203,164 @@ The explicit `fresh-native` candidate uses the same isolated target adapter for 
 ### Guided local lifecycle (#5636)
 
 For an installed native CLI target, stop the foreground web with Ctrl+C, drain jobs and exclude other writers, then use `./kaori stop --project NAME`, `./kaori start --project NAME` or `./kaori restart --project NAME`. Stop retains containers, volumes, protected files and independent recovery custody; no reset, removal, migration or initialization. Start uses original recovery shares if the existing Vault server is sealed. The per-target lock remains held during foreground web; another target may perform independent lifecycle work after web admission releases the host-wide lock. Do not use a raw Docker operation to bypass target fencing. Actual restart, worker and login UAT remain required.
+
+### Native paired checkpoint candidate (#5640)
+
+The isolated native engineering action reuses the existing paired PostgreSQL and
+instance archive path:
+
+    bash scripts/devcontainer/lifecycle.sh native-checkpoint PROJECT
+
+Use only a completed native target at its exact clean installed source. Stop
+foreground web with Ctrl+C, drain queues, exclude external writers and confirm
+private custody. The action requires the exact registered cluster, current
+schema/runtime ACL and all four qualified protected startup envelopes. Beat,
+workers, workspace and OpenBao are stopped; remaining database sessions block
+capture. PostgreSQL and Redis remain running; the target is quiesced, not serving.
+On failure, preserve the target and any incomplete checkpoint. Never reset or
+automatically restart; inspect before using the existing start/unseal/resume path.
+
+The native-v1 manifest covers application database, encrypted OpenBao storage,
+local instance archive, exact source/project/provider/cluster receipts, the
+four startup version references and validated loopback port. It does not copy
+arbitrary application ENV, raw startup envelopes, infrastructure role passwords,
+root tokens or Shamir shares. Retired application secret assignments are rejected.
+The local delivery versions are not proof of live native KV readback. Additional
+non-secret configuration, original Shamir custody, independent audit evidence,
+infrastructure roots and external artifacts must be preserved separately.
+No Redis/broker replay. The checkpoint contains sensitive data, is owner-only
+(0700 directory, 0600 files) and is not an encrypted offsite backup. A successful
+checksum readback precedes atomic publication of latest-checkpoint.
+
+Capture alone is not proof of recoverability: native independent restore,
+credential re-delivery, database role reconciliation and upgrade remain blocked
+until qualified; legacy ENV restore explicitly rejects the new format. The
+engineering action is not yet an advertised `kaori backup` workflow. Never use
+a candidate checkout to change a previously pinned installed source.
+
+
+### Native independent data restore candidate (#5640)
+
+The engineering-only recovery preparation uses a new checkout of the exact
+checkpoint source and a distinct project and loopback port. Stop every
+source container first; retain the original target and recovery shares.
+
+    bash scripts/devcontainer/lifecycle.sh prepare-native-recovery NEW_PROJECT NEW_PORT /absolute/private/checkpoint
+    bash scripts/devcontainer/lifecycle.sh native-restore-data NEW_PROJECT /absolute/private/checkpoint
+
+Preparation creates independent PostgreSQL roots, TLS and empty storage,
+with native configuration and an empty protected startup directory. No
+legacy application credentials are generated. The restore validates the
+fixed private native-v1 manifest and exact checksums, source, provider
+image, project, distinct port, cluster and four version references before
+database mutation. It reuses the existing empty-target checks, archive
+validation, database restore and grants. A pending marker and peer identity
+are recorded before mutation; partial failures are not retried. No app,
+workers or OpenBao are started, no installed-source receipt is published.
+The source must stay stopped while the recovery target is active. This
+stage does not establish recoverability: original-share unseal, exact KV
+re-delivery, restricted database role reconciliation and registration
+verification must be implemented and locally qualified before activation.
+Do not use the legacy restore or the fresh installer to complete it.
+CI and promotion remain HOLD.
+
+
+### Native material re-delivery candidate (#5640)
+
+After verified native data restore, keep the original source fully stopped
+and use a private terminal:
+
+    bash scripts/devcontainer/lifecycle.sh native-recover-material NEW_PROJECT
+
+This starts only restored OpenBao and guides unseal with the original shares.
+It never initializes the restored storage. The exact restored cluster UUID
+and local peer exclusion are required before secret retrieval. A dedicated
+one-shot recovery service verifies existing exact-path read policies, uses
+short-lived nonrenewable read-only tokens, reads the checkpoint's four current
+KV versions with metadata and cluster checks, revokes the tokens and writes
+only qualified owner-private 0600 envelopes into the target startup directory.
+No startup KV values are generated, republished or copied to ENV. The recovery
+service does not mount the independently generated bootstrap DB input.
+A failed or partial material-delivery attempt is retained; do not delete
+receipts or retry against partial delivery. The application and workers
+remain stopped. DB role reconciliation, actual native version selector
+application, registration and application admission still require separate
+implementation and local UAT. The temporary read-token lifecycle is the only
+provider write in this delivery step; original root/share custody stays
+independent. No CI or production deployment.
+
+
+### Recovery role reconciliation and admission (#5640)
+
+After native material delivery, use the private local recovery terminal:
+
+    bash scripts/devcontainer/lifecycle.sh native-admit-recovery NEW_PROJECT
+
+The isolated one-shot role job receives only the restored PostgreSQL envelope
+and the target bootstrap administrator input, not the migrator or other
+startup scopes. It requires the canonical local runtime DSN, verifies TLS
+using the target CA, verifies the restricted role, reconciles only its
+password using a SCRAM verifier and proves actual restricted login. The
+original database admin/migrator roots remain independent. The generated
+runtime password in the target bootstrap ENV is the virgin initdb seed,
+not the recovered runtime authority; do not use it to reinitialize or rotate
+the populated database. No recovered credential is written into ENV.
+
+Only exact numeric startup selectors are applied to the private application
+configuration. Workspace starts only after role reconciliation; canonical
+schema/runtime ACL, registration and peer checks precede the final installed
+receipt. Pending recovery blocks normal lifecycle on any partial failure.
+No new administrator, migration, provider initialization or worker start.
+After successful admission use the ordinary native start/resume lifecycle
+and verify original login, actual worker replies, Beat execution and browser
+acceptance. Additional non-secret configuration and external integrations
+require independent review before activation. This candidate is not actual
+local UAT or production admission. CI remains HOLD.
+
+
+### Canonical local CLI integration
+
+Use `./kaori backup` and `./kaori restore --project NEW_PROJECT --port NEW_PORT
+--checkpoint /absolute/private/checkpoint` from the exact respective
+source and recovery checkouts. The CLI delegates to the existing guarded
+lifecycle; it is not another mutation engine. Preparation validates the
+checkpoint before allocating a new target and restore revalidates it
+before database writes. Backup leaves DB/Redis running, so fully stop the
+source before activating the recovery peer. The successful restore
+handoff is admitted application configuration with workers/web stopped,
+not human recovery acceptance. No automatic retry of partially mutated
+targets. Native upgrade remains separately held. See FRESH_INSTALL.md
+for the supported local candidate workflow and remaining UAT.
+
+
+### Native upgrade and independent rollback candidate
+
+The canonical upgrade command supports only a reviewed descendant of the
+installed source with unchanged deployment/startup authority and existing
+migration history. Both backup and upgrade now compare four local startup
+envelopes with current exact provider KV values before capture, via a
+read-only mount and scoped short-lived tokens. Token issuance/revocation
+is the only provider write in the comparison job. Keep the external
+writer exclusion in force until the paired checkpoint is complete.
+
+Native upgrade retains the original SHA and checkpoint before switching
+source. After migration and application checks it starts the same pinned
+provider and guides original-share unseal, verifies registration and
+publishes the new installed source. Workers require explicit start and
+recreation; no claim of actual UI or scheduler acceptance. Failed upgrade
+shutdown keeps all receipts and data, and rollback uses the independent
+native restore path at the original exact checkpoint SHA. Do not reset
+the pending marker, downgrade in place or activate a duplicate UUID.
+CI and production remain HOLD.
+
+The candidate migration graph must have one head and contain every recorded
+DB head before DDL; Git ancestry alone is insufficient. Original provider
+identity is unsealed before migration and verified again afterward. Doctor
+also refuses a pending upgrade receipt.
+
+Partial native recovery with a prepared-target receipt can be stopped via
+`./kaori stop --project NEW_PROJECT` at its exact prepared source. This
+uses target-scoped labels, preserves all receipts and data, and never
+replays a failed operation. A missing or ambiguous preparation receipt
+requires operator inspection. Normal resume refuses pending recovery or
+upgrade before provider interaction.

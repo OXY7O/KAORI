@@ -209,3 +209,58 @@ and may contain sensitive data; do not record or share raw output. No
 redaction guarantee is implied. The foreground Flask process writes to
 its original terminal rather than the Compose workspace container log.
 Like status/doctor, logs do not acquire the lifecycle writer lock.
+
+
+### Native paired backup and restore CLI (#5640)
+
+Local candidate only; do not use on the primary DevContainer or production.
+On a completed native target, exit foreground Flask, drain jobs and exclude
+external writers before `./kaori backup --project SOURCE_PROJECT`. This
+captures the private paired checkpoint and leaves the app/Secret Store
+stopped with PostgreSQL and Redis running. Keep the checkpoint path and
+independent original recovery shares/root custody. Use `./kaori stop` on
+the source before restoring, or `./kaori start` if returning it to service.
+
+In a separate clean checkout of the exact checkpoint SHA, choose a new
+project and explicit unused port, and use:
+
+    ./kaori restore --project NEW_PROJECT --port NEW_PORT --checkpoint /absolute/private/checkpoint
+
+The wizard preflights the private native manifest before allocating a
+target, revalidates at data restore, then guides original-share unseal,
+protected re-delivery and restricted database role reconciliation. A
+successful restore admits the existing application but leaves workers and
+foreground web stopped; after non-secret configuration review, use
+`./kaori start --project NEW_PROJECT` and verify original login and doctor.
+The original source must remain stopped. No automated replay of partial
+recovery, no native initialization, no raw ENV recovery. Retain failed
+targets and receipts for diagnosis. This is source implementation pending
+local executable tests and consolidated recovery UAT, not CI admission.
+
+
+### Native application upgrade candidate (#5640)
+
+    ./kaori upgrade --project SOURCE_PROJECT --to REVIEWED_DESCENDANT_SHA
+
+Use a clean isolated detached checkout at the recorded installed source.
+This is an application/schema upgrade only: changes to the local deployment
+contract, provider startup authority, dependencies or existing migration
+history are refused. Confirm job drain and original custody; live startup
+material equivalence is checked against exact current native KV values
+using transient scoped read tokens before quiesced capture. After the
+paired checkpoint, the explicit descendant is checked out and the existing
+migration-only job runs. Provider unseal with original shares, registration,
+schema/runtime ACL and frontend checks precede final source publication.
+Workers and web remain stopped; start explicitly after review.
+
+On partial upgrade failure, preserve the marker and checkpoint. Use
+`./kaori stop --project SOURCE_PROJECT` to stop the failed target without
+deleting anything. Restore the retained checkpoint in a new checkout of
+the original source with a unique project and port; never downgrade the
+mutated database in place. Native provider image upgrades remain out of
+scope. This is a local source candidate; no actual UAT or CI admission.
+
+If the recovery wizard stops after preparation, `./kaori stop --project
+NEW_PROJECT` at the exact prepared source stops that partial target without
+deleting volumes or resetting its receipts. Review the failure separately;
+do not retry restore against an already prepared/mutated target.

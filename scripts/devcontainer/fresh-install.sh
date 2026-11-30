@@ -2,11 +2,12 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -eq 2 || ( $# -eq 3 && ( "$3" = --prepare-recovery || "$3" = --native ) ) ]] ||
-  abort 'usage: fresh-install.sh PROJECT WEB_PORT [--prepare-recovery|--native]'
+[[ $# -eq 2 || ( $# -eq 3 && ( "$3" = --prepare-recovery || "$3" = --prepare-native-recovery || "$3" = --native ) ) ]] ||
+  abort 'usage: fresh-install.sh PROJECT WEB_PORT [--prepare-recovery|--prepare-native-recovery|--native]'
 mode=fresh
 if [[ "${3:-}" = --prepare-recovery ]]; then mode=recovery; fi
 if [[ "${3:-}" = --native ]]; then mode=native; fi
+if [[ "${3:-}" = --prepare-native-recovery ]]; then mode=native-recovery; fi
 fresh_context "$1"
 port="$2"
 check_port "$port"
@@ -37,7 +38,7 @@ trap 'echo "Fresh target retained for diagnosis; no automatic cleanup or reset."
 
 # Canonical initializer retains independent app/bootstrap/migrator roots.
 init_options=()
-if [[ "$mode" = native ]]; then
+if [[ "$mode" = native || "$mode" = native-recovery ]]; then
   init_options=(-e KAORI_DEV_FRESH_NATIVE=1)
   mkdir -m 0700 "$state/startup"
 fi
@@ -131,7 +132,7 @@ done
   echo "PASS: dedicated role cleartext connection rejected"
 '
 echo 'PASS: dedicated PostgreSQL schema and verify-full TLS'
-if [[ "$mode" = recovery ]]; then
+if [[ "$mode" = recovery || "$mode" = native-recovery ]]; then
   # Restore writes this volume before Compose starts workspace. Record the
   # same project/logical-volume ownership expected by Compose.
   docker_local volume create \

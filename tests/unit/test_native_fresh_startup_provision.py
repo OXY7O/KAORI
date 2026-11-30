@@ -107,3 +107,65 @@ def test_root_example_has_no_application_secret_assignment_placeholders():
         'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
     }
     assert not keys.intersection(re.findall(r'^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=', template, re.M))
+
+
+@pytest.mark.parametrize('references', [
+    [], ['FLASK_OPENBAO_VERSION=1'] * 4,
+    ['FLASK_OPENBAO_VERSION=01', 'INTEGRATION_OPENBAO_VERSION=2',
+     'RESOLVER_OPENBAO_VERSION=3', 'DATABASE_OPENBAO_VERSION=4'],
+    ['FLASK_OPENBAO_VERSION=1', 'INTEGRATION_OPENBAO_VERSION=2',
+     'RESOLVER_OPENBAO_VERSION=3', 'DATABASE_OPENBAO_VERSION=2147483648'],
+])
+def test_recovery_version_references_fail_closed(references):
+    with pytest.raises((RuntimeError, ValueError)):
+        native._recovery_versions(references)
+
+
+def test_recovery_version_references_preserve_exact_scopes():
+    assert native._recovery_versions([
+        'FLASK_OPENBAO_VERSION=2', 'INTEGRATION_OPENBAO_VERSION=3',
+        'RESOLVER_OPENBAO_VERSION=4', 'DATABASE_OPENBAO_VERSION=5',
+    ]) == {'flask-signing': 2, 'integration-keyring': 3, 'resolver-signing': 4, 'postgresql-runtime': 5}
+
+
+def test_recovery_material_does_not_republish_or_mount_bootstrap_input():
+    root = Path(__file__).resolve().parents[2]
+    source = (root / 'scripts/devcontainer/provision_native_startup.py').read_text()
+    recovery = source.split('def recover(', 1)[1].split('def main(', 1)[0]
+    assert 'read_exact_material' in recovery
+    assert 'runtime_token' in recovery
+    assert '_policy(path, write=False)' in recovery
+    assert 'revoke-accessor' in recovery
+    assert '_fresh_payloads' not in recovery
+    assert '_create_exact_policy' not in recovery
+    assert "'cas'" not in recovery
+    overlay = (root / '.devcontainer/compose.fresh-native.yml').read_text()
+    service = overlay.split('  native-startup-recover:', 1)[1]
+    assert 'postgres-runtime.input' not in service
+    assert 'create_host_path: false' in service
+
+
+@pytest.mark.parametrize('url', [
+    'postgresql://kaori_runtime:' + 'p' * 36 + '@external:5432/kaori',
+    'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5433/kaori',
+    'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5432/other',
+    'postgresql://kaori_runtime:short@db:5432/kaori',
+])
+def test_reconciliation_denies_nonlocal_or_unqualified_database_material(url):
+    with pytest.raises(RuntimeError):
+        native._local_recovery_password({'schema': native.DATABASE_SCHEMA, 'DATABASE_URL': url})
+
+
+def test_reconciliation_uses_only_original_local_runtime_password():
+    password = 'p' * 36
+    assert native._local_recovery_password({
+        'schema': native.DATABASE_SCHEMA,
+        'DATABASE_URL': f'postgresql://kaori_runtime:{password}@db:5432/kaori',
+    }) == password
+    root = Path(__file__).resolve().parents[2]
+    overlay = (root / '.devcontainer/compose.fresh-native.yml').read_text()
+    recovery = overlay.split('  native-runtime-reconcile:', 1)[1]
+    assert 'postgres-bootstrap.env' in recovery
+    assert 'postgres-migrate.env' not in recovery
+    assert '/postgresql-runtime.json' in recovery
+    assert 'read_only: true' in recovery

@@ -3,16 +3,70 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|upgrade|restore PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
+source_sha=$(git -C "$root" rev-parse HEAD)
+
+validate_native_backup() {
+  local requested="$1" recovery_port="$2" file prefix version
+  local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image checkpoint-format startup-versions web-port)
+  [[ "$requested" = /* && -d "$requested" && ! -L "$requested" ]] ||
+    abort 'native checkpoint directory unavailable or not absolute'
+  backup=$(cd -- "$requested" && pwd -P) || abort 'native checkpoint directory unavailable'
+  [[ "$requested" = "$backup" &&
+     "$(stat -c %u "$backup")" = "$(id -u)" && "$(stat -c %a "$backup")" = 700 ]] ||
+    abort 'native checkpoint requires a canonical absolute owner-only directory'
+  for file in "${manifest[@]}" SHA256SUMS; do
+    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" &&
+       "$(stat -c %u "$backup/$file")" = "$(id -u)" && "$(stat -c %a "$backup/$file")" = 600 ]] ||
+      abort 'native checkpoint is incomplete or not private'
+  done
+  [[ $(find "$backup" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l) = 11 ]] ||
+    abort 'unexpected native checkpoint files'
+  (cd "$backup"; sha256sum "${manifest[@]}" | cmp -s - SHA256SUMS) ||
+    abort 'native checkpoint checksum mismatch'
+  [[ "$(cat "$backup/checkpoint-format")" = native-v1 &&
+     "$(cat "$backup/provider-image")" = "$image" &&
+     "$(cat "$backup/source-sha")" = "$source_sha" ]] ||
+    abort 'native restore requires exact format, source and pinned provider image'
+  source_project=$(cat "$backup/source-project")
+  cluster_id=$(cat "$backup/cluster-id")
+  [[ "$source_project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$source_project" != "$project" &&
+     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'invalid or same-target native recovery identity'
+  check_port "$(cat "$backup/web-port")"
+  check_port "$recovery_port"
+  [[ "$(cat "$backup/web-port")" != "$recovery_port" ]] ||
+    abort 'native recovery requires a separate loopback port'
+  native_versions=$(cat "$backup/startup-versions")
+  [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'invalid native version references'
+  for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+    [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]{0,9}$" <<< "$native_versions") = 1 ]] ||
+      abort 'invalid native version references'
+    version=$(sed -n "s/^${prefix}_OPENBAO_VERSION=//p" <<< "$native_versions")
+    (( version <= 2147483647 )) || abort 'native version reference exceeds supported range'
+  done
+  local running
+  running=$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")
+  [[ -z "$running" ]] || abort 'stop all source target containers before native recovery'
+}
+
 case "$action" in
-  fresh|fresh-native|prepare-recovery)
-    [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
+  fresh|fresh-native|prepare-recovery|prepare-native-recovery)
+    if [[ "$action" = prepare-native-recovery ]]; then
+      [[ $# -eq 2 ]] || abort 'supply alternate loopback web port and absolute native checkpoint'
+      git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+        abort 'native recovery preparation requires a clean exact source'
+      validate_native_backup "$2" "$1"
+    else
+      [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
+    fi
     options=()
     if [[ "$action" = prepare-recovery ]]; then options=(--prepare-recovery); fi
     if [[ "$action" = fresh-native ]]; then options=(--native); fi
+    if [[ "$action" = prepare-native-recovery ]]; then options=(--prepare-native-recovery); fi
     exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
     ;;
 esac
@@ -29,7 +83,6 @@ compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 workers=(inventory-worker registry-security-worker maintenance-worker runtime-worker validation-worker
   analytics-worker reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker beat)
 writers=(workspace "${workers[@]}" db-first-run db-bootstrap secret-store)
-source_sha=$(git -C "$root" rev-parse HEAD)
 
 require_clean() {
   git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
@@ -37,7 +90,8 @@ require_clean() {
 }
 
 require_installed() {
-  [[ ! -e "$state/upgrade-pending" ]] || abort 'incomplete upgrade; inspect paired checkpoint before recovery'
+  [[ ! -e "$state/upgrade-pending" && ! -e "$state/native-restore-pending" ]] ||
+    abort 'incomplete upgrade or recovery; inspect paired checkpoint before activation'
   [[ -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
     abort 'complete first bootstrap/registration before existing-state operation'
   installed_sha=$(cat "$state/installed-source")
@@ -86,13 +140,15 @@ print("PASS: current application schema and runtime ACL")
 verify_peer_inactive() {
   # Detect known same-UUID peers, in either recovery direction. This is
   # local Docker/receipt admission, not a distributed fencing guarantee.
-  local receipt peer
+  local receipt peer running
   for receipt in "$HOME"/.kaori-dev/fresh/kaori-dev-fresh-*/cluster-id; do
     [[ -f "$receipt" && ! -L "$receipt" ]] || continue
     [[ "$(cat "$receipt")" = "$cluster_id" ]] || continue
     peer=$(basename "$(dirname "$receipt")")
     [[ "$peer" != "$project" ]] || continue
-    [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$peer")" ]] ||
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$peer") ||
+      abort 'same-cluster peer state unavailable; cannot establish exclusion'
+    [[ -z "$running" ]] ||
       abort "same-cluster peer target $peer is running; stop it before activating $project"
   done
 }
@@ -150,6 +206,7 @@ stop_writers() {
 
 checkpoint() {
   local backup_dir
+  local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image)
   ensure_quiescent
   verify_storage >&2
   # Identity is an application reference only, verified against the native
@@ -162,11 +219,23 @@ checkpoint() {
   printf '%s\n' "$cluster_id" > "$backup_dir/cluster-id"
   printf '%s\n' "$project" > "$backup_dir/source-project"
   printf '%s\n' "$image" > "$backup_dir/provider-image"
-  # The protected source ENV is retained for independent operator recovery.
-  # Restore imports only encryption/session keys, never source DB URL or
-  # provider endpoint configuration into a new target automatically.
-  cp "$root/.env" "$backup_dir/application.env"
-  chmod 0600 "$backup_dir/application.env"
+  if [[ "$(cat "$state/install-mode")" = native ]]; then
+    # Native provider storage is authoritative. Never archive arbitrary ENV,
+    # startup envelopes, role passwords or independent recovery shares.
+    # Local delivery versions are references, not native readback proof.
+    printf '%s\n' 'native-v1' > "$backup_dir/checkpoint-format"
+    printf '%s\n' "$native_versions" > "$backup_dir/startup-versions"
+    local web_port
+    web_port=$(cat "$state/web-port")
+    check_port "$web_port"
+    printf '%s\n' "$web_port" > "$backup_dir/web-port"
+    manifest+=(checkpoint-format startup-versions web-port)
+  else
+    # Retain the existing ENV-compatible recovery contract unchanged.
+    cp "$root/.env" "$backup_dir/application.env"
+    chmod 0600 "$backup_dir/application.env"
+    manifest=(application.env "${manifest[@]}")
+  fi
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori \
     --format=custom --no-owner --no-acl > "$backup_dir/kaori.dump"
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori_secret_store \
@@ -180,9 +249,17 @@ checkpoint() {
     --mount "type=volume,source=${project}_kaori_instance_data,target=/data,readonly" \
     python:3.12-alpine tar -C /data -cf - . > "$backup_dir/instance.tar"
   ensure_quiescent
-  (cd "$backup_dir"; sha256sum application.env kaori.dump openbao.dump instance.tar \
-    source-sha cluster-id source-project provider-image > SHA256SUMS)
-  printf '%s\n' "$backup_dir" > "$state/latest-checkpoint"
+  local file
+  for file in "${manifest[@]}"; do
+    [[ -f "$backup_dir/$file" && ! -L "$backup_dir/$file" && -s "$backup_dir/$file" &&
+       "$(stat -c %u "$backup_dir/$file")" = "$(id -u)" && "$(stat -c %a "$backup_dir/$file")" = 600 ]] ||
+      abort 'checkpoint file is incomplete or not private'
+  done
+  (cd "$backup_dir"; sha256sum "${manifest[@]}" > SHA256SUMS; sha256sum -c --status SHA256SUMS)
+  local pointer
+  pointer=$(mktemp "$state/latest-checkpoint.XXXXXXXX")
+  printf '%s\n' "$backup_dir" > "$pointer"
+  mv -T -- "$pointer" "$state/latest-checkpoint"
   printf '%s\n' "$backup_dir"
 }
 
@@ -190,6 +267,8 @@ validate_backup() {
   backup=$(cd -- "$1" && pwd -P)
   [[ -d "$backup" && ! -L "$1" && "$(stat -c %u "$backup")" = "$(id -u)" &&
      "$(stat -c %a "$backup")" = 700 ]] || abort 'backup must be an owner-only checkpoint directory'
+  [[ ! -e "$backup/checkpoint-format" && ! -L "$backup/checkpoint-format" ]] ||
+    abort 'native checkpoint is not an ENV restore input; use independently admitted native recovery'
   local file
   for file in application.env kaori.dump openbao.dump instance.tar source-sha \
     cluster-id source-project provider-image SHA256SUMS; do
@@ -230,9 +309,140 @@ restore_keys() {
   mv -- "$tmp" "$root/.env"
 }
 
+restore_payloads() {
+    ensure_quiescent
+    verify_storage
+    [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','information_schema') AND nspname NOT LIKE 'pg_%'")" = 0 &&
+       "$(query kaori "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'")" = 0 &&
+       "$(query kaori_secret_store "SELECT count(*) FROM public.openbao_kv_store")" = 0 ]] ||
+      abort 'recovery databases are not empty; refuse overwrite'
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/kaori.dump" >/dev/null
+    "${compose[@]}" exec -T db pg_restore --list < "$backup/openbao.dump" >/dev/null
+    # Inspect the entire local archive before database mutation; reject
+    # symlinks, hardlinks, devices and traversal rather than following them.
+    docker_local run --rm -i --network none python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+' < "$backup/instance.tar"
+    # Prepare owns this explicitly created volume; refuse implicit creation.
+    docker_local volume inspect "${project}_kaori_instance_data" >/dev/null
+    docker_local run --rm --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
+    if [[ "$action" = native-restore-data ]]; then
+      # Fence both directions before any database writes. A partial attempt
+      # remains blocked and must never be retried against populated storage.
+      : > "$state/native-restore-pending"
+      printf '%s\n' "$cluster_id" > "$state/cluster-id"
+      printf '%s\n' "$source_project" > "$state/recovery-source-project"
+      printf '%s\n' "$native_versions" > "$state/recovery-startup-versions"
+    else
+      # Legacy restore only: preserve existing encryption/session key roots.
+      restore_keys
+    fi
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
+      --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
+    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
+      --data-only --no-owner --no-acl --single-transaction --exit-on-error < "$backup/openbao.dump"
+    "${compose[@]}" exec -T db env PGAPPNAME=kaori-devcontainer-runtime-grants \
+      psql -X -U postgres -d kaori -v ON_ERROR_STOP=1 -c 'SET ROLE kaori_migrator' -f - \
+      < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
+    # Restore local persistent instance data only to an empty volume.
+    docker_local run --rm -i --network none \
+      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
+      python:3.12-alpine python -c '
+import pathlib, sys, tarfile
+root = pathlib.Path("/data")
+if any(root.iterdir()):
+    raise SystemExit("ABORT: recovery instance volume not empty")
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        if member.name.lstrip("./").split("/")[0] in ("celery-beat",):
+            continue
+        if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported instance archive member")
+        archive.extract(member, path=root, filter="data")
+' < "$backup/instance.tar"
+    verify_storage
+    [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
+      abort 'restored canonical identity does not match checkpoint'
+}
+
+unseal_existing_native() {
+  local status rc attempt
+    for ((attempt=0; attempt<15; attempt++)); do
+      status=$("${compose[@]}" exec -T secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+      [[ "$rc" = 0 || "$rc" = 2 ]] && break
+      sleep 2
+    done
+    for ((attempt=0; attempt<5; attempt++)); do
+      [[ "$rc" = 0 || "$rc" = 2 ]] &&
+        grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
+        abort 'restored OpenBao must be initialized; never initialize recovery storage'
+      if [[ "$rc" = 0 ]]; then break; fi
+      grep -Eq '"sealed"[[:space:]]*:[[:space:]]*true' <<< "$status" ||
+        abort 'unqualified recovery seal state'
+      echo 'Use an original authorized recovery share in the hidden native prompt.'
+      "${compose[@]}" exec secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao operator unseal
+      status=$("${compose[@]}" exec -T secret-store env \
+        BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt \
+        bao status -format=json 2>/dev/null) && rc=0 || rc=$?
+    done
+    verify_native_ready
+}
+
+qualify_native_checkpoint_material() {
+    # Reject retired application inputs; arbitrary ENV is never archived.
+    [[ -f "$root/.env" && ! -L "$root/.env" && -r "$root/.env" ]] ||
+      abort 'native application configuration unavailable'
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS|RESOLVER_TOKEN_SIGNING_KEY|DATABASE_URL|ADMIN_PASSWORD|REPORT_S3_ACCESS_KEY_ID|REPORT_S3_SECRET_ACCESS_KEY|ARCHIVE_S3_ACCESS_KEY_ID|ARCHIVE_S3_SECRET_ACCESS_KEY|KAORI_LDAP_BIND_PASSWORD|KAORI_GOOGLE_CLIENT_SECRET|KAORI_GITHUB_CLIENT_SECRET)[[:space:]]*=' "$root/.env"; then
+      abort 'retired application secret assignments present in native ENV'
+    fi
+    native_versions=$("${compose[@]}" exec -T -u vscode workspace python -c '
+from run import app
+from app.security.protected_startup_material import parse_version, read_protected_material
+from app.security.flask_signing_key import qualify_signing_payload as flask_key
+from app.security.integration_keyring_material import qualify_keyring_payload
+from app.security.resolver_signing_key import qualify_signing_payload as resolver_key
+from app.security.runtime_connection_material import qualify_database_payload
+scopes = (
+    ("FLASK", "FLASK_SIGNING_KEY_FILE", flask_key),
+    ("INTEGRATION", "INTEGRATION_KEYRING_FILE", qualify_keyring_payload),
+    ("RESOLVER", "RESOLVER_SIGNING_KEY_FILE", resolver_key),
+    ("DATABASE", "DATABASE_MATERIAL_FILE", qualify_database_payload),
+)
+try:
+    for prefix, path_key, qualify in scopes:
+        version = parse_version(app.config[prefix + "_OPENBAO_VERSION"])
+        qualify(read_protected_material(app.config[path_key], version=version))
+        print(f"{prefix}_OPENBAO_VERSION={version}")
+except Exception:
+    raise SystemExit("ABORT: native startup delivery is unqualified") from None
+')
+    # Require exactly one reference for each scope, no extra output.
+    [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'unexpected native version reference output'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+      [[ $(grep -Ec "^$prefix"_OPENBAO_VERSION'=[1-9][0-9]*$' <<< "$native_versions") = 1 ]] ||
+        abort 'unexpected native version reference output'
+    done
+    mapfile -t version_refs <<< "$native_versions"
+    [[ -t 0 && -t 1 && -t 2 ]] || abort 'native checkpoint requires private terminal for live KV equivalence'
+    "${compose[@]}" run --rm --no-deps native-startup-compare --compare "$cluster_id" "${version_refs[@]}"
+}
+
 if [[ "$(cat "$state/install-mode")" = native ]]; then
   case "$action" in
-    backup|upgrade|restore) abort "native paired recovery/upgrade must be separately admitted; do not use ENV checkpoint/restore" ;;
+    backup|restore) abort "native paired recovery/upgrade must be separately admitted; do not use ENV checkpoint/restore" ;;
   esac
 fi
 
@@ -342,7 +552,8 @@ except Exception:
     confirm 'Confirm web stopped, queues drained, and external writers disconnected'
     stop_writers
     "${compose[@]}" stop redis db
-    [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    [[ -z "$running" ]] ||
       abort 'unexpected running target services; inspect before continuing'
     echo 'TARGET_STOPPED=PASS; containers, volumes and recovery custody preserved.'
     ;;
@@ -362,8 +573,10 @@ except Exception:
     require_same_source
     if [[ -f "$state/recovery-source-project" ]]; then
       recovery_source=$(cat "$state/recovery-source-project")
-      [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")" ]] ||
-        abort 'original recovered provider target is active'
+      [[ "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$recovery_source" != "$project" ]] ||
+        abort 'invalid recovery source receipt'
+      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")
+      [[ -z "$running" ]] || abort 'original recovered provider target is active'
     fi
     verify_peer_inactive
     verify_native_ready
@@ -401,6 +614,19 @@ except Exception:
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000
     ;;
 
+  native-checkpoint)
+    [[ $# -eq 0 && "$(cat "$state/install-mode")" = native ]] ||
+      abort 'native-checkpoint requires a completed native target'
+    require_same_source
+    verify_registration
+    verify_storage
+    verify_app
+    confirm 'Confirm web stopped, job drain, external writer exclusion and private checkpoint custody'
+    qualify_native_checkpoint_material
+    stop_writers
+    checkpoint
+    echo 'NATIVE_CHECKPOINT_CAPTURED=PASS; independent native restore qualification remains pending.'
+    ;;
   backup)
     [[ $# -eq 0 ]] || abort 'backup takes no additional arguments'
     require_same_source
@@ -421,26 +647,245 @@ except Exception:
       abort 'target source is unavailable; fetch reviewed source first'
     git -C "$root" merge-base --is-ancestor "$installed_sha" "$target_sha" ||
       abort 'upgrade source must descend from recorded installation'
+    native_upgrade=false
+    if [[ "$(cat "$state/install-mode")" = native ]]; then
+      native_upgrade=true
+      [[ -t 0 && -t 1 && -t 2 ]] || abort 'native upgrade requires private terminal'
+      # Bounded application/schema upgrade, not a deployment/provider transition.
+      git -C "$root" diff --quiet "$installed_sha" "$target_sha" -- \
+        .devcontainer deploy scripts/devcontainer scripts/init_db.sh scripts/wait_for_db.py \
+        Dockerfile docker compose.yml .env.example .env.production.example requirements kaori \
+        app/security app/config app/integrations/secrets_management/secrets_pki/providers/openbao ||
+        abort 'native upgrade changes deployment or startup authority; separate admission required'
+      git -C "$root" diff --quiet --diff-filter=DMRTUXB "$installed_sha" "$target_sha" -- migrations ||
+        abort 'existing migration history changed; separate admission required'
+    fi
     verify_storage
     verify_app
     verify_registration
     confirm 'Confirm job drain, reviewed app upgrade and retained paired checkpoint'
+    if [[ "$native_upgrade" = true ]]; then qualify_native_checkpoint_material; fi
     stop_writers
     # Do not use a command substitution: failures inside checkpoint must
     # propagate under errexit before any migration or source transition.
     checkpoint
     backup=$(cat "$state/latest-checkpoint")
     printf 'Pre-upgrade paired checkpoint: %s\n' "$backup"
+    if [[ "$native_upgrade" = true ]]; then
+      printf '%s\n' "$installed_sha" > "$state/upgrade-source-before"
+      printf '%s\n' "$backup" > "$state/upgrade-checkpoint"
+    fi
     printf '%s\n' "$target_sha" > "$state/upgrade-pending"
     git -C "$root" switch --detach "$target_sha"
+    "${compose[@]}" config --quiet
+    if [[ "$native_upgrade" = true ]]; then
+      # Git ancestry alone does not establish Alembic ancestry. Inspect the
+      # candidate graph and recorded database heads before running any DDL.
+      "${compose[@]}" run --rm --no-deps --build --entrypoint python db-bootstrap -c '
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from scripts.wait_for_db import MIGRATIONS_DIR, _current_migration_heads, _database_url
+try:
+    config = Config(str(MIGRATIONS_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    graph = ScriptDirectory.from_config(config)
+    current = _current_migration_heads(_database_url())
+    heads = graph.get_heads()
+    ancestry = {revision.revision for revision in graph.walk_revisions()}
+    assert current and len(heads) == 1 and current <= ancestry
+except Exception:
+    raise SystemExit("ABORT: native upgrade migration graph is unqualified") from None
+print("NATIVE_MIGRATION_GRAPH=PASS")
+'
+      # Keep the original provider available for the reviewed migration.
+      "${compose[@]}" up -d --no-deps --no-recreate secret-store
+      unseal_existing_native
+    fi
     "${compose[@]}" run --rm --no-deps --build db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
     "${compose[@]}" up -d --no-deps --build --force-recreate workspace
     prepare_frontend
     verify_app
-    printf '%s\n' "$target_sha" > "$state/installed-source"
+    if [[ "$native_upgrade" = true ]]; then
+      # Re-verify original identity after migration before publishing source.
+      verify_native_ready
+      verify_registration
+      verify_storage
+      verify_app
+      printf '%s %s\n' "$target_sha" "$cluster_id" > "$state/native-upgrade-admitted"
+    fi
+    printf '%s\n' "$target_sha" > "$state/installed-source.tmp"
+    mv -- "$state/installed-source.tmp" "$state/installed-source"
     : > "$state/worker-recreate-pending"
     rm -f -- "$state/upgrade-pending"
-    echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, native unseal if required, then resume.'
+    echo 'APP_UPGRADE=PASS; OpenBao version unchanged. Run start, then verify actual worker and web UAT.'
+    ;;
+  native-stop-failed-recovery)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       -f "$state/recovery-prepared" && ! -L "$state/recovery-prepared" &&
+       "$(cat "$state/prepared-source")" = "$source_sha" &&
+       ( "$(cat "$state/install-mode")" = native-recovery ||
+         ( "$(cat "$state/install-mode")" = native && -f "$state/native-restore-pending" ) ) ]] ||
+      abort 'partial native recovery shutdown requires exact prepared source and recovery receipt'
+    require_clean
+    confirm 'Confirm partial recovery shutdown; retain data and all receipts for inspection'
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    if [[ -n "$running" ]]; then
+      mapfile -t ids <<< "$running"
+      docker_local stop "${ids[@]}"
+    fi
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    [[ -z "$running" ]] || abort 'partial recovery target still active'
+    echo 'PARTIAL_RECOVERY_STOPPED=PASS; no retry or deletion authorized.'
+    ;;
+  native-stop-failed-upgrade)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       "$(cat "$state/install-mode")" = native &&
+       -f "$state/upgrade-pending" && -f "$state/upgrade-source-before" &&
+       -f "$state/upgrade-checkpoint" ]] ||
+      abort 'failed native upgrade shutdown requires retained upgrade receipts'
+    before=$(cat "$state/upgrade-source-before")
+    pending=$(cat "$state/upgrade-pending")
+    [[ "$before" =~ ^[0-9a-f]{40}$ && "$pending" =~ ^[0-9a-f]{40}$ &&
+       ( "$source_sha" = "$before" || "$source_sha" = "$pending" ) ]] ||
+      abort 'failed upgrade source identity mismatch'
+    require_clean
+    confirm 'Confirm failed upgrade shutdown for independent rollback; retain all data and receipts'
+    # Use reviewed project labels rather than the potentially changed
+    # application model. Stop only containers carrying the exact target.
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    if [[ -n "$running" ]]; then
+      mapfile -t ids <<< "$running"
+      docker_local stop "${ids[@]}"
+    fi
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project")
+    [[ -z "$running" ]] || abort 'failed upgrade target still active'
+    printf 'Rollback checkpoint: %s\n' "$(cat "$state/upgrade-checkpoint")"
+    echo 'FAILED_UPGRADE_STOPPED=PASS; restore into a new target at checkpoint source; no in-place downgrade.'
+    ;;
+  native-admit-recovery)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       "$(cat "$state/install-mode")" = native-recovery &&
+       -f "$state/native-restore-pending" && -f "$state/native-material-ready" &&
+       ! -e "$state/native-admission-attempted" && ! -e "$state/installed-source" ]] ||
+      abort 'native admission requires completed material recovery and private terminal'
+    require_clean
+    cluster_id=$(cat "$state/cluster-id")
+    recovery_source=$(cat "$state/recovery-source-project")
+    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+       "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ &&
+       "$recovery_source" != "$project" &&
+       "$(cat "$state/native-material-ready")" = "$source_sha $cluster_id" &&
+       "$(cat "$state/native-restore-data-ready")" = "$source_sha $cluster_id" ]] ||
+      abort 'native recovery admission receipt mismatch'
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")
+    [[ -z "$running" ]] || abort 'original recovery source must remain stopped'
+    verify_peer_inactive
+    verify_native_ready
+    verify_storage
+    running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' \
+      --filter "label=com.docker.compose.project=$project")
+    while IFS= read -r service; do
+      case "$service" in ''|db|redis|secret-store) ;; *) abort 'unexpected active recovery service' ;; esac
+    done <<< "$running"
+    [[ -f "$root/.env" && ! -L "$root/.env" && "$(stat -c %u "$root/.env")" = "$(id -u)" &&
+       "$(stat -c %a "$root/.env")" = 600 &&
+       -f "$state/recovery-startup-versions" && ! -L "$state/recovery-startup-versions" ]] ||
+      abort 'private native selectors unavailable'
+    mapfile -t versions < "$state/recovery-startup-versions"
+    [[ "${#versions[@]}" = 4 ]] || abort 'native recovery version count mismatch'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+      [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$state/recovery-startup-versions") = 1 &&
+         $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$root/.env") = 1 ]] ||
+        abort 'invalid native version selectors'
+    done
+    db_version=$(sed -n 's/^DATABASE_OPENBAO_VERSION=//p' "$state/recovery-startup-versions")
+    confirm 'Confirm recovered runtime role reconciliation and independent configuration review'
+    : > "$state/native-admission-attempted"
+    "${compose[@]}" run --rm --no-deps native-runtime-reconcile --reconcile-runtime "$db_version"
+    # Only numeric selectors are replaced; no credential is copied to ENV.
+    selector_tmp=$(mktemp "$root/.env.recovery.XXXXXXXX")
+    cp -- "$root/.env" "$selector_tmp"
+    for reference in "${versions[@]}"; do
+      sed -i "s/^${reference%%=*}=.*/$reference/" "$selector_tmp"
+    done
+    chmod 0600 "$selector_tmp"
+    mv -T -- "$selector_tmp" "$root/.env"
+    "${compose[@]}" config --quiet
+    "${compose[@]}" up -d --no-deps workspace
+    prepare_frontend
+    verify_app
+    verify_registration
+    verify_peer_inactive
+    # Finish the ordinary native lifecycle only after actual schema/ACL and
+    # registration gates pass. A pending receipt blocks partial publication.
+    printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-recovery-admitted"
+    printf '%s\n' native > "$state/install-mode.tmp"
+    mv -- "$state/install-mode.tmp" "$state/install-mode"
+    printf '%s\n' "$source_sha" > "$state/installed-source.tmp"
+    mv -- "$state/installed-source.tmp" "$state/installed-source"
+    rm -- "$state/native-restore-pending"
+    echo 'NATIVE_RECOVERY_ADMISSION=PASS; workers remain stopped until resume and human UAT.'
+    ;;
+  native-recover-material)
+    [[ $# -eq 0 && -t 0 && -t 1 && -t 2 &&
+       "$(cat "$state/install-mode")" = native-recovery &&
+       -f "$state/native-restore-pending" && -f "$state/native-restore-data-ready" &&
+       ! -e "$state/installed-source" && ! -e "$state/native-material-attempted" &&
+       ! -e "$state/native-material-ready" ]] ||
+      abort 'native recovery material requires a verified data restore and private terminal'
+    require_clean
+    cluster_id=$(cat "$state/cluster-id")
+    recovery_source=$(cat "$state/recovery-source-project")
+    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+       "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ &&
+       "$recovery_source" != "$project" &&
+       "$(cat "$state/native-restore-data-ready")" = "$source_sha $cluster_id" ]] ||
+      abort 'native data restore receipt mismatch'
+    running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")
+    [[ -z "$running" ]] || abort 'original recovery source must remain stopped'
+    verify_peer_inactive
+    running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' \
+      --filter "label=com.docker.compose.project=$project")
+    while IFS= read -r service; do
+      case "$service" in ''|db|redis|secret-store) ;; *) abort 'unexpected active recovery service' ;; esac
+    done <<< "$running"
+    [[ -d "$state/startup" && ! -L "$state/startup" &&
+       -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+      abort 'native recovery startup directory is not empty'
+    [[ -f "$state/recovery-startup-versions" && ! -L "$state/recovery-startup-versions" ]] ||
+      abort 'native recovery version receipt unavailable'
+    mapfile -t versions < "$state/recovery-startup-versions"
+    [[ "${#versions[@]}" = 4 ]] || abort 'native recovery version count mismatch'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+      [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$state/recovery-startup-versions") = 1 ]] ||
+        abort 'invalid native recovery version reference'
+    done
+    confirm 'Confirm original unseal shares, recovery root custody and continued source exclusion'
+    verify_storage
+    "${compose[@]}" up -d --no-deps --no-recreate secret-store
+    unseal_existing_native
+    verify_peer_inactive
+    : > "$state/native-material-attempted"
+    "${compose[@]}" run --rm --no-deps native-startup-recover --recover "$cluster_id" "${versions[@]}"
+    printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-material-ready.tmp"
+    mv -- "$state/native-material-ready.tmp" "$state/native-material-ready"
+    echo 'NATIVE_RECOVERY_MATERIAL=PASS; role reconciliation and application admission still pending.'
+    ;;
+  native-restore-data)
+    [[ $# -eq 1 && "$(cat "$state/install-mode")" = native-recovery &&
+       -f "$state/recovery-prepared" && ! -e "$state/native-restore-pending" &&
+       ! -e "$state/installed-source" && ! -e "$state/cluster-id" ]] ||
+      abort 'native restore requires a separately prepared virgin native recovery target'
+    require_clean
+    [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
+    validate_native_backup "$1" "$(cat "$state/web-port")"
+    verify_peer_inactive
+    confirm 'Confirm isolated native data restore, original recovery custody and stopped source'
+    restore_payloads
+    printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-restore-data-ready.tmp"
+    mv -- "$state/native-restore-data-ready.tmp" "$state/native-restore-data-ready"
+    echo 'NATIVE_RESTORE_DATA=PASS; provider and application remain stopped.'
+    echo 'Native unseal, startup material re-delivery and role reconciliation are not admitted yet.'
     ;;
   restore)
     [[ $# -eq 1 && -f "$state/recovery-prepared" && ! -e "$state/installed-source" &&
@@ -450,61 +895,7 @@ except Exception:
     validate_backup "$1"
     verify_peer_inactive
     confirm 'Confirm isolated recovery, original Shamir custody and trusted private checkpoint'
-    ensure_quiescent
-    verify_storage
-    [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','information_schema') AND nspname NOT LIKE 'pg_%'")" = 0 &&
-       "$(query kaori "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'")" = 0 &&
-       "$(query kaori_secret_store "SELECT count(*) FROM public.openbao_kv_store")" = 0 ]] ||
-      abort 'recovery databases are not empty; refuse overwrite'
-    "${compose[@]}" exec -T db pg_restore --list < "$backup/kaori.dump" >/dev/null
-    "${compose[@]}" exec -T db pg_restore --list < "$backup/openbao.dump" >/dev/null
-    # Inspect the entire local archive before database mutation; reject
-    # symlinks, hardlinks, devices and traversal rather than following them.
-    docker_local run --rm -i --network none python:3.12-alpine python -c '
-import pathlib, sys, tarfile
-with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
-    for member in archive:
-        path = pathlib.PurePosixPath(member.name)
-        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
-            raise SystemExit("ABORT: unsupported instance archive member")
-' < "$backup/instance.tar"
-    # Prepare owns this explicitly created volume; refuse implicit creation.
-    docker_local volume inspect "${project}_kaori_instance_data" >/dev/null
-    docker_local run --rm --network none \
-      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
-      python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
-    # Do not reuse source runtime or DB role passwords. Restore application
-    # encryption roots and native encrypted provider rows into new roles.
-    restore_keys
-    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
-      --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
-    "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
-      --data-only --no-owner --no-acl --single-transaction --exit-on-error < "$backup/openbao.dump"
-    "${compose[@]}" exec -T db env PGAPPNAME=kaori-devcontainer-runtime-grants \
-      psql -X -U postgres -d kaori -v ON_ERROR_STOP=1 -c 'SET ROLE kaori_migrator' -f - \
-      < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
-    # Restore local persistent instance data only to an empty volume.
-    docker_local run --rm -i --network none \
-      --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
-      python:3.12-alpine python -c '
-import pathlib, sys, tarfile
-root = pathlib.Path("/data")
-if any(root.iterdir()):
-    raise SystemExit("ABORT: recovery instance volume not empty")
-with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
-    for member in archive:
-        if member.name.lstrip("./").split("/")[0] in ("celery-beat",):
-            continue
-        if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-            raise SystemExit("ABORT: unsupported instance archive member")
-        archive.extract(member, path=root, filter="data")
-' < "$backup/instance.tar"
-    verify_storage
-    [[ "$(query kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster_id" ]] ||
-      abort 'restored canonical identity does not match checkpoint'
+    restore_payloads
     "${compose[@]}" up -d --no-deps workspace
     prepare_frontend
     verify_app

@@ -51,7 +51,8 @@ elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
 fi
 
 native_overlay=()
-if [[ "$(cat "$state/install-mode")" = native ]]; then
+mode=$(cat "$state/install-mode")
+if [[ "$mode" = native || "$mode" = native-recovery ]]; then
   native_overlay=(-f "$root/.devcontainer/compose.fresh-native.yml")
 fi
 KAORI_FRESH_NATIVE_DIR="$state/startup" \
