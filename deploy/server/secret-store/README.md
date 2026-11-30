@@ -149,3 +149,25 @@ registration and server registration rotation remain separately gated.
 Remaining prerequisites: dedicated storage/TLS preparation, target-bound host
 adapter, paired checkpoint/recovery, and actual production-equivalent UAT.
 The operator job is not a complete installation path or production admission.
+
+## Native server dedicated storage candidate (#5655)
+
+The explicit `compose.native-storage.yml` overlay adds fresh-only PostgreSQL
+TLS initialization and a separate storage operator job using the same pinned
+PostgreSQL image. Independently prepare target-owned `postgres-tls` (certificate
+SAN postgres, approved CA, private key mode 0600, actual image UID) and the
+OpenBao TLS leaf for secret-store. The provider storage DSN must be the exact
+bundled postgres:5432 dedicated database, verify-full and approved CA, with an
+independent 64-character lowercase hexadecimal root. No local CA private key
+or DBA credential enters OpenBao. The fresh initdb hook establishes TLS and
+rejects cleartext storage-role authentication; it never changes existing PGDATA.
+
+After preflight, fresh PostgreSQL startup and the independent native-db-roles
+job, use the explicit native-storage job with argument prepare only on a verified
+virgin target and in a private terminal. It reuses the canonical storage SQL,
+checks the actual DBA TLS connection, provisions the dedicated role and schema,
+then validates ACL, authenticated verify-full TLS and cleartext denial. The
+default verify action is read-only and must be used for existing state; do not
+repeat prepare after an interrupted attempt. Provider startup and native
+init/unseal follow only after storage admission. This is a source candidate,
+not a complete host lifecycle or production deployment authorization.
