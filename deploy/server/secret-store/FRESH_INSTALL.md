@@ -5,6 +5,10 @@ migration, upgrade, production installer, or authority to remove existing data.
 Use the same canonical DevContainer, first-run DB/admin and OpenBao profile
 as the ordinary checkout. The existing `kaori-dev` project remains untouched.
 
+## Configuration boundary
+
+This existing installer establishes the provider and a simple ENV-based application bootstrap. It is not yet native-first application startup admission (#5629). Do not infer it from the accepted existing-target migration. See the [environment configuration guide](../../../docs/operations/environment-configuration.md). New native provisioning must generate credentials before application schema and never import the old application ENV.
+
 ## Start
 
 From a Linux/WSL host with Docker Compose v2, Git, OpenSSL, UID/GID 1000 and
