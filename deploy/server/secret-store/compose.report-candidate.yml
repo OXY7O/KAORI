@@ -1,4 +1,4 @@
-# Explicit operator-only candidate; NOT loaded by deploy.sh or normal consumers.
+# Explicit operator-only candidate; selected only by native-report-verify.
 # Append after the governed server and native startup/provider overlays.
 services:
   native-report-candidate:
@@ -18,6 +18,7 @@ services:
       INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
       INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/report-openbao/ca.crt
       KAORI_REPORT_NATIVE_CANDIDATE: "true"
+      ARCHIVE_STORAGE_BACKEND: local
       REPORT_STORAGE_BACKEND: s3
       REPORT_S3_CREDENTIAL_SOURCE: openbao
       REPORT_OPENBAO_SECRET_ID_FILE: /run/kaori/report-openbao/secret-id

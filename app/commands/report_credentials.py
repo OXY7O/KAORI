@@ -19,7 +19,6 @@ from app.reports.storage.openbao_credentials import (
 def report_credentials_store(action: str) -> None:
     try:
         _, version = selector()
-        resolve_runtime_credentials()
         if action == 'verify-candidate':
             from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
             from app.reports.storage.service import verify_active_report_storage
@@ -32,9 +31,28 @@ def report_credentials_store(action: str) -> None:
                 or credential_source() != 'openbao'
             ):
                 raise ValueError('Unqualified candidate verification context')
+            from sqlalchemy import or_, select
+            from app.extensions.db import db
+            from app.models.archive import ArchiveArtifact
+            from app.models.report import Report
+
+            if (
+                current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 'local'
+                or current_app.config.get('ARCHIVE_S3_BUCKET')
+                or db.session.scalar(select(ArchiveArtifact.id).where(or_(
+                    ArchiveArtifact.storage_backend == 's3',
+                    ArchiveArtifact.data_uri.like('s3:%'),
+                    ArchiveArtifact.manifest_uri.like('s3:%'),
+                )).limit(1)) is not None
+                or db.session.scalar(select(Report.id).where(Report.file_path.like('s3:%')).limit(1)) is not None
+            ):
+                raise ValueError('Candidate requires no historical S3 dependencies')
+            resolve_runtime_credentials()
             result = verify_active_report_storage(publish_readiness=False)
             if result.get('verified') is not True or result.get('cleanup_confirmed') is not True:
                 raise ValueError('Candidate verification incomplete')
+        else:
+            resolve_runtime_credentials()
     except Exception:
         raise click.ClickException('Report credential runtime verification failed; check scoped access and exact version.') from None
     click.echo(f'Report credential store {action}: PASS (version {version}; material not displayed).')
