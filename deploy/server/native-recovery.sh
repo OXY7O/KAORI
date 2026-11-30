@@ -129,6 +129,27 @@ validate_native_checkpoint() {
     source_receipt="$source_state/native-upgrade-previous"
     source_pointer="$source_state/native-upgrade-checkpoint"
     private_checkpoint_file "$source_state/native-upgrade-transition"
+    read -r old_sha old_image upgraded_sha upgraded_image old_cluster transition_extra < "$source_state/native-upgrade-transition"
+    [[ "$old_sha $old_image $old_cluster" = "$sha $image $cluster" &&
+       "$upgraded_sha" =~ ^[0-9a-f]{40}$ && "$upgraded_sha" != "$sha" &&
+       "$upgraded_image" =~ @sha256:[0-9a-f]{64}$ && "$upgraded_image" != "$image" &&
+       -z "$transition_extra" ]] || fail 'rollback transition identity mismatch'
+    private_checkpoint_file "$source_state/native-qualified"
+    read -r current_project current_sha current_image current_profile current_cluster current_extra < "$source_state/native-qualified"
+    [[ "$current_project $current_cluster" = "$source_project $cluster" && -z "$current_extra" ]] ||
+      fail 'rollback source receipt mismatch'
+    if [[ -e "$source_state/native-upgrade-pending" || -L "$source_state/native-upgrade-pending" ]]; then
+      private_checkpoint_file "$source_state/native-upgrade-pending"
+      [[ "$(cat "$source_state/native-upgrade-pending")" = "$upgraded_sha $upgraded_image $cluster" &&
+         ( "$current_sha $current_image" = "$old_sha $old_image" ||
+           "$current_sha $current_image" = "$upgraded_sha $upgraded_image" ) ]] ||
+        fail 'pending rollback transition mismatch'
+    else
+      [[ "$current_sha $current_image" = "$upgraded_sha $upgraded_image" ]] ||
+        fail 'rollback requires completed or pending upgrade'
+    fi
+  elif [[ -e "$source_state/native-upgrade-pending" || -L "$source_state/native-upgrade-pending" ]]; then
+    fail 'pending upgrade requires independent rollback, not ordinary restore'
   fi
   private_checkpoint_file "$source_receipt"
   private_checkpoint_file "$source_pointer"

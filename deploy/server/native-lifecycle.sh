@@ -4,7 +4,7 @@ set +x
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback ) ) || ( $# -eq 7 && "$1" = --native-upgrade ) ]] || { echo 'Usage: deploy.sh --native-install|--native-start|--native-stop|--native-doctor|--native-backup|--native-restore|--native-resume IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback ) ) || ( $# -eq 7 && "$1" = --native-upgrade ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 shift
 identity=("$1" "$2" "$3")
