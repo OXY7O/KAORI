@@ -92,3 +92,20 @@ Archive credential, raw ENV fallback, or automatic credential overwrite.
 A subsequent rotation is not this create-only operation. The same logical
 contract must work with Compose and Kubernetes adapter-specific protected
 delivery; no host or orchestration API belongs in the publication primitive.
+
+### Independent one-shot operator candidate (#5673)
+
+The standalone `scripts.report_native_publication` module supplies a bounded
+operator baseline, not the final UI flow. Run only inside a separately
+prepared isolated operator execution context using the approved image/source,
+private provider DNS/TLS and an independently observed cluster UUID. The
+module requires a private terminal and hidden inputs; transient root checks
+the exact existing publish policy and issues a non-root five-minute service
+token, then revokes its accessor and checks native lookup denial. Only that
+scoped token can publish. No policy creation, root in web/worker ENV, raw
+credential output or activation. A missing issuance response, uncertain
+material write or unconfirmed retirement must be inspected independently;
+never automatically replay. This candidate does not establish a trusted
+UI-to-writer handoff, deploy an operator job, or admit a live target. Actual
+operator isolation, policy stability during the operation, TLS, audit and
+revocation evidence remain mandatory. UI handoff must never collect root.
