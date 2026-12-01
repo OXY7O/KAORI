@@ -13,7 +13,8 @@
     'capacity_state': capacity_filters.state,
     'capacity_evidence': capacity_filters.evidence,
     'capacity_resource': capacity_filters.resource,
-    'allocation_cluster_id': allocation_cluster_id
+    'allocation_cluster_id': allocation_cluster_id,
+    'allocation_search': allocation_search
 } %}
 <section id="{{ capacity_registry_id }}"
          class="{{ table_ui.block_classes(allow_overflow=true) }}"
@@ -21,11 +22,11 @@
     {% set header_actions %}
         {% if capacity_filters.search or capacity_filters.environment or capacity_filters.state or capacity_filters.evidence or capacity_filters.resource %}
             {{ registry_ui.clear_filters_link('tenant.resource_profiles',
-                        capacity_registry_id,
+                        'resource-profile-workspace',
                         capacity_loading_id,
                         capacity_pagination.per_page,
                         table_ui.action_classes() ,
-            query_params={'view': 'capacity', 'allocation_view': 'budget', 'allocation_cluster_id': allocation_cluster_id},
+            query_params={'view': 'capacity', 'allocation_view': 'budget', 'allocation_cluster_id': allocation_cluster_id, 'allocation_search': allocation_search},
             page_param='capacity_page',
             per_page_param='capacity_per_page') }}
         {% endif %}
@@ -49,18 +50,21 @@
         none,
         none,
         header_actions=header_actions,
-        title_extra=title_info,
+        guide=title_info,
         result_count=capacity_pagination.total_items) }}
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         {% call registry_ui.filter_form(
             'tenant.resource_profiles',
-            capacity_registry_id,
+            'resource-profile-workspace',
             capacity_loading_id,
             capacity_pagination.per_page,
             page_param='capacity_page',
             per_page_param='capacity_per_page') %}
             <input type="hidden" name="view" value="capacity">
             <input type="hidden" name="allocation_view" value="budget">
+            {% if allocation_search %}
+                <input type="hidden" name="allocation_search" value="{{ allocation_search }}">
+            {% endif %}
             <input type="hidden"
                    name="allocation_cluster_id"
                    value="{{ allocation_cluster_id }}">
@@ -188,7 +192,7 @@
         </table>
     </div>
     {{ registry_ui.footer('tenant.resource_profiles',
-        capacity_registry_id,
+        'resource-profile-workspace',
         capacity_loading_id,
         capacity_pagination,
         capacity_query_params,

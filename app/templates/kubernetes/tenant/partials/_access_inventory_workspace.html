@@ -1,8 +1,9 @@
+{% import "components/table_label.html" as table_label %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
 {% set access_inventory_tabs = [
-    ('grants', 'Access Grant Registry', 'shield-check', url_for('tenant.tenants', section='access-grants', access_inventory_view='grants')),
-    ('capsule', 'Capsule External Access', 'shield-question', url_for('tenant.tenants', section='access-grants', access_inventory_view='capsule')),
-    ('native', 'Native Namespace RBAC', 'shield-search', url_for('tenant.tenants', section='access-grants', access_inventory_view='native'))
+    ('grants', 'Access Grant Registry', 'shield-check', url_for('tenant.tenants', section='access-grants', access_inventory_view='grants'), table_label.count_text(access_grant_pagination.total_items, 'Grant')),
+    ('capsule', 'Capsule External Access', 'shield-question', url_for('tenant.tenants', section='access-grants', access_inventory_view='capsule'), table_label.count_text(access_evidence_pagination.total_items, 'Result') if active_access_inventory_view == 'capsule' and access_evidence_pagination is defined else none),
+    ('native', 'Native Namespace RBAC', 'shield-search', url_for('tenant.tenants', section='access-grants', access_inventory_view='native'), table_label.count_text(access_evidence_pagination.total_items, 'Result') if active_access_inventory_view == 'native' and access_evidence_pagination is defined else none)
 ] %}
 <section id="tenant-access-inventory-workspace"
          class="min-w-0 overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"

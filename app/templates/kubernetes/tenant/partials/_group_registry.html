@@ -19,7 +19,7 @@
     {% set header_actions %}
         {% if group_filters.tenant_id or group_filters.enabled or group_filters.search %}
             {{ registry_ui.clear_filters_link('tenant.tenants',
-                        registry_id,
+                        'tenant-membership-registries',
                         loading_id,
                         group_pagination.per_page,
                         table_ui.action_classes() ,
@@ -54,7 +54,7 @@
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         {% call registry_ui.filter_form(
             'tenant.tenants',
-            registry_id,
+            'tenant-membership-registries',
             loading_id,
             group_pagination.per_page,
             page_param='group_page',
@@ -208,7 +208,7 @@
         </table>
     </div>
     {{ registry_ui.footer('tenant.tenants',
-        registry_id,
+        'tenant-membership-registries',
         loading_id,
         group_pagination,
         query_params,
