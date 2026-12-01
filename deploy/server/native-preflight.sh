@@ -99,8 +99,10 @@ private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
 # deployment, historical access and independent recovery are admitted.
 # Reject even Local profiles with a database revision selector; do not source
 # app.env or print values. Existing native and Local contracts remain unchanged.
-if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?(REPORT|ARCHIVE)_S3_(DATABASE_REVISION[[:space:]]*=|CREDENTIAL_SOURCE[[:space:]]*=[[:space:]]*['\"]?database(['\"[:space:]#]|$))" "$KAORI_APP_ENV_FILE"; then
+if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?(REPORT|ARCHIVE)_S3_(DATABASE_REVISION[[:space:]]*=|CREDENTIAL_SOURCE[[:space:]]*=[[:space:]]*['\"]?[[:space:]]*database(['\"[:space:]#]|$))" "$KAORI_APP_ENV_FILE"; then
   fail 'database S3 cutover not admitted; keep current qualified storage profile'
+else
+  [[ $? -eq 1 ]] || fail 'database S3 cutover fence could not inspect application config'
 fi
 # Native Report activation is explicit and independently bound to the existing
 # target profile and protected per-consumer identities.
