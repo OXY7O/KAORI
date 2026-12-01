@@ -50,6 +50,17 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
         rollback.assert_not_called()
 
 
+def _storage_form_environment():
+    return Environment(loader=DictLoader({
+        'form': SHARED.read_text(),
+        'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}{% macro select_classes() %}{% endmacro %}',
+        'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
+        'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
+        'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
+        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes='') %}{{ title }} {{ description }}{% endmacro %}',
+    }), autoescape=True)
+
+
 @pytest.mark.parametrize(
     'candidate,editable,active,selected,has_form',
     [
@@ -64,14 +75,7 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
     ],
 )
 def test_shared_form_distinguishes_configuration_choice_and_active_backend(candidate, editable, active, selected, has_form):
-    env = Environment(loader=DictLoader({
-        'form': SHARED.read_text(),
-        'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}{% macro select_classes() %}{% endmacro %}',
-        'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
-        'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
-        'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
-        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes='') %}{{ title }} {{ description }}{% endmacro %}',
-    }), autoescape=True)
+    env = _storage_form_environment()
     html = env.get_template('form').render(
         database_candidate=candidate, candidate_editable=editable,
         candidate_title='S3 Configuration Candidate', candidate_title_id='candidate',
@@ -120,3 +124,59 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
     assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
     assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
     assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
+
+
+@pytest.mark.parametrize(
+    'status,approved,editable,verify,refresh',
+    [
+        ('Verification required', True, True, True, False),
+        ('Verified candidate', True, True, True, False),
+        ('Synthetic candidate verified', True, True, True, False),
+        ('Target approval required', False, True, False, False),
+        ('Queued', True, True, False, True),
+        ('Verifying', True, True, False, True),
+        ('Verification required', True, False, False, False),
+    ],
+)
+def test_saved_revision_verification_controls_are_authority_scoped(status, approved, editable, verify, refresh):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={
+            'revision': 'a' * 32, 'selected_revision': 'b' * 32,
+            'status': status, 'target_approved': approved,
+            'endpoint_url': 'https://storage.example.test',
+            'bucket': 'candidate-bucket', 'region': 'us-east-1',
+        },
+        candidate_editable=editable,
+        candidate_title_id='candidate',
+        candidate_description='Inactive configuration',
+        candidate_save_url='/save', candidate_verify_url='/verify',
+        candidate_active_backend='local', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_approval_message='Approval required.',
+        csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert ('action="/verify"' in html) is verify
+    assert ('Refresh Verification' in html) is refresh
+    assert ('Target Approval Required' in html) is (not approved)
+    assert ('action="/save"' in html) is editable
+    assert 'Saved Revision' in html and 'Active Database Revision' in html
+    assert 'a' * 32 in html and 'b' * 32 in html
+    assert 'Backend transition is not available' in html
+    assert 'Apply Backend' not in html
+
+
+@pytest.mark.parametrize('active', ['local', 's3'])
+def test_local_view_only_exposes_active_verification_link(active):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='candidate',
+        candidate_active_backend=active, candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_local_location='/managed/storage' if active == 'local' else None,
+        candidate_local_verify_href='/evidence', candidate_local_verify_label='View Evidence',
+    )
+    assert 'Local Storage Configuration' in html
+    assert ('href="/evidence"' in html) is (active == 'local')
+    assert ('/managed/storage' in html) is (active == 'local')
+    assert 'name="access_key_id"' not in html
+    assert 'Apply Backend' not in html
