@@ -98,6 +98,7 @@ def qualification_digest(domain: str, row: Any) -> str:
         trust = hashlib.sha256(content).hexdigest()
     return hashlib.sha256(json.dumps([
         domain, row.revision, endpoint, bucket, region, key_prefix, style, trust,
+        *(['report-readback-v1'] if domain == 'report' else []),
     ], separators=(',', ':')).encode()).hexdigest()
 
 
@@ -136,6 +137,7 @@ def commit_verified_generation(
     summary: dict[str, Any] = {'verified': True, 'candidate_revision': revision}
     if domain == 'report':
         summary['backend'] = 's3-candidate'
+        summary['readback_verified'] = True
     else:
         summary['synthetic_only'] = True
     job.payload_json = {**(job.payload_json or {}), 'verification_evidence': summary}
