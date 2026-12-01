@@ -102,26 +102,48 @@ def candidate_digest(domain: str, revision: str) -> str:
     return qualification_digest(domain, _row(domain, revision))
 
 
-def record_verified_generation(
-    domain: str, revision: str, digest: str, job_execution_id: int | None
-) -> None:
-    """Persist non-secret proof only after the canonical worker job succeeds."""
-    job = db.session.get(JobExecution, job_execution_id, populate_existing=True) if job_execution_id is not None else None
-    expected_scope = ('report_storage', 'verify_backend', 'report_storage_backend', 's3-candidate') if domain == 'report' else (
-        'data_lifecycle', 'verify_storage_candidate', 'archive_storage_candidate', 's3',
-    )
-    if job is None or job.status != 'succeeded' or (
-        job.job_type, job.operation, job.scope_type, job.scope_key
-    ) != expected_scope:
+def commit_verified_generation(
+    domain: str, revision: str, digest: str, job_execution_id: int | None, *, task_id: str
+) -> dict[str, Any]:
+    """Commit exact revision proof and canonical terminal success in one transaction.
+
+    Lock the canonical job before staging evidence. The existing success writer
+    owns the commit; a canceled, terminal or mismatched job cannot publish proof.
+    """
+    from app.platform_operations.jobs.service import mark_job_succeeded
+
+    if job_execution_id is None or not task_id:
         raise ValueError('Storage verification job is unqualified.')
-    evidence = (job.payload_json or {}).get('verification_evidence') or {}
-    if evidence.get('verified') is not True or evidence.get('candidate_revision') != revision:
-        raise ValueError('Storage verification evidence is unqualified.')
-    row = _row(domain, revision)
-    if qualification_digest(domain, row) != digest:
+    job = db.session.get(JobExecution, job_execution_id, with_for_update=True, populate_existing=True)
+    expected_scope = (
+        ('report_storage', 'verify_backend', 'report_storage_backend', 's3-candidate')
+        if domain == 'report'
+        else ('data_lifecycle', 'verify_storage_candidate', 'archive_storage_candidate', 's3')
+    )
+    revision_key = 'config_fingerprint' if domain == 'report' else 'revision'
+    if (
+        job is None or job.status != 'running' or job.celery_task_id != task_id
+        or (job.job_type, job.operation, job.scope_type, job.scope_key) != expected_scope
+        or (job.payload_json or {}).get(revision_key) != revision
+    ):
+        raise ValueError('Storage verification job is unqualified.')
+    row = latest_candidate(_MODELS[domain], lock=True)
+    if row is None or row.revision != revision or qualification_digest(domain, row) != digest:
         raise ValueError('Storage qualification target changed.')
+    summary: dict[str, Any] = {'verified': True, 'candidate_revision': revision}
+    if domain == 'report':
+        summary['backend'] = 's3-candidate'
+    else:
+        summary['synthetic_only'] = True
+    job.payload_json = {**(job.payload_json or {}), 'verification_evidence': summary}
     row.verified_target_digest = digest
-    db.session.commit()
+    # No intermediate commit. The existing writer uses this same locked job
+    # and session; cancellation must acquire the row lock before changing it.
+    mark_job_succeeded(
+        task_id, result_type=f'{domain}_storage_verification',
+        result_reference=revision, result_summary=summary,
+    )
+    return summary
 
 
 def _selected_row(domain: str, *, secrets: bool = False) -> Any:

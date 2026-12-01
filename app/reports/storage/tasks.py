@@ -10,7 +10,7 @@ from app.models.job import JobExecution
 from app.platform_operations.jobs.execution import JobExecutionContext
 from app.platform_operations.jobs.service import subscriber_user_ids
 from app.platform_operations.notifications.service import record_operational_activity
-from app.artifact_storage.database_cutover import candidate_digest, record_verified_generation
+from app.artifact_storage.database_cutover import candidate_digest, commit_verified_generation
 from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_target
 from app.reports.storage.service import (
     clear_report_storage_status_cache,
@@ -189,6 +189,7 @@ def verify_report_storage_task(
     if backend_name == 's3-candidate':
         return _verify_database_candidate(
             lifecycle=lifecycle, revision=config_fingerprint, job_execution_id=job_execution_id,
+            task_id=str(self.request.id),
         )
 
     current_backend = get_configured_storage_backend_name()
@@ -363,7 +364,7 @@ def scan_report_storage_integrity_task(
 
 
 def _verify_database_candidate(
-    *, lifecycle: JobExecutionContext, revision: str, job_execution_id: int | None
+    *, lifecycle: JobExecutionContext, revision: str, job_execution_id: int | None, task_id: str
 ) -> dict[str, Any]:
     """Bind candidate work to canonical job and exact revision, never active readiness."""
     job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
@@ -383,21 +384,15 @@ def _verify_database_candidate(
         require_candidate_target(revision)
         if candidate_digest('report', revision) != digest:
             raise ReportStorageConfigurationChanged('Candidate target changed.')
-        _store_verification_evidence(
-            job_execution_id=job_execution_id,
-            evidence={'verified': True, 'candidate_revision': revision},
-        )
-        summary = {'backend': 's3-candidate', 'verified': True, 'candidate_revision': revision}
-        lifecycle.succeed(result_type='report_storage_verification', result_reference=revision, result_summary=summary)
-        record_verified_generation('report', revision, digest, job_execution_id)
+        summary = commit_verified_generation('report', revision, digest, job_execution_id, task_id=task_id)
         return {'status': 'healthy', **summary}
     except Exception:
         db.session.rollback()
         logger.warning('Report S3 candidate verification failed.')
-        _store_verification_evidence(
-            job_execution_id=job_execution_id,
-            evidence={'verified': False, 'failure_class': 'candidate_unqualified'},
+        # The canonical failure writer preserves any already terminal job;
+        # do not overwrite another worker's committed verification evidence.
+        lifecycle.fail(
+            'Candidate verification failed or configuration changed.',
+            error_code='report_storage_candidate_verification_failed',
         )
-        lifecycle.fail('Candidate verification failed or configuration changed.',
-                       error_code='report_storage_candidate_verification_failed')
         raise ReportStorageVerificationIncomplete('Candidate storage verification failed.') from None

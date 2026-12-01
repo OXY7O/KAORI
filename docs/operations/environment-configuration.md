@@ -153,3 +153,8 @@ and native preflight. Fresh server installation does not create optional static
 credential signers. Existing native profiles retain their independent recovery
 and lifecycle contracts. UI activation, deployment admission and migration proof
 remain separate; no credential or selector is automatically migrated.
+
+Candidate verification publishes the exact-revision proof and terminal job
+success in one canonical database transaction. A canceled, terminal, mismatched
+or superseded candidate job cannot publish new proof. A failed worker attempt
+must not overwrite evidence from a separately committed successful attempt.

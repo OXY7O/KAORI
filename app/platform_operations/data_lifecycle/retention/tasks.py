@@ -410,7 +410,7 @@ def _domain_label(domain_name: str) -> str:
 )
 def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_id: int) -> dict[str, Any]:
     """Verify synthetic data and manifest only; never execute retention or restore."""
-    from app.artifact_storage.database_cutover import record_verified_generation
+    from app.artifact_storage.database_cutover import commit_verified_generation
     from app.models.job import JobExecution
     from app.platform_operations.data_lifecycle.storage_candidate import verify_candidate
 
@@ -426,15 +426,9 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
     execution.start(message='Verifying independent Archive S3 candidate.', total=1, percent=10)
     try:
         digest = verify_candidate(revision)
-        summary = {'verified': True, 'candidate_revision': revision, 'synthetic_only': True}
-        job = db.session.get(JobExecution, job_execution_id)
-        if job is None:
-            raise RuntimeError('Verification job missing.')
-        job.payload_json = {**(job.payload_json or {}), 'verification_evidence': summary}
-        db.session.commit()
-        execution.succeed(result_type='archive_storage_verification', result_reference=revision, result_summary=summary)
-        record_verified_generation('archive', revision, digest, job_execution_id)
-        return summary
+        return commit_verified_generation(
+            'archive', revision, digest, job_execution_id, task_id=str(self.request.id),
+        )
     except Exception:
         db.session.rollback()
         logger.warning('Archive S3 candidate verification failed.')
