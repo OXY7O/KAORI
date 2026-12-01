@@ -332,73 +332,13 @@ report_database_stopped_binding() {
        "$restarts" =~ ^[0-9]+$ && -z "$extra" &&
        "$row" = "$full_id $status $started $finished $restarts" ]] ||
       fail 'stopped service history unqualified'
-    expected+="$full_id"
-  require_qualified
-  [[ "$report_active" = false && "$archive_active" = false ]] ||
-    fail 'independent Local Report and Archive profile required'
-  local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
-  local report_database_receipt="$KAORI_STATE_DIR/report-database-prepared"
-  local report_database_stage_hash='' report_database_proof='' file checkpoint_hash checkpoint_path_hash stopped_hash
-  for file in "$report_database_stage" "$report_database_receipt"; do
-    [[ ! -e "$file" && ! -L "$file" ]] ||
-      fail 'existing database preparation; preserve for independent inspection'
-  done
-  # The shared checkpoint path confirms operator custody, then invokes the
-  # two bounded hooks only for this action. It stops the entire source.
-  trap 'rc=$?; if [[ $rc != 0 ]]; then echo "Report database preparation incomplete; preserve original profile, staged files and any checkpoint. Inspect writer state before explicit recovery; do not replay." >&2; fi' EXIT
-  capture_native_checkpoint
-  report_database_check_preparation_binding
-  private_checkpoint_file "$KAORI_STATE_DIR/latest-native-checkpoint"
-  [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
-    fail 'completed checkpoint is not eligible'
-  report_database_verify_stage
-  checkpoint_hash="$(report_database_checkpoint_binding "$checkpoint")" || fail 'completed checkpoint manifest differs'
-  checkpoint_path_hash="$(printf '%s' "$checkpoint" | sha256sum | cut -d ' ' -f1)"
-  verify_container_identity
-  stopped_hash="$(report_database_stopped_binding)" || fail 'source must remain stopped'
-  report_database_check_preparation_binding
-  [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
-    fail 'checkpoint eligibility changed'
-  record "$report_database_receipt" "report-database-prepared-v2 $binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash $checkpoint_path_hash $stopped_hash"
-  trap - EXIT
-  echo 'REPORT_DATABASE_PREPARATION=PASS; source stopped; original Local profile unchanged; activation not admitted'
-}
-\n'
-    rows+="$service $row"
-  require_qualified
-  [[ "$report_active" = false && "$archive_active" = false ]] ||
-    fail 'independent Local Report and Archive profile required'
-  local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
-  local report_database_receipt="$KAORI_STATE_DIR/report-database-prepared"
-  local report_database_stage_hash='' report_database_proof='' file checkpoint_hash
-  for file in "$report_database_stage" "$report_database_receipt"; do
-    [[ ! -e "$file" && ! -L "$file" ]] ||
-      fail 'existing database preparation; preserve for independent inspection'
-  done
-  # The shared checkpoint path confirms operator custody, then invokes the
-  # two bounded hooks only for this action. It stops the entire source.
-  trap 'rc=$?; if [[ $rc != 0 ]]; then echo "Report database preparation incomplete; preserve original profile, staged files and any checkpoint. Inspect writer state before explicit recovery; do not replay." >&2; fi' EXIT
-  capture_native_checkpoint
-  report_database_check_preparation_binding
-  private_checkpoint_file "$KAORI_STATE_DIR/latest-native-checkpoint"
-  [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
-    fail 'completed checkpoint is not eligible'
-  private_checkpoint_file "$checkpoint/SHA256SUMS"
-  (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) ||
-    fail 'completed checkpoint manifest differs'
-  checkpoint_hash="$(sha256sum "$checkpoint/SHA256SUMS" | cut -d ' ' -f1)"
-  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
-    fail 'source must remain stopped'
-  record "$report_database_receipt" "$binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash"
-  trap - EXIT
-  echo 'REPORT_DATABASE_PREPARATION=PASS; source stopped; original Local profile unchanged; activation not admitted'
-}
-\n'
+    expected+="$full_id"$'\n'
+    rows+="$service $row"$'\n'
   done
   actual="$(docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$project" | LC_ALL=C sort)" ||
     fail 'cannot enumerate target containers'
   [[ "$actual" = "$(printf '%s' "$expected" | LC_ALL=C sort)" &&
-     "$(printf '%s' "$expected" | LC_ALL=C sort -u | wc -l)" = "$(("${#infrastructure[@]}" + "${#app[@]}"))" ]] ||
+     "$(printf '%s' "$expected" | LC_ALL=C sort -u | wc -l)" = "$(( ${#infrastructure[@]} + ${#app[@]} ))" ]] ||
     fail 'unexpected or duplicate target container'
   running="$(docker ps -q --filter "label=com.docker.compose.project=$project")" ||
     fail 'cannot recheck running target services'
@@ -415,7 +355,7 @@ report_database_checkpoint_binding() {
   for file in "${checkpoint_manifest[@]}" SHA256SUMS; do
     private_checkpoint_file "$path/$file"
   done
-  [[ "$(find "$path" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = "$(("${#checkpoint_manifest[@]}" + 1))" ]] ||
+  [[ "$(find "$path" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = "$(( ${#checkpoint_manifest[@]} + 1 ))" ]] ||
     fail 'unexpected checkpoint files'
   (cd "$path"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) ||
     fail 'checkpoint manifest differs'
@@ -446,7 +386,7 @@ prepare_report_database_checkpoint() {
     fail 'independent Local Report and Archive profile required'
   local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
   local report_database_receipt="$KAORI_STATE_DIR/report-database-prepared"
-  local report_database_stage_hash='' report_database_proof='' file checkpoint_hash
+  local report_database_stage_hash='' report_database_proof='' file checkpoint_hash checkpoint_path_hash stopped_hash
   for file in "$report_database_stage" "$report_database_receipt"; do
     [[ ! -e "$file" && ! -L "$file" ]] ||
       fail 'existing database preparation; preserve for independent inspection'
@@ -459,17 +399,18 @@ prepare_report_database_checkpoint() {
   private_checkpoint_file "$KAORI_STATE_DIR/latest-native-checkpoint"
   [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
     fail 'completed checkpoint is not eligible'
-  private_checkpoint_file "$checkpoint/SHA256SUMS"
-  (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) ||
-    fail 'completed checkpoint manifest differs'
-  checkpoint_hash="$(sha256sum "$checkpoint/SHA256SUMS" | cut -d ' ' -f1)"
-  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
-    fail 'source must remain stopped'
-  record "$report_database_receipt" "$binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash"
+  report_database_verify_stage
+  checkpoint_hash="$(report_database_checkpoint_binding "$checkpoint")" || fail 'completed checkpoint manifest differs'
+  checkpoint_path_hash="$(printf '%s' "$checkpoint" | sha256sum | cut -d ' ' -f1)"
+  verify_container_identity
+  stopped_hash="$(report_database_stopped_binding)" || fail 'source must remain stopped'
+  report_database_check_preparation_binding
+  [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
+    fail 'checkpoint eligibility changed'
+  record "$report_database_receipt" "report-database-prepared-v2 $binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash $checkpoint_path_hash $stopped_hash"
   trap - EXIT
   echo 'REPORT_DATABASE_PREPARATION=PASS; source stopped; original Local profile unchanged; activation not admitted'
 }
-
 
 check_report_database_prepared() {
   require_qualified
