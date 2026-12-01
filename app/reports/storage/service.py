@@ -569,6 +569,7 @@ def mark_report_storage_backend_unavailable(
     backend_name: str,
     *,
     source: str = 'operation_failure',
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Publish a sanitized unavailable state after an artifact operation fails."""
 
@@ -599,6 +600,7 @@ def mark_report_storage_backend_unavailable(
             'action_label': 'Retry Connection',
         },
         source=source,
+        expected_fingerprint=expected_fingerprint,
     )
 
 
@@ -913,7 +915,9 @@ def verify_database_active_readiness() -> dict[str, Any]:
     except Exception:
         # Do not publish a failure under a different profile.
         if get_storage_config_fingerprint(backend_name) == fingerprint:
-            mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
+            mark_report_storage_backend_unavailable(
+                backend_name, source='manual_verification_failure', expected_fingerprint=fingerprint,
+            )
         raise
 
 
