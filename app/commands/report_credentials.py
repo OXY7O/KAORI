@@ -60,7 +60,7 @@ def verify_database_initial(revision: str) -> str:
 
 def verify_database_runtime(revision: str) -> str:
     """Qualify the explicitly pinned runtime pair without touching S3."""
-    from app.artifact_storage.database_cutover import candidate_digest, resolve_database_pair
+    from app.artifact_storage.database_cutover import candidate_digest, database_configuration_ready, resolve_database_pair
 
     if (
         current_app.config.get('REPORT_STORAGE_BACKEND') != 's3'
@@ -71,7 +71,7 @@ def verify_database_runtime(revision: str) -> str:
     before = candidate_digest('report', revision)
     resolve_database_pair('report')
     after = candidate_digest('report', revision)
-    if before != after:
+    if before != after or not database_configuration_ready('report'):
         raise ValueError('Runtime qualification target changed.')
     return after
 
