@@ -261,6 +261,9 @@ def test_template_posture_uses_full_width_metrics_and_balanced_governance_panels
     assert posture.index('data-template-governance-coverage') < posture.index(
         'aria-labelledby="template-governance-contract-title"'
     )
-    for marker in ('template-governance-contract-title', 'template-catalog-coverage-title',
-                   'template-customization-state-title'):
+    for marker in (
+        'template-governance-contract-title',
+        'template-catalog-coverage-title',
+        'template-customization-state-title',
+    ):
         assert posture.count(f'aria-labelledby="{marker}"') == 1
