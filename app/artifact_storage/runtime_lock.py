@@ -16,6 +16,7 @@ from typing import ParamSpec, TypeVar
 
 from sqlalchemy import text
 
+from app.artifact_storage.runtime_state import require_legacy_runtime_open
 from app.extensions.db import db
 
 _P = ParamSpec('_P')
@@ -69,6 +70,10 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
                     raise
                 if not acquired:
                     raise StorageRuntimeBusy('Storage runtime is busy; retry the operation after the transition.')
+                if not exclusive:
+                    require_legacy_runtime_open(connection, domain)
+                    # Do not hold a read transaction open during provider I/O.
+                    connection.commit()
                 token = _HELD.set(held | {domain})
                 exclusive_token = _EXCLUSIVE.set(exclusive)
                 try:
@@ -79,6 +84,8 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
             finally:
                 if acquired:
                     try:
+                        # A failed state query can leave an aborted SQL transaction.
+                        connection.rollback()
                         released = bool(connection.execute(
                             text(f'SELECT {release}(hashtext(:key))'), {'key': key},
                         ).scalar())
@@ -107,6 +114,11 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
     finally:
         _HELD.reset(token)
         local.release()
+
+
+def require_exclusive_runtime_lock(domain: str) -> None:
+    if not _EXCLUSIVE.get() or _HELD.get() != frozenset({domain}):
+        raise StorageRuntimeBusy('Exclusive storage transition ownership is required.')
 
 
 def storage_operation(domain: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:

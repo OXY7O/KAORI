@@ -172,6 +172,7 @@ from app.models.user import User
 from app.models.openbao import OpenBaoInstance
 from app.models.vault import VaultInstance
 
+from app.models.storage_runtime import StorageRuntimeAuthority
 __all__ = [
     'GitHubAppCredential',
     'SourceAccount',
@@ -319,6 +320,7 @@ __all__ = [
     'ReportSchedule',
     'ReportScheduleRun',
     'ReportStorageCandidate',
+    'StorageRuntimeAuthority',
     'PKIStoredCertificateCollectionState',
     'PKIStoredCertificateObservation',
     'PKIIssuerCollectionState',
