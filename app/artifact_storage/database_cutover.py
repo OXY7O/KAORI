@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from flask import current_app
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import undefer
 
 from app.config.storage_helpers import select_storage_credential_source
@@ -100,15 +100,101 @@ def qualification_digest(domain: str, row: Any) -> str:
         config.get(f'{peer}_S3_ENDPOINT_URL') or ''
     ).rstrip('/'):
         raise ValueError('Archive and Report targets must be independent.')
-    trust = storage_trust_identity(domain)
+    return _profile_digest(domain, row, storage_trust_identity(domain))
+
+
+def _profile_digest(domain: str, row: Any, trust: str) -> str:
     return hashlib.sha256(json.dumps([
-        domain, row.revision, endpoint, bucket, region, key_prefix, style, trust,
+        domain, row.revision, row.endpoint_url, row.bucket, row.region, row.prefix,
+        row.force_path_style, trust,
         *(['report-readback-v1'] if domain == 'report' else []),
     ], separators=(',', ':')).encode()).hexdigest()
 
 
+def _legacy_destination_declared(domain: str) -> bool:
+    prefix = domain.upper()
+    # Nonempty deployment destination or explicit partial declarations must
+    # continue to qualify through the legacy exact-target fence.
+    return bool(
+        current_app.config.get(f'{prefix}_S3_ENDPOINT_URL')
+        or current_app.config.get(f'{prefix}_S3_BUCKET')
+        or any(
+            f'{prefix}_S3_{suffix}' in os.environ
+            for suffix in ('ENDPOINT_URL', 'BUCKET', 'REGION', 'PREFIX', 'FORCE_PATH_STYLE')
+        )
+    )
+
+
+def _require_independent_committed_target(domain: str, row: Any) -> None:
+    peer = 'archive' if domain == 'report' else 'report'
+    peer_prefix = peer.upper()
+    config = current_app.config
+    if (
+        row.bucket == str(config.get(f'{peer_prefix}_S3_BUCKET') or '')
+        and row.endpoint_url.rstrip('/') == str(config.get(f'{peer_prefix}_S3_ENDPOINT_URL') or '').rstrip('/')
+    ):
+        raise ValueError('Storage targets must be independent.')
+    peer_model = _MODELS[peer]
+    # Preserve separation even when the peer's deployment declarations are
+    # absent. Previously admitted destinations remain protected for recovery.
+    existing = db.session.execute(
+        select(peer_model.endpoint_url, peer_model.bucket).where(
+            peer_model.approved_target_digest.is_not(None),
+            peer_model.bucket == row.bucket,
+        )
+    ).all()
+    if any(endpoint.rstrip('/') == row.endpoint_url.rstrip('/') for endpoint, _ in existing):
+        raise ValueError('Committed storage targets must be independent.')
+
+
+def candidate_qualification_digest(domain: str, row: Any) -> str:
+    """Qualify candidate-only I/O, without granting active runtime authority."""
+    approved = row.approved_target_digest
+    if approved is None:
+        # Older generations remain eligible only through the original fence.
+        digest = qualification_digest(domain, row)
+        _require_independent_committed_target(domain, row)
+        return digest
+    if _legacy_destination_declared(domain):
+        # An inconsistent or revoked deployment target cannot be bypassed by
+        # the committed snapshot while legacy destination declarations remain.
+        digest = qualification_digest(domain, row)
+    else:
+        digest = _profile_digest(domain, row, storage_trust_identity(domain))
+    if approved != digest:
+        raise ValueError('Committed storage target or trust differs.')
+    _require_independent_committed_target(domain, row)
+    return digest
+
+
+def stage_candidate_target(domain: str, revision: str) -> bool:
+    """Bind an exact legacy-approved target in the caller's audited transaction.
+
+    No arbitrary endpoint authorization. This is a candidate-only authority,
+    never an active backend selector or a credential read.
+    """
+    if not _REVISION.fullmatch(revision):
+        raise ValueError('Unqualified storage revision.')
+    # Serialize cross-domain approval on PostgreSQL, before taking row locks.
+    if db.engine.dialect.name == 'postgresql':
+        db.session.execute(
+            text('SELECT pg_advisory_xact_lock(hashtext(:key))'),
+            {'key': 'kaori:storage-target-authority'},
+        )
+    row = latest_candidate(_MODELS[domain], lock=True)
+    if row is None or row.revision != revision:
+        raise ValueError('Candidate revision changed.')
+    if row.approved_target_digest is not None:
+        candidate_qualification_digest(domain, row)
+        return False
+    digest = qualification_digest(domain, row)
+    _require_independent_committed_target(domain, row)
+    row.approved_target_digest = digest
+    return True
+
+
 def candidate_digest(domain: str, revision: str) -> str:
-    return qualification_digest(domain, _row(domain, revision))
+    return candidate_qualification_digest(domain, _row(domain, revision))
 
 
 def commit_verified_generation(
@@ -140,7 +226,7 @@ def commit_verified_generation(
     if domain == 'report' and readback_verified is not True:
         raise ValueError('Report content readback is unqualified.')
     row = latest_candidate(_MODELS[domain], lock=True)
-    if row is None or row.revision != revision or qualification_digest(domain, row) != digest:
+    if row is None or row.revision != revision or candidate_qualification_digest(domain, row) != digest:
         raise ValueError('Storage qualification target changed.')
     summary: dict[str, Any] = {'verified': True, 'candidate_revision': revision}
     if domain == 'report':
@@ -205,7 +291,7 @@ def _selected_row(domain: str, *, secrets: bool = False) -> Any:
 
 def generation_verified(domain: str, row: Any) -> bool:
     try:
-        return row.verified_target_digest == qualification_digest(domain, row)
+        return row.verified_target_digest == candidate_qualification_digest(domain, row)
     except Exception:
         return False
 

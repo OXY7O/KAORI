@@ -28,7 +28,7 @@ def test_proof_and_success_share_canonical_commit(monkeypatch, domain: str) -> N
     monkeypatch.setattr(cutover, 'db', SimpleNamespace(session=session))
     latest = Mock(return_value=row)
     monkeypatch.setattr(cutover, 'latest_candidate', latest)
-    monkeypatch.setattr(cutover, 'qualification_digest', lambda *_: 'digest')
+    monkeypatch.setattr(cutover, 'candidate_qualification_digest', lambda *_: 'digest')
 
     def succeed(task_id, **kwargs):
         assert task_id == 'synthetic-task'

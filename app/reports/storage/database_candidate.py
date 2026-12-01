@@ -12,7 +12,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile as _profile
-from app.artifact_storage.database_cutover import candidate_digest, generation_verified, latest_candidate, qualification_digest
+from app.artifact_storage.database_cutover import (
+    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate,
+)
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
@@ -63,24 +65,8 @@ def require_candidate_revision(revision: str) -> None:
         raise ValueError('Candidate revision changed.')
 
 
-def _target_approved(endpoint: str, bucket: str) -> bool:
-    # The isolated worker may only contact the existing deployment-approved
-    # S3 endpoint and bucket. UI save never grants a new outbound destination.
-    approved_endpoint = str(current_app.config.get('REPORT_S3_ENDPOINT_URL') or '').strip().rstrip('/')
-    approved_bucket = str(current_app.config.get('REPORT_S3_BUCKET') or '').strip()
-    return bool(approved_endpoint and approved_bucket and endpoint.rstrip('/') == approved_endpoint
-                and bucket == approved_bucket)
-
-
 def require_candidate_target(revision: str) -> None:
     require_candidate_revision(revision)
-    target = db.session.execute(
-        select(ReportStorageCandidate.endpoint_url, ReportStorageCandidate.bucket).where(
-            ReportStorageCandidate.revision == revision,
-        )
-    ).one_or_none()
-    if target is None or not _target_approved(target.endpoint_url, target.bucket):
-        raise ValueError('Candidate target is not deployment-approved.')
     candidate_digest('report', revision)
 
 
@@ -109,12 +95,11 @@ def candidate_presentation() -> dict[str, object]:
             status = {'queued': 'Queued', 'running': 'Verifying', 'retrying': 'Verifying'}.get(
                 job.status, 'Verification not accepted'
             )
-    target_approved = _target_approved(row.endpoint_url, row.bucket)
-    if target_approved:
-        try:
-            qualification_digest('report', row)
-        except Exception:
-            target_approved = False
+    try:
+        candidate_qualification_digest('report', row)
+        target_approved = True
+    except (ValueError, OSError):
+        target_approved = False
     if not target_approved:
         status = 'Target approval required'
     return {
@@ -168,9 +153,9 @@ def build_candidate_backend(revision: str) -> S3ReportStorage:
         ).where(ReportStorageCandidate.revision == revision)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
-    if row is None or not _target_approved(row.endpoint_url, row.bucket):
+    if row is None:
         raise ValueError('Candidate target changed or is unapproved.')
-    qualification_digest('report', row)
+    candidate_qualification_digest('report', row)
     pair = qualify_report_s3_credential_payload({
         'schema': SCHEMA, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key,
     })

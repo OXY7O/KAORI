@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-import os
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -18,7 +17,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
-from app.artifact_storage.database_cutover import generation_verified, latest_candidate, qualification_digest
+from app.artifact_storage.database_cutover import (
+    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate,
+)
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
 from app.extensions.db import db
@@ -30,24 +31,6 @@ from app.models.archive import ArchiveStorageCandidate
 from app.models.job import JobExecution
 
 _REVISION = re.compile(r'[a-f0-9]{32}')
-
-
-def _approved_target(endpoint: str, bucket: str) -> bool:
-    # Never inherit Report defaults from the legacy config loader.
-    expected_endpoint = os.getenv('ARCHIVE_S3_ENDPOINT_URL', '').strip().rstrip('/')
-    expected_bucket = os.getenv('ARCHIVE_S3_BUCKET', '').strip()
-    # Reject a legacy loader/config mismatch instead of following another destination.
-    configured_endpoint = str(current_app.config.get('ARCHIVE_S3_ENDPOINT_URL') or '').strip().rstrip('/')
-    configured_bucket = str(current_app.config.get('ARCHIVE_S3_BUCKET') or '').strip()
-    report_endpoint = str(current_app.config.get('REPORT_S3_ENDPOINT_URL') or '').strip().rstrip('/')
-    report_bucket = str(current_app.config.get('REPORT_S3_BUCKET') or '').strip()
-    return bool(
-        expected_endpoint and expected_bucket
-        and (expected_endpoint, expected_bucket) == (configured_endpoint, configured_bucket)
-        and endpoint.rstrip('/') == expected_endpoint
-        and bucket == expected_bucket
-        and (endpoint.rstrip('/'), bucket) != (report_endpoint, report_bucket)
-    )
 
 
 def save_candidate(values: Mapping[str, str]) -> str:
@@ -85,13 +68,7 @@ def require_candidate_target(revision: str) -> None:
     )
     if current != revision:
         raise ValueError('Candidate revision changed.')
-    target = db.session.execute(
-        select(ArchiveStorageCandidate.endpoint_url, ArchiveStorageCandidate.bucket).where(
-            ArchiveStorageCandidate.revision == revision,
-        )
-    ).one_or_none()
-    if target is None or not _approved_target(target.endpoint_url, target.bucket):
-        raise ValueError('Candidate target changed or lacks independent approval.')
+    candidate_digest('archive', revision)
 
 
 def candidate_presentation() -> dict[str, object]:
@@ -118,7 +95,11 @@ def candidate_presentation() -> dict[str, object]:
             status = 'Synthetic candidate verified'
         else:
             status = {'queued': 'Queued', 'running': 'Verifying'}.get(job.status, 'Verification not accepted')
-    approved = _approved_target(row.endpoint_url, row.bucket)
+    try:
+        candidate_qualification_digest('archive', row)
+        approved = True
+    except (ValueError, OSError):
+        approved = False
     return {
         'selected_revision': current_app.config.get('ARCHIVE_S3_DATABASE_REVISION', '') if current_app.config.get('ARCHIVE_S3_CREDENTIAL_SOURCE') == 'database' else '',
         'revision': row.revision, 'status': status if approved else 'Independent target approval required',
@@ -138,14 +119,14 @@ def verify_candidate(revision: str) -> str:
         ).where(ArchiveStorageCandidate.revision == revision)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
-    if row is None or not _approved_target(row.endpoint_url, row.bucket):
+    if row is None:
         raise ValueError('Candidate changed or is unapproved.')
     pair = qualify_archive_s3_credential_payload({
         'schema': SCHEMA, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key,
     })
     if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
         raise ValueError('Candidate credential is unqualified.')
-    digest = qualification_digest('archive', row)
+    digest = candidate_qualification_digest('archive', row)
     with TemporaryDirectory(prefix='kaori-archive-candidate-') as directory:
         root = Path(directory)
         backend = S3ArtifactStorage(
@@ -187,6 +168,6 @@ def verify_candidate(revision: str) -> str:
             if cleanup_failed:
                 raise RuntimeError('Synthetic object cleanup could not be confirmed.')
     require_candidate_target(revision)
-    if qualification_digest('archive', row) != digest:
+    if candidate_qualification_digest('archive', row) != digest:
         raise ValueError('Archive target trust changed during verification.')
     return digest
