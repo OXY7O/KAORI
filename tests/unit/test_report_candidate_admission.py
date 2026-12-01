@@ -256,3 +256,38 @@ def test_database_stage_private_file_custody(tmp_path):
     with pytest.raises(ValueError):
         parser.write_database_stage(source, DATABASE_REVISION, tmp_path / 'unsafe')
     assert not (tmp_path / 'unsafe').exists()
+
+
+@pytest.mark.parametrize('change', ['none', 'revision', 'forward', 'retained', 'extra', 'mode', 'symlink', 'original'])
+def test_database_stage_revalidation_requires_exact_private_pair(tmp_path, change):
+    import os
+
+    if os.geteuid() != 0:
+        pytest.skip('Actual protected host file custody requires root')
+    tmp_path.chmod(0o700)
+    source = tmp_path / 'source.env'
+    source.write_text(DATABASE_LOCAL)
+    source.chmod(0o600)
+    stage = tmp_path / 'stage'
+    parser.write_database_stage(source, DATABASE_REVISION, stage)
+    revision = DATABASE_REVISION
+    if change == 'revision':
+        revision = 'b' * 32
+    elif change in {'forward', 'retained'}:
+        target = stage / ('s3-write.env' if change == 'forward' else 'local-write-retain-s3.env')
+        target.write_text(target.read_text().replace('test-reports', 'other-reports'))
+    elif change == 'extra':
+        (stage / 'extra.env').write_text('synthetic')
+    elif change == 'mode':
+        (stage / 's3-write.env').chmod(0o644)
+    elif change == 'symlink':
+        target = stage / 's3-write.env'
+        target.unlink()
+        target.symlink_to(source)
+    elif change == 'original':
+        source.write_text(DATABASE_LOCAL.replace('REPORT_RETENTION_DAYS=90', 'REPORT_RETENTION_DAYS=30'))
+    if change == 'none':
+        parser.verify_database_stage(source, revision, stage)
+    else:
+        with pytest.raises((ValueError, OSError)):
+            parser.verify_database_stage(source, revision, stage)
