@@ -1,6 +1,7 @@
-"""Read-only operator verification of the Report native runtime consumer."""
+"""Operator qualification of existing Report credential consumer contracts."""
 
 import os
+import re
 
 import click
 from flask import current_app
@@ -13,10 +14,91 @@ from app.reports.storage.openbao_credentials import (
 )
 
 
+def verify_database_initial(revision: str) -> str:
+    """Read-only snapshot; caller must separately fence writers and recoverability."""
+    from sqlalchemy import select
+
+    from app.artifact_storage.database_cutover import generation_verified, latest_candidate, qualification_digest
+    from app.extensions.db import db
+    from app.models.job import JobExecution
+    from app.models.report import Report, ReportStorageCandidate
+    from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
+    from app.reports.storage.database_candidate import initial_activation_posture, require_candidate_target
+    from app.reports.storage.health import build_storage_artifact_summary
+
+    if (
+        current_app.config.get('REPORT_STORAGE_BACKEND') != 'local'
+        or credential_source() != 'env'
+        or any(os.getenv(f'KAORI_{domain}_NATIVE_{mode}') == 'true'
+               for domain in ('REPORT', 'ARCHIVE') for mode in ('ACTIVE', 'CANDIDATE'))
+    ):
+        raise ValueError('Initial storage profile is unqualified.')
+    require_candidate_target(revision)
+    row = latest_candidate(ReportStorageCandidate)
+    if row is None or row.revision != revision or not generation_verified('report', row):
+        raise ValueError('Exact candidate is not verified.')
+    digest = qualification_digest('report', row)
+    if row.verified_target_digest != digest:
+        raise ValueError('Candidate proof changed.')
+    posture = initial_activation_posture('local', build_storage_artifact_summary())
+    if posture['state'] != 'local_estate_only':
+        raise ValueError('Historical storage estate requires review.')
+    if (
+        db.session.scalar(select(JobExecution.id).where(
+            JobExecution.status.in_(ACTIVE_JOB_STATUSES),
+        ).limit(1)) is not None
+        or db.session.scalar(select(Report.id).where(Report.status == 'generating').limit(1)) is not None
+    ):
+        raise ValueError('Operation estate is not quiescent.')
+    require_candidate_target(revision)
+    row = latest_candidate(ReportStorageCandidate)
+    if (row is None or row.revision != revision or row.verified_target_digest != digest
+            or qualification_digest('report', row) != digest):
+        raise ValueError('Candidate proof changed.')
+    return digest
+
+
+def verify_database_runtime(revision: str) -> str:
+    """Qualify the explicitly pinned runtime pair without touching S3."""
+    from app.artifact_storage.database_cutover import candidate_digest, resolve_database_pair
+
+    if (
+        current_app.config.get('REPORT_STORAGE_BACKEND') != 's3'
+        or credential_source() != 'database'
+        or current_app.config.get('REPORT_S3_DATABASE_REVISION') != revision
+    ):
+        raise ValueError('Database runtime selector is unqualified.')
+    before = candidate_digest('report', revision)
+    resolve_database_pair('report')
+    after = candidate_digest('report', revision)
+    if before != after:
+        raise ValueError('Runtime qualification target changed.')
+    return after
+
+
 @click.command('report-credentials-store')
-@click.option('--action', type=click.Choice(['verify-runtime', 'verify-candidate', 'verify-active']), default='verify-runtime')
+@click.option('--action', type=click.Choice([
+    'verify-runtime', 'verify-candidate', 'verify-active',
+    'verify-database-initial', 'verify-database-runtime',
+]), default='verify-runtime')
+@click.option('--revision', default=None, help='Exact database candidate revision; database actions only.')
 @with_appcontext
-def report_credentials_store(action: str) -> None:
+def report_credentials_store(action: str, revision: str | None = None) -> None:
+    if action in {'verify-database-initial', 'verify-database-runtime'}:
+        if not revision or not re.fullmatch(r'[a-f0-9]{32}', revision):
+            raise click.ClickException('An exact database revision is required.')
+        try:
+            verify = verify_database_initial if action == 'verify-database-initial' else verify_database_runtime
+            digest = verify(revision)
+        except Exception:
+            raise click.ClickException(
+                'Report database qualification failed; review exact proof, profile and operation estate.'
+            ) from None
+        marker = 'INITIAL' if action == 'verify-database-initial' else 'RUNTIME'
+        click.echo(f'REPORT_DATABASE_{marker}=PASS revision={revision} proof={digest}')
+        return
+    if revision is not None:
+        raise click.ClickException('Revision is supported only by database qualification actions.')
     try:
         _, version = selector()
         if action == 'verify-candidate':
