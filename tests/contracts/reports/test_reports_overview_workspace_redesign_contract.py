@@ -291,6 +291,8 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
         loader=FileSystemLoader(ROOT / 'app/templates'),
         autoescape=True,
     )
+    # The shared table module also declares unrelated environment-label macros.
+    env.filters['environment_name'] = lambda value, empty='': value or empty
     env.globals.update(url_for=url_for, current_user=User())
     template = env.from_string(
         '{% import "components/framed_workspace_tabs.html" as framed_workspace_tabs %}'
