@@ -19,8 +19,8 @@ def read() -> str:
 def test_navigator_template_has_valid_jinja_and_keeps_shared_workspace() -> None:
     source = read()
     Environment().parse(source)
-    assert 'components/framed_workspace_tabs.html' in source
-    assert 'framed_workspace_tabs.render_navigation(' in source
+    assert 'components/workspace_tabs.html' in source
+    assert 'workspace_tabs.render_navigation(' in source
     assert 'components/table_label.html' in source
     assert 'components/info_tip.html' not in source
     assert 'xl:grid-cols-12 xl:items-stretch' in source

@@ -79,3 +79,5 @@ Minimal Focus Navigation refinement #5728 (2026-12-01) supersedes both the solid
 Do not use Tab Style 1 to hide blockers, required fields, errors, primary flows, or content that is not a peer workspace section.
 
 Do not create a new tab style only to change color, radius, or icon placement. A new style must represent a meaningfully different information architecture and must be registered in `TAB_STYLES.md`.
+
+Report Storage (`overview`, `integrity`, `retention`) and Data Lifecycle (`policies`, `history`, `storage`) adopt page-owned server Minimal Focus navigation (#5818). Report Storage preserves its normal URL navigation. Data Lifecycle peer navigation replaces `#data-lifecycle-page` through HTMX so the selected peer and Hero refresh together; subordinate domain and history fragment targets remain unchanged.

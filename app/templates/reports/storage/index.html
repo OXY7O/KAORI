@@ -1,6 +1,6 @@
 {% extends "layouts/app.html" %}
 {% import "components/page_hero.html" as page_hero %}
-{% import "components/content_tabs.html" as content_tabs %}
+{% import "components/workspace_tabs.html" as workspace_tabs %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
 {% import "components/operational_callout.html" as operational_callout %}
@@ -13,6 +13,14 @@
     {% set overview_href = url_for('reports.storage', workspace='overview') %}
     {% set integrity_href = url_for('reports.storage', workspace='integrity') %}
     {% set retention_href = url_for('reports.storage', workspace='retention') %}
+    <div class="{{ workspace_tabs.header_band_classes() }} mb-4"
+         data-kaori-page-navigation-header>
+        {{ workspace_tabs.render_navigation([
+            ('overview', 'Storage Overview', 'hard-drive', none, overview_href),
+            ('integrity', 'Integrity & Verification', 'shield-check', none, integrity_href),
+            ('retention', 'Lifecycle Governance', 'archive-restore', none, retention_href)
+            ], payload.workspace, prefix='report-storage', aria_label='Report Storage Sections', header=true) }}
+    </div>
     <div class="space-y-5">
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
@@ -92,17 +100,6 @@
                     </div>
                 </div>
             </header>
-            {{ content_tabs.render_links('report-storage',
-                        [
-                        ('overview', 'Storage Overview', 'hard-drive', overview_href) ,
-            ('integrity', 'Integrity & Verification', 'shield-check', integrity_href),
-            ('retention', 'Lifecycle Governance', 'archive-restore', retention_href)
-            ],
-            payload.workspace,
-            'Report Storage Sections',
-            embedded=true,
-            data_namespace='storage'
-            ) }}
             {% if payload.workspace == 'overview' %}
                 <div class="space-y-4 p-5 sm:p-6"
                      data-storage-overview-layout="dense-posture-grid">

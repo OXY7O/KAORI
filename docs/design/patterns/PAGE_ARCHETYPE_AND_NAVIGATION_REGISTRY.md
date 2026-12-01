@@ -293,3 +293,5 @@ Expected validation:
 - fresh staging Full Admission after merge.
 
 There is no runtime/UI visual baseline change in this workstream. Final Design System v2 human visual UAT remains owned by parent #572.
+
+**Storage route peers (#5818):** Reports → Storage and Operations Center → Data Lifecycle use the page-owned above-Hero Minimal Focus header for their URL-owned peer sections. Configuration, integrity, lifecycle actions and archive posture stay below the Hero; the former embedded Report content and Data Lifecycle framed tabs are superseded.

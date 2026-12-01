@@ -41,8 +41,8 @@ def test_data_lifecycle_uses_shared_workspace_and_archive_history_contract() -> 
     index = read('app/templates/platform_operations/data_lifecycle/index.html')
     history = read('app/templates/platform_operations/data_lifecycle/partials/_history.html')
 
-    assert 'components/framed_workspace_tabs.html' in index
-    assert 'framed_workspace_tabs.render_navigation(' in index
+    assert 'components/workspace_tabs.html' in index
+    assert 'workspace_tabs.render_navigation(' in index
     assert 'role="tablist"' not in index
     assert 'Planned Domains' not in index
     assert 'bg-white' not in index
@@ -132,7 +132,7 @@ def test_data_lifecycle_final_lock_is_release_gated() -> None:
 
 
 
-def test_lifecycle_tab_indicators_and_archive_title_guides_use_existing_authority() -> None:
+def test_lifecycle_minimal_focus_and_archive_title_guides_use_existing_authority() -> None:
     from jinja2 import Environment
 
     index = (ROOT / 'app/templates/platform_operations/data_lifecycle/index.html').read_text(encoding='utf-8')
@@ -145,8 +145,13 @@ def test_lifecycle_tab_indicators_and_archive_title_guides_use_existing_authorit
     for template in (index, history, storage):
         Environment().parse(template)
     tabs = index.split('{% set lifecycle_tabs =', 1)[1].split('%}', 1)[0]
-    assert "lifecycle.enabled_domain_count ~ ' Enabled'" in tabs
-    assert "lifecycle.failed_archive_total ~ ' Attention' if lifecycle.failed_archive_total else none" in tabs
+    assert 'header=true' in index
+    assert 'workspace_tabs.header_band_classes()' in index
+    assert index.index('workspace_tabs.render_navigation(') < index.index('page_hero.shell_classes()')
+    assert "hx_target='#data-lifecycle-page'" in index
+    assert "hx_select='#data-lifecycle-page'" in index
+    assert "lifecycle.enabled_domain_count ~ ' Enabled'" not in tabs
+    assert "lifecycle.failed_archive_total ~ ' Attention' if lifecycle.failed_archive_total else none" not in tabs
     assert "tab='storage'))" in tabs
     assert 'lifecycle.storage' not in tabs
     assert 'history_pagination' not in tabs

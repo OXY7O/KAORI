@@ -52,12 +52,15 @@ def test_storage_page_uses_balanced_hero_and_contract_first_workspace() -> None:
         assert raw_palette not in template
 
 
-def test_storage_workspace_reuses_analytics_style_content_tabs_and_canonical_table_presentation() -> None:
+def test_storage_workspace_reuses_minimal_focus_navigation_and_canonical_table_presentation() -> None:
     template = read('app/templates/reports/storage/index.html')
 
-    assert 'components/content_tabs.html' in template
-    assert 'content_tabs.render_links' in template
-    assert "data_namespace='storage'" in template
+    assert 'components/workspace_tabs.html' in template
+    assert 'workspace_tabs.render_navigation' in template
+    assert 'workspace_tabs.header_band_classes()' in template
+    assert 'header=true' in template
+    assert template.index('workspace_tabs.render_navigation') < template.index('page_hero.shell_classes()')
+    assert 'content_tabs.render_links' not in template
     assert "('overview', 'Storage Overview'" in template
     assert "('integrity', 'Integrity & Verification'" in template
     assert "('retention', 'Lifecycle Governance'" in template
