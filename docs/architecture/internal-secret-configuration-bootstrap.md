@@ -377,6 +377,23 @@ cutover: existing Report artifact references do not identify the destination.
 Keep activation fenced until retained-artifact compatibility, rollback and
 recovery have been separately qualified.
 
+Initial Report S3 activation preflight (#5778) uses the existing committed
+artifact summary on Storage Overview. A Local active backend with zero
+retained S3 and zero unclassified references is a necessary metadata
+condition, not activation approval. Missing or inconsistent counts are
+unqualified. Existing S3 references contain object keys without destination
+identity; their presence requires independent provenance and recovery
+evidence. A successful read from a newly configured bucket does not prove
+historical object identity. Preserve retained Local artifacts and the Local
+reader. No backend selection, artifact rewriting or S3 access is performed
+by this preflight. Before first activation, recheck the exact verified
+revision and destination/trust binding, quiesce writers, qualify consistent
+web/worker/maintenance configuration and independently recoverable rollback.
+Do not use a UI presentation result as an activation receipt. Existing S3
+credential replacement or destination migration needs its own bounded
+admission and historical evidence, following the exact-locator precedent
+in #5688 where applicable.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
