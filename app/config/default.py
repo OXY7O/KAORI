@@ -658,6 +658,7 @@ class Config:
     ARCHIVE_S3_ENDPOINT_URL = _env_optional_str('ARCHIVE_S3_ENDPOINT_URL') or _env_optional_str(
         'REPORT_S3_ENDPOINT_URL'
     )
+    ARCHIVE_S3_CA_BUNDLE = _env_optional_str('ARCHIVE_S3_CA_BUNDLE')
     ARCHIVE_S3_PREFIX = _env_str('ARCHIVE_S3_PREFIX', _env_str('REPORT_S3_PREFIX', '')).strip().strip('/')
     ARCHIVE_S3_FORCE_PATH_STYLE = _env_bool(
         'ARCHIVE_S3_FORCE_PATH_STYLE',

@@ -61,3 +61,15 @@ def test_active_overlay_mounts_only_admitted_consumer_identities():
         assert mounts['/run/kaori/report-openbao/secret-id']['source'].endswith('/' + name + '.secret-id')
         assert all(mount['read_only'] and not mount['bind']['create_host_path'] for mount in mounts.values())
         assert len(mounts) == 3
+
+
+def test_archive_candidate_and_publisher_are_not_normal_runtime_services():
+    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.archive-candidate.yml').read_text())['services']
+    assert set(services) == {'native-archive-candidate', 'native-archive-publisher'}
+    candidate = services['native-archive-candidate']
+    assert candidate['environment']['KAORI_ARCHIVE_NATIVE_CANDIDATE'] == 'true'
+    assert candidate['environment']['ARCHIVE_STORAGE_BACKEND'] == 's3'
+    assert candidate['environment']['ARCHIVE_OPENBAO_SECRET_ID_FILE'] == '/run/kaori/archive-openbao/secret-id'
+    assert all(m['read_only'] for m in candidate['volumes'])
+    assert 'env_file' not in services['native-archive-publisher']
+    assert 'compose.archive-candidate.yml' not in (ROOT / 'deploy/server/native-preflight.sh').read_text()

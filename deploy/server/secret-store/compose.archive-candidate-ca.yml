@@ -1,0 +1,12 @@
+# Private S3 CA for explicit candidate verification only; no normal service mounts.
+services:
+  native-archive-candidate:
+    environment:
+      ARCHIVE_S3_CA_BUNDLE: /run/kaori/archive-s3/ca.crt
+    volumes:
+      - type: bind
+        source: ${KAORI_ARCHIVE_CANDIDATE_CA_FILE:?Supply approved public S3 CA}
+        target: /run/kaori/archive-s3/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false

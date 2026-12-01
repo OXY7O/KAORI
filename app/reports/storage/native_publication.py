@@ -24,7 +24,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_w
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     qualify_archive_s3_credential_payload,
 )
-from app.reports.storage.openbao_credentials import DATA_PATH, METADATA_PATH
+from app.reports.storage.openbao_credentials import DATA_PATH as DATA_PATH, METADATA_PATH as METADATA_PATH
 
 PUBLISH_POLICY = 'kaori-report-storage-publish'
 

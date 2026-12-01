@@ -109,3 +109,14 @@ def test_active_profile_binds_independent_public_keys_and_exact_version(tmp_path
     (tmp_path / 'reports-worker.secret-id').write_bytes((tmp_path / 'web.secret-id').read_bytes())
     with pytest.raises(ValueError):
         parser.active_authority(active, tmp_path, tmp_path / 's3-ca.crt', os.geteuid())
+
+
+def test_archive_candidate_requires_independent_exact_jwt_settings():
+    raw = VALID.replace('ARCHIVE_S3_BUCKET=\n', '').replace('REPORT_', 'ARCHIVE_').replace('role-id', 'kaori-archive-reader-jwt')
+    assert parser.parse_archive_candidate(raw)['ARCHIVE_OPENBAO_VERSION'] == '1'
+    with pytest.raises(ValueError):
+        parser.parse_archive_candidate(raw.replace('kaori-archive-reader-jwt', 'kaori-report-reader-jwt'))
+    with pytest.raises(ValueError):
+        parser.parse_archive_candidate(raw.replace('https://s3.internal', ''))
+    with pytest.raises(ValueError):
+        parser.parse_archive_candidate(raw + 'REPORT_S3_BUCKET=other\n')

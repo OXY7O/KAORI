@@ -1,13 +1,17 @@
 # Fresh install only; caller holds the canonical lock and transient root.
 # All private identities stay on the host outside the checkout, never stdin.
-prepare_native_report_identities() {
-  local directory="/etc/kaori/targets/$project/report-candidate" owner name
+prepare_native_storage_identities() {
+  local scope="$1" owner name
+  [[ "$scope" = report || "$scope" = archive ]] || fail 'unsupported storage identity scope'
+  local directory="/etc/kaori/targets/$project/$scope-candidate"
+  local -a names=(secret-id web.secret-id maintenance-worker.secret-id publisher.pem)
+  if [[ "$scope" = report ]]; then names+=(reports-worker.secret-id); fi
   [[ ! -e "$directory" && ! -L "$directory" ]] || fail 'Report candidate identity custody already exists'
   owner="$(stat -c '%u:%g' "$KAORI_NATIVE_STARTUP_DIR")"
   [[ "$owner" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || fail 'measured runtime UID/GID required'
   command -v openssl >/dev/null || fail 'OpenSSL required for independent signing identities'
   mkdir -m 0700 "$directory" || fail 'Report custody creation failed'
-  for name in secret-id web.secret-id maintenance-worker.secret-id reports-worker.secret-id publisher.pem; do
+  for name in "${names[@]}"; do
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$directory/$name" 2>/dev/null ||
       fail 'Report identity generation failed'
     chmod 0600 "$directory/$name" && chown "$owner" "$directory/$name" ||
@@ -16,12 +20,13 @@ prepare_native_report_identities() {
   python3 -c 'import json,subprocess,sys
 from pathlib import Path
 root=Path(sys.argv[1])
-names=("secret-id","web.secret-id","maintenance-worker.secret-id","reports-worker.secret-id","publisher.pem")
+scope=sys.argv[2]
+names=sys.argv[3:]
 items=[]
 for name in names:
     public=subprocess.check_output(["openssl","pkey","-in",str(root/name),"-pubout"],stderr=subprocess.DEVNULL,text=True)
-    items.append({"scope":"report-publisher" if name=="publisher.pem" else "report","public_key":public})
-print(json.dumps(items))' "$directory"
+    items.append({"scope":scope+"-publisher" if name=="publisher.pem" else scope,"public_key":public})
+print(json.dumps(items))' "$directory" "$scope" "${names[@]}"
 }
 
 # Sourced under canonical native lifecycle lock. No active-profile mutation.

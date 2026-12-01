@@ -138,6 +138,7 @@ def build_artifact_storage_for_backend(
         secret_access_key=secret_access_key,
         prefix=str(s3_prefix or ''),
         force_path_style=parse_bool_config(force_path_style),
+        ca_bundle=current_app.config.get('ARCHIVE_S3_CA_BUNDLE') if profile.name == 'archive' else None,
     )
 
 

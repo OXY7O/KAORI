@@ -21,7 +21,7 @@ def receipt_current(raw: str, expected: str, now: datetime) -> bool:
 
 
 def distinct_readers(paths: list[Path], *, jwt: bool = False) -> bool:
-    if len(paths) not in ((4, 5) if jwt else (4,)):
+    if (jwt and not 4 <= len(paths) <= 16) or (not jwt and len(paths) != 4):
         return False
     values: list[bytes] = []
     identities: set[tuple[int, int]] = set()
@@ -40,7 +40,7 @@ def distinct_readers(paths: list[Path], *, jwt: bool = False) -> bool:
                     return False
                 # DER public identity, not a raw PEM comparison (format changes cannot hide reuse).
                 result = subprocess.run(
-                    ['openssl', 'pkey', '-in', '/dev/stdin', '-pubout', '-outform', 'DER'],
+                    ['openssl', 'pkey', '-in', '/dev/stdin', '-passin', 'pass:', '-pubout', '-outform', 'DER'],
                     input=value + b'\n', stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     timeout=5, check=False,
                 )

@@ -298,6 +298,7 @@ assert_broker_empty() {
   ' || fail 'broker has ready or unacknowledged messages; no purge'
 }
 source "$SCRIPT_DIR/native-report-candidate.sh"
+source "$SCRIPT_DIR/native-archive-candidate.sh"
 source "$SCRIPT_DIR/native-recovery.sh"
 source "$SCRIPT_DIR/native-upgrade.sh"
 source "$SCRIPT_DIR/native-resume-install.sh"
@@ -307,6 +308,8 @@ case "$action" in
   --native-report-verify) verify_native_report_candidate ;;
   --native-report-stage) stage_native_report_activation ;;
   --native-report-activate) activate_native_report ;;
+  --native-archive-publish) publish_native_archive_candidate ;;
+  --native-archive-verify) verify_native_archive_candidate ;;
   --native-backup) capture_native_checkpoint ;;
   --native-restore) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
@@ -339,7 +342,11 @@ case "$action" in
     "${compose[@]}" run --rm --no-deps --pull never -T migrate
     "${compose[@]}" run --rm --no-deps --pull never db-bootstrap-admin
     "${compose[@]}" run --rm --no-deps --pull never -T db-verify
-    reader_manifest=$(prepare_native_report_identities) || fail 'optional Report identity preparation incomplete; preserve target'
+    report_manifest=$(prepare_native_storage_identities report) || fail 'Report identity preparation incomplete; preserve target'
+    archive_manifest=$(prepare_native_storage_identities archive) || fail 'Archive identity preparation incomplete; preserve target'
+    reader_manifest=$(printf '%s\n%s\n' "$report_manifest" "$archive_manifest" | python3 -c 'import json,sys; print(json.dumps(json.loads(sys.stdin.readline())+json.loads(sys.stdin.readline())))') ||
+      fail 'optional public manifest assembly failed'
+    unset report_manifest archive_manifest
     { printf '%s\n' "$bootstrap_root"; printf '%s' "$reader_manifest"; } | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
       flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin
     unset reader_manifest bootstrap_root

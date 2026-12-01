@@ -67,6 +67,24 @@ def parse_candidate(raw: str) -> dict[str, str]:
     return values
 
 
+def parse_archive_candidate(raw: str) -> dict[str, str]:
+    """Reuse the existing storage selector rules without accepting Report settings."""
+    if len(raw) > 8192 or not raw.isascii():
+        raise ValueError('Unqualified Archive candidate settings')
+    translated = []
+    for line in raw.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        if not line.startswith('ARCHIVE_') or line.startswith('ARCHIVE_STORAGE_BACKEND='):
+            raise ValueError('Archive candidate accepts only independent selectors')
+        translated.append('REPORT_' + line.removeprefix('ARCHIVE_'))
+    values = parse_candidate('\n'.join(translated) + '\nARCHIVE_S3_BUCKET=\n')
+    if values['REPORT_OPENBAO_ROLE_ID'] != 'kaori-archive-reader-jwt' or not values['REPORT_S3_ENDPOINT_URL']:
+        raise ValueError('Exact Archive JWT reader and explicit independent HTTPS endpoint required')
+    return {'ARCHIVE_' + key.removeprefix('REPORT_'): value for key, value in values.items()
+            if key.startswith('REPORT_')}
+
+
 def trust_identity(values: dict[str, str], path: Path) -> str:
     if values.get('REPORT_S3_CA_MODE', 'system') == 'system':
         if os.path.lexists(path):
@@ -242,6 +260,16 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) > 1 and sys.argv[1].startswith('active-'):
             active_main(sys.argv[1:])
+            sys.exit(0)
+        if len(sys.argv) == 5 and sys.argv[1] == 'archive-candidate':
+            values = parse_archive_candidate(_private_profile(Path(sys.argv[2])))
+            trust = trust_identity({'REPORT_S3_CA_MODE': values.get('ARCHIVE_S3_CA_MODE', 'system')}, Path(sys.argv[3]))
+            app = app_assignments(_private_profile(Path(sys.argv[4])))
+            if app.get('ARCHIVE_STORAGE_BACKEND') != 'local' or app.get('ARCHIVE_S3_BUCKET'):
+                raise ValueError('Virgin Local Archive required')
+            if app.get('REPORT_STORAGE_BACKEND') == 's3' and app.get('REPORT_S3_BUCKET') == values['ARCHIVE_S3_BUCKET']:
+                raise ValueError('Independent Archive bucket required')
+            print(values['ARCHIVE_OPENBAO_PROVIDER_ID'], values['ARCHIVE_OPENBAO_VERSION'], values['ARCHIVE_OPENBAO_ROLE_ID'], trust)
             sys.exit(0)
         path = Path(sys.argv[1])
         with path.open('rb') as handle:
