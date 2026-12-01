@@ -163,3 +163,54 @@ approved independent authority. No unattended rotation is enabled.
 The operator-assisted lifecycle is accepted; this does not satisfy every
 remaining #5595 acceptance item, official Developer Check, Full Admission,
 staging or production promotion. CI remains HOLD.
+
+
+## Cross-domain lifetime readiness (#5604 / #5690)
+
+The 2026-12-01 Development incident recovered six independent runtime
+readers (three Report, two Archive, one LDAP) with native resolver PASS,
+followed by functional human acceptance. Initial Report AppRole rejection
+also occurred after new delivery, then cleared without a RoleID change;
+expiry is not a proven explanation for every rejection.
+
+Inventory for setup admission:
+
+| Native scope | Active delivery boundary | Lifetime |
+| --- | --- | --- |
+| Canonical registration | Committed encrypted bundled provider connection; not a runtime file | 24h SecretID, service token max 900s |
+| Report | Development workspace, maintenance and reports; native server candidate/staged readers only | 24h SecretID, batch max 300s |
+| Archive | Development workspace and maintenance; native server optional activation not admitted | 24h SecretID, batch max 300s |
+| LDAP instance 1 | Development workspace; native server optional activation not admitted | 24h SecretID, batch max 300s |
+| Startup material | Protected startup files, independently recovered exact KV versions | Not a persistent AppRole reader |
+| Automation | Separately governed credential-use and issuer authority; inventory further admitted consumers before activation | No inferred renewal |
+
+First increment: the operator-only OpenBao runtime expiry observation
+primitive uses the existing TLS transport and independently expected
+native cluster, exact role-specific SecretID lookup, and a bounded
+non-root inspection token. It reports only a scope, cluster, non-secret
+delivery correlation reference and observation/expiry timestamps.
+Observation is current for at most 60 seconds; at or below six hours
+remaining, rotation is due. At zero remaining the current evidence is
+expired. Missing, stale, mismatched, or denied observations are unknown,
+not evidence of health or proof of expiration. The six-hour margin is the
+existing proposed overlap threshold, not an autonomous schedule.
+
+The existing local `kaori-runtime-expiry-check` policy has the three
+Report/Archive/LDAP lookup paths; a separately reviewed operator policy
+must also permit exact token lookup-self and the registration lookup path
+before this primitive can be admitted. Do not silently change existing
+ACLs or grant this authority to application runtime. The actual policy
+definition, independent collector, native delivery binding (including
+registration), operator receipt custody, alert deduplication/delivery and
+unattended issuer qualification are still pending. The correlation
+reference must come from deployment metadata, never a credential hash.
+A successful storage readiness check does not establish expiry.
+
+Native install/start/status/doctor currently do not prove durable optional
+credential readiness; Report candidate verification/staging leaves Local
+active. Keep optional activation and final setup admission fenced until
+lifetime evidence, replacement, recovery, and actual active consumer
+operations across a generation boundary are qualified. Status/doctor
+must remain read-only. Do not extend TTL, store root authority, or
+reintroduce retired ENV credential fallback. #5605 is separately gated
+independent unattended issuer authority, not a new runtime privilege.
