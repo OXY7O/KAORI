@@ -27,7 +27,9 @@ MARKERS = (
     'S3_WRITE_AND_LOCAL_READ', 'S3_CONSUMER_CONVERGENCE', 'LOCAL_WRITE_RETAINED_S3_READ',
     'RETAINED_READER_CONSUMER_CONVERGENCE', 'S3_STRICT_READINESS',
     'RETAINED_READER_STRICT_READINESS', 'S3_RECURRENT_PROFILE_READINESS', 'WRONG_REVISION_DENIED',
-    'WRONG_KEYRING_DENIED', 'ARTIFACT_CLEANUP', 'REPORT_DATABASE_ADAPTER_QUALIFICATION',
+    'WRONG_KEYRING_DENIED', 'RECOVERY_LOCAL_CHECKPOINT', 'RECOVERY_POSTGRES_RESTORE',
+    'RECOVERY_RETAINED_READER', 'RECOVERY_WRONG_KEYRING_DENIED',
+    'ARTIFACT_CLEANUP', 'REPORT_DATABASE_ADAPTER_QUALIFICATION',
 )
 
 
@@ -121,8 +123,8 @@ def main():
         print('FIXTURE_POSTGRES_IMAGE_ID=' + postgres_image, flush=True)
         print('FIXTURE_S3_IMAGE_ID=' + s3_image, flush=True)
         print('FIXTURE_REDIS_IMAGE_ID=' + redis_image, flush=True)
-        inputs = {'db_password': secrets.token_hex(24), 'access_key': secrets.token_hex(16),
-                  'secret_key': secrets.token_hex(24)}
+        inputs = {'db_password': secrets.token_hex(24), 'recovery_password': secrets.token_hex(24),
+                  'access_key': secrets.token_hex(16), 'secret_key': secrets.token_hex(24)}
         stage = 'INTERNAL_NETWORK'
         network_id = checked(['docker', 'network', 'create', '--internal', '--driver', 'bridge',
                               '--label', 'kaori.disposable=' + suffix, name]).decode().strip()
@@ -158,6 +160,12 @@ def main():
                 '--tmpfs', '/var/lib/postgresql/data:rw,nosuid,size=256m',
                 '-e', 'POSTGRES_USER', '-e', 'POSTGRES_DB', '-e', 'POSTGRES_PASSWORD',
             ], postgres_image, [], env=pg_env)
+            recovery_env = {**pg_env, 'POSTGRES_PASSWORD': inputs['recovery_password']}
+            recovery_pg = create('fixture-recovery-db', [
+                '--tmpfs', '/var/lib/postgresql/data:rw,nosuid,size=256m',
+                '-e', 'POSTGRES_USER', '-e', 'POSTGRES_DB', '-e', 'POSTGRES_PASSWORD',
+            ], postgres_image, [], env=recovery_env)
+            require(recovery_pg != pg)
             s3_env = {**os.environ, 'MINIO_ROOT_USER': inputs['access_key'],
                       'MINIO_ROOT_PASSWORD': inputs['secret_key']}
             s3 = create('fixture-s3', [
@@ -170,7 +178,7 @@ def main():
             redis = create('fixture-redis', [
                 '--tmpfs', '/data:rw,nosuid,size=128m',
             ], redis_image, ['redis-server', '--save', '', '--appendonly', 'no'])
-            checked(['docker', 'start', pg, s3, redis])
+            checked(['docker', 'start', pg, recovery_pg, s3, redis])
             stage = 'ISOLATED_APPLICATION'
             app = create('fixture-app', [
                 '--user', '1000:1000', '--read-only', '--cap-drop', 'ALL',
@@ -198,6 +206,7 @@ def main():
             require(checked(['docker', 'exec', redis, 'redis-cli', 'ping']).strip() == b'PONG')
             require(re.search(rb'v=7\.', checked(['docker', 'exec', redis, 'redis-server', '--version'])) is not None)
             await_ready(['docker', 'exec', pg, 'pg_isready', '-h', '127.0.0.1', '-U', 'fixture', '-d', 'fixture'])
+            await_ready(['docker', 'exec', recovery_pg, 'pg_isready', '-h', '127.0.0.1', '-U', 'fixture', '-d', 'fixture'])
             version = checked(['docker', 'exec', pg, 'postgres', '--version']).decode().strip()
             require(re.search(r'PostgreSQL\) 16\.', version) is not None)
             await_ready(['docker', 'exec', app, 'curl', '--noproxy', '*', '--fail', '--silent',
@@ -210,21 +219,47 @@ def main():
                         and all(m['Type'] == 'tmpfs' for m in info['Mounts'])
                         and not any((info['NetworkSettings'].get('Ports') or {}).values()))
             print('DISPOSABLE_PROVIDER_ISOLATION=PASS', flush=True)
+            def run_phase(arguments, data=b''):
+                result = run(['docker', 'exec', '-i', '-w', PRIVATE + '/source', app,
+                              'python', '-m', 'scripts.devcontainer.report_database_fixture', *arguments],
+                             data=data, timeout=720)
+                lines = result.stdout.decode('utf-8', errors='replace').splitlines()
+                for marker in MARKERS:
+                    if marker + '=PASS' in lines:
+                        print(marker + '=PASS', flush=True)
+                if result.returncode != 0:
+                    failures = [line for line in lines if re.fullmatch(
+                        r'REPORT_DATABASE_ADAPTER_QUALIFICATION=FAIL stage=[A-Z0-9_]+', line)]
+                    if failures:
+                        print(failures[-1], flush=True)
+                require(result.returncode == 0)
+                return set(lines)
+
             stage = 'ADAPTER_QUALIFICATION'
-            result = run(['docker', 'exec', '-i', '-w', PRIVATE + '/source', app,
-                          'python', '-m', 'scripts.devcontainer.report_database_fixture'],
-                         data=json.dumps(inputs).encode(), timeout=720)
-            # Do not print raw application/provider logs. Only known fixed markers.
-            lines = result.stdout.decode('utf-8', errors='replace').splitlines()
-            for marker in MARKERS:
-                if marker + '=PASS' in lines:
-                    print(marker + '=PASS', flush=True)
-            if result.returncode != 0:
-                failures = [line for line in lines if re.fullmatch(
-                    r'REPORT_DATABASE_ADAPTER_QUALIFICATION=FAIL stage=[A-Z_]+', line)]
-                if failures:
-                    print(failures[-1], flush=True)
-            require(result.returncode == 0 and all(marker + '=PASS' in lines for marker in MARKERS))
+            lines = run_phase([], json.dumps(inputs).encode())
+            require('RECOVERY_LOCAL_CHECKPOINT=PASS' in lines)
+            stage = 'RECOVERY_POSTGRES_RESTORE'
+            # PostgreSQL 16 client tooling comes from the pinned provider image,
+            # not the development image's possibly older client. Dump bytes are
+            # synthetic and remain in process memory, never printed or exported.
+            empty = checked(['docker', 'exec', recovery_pg, 'psql', '-X', '-At',
+                             '-U', 'fixture', '-d', 'fixture', '-c',
+                             "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"])
+            require(empty.strip() == b'0')
+            dump = checked(['docker', 'exec', pg, 'pg_dump', '-U', 'fixture', '-d', 'fixture',
+                            '--format=custom', '--no-owner', '--no-privileges'], timeout=120)
+            require(dump.startswith(b'PGDMP'))
+            checked(['docker', 'exec', '-i', recovery_pg, 'pg_restore', '-U', 'fixture', '-d', 'fixture',
+                     '--exit-on-error', '--single-transaction', '--no-owner', '--no-privileges'],
+                    data=dump, timeout=120)
+            del dump
+            checked(['docker', 'stop', pg], timeout=60)
+            require(checked(['docker', 'inspect', '--format', '{{.State.Running}}', pg]).strip() == b'false')
+            print('RECOVERY_POSTGRES_RESTORE=PASS', flush=True)
+            lines.add('RECOVERY_POSTGRES_RESTORE=PASS')
+            stage = 'RECOVERY_ADAPTER_QUALIFICATION'
+            lines.update(run_phase(['--recover']))
+            require(all(marker + '=PASS' in lines for marker in MARKERS))
             passed = True
     except Exception:
         print('DISPOSABLE_REPORT_DATABASE_QUALIFICATION=FAIL stage=' + stage, flush=True)

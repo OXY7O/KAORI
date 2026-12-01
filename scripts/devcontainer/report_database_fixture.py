@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tarfile
 from pathlib import Path
 from uuid import uuid4
 
@@ -44,7 +45,7 @@ def mark(name: str) -> None:
     print(name + '=PASS', flush=True)
 
 
-def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
+def make_app(inputs: dict[str, str], backend: str, revision: str = '', *, recovered: bool = False) -> Flask:
     app = Flask(__name__)
     source = 'database' if revision else 'env'
     # Synthetic process declarations only; no inherited deployment config.
@@ -54,9 +55,12 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
         os.environ.pop(key, None)
     os.environ['REPORT_S3_CREDENTIAL_SOURCE'] = source
     os.environ['REPORT_S3_DATABASE_REVISION'] = revision
+    database_host = 'fixture-recovery-db' if recovered else 'fixture-db'
+    password = inputs['recovery_password' if recovered else 'db_password']
+    local_root = ROOT / 'recovered' / 'local' if recovered else ROOT / 'local'
     app.config.update(
         SQLALCHEMY_DATABASE_URI=(
-            'postgresql+psycopg2://fixture:' + inputs['db_password'] + '@fixture-db:5432/fixture'
+            'postgresql+psycopg2://fixture:' + password + '@' + database_host + ':5432/fixture'
         ),
         INTEGRATION_CREDENTIAL_KEY_SOURCE='env',
         INTEGRATION_CREDENTIAL_KEY=inputs['encryption_key'],
@@ -69,8 +73,8 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
         REPORT_S3_PREFIX=PREFIX,
         REPORT_S3_FORCE_PATH_STYLE=True,
         REPORT_S3_CA_BUNDLE=str(ROOT / 'ca.crt'),
-        REPORT_LOCAL_STORAGE_DIR=str(ROOT / 'local'),
-        REPORT_DOWNLOAD_CACHE_DIR=str(ROOT / 'cache'),
+        REPORT_LOCAL_STORAGE_DIR=str(local_root),
+        REPORT_DOWNLOAD_CACHE_DIR=str(ROOT / ('recovered-cache' if recovered else 'cache')),
         ARCHIVE_STORAGE_BACKEND='local',
         ARCHIVE_S3_BUCKET='',
         REDIS_URL='redis://fixture-redis:6379/2',
@@ -122,18 +126,24 @@ def require_initial_denial(revision: str, reason: str) -> None:
         raise ValueError('Initial activation unexpectedly qualified')
 
 
+def clear_ambient_provider_environment() -> None:
+    for key in tuple(os.environ):
+        if key.startswith('AWS_') or key.lower() in {
+            'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'boto_config',
+        }:
+            os.environ.pop(key, None)
+
+
 def main() -> None:
     stage = 'FIXTURE_INPUT'
     try:
         inputs = json.load(sys.stdin)
-        require(set(inputs) == {'db_password', 'access_key', 'secret_key'})
+        require(set(inputs) == {'db_password', 'recovery_password', 'access_key', 'secret_key'})
+        require(inputs['db_password'] != inputs['recovery_password'])
+        os.umask(0o077)
         require(all(isinstance(v, str) and v.isalnum() and 16 <= len(v) <= 64 for v in inputs.values()))
         inputs['encryption_key'] = Fernet.generate_key().decode('ascii')
-        for key in tuple(os.environ):
-            if key.startswith('AWS_') or key.lower() in {
-                'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'boto_config',
-            }:
-                os.environ.pop(key, None)
+        clear_ambient_provider_environment()
         require((ROOT / 'ca.crt').is_file())
         stage = 'REAL_PROVIDER_SETUP'
         client = boto3.client(
@@ -265,6 +275,10 @@ def main() -> None:
             for uri, expected in ((local_uri, local_payload), (s3_uri, s3_payload),
                                   (rollback_uri, rollback_payload)):
                 require(build_report_download_path(uri).read_bytes() == expected)
+            db.session.add(Report(name='Synthetic rollback report', report_type='fixture',
+                                  output_format='txt', status='ready', file_path=rollback_uri,
+                                  file_size_bytes=len(rollback_payload)))
+            db.session.commit()
             mark(stage)
         stage = 'RETAINED_READER_CONSUMER_CONVERGENCE'
         with make_app(inputs, 'local', revision).app_context() as ctx:
@@ -300,11 +314,81 @@ def main() -> None:
                 raise ValueError('Wrong keyring unexpectedly resolved')
             require(build_report_download_path(local_uri).read_bytes() == local_payload)
             mark(stage)
+        stage = 'RECOVERY_LOCAL_CHECKPOINT'
+        # Only synthetic fixture state. No source database password or raw
+        # material is printed; both files live inside the disposable tmpfs.
+        from scripts.devcontainer.report_database_fixture_worker import require_empty_broker
+
+        require_empty_broker()
+        with tarfile.open(ROOT / 'local-checkpoint.tar.gz', 'x:gz') as archive:
+            archive.add(ROOT / 'local', arcname='local')
+        with (ROOT / 'recovery-handoff.json').open('x', encoding='utf-8') as handoff:
+            json.dump({
+                'inputs': inputs, 'revision': revision, 'proof': proof,
+                'artifacts': [[uri, payload.hex()] for uri, payload in (
+                    (local_uri, local_payload), (s3_uri, s3_payload), (rollback_uri, rollback_payload),
+                )],
+            }, handoff)
+        mark(stage)
+    except Exception:
+        print('REPORT_DATABASE_ADAPTER_QUALIFICATION=FAIL stage=' + stage, flush=True)
+        raise SystemExit(1) from None
+
+
+def recover() -> None:
+    """Fresh process, independent restored PostgreSQL and Local root."""
+    stage = 'RECOVERY_RETAINED_READER'
+    try:
+        os.umask(0o077)
+        clear_ambient_provider_environment()
+        handoff = json.loads((ROOT / 'recovery-handoff.json').read_text(encoding='utf-8'))
+        inputs, revision, proof = handoff['inputs'], handoff['revision'], handoff['proof']
+        artifacts = [(uri, bytes.fromhex(payload)) for uri, payload in handoff['artifacts']]
+        target = ROOT / 'recovered'
+        target.mkdir(exist_ok=False)
+        with tarfile.open(ROOT / 'local-checkpoint.tar.gz', 'r:gz') as archive:
+            archive.extractall(target, filter='data')
+        source = target / 'new-report.txt'
+        payload = b'KAORI recovered Local write ' + uuid4().hex.encode()
+        source.write_bytes(payload)
+        with make_app(inputs, 'local', revision, recovered=True).app_context():
+            require(verify_database_runtime(revision, retained_reader=True) == proof)
+            row = latest_candidate(ReportStorageCandidate)
+            require(row is not None and row.revision == revision and row.verified_target_digest == proof)
+            references = {report.file_path for report in db.session.query(Report).all()}
+            require(references == {uri for uri, _ in artifacts})
+            for uri, expected in artifacts:
+                require(build_report_download_path(uri).read_bytes() == expected)
+            new_uri = save_report_file(source, 'recovered-new.txt', content_type='text/plain').uri
+            require(new_uri.startswith('local:'))
+            require(build_report_download_path(new_uri).read_bytes() == payload)
+            mark(stage)
+        stage = 'RECOVERY_WRONG_KEYRING_DENIED'
+        wrong_inputs = {**inputs, 'encryption_key': Fernet.generate_key().decode('ascii')}
+        s3_uri = next(uri for uri, _ in artifacts if uri.startswith('s3:'))
+        with make_app(wrong_inputs, 'local', revision, recovered=True).app_context():
+            try:
+                get_report_storage_backend_for_uri(s3_uri)
+            except RuntimeError as exc:
+                require(str(exc) == 'Database storage credential source is unavailable or unqualified.')
+            else:
+                raise ValueError('Recovered credential accepted wrong keyring')
+            for uri, expected in artifacts:
+                if uri.startswith('local:'):
+                    require(build_report_download_path(uri).read_bytes() == expected)
+            mark(stage)
         stage = 'ARTIFACT_CLEANUP'
-        with make_app(inputs, 'local', revision).app_context():
+        client = boto3.client(
+            's3', endpoint_url=ENDPOINT, region_name='us-east-1',
+            aws_access_key_id=inputs['access_key'], aws_secret_access_key=inputs['secret_key'],
+            verify=str(ROOT / 'ca.crt'),
+            config=Config(s3={'addressing_style': 'path'}, connect_timeout=2, read_timeout=3,
+                          retries={'total_max_attempts': 1}),
+        )
+        with make_app(inputs, 'local', revision, recovered=True).app_context():
             from app.reports.storage.service import parse_report_storage_uri
 
-            for uri in (local_uri, s3_uri, rollback_uri):
+            for uri in [*(uri for uri, _ in artifacts), new_uri]:
                 _, key = parse_report_storage_uri(uri)
                 backend = get_report_storage_backend_for_uri(uri)
                 backend.delete(key)
@@ -319,4 +403,9 @@ def main() -> None:
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['--recover']:
+        recover()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit('Unsupported fixture phase')
