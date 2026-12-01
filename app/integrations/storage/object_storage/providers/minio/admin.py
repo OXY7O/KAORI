@@ -14,7 +14,6 @@ from botocore.credentials import Credentials
 from requests import Response
 
 from app.integrations.storage.object_storage.providers.minio.contracts import MinioQuotaEvidence, MinioUsageEvidence
-
 from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
 
 RequestGet = Callable[..., Response]

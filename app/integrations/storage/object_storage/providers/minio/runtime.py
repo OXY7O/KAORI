@@ -10,7 +10,6 @@ from app.integrations.storage.object_storage.providers.minio.contracts import (
     MinioConnectionError,
     MinioRuntimeProbeResult,
 )
-
 from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
 
 
