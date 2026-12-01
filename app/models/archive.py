@@ -62,6 +62,7 @@ class ArchiveArtifact(db.Model):
     cleanup_deleted_count: Mapped[int] = mapped_column(db.BigInteger, nullable=False, default=0)
 
     storage_backend: Mapped[str | None] = mapped_column(db.String(24), nullable=True, index=True)
+    storage_binding: Mapped[dict[str, Any] | None] = mapped_column(db.JSON(none_as_null=True), nullable=True)
     data_object_key: Mapped[str | None] = mapped_column(db.String(1024), nullable=True)
     manifest_object_key: Mapped[str | None] = mapped_column(db.String(1024), nullable=True)
     data_uri: Mapped[str | None] = mapped_column(db.String(1100), nullable=True)

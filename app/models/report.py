@@ -135,6 +135,8 @@ class Report(db.Model):
         nullable=True,
     )
 
+    storage_binding: Mapped[dict[str, Any] | None] = mapped_column(db.JSON(none_as_null=True), nullable=True)
+
     file_size_bytes: Mapped[int | None] = mapped_column(
         nullable=True,
     )

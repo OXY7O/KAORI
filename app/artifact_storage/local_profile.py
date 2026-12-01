@@ -1,0 +1,131 @@
+"""Qualification of an existing managed Local root without changing its location.
+
+The stored profile is independent of ENV after qualification. This internal
+primitive is not an activation endpoint and does not move historical files.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from flask import current_app
+from sqlalchemy import select
+
+from app.artifact_storage.committed_adapter import require_scoped_key
+from app.artifact_storage.local import LocalArtifactStorage
+from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
+from app.artifact_storage.service import resolve_app_path
+from app.extensions.db import db
+from app.models.storage_runtime import StorageLocalProfile
+from app.platform_operations.notifications.service import stage_operational_activity
+
+
+def _canonical_root(value: str | Path) -> Path:
+    path = Path(value)
+    if not path.is_absolute() or path == Path('/') or path.resolve(strict=True) != path or not path.is_dir():
+        raise ValueError('Managed Local root is unqualified.')
+    if len(str(path)) > 1024:
+        raise ValueError('Managed Local root is unqualified.')
+    return path
+
+
+def local_profile_digest(domain: str, revision: str, root: Path) -> str:
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    return hashlib.sha256(json.dumps(
+        ['local-v1', domain, revision, str(root)], separators=(',', ':'),
+    ).encode()).hexdigest()
+
+
+class CommittedLocalStorage(LocalArtifactStorage):
+    """Reuse Local adapter while rejecting ambiguous object keys."""
+
+    def _resolve_object_key(self, object_key: str) -> Path:
+        require_scoped_key(object_key, '')
+        root = _canonical_root(self.root_dir)
+        path = root / object_key
+        # Never follow a symlink to a different object, even inside the root.
+        if path.resolve() != path:
+            raise ValueError('Committed Local object path is unqualified.')
+        return super()._resolve_object_key(object_key)
+
+
+def require_local_profile(domain: str) -> StorageLocalProfile:
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    row = db.session.scalars(select(StorageLocalProfile).where(
+        StorageLocalProfile.domain == domain,
+    ).execution_options(populate_existing=True)).one_or_none()
+    if row is None or row.verified_digest != local_profile_digest(
+        domain, row.revision, _canonical_root(row.root_dir),
+    ):
+        raise ValueError('Committed Local profile is unqualified.')
+    return row
+
+
+def _verify_local(root: Path) -> None:
+    # Use an isolated private directory under the actual destination filesystem.
+    # Never delete or overwrite any existing artifact or create a new root.
+    with TemporaryDirectory(prefix='.kaori-local-qualification-', dir=root) as target:
+        storage = CommittedLocalStorage(Path(target))
+        with TemporaryDirectory(prefix='kaori-local-source-') as source_dir:
+            source = Path(source_dir) / 'probe'
+            payload = uuid4().hex.encode('ascii')
+            source.write_bytes(payload)
+            stored = storage.save_file(source, 'probe')
+            if (
+                not storage.exists(stored.object_key)
+                or storage.stat(stored.object_key).size_bytes != len(payload)
+                or storage.build_download_path(stored.object_key).read_bytes() != payload
+            ):
+                raise ValueError('Local storage content qualification failed.')
+            storage.delete(stored.object_key)
+            if storage.exists(stored.object_key):
+                raise ValueError('Local storage cleanup qualification failed.')
+
+
+def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageLocalProfile, dict]:
+    """Stage a verified existing root and audit in the caller's transaction.
+
+    Require exclusive ownership and preserve the deployment-managed location.
+    The first migration cannot choose arbitrary paths or relocate artifacts.
+    A previously qualified root cannot be silently replaced.
+    """
+    require_exclusive_runtime_lock(domain)
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    root = _canonical_root(resolve_app_path(
+        current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
+        Path(current_app.instance_path),
+    ))
+    row = db.session.scalars(select(StorageLocalProfile).where(
+        StorageLocalProfile.domain == domain,
+    ).with_for_update().execution_options(populate_existing=True)).one_or_none()
+    if row is not None:
+        if row.root_dir != str(root) or row.verified_digest != local_profile_digest(domain, row.revision, root):
+            raise ValueError('Local root relocation requires a separate recovery workflow.')
+        revision = row.revision
+    else:
+        revision = uuid4().hex
+    _verify_local(root)
+    now = datetime.now(UTC)
+    if row is None:
+        row = StorageLocalProfile(
+            domain=domain, revision=revision, root_dir=str(root),
+            verified_digest=local_profile_digest(domain, revision, root), verified_at=now,
+        )
+        db.session.add(row)
+    else:
+        row.verified_at = now
+    feedback = stage_operational_activity(
+        user_id=actor_id, event_type=f'{domain}_storage_local_qualification', status='success',
+        title='Managed Local Storage Qualified',
+        message='Existing managed Local root passed synthetic write, readback and cleanup. Active backend unchanged.',
+        metadata={'domain': domain, 'revision': revision, 'outcome': 'local_qualified'},
+    )
+    return row, feedback

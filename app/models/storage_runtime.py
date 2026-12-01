@@ -42,3 +42,19 @@ class StorageRuntimeAuthority(db.Model):
     requested_backend: Mapped[str | None] = mapped_column(db.String(16), nullable=True)
     requested_revision: Mapped[str | None] = mapped_column(db.String(32), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False)
+
+
+class StorageLocalProfile(db.Model):
+    """One qualified managed Local root per storage domain; no silent relocation."""
+
+    __tablename__ = 'storage_local_profiles'
+    __table_args__ = (
+        CheckConstraint("domain IN ('report', 'archive')", name='ck_storage_local_domain'),
+        db.UniqueConstraint('revision', name='uq_storage_local_revision'),
+    )
+
+    domain: Mapped[str] = mapped_column(db.String(16), primary_key=True)
+    revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
+    root_dir: Mapped[str] = mapped_column(db.String(1024), nullable=False)
+    verified_digest: Mapped[str] = mapped_column(db.String(64), nullable=False)
+    verified_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False)
