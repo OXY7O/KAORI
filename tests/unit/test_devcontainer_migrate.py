@@ -1,5 +1,4 @@
 """Primary DevContainer migration adapter boundaries (#5747)."""
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
