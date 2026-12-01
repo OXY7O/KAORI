@@ -13,10 +13,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from app.artifact_storage.base import ArtifactStorageBackend
+from app.artifact_storage.base import ArtifactStat, ArtifactStorageBackend, StoredArtifact
 from app.artifact_storage.committed_adapter import open_committed_s3, require_scoped_key
 from app.artifact_storage.database_cutover import require_custodied_generation
 from app.artifact_storage.local_profile import CommittedLocalStorage, require_local_profile
+from app.artifact_storage.runtime_lock import require_runtime_lock
 
 _REVISION = re.compile(r'[a-f0-9]{32}')
 _DIGEST = re.compile(r'[a-f0-9]{64}')
@@ -62,6 +63,7 @@ def open_bound_reader(
     set. The returned adapter is for read-only operations; purge admission
     requires its own lifecycle authorization.
     """
+    require_runtime_lock(domain)
     if not isinstance(binding, dict) or not isinstance(binding.get('revision'), str):
         raise ValueError('Artifact reader binding is missing.')
     expected = build_artifact_binding(domain, backend, revision=binding['revision'], object_keys=object_keys)
@@ -71,21 +73,41 @@ def open_bound_reader(
         row = require_local_profile(domain)
         if row.revision != expected['revision'] or row.verified_digest != expected['target_digest']:
             raise ValueError('Local profile changed.')
-        yield _BoundReader(CommittedLocalStorage(Path(row.root_dir)), set(expected['object_keys']))
+        with _reader_scope(domain, CommittedLocalStorage(Path(row.root_dir)), expected) as reader:
+            yield reader
     else:
-        with open_committed_s3(domain, expected['revision'], cache_root=cache_root) as storage:
-            yield _BoundReader(storage, set(expected['object_keys']))
+        with open_committed_s3(
+            domain, expected['revision'], cache_root=cache_root, expected_digest=expected['target_digest'],
+        ) as storage, _reader_scope(domain, storage, expected) as reader:
+            yield reader
+
+
+@contextmanager
+def _reader_scope(domain: str, storage: ArtifactStorageBackend, identity: dict[str, Any]) -> Iterator[ArtifactStorageBackend]:
+    reader = _BoundReader(domain, storage, set(identity['object_keys']))
+    try:
+        yield reader
+    finally:
+        reader.close()
 
 
 class _BoundReader:
     """Enforce the exact artifact object set, not merely a bucket prefix."""
 
-    def __init__(self, backend: ArtifactStorageBackend, keys: set[str]) -> None:
+    def __init__(self, domain: str, backend: ArtifactStorageBackend, keys: set[str]) -> None:
+        self._domain = domain
+        self._open = True
         self._backend = backend
         self.backend_name = backend.backend_name
         self._keys = keys
 
+    def close(self) -> None:
+        self._open = False
+
     def _key(self, key: str) -> str:
+        require_runtime_lock(self._domain)
+        if not self._open:
+            raise RuntimeError('Artifact reader scope has closed.')
         if key not in self._keys:
             raise ValueError('Object is outside the committed artifact binding.')
         return key
@@ -96,10 +118,10 @@ class _BoundReader:
     def exists(self, object_key: str) -> bool:
         return self._backend.exists(self._key(object_key))
 
-    def stat(self, object_key: str):
+    def stat(self, object_key: str) -> ArtifactStat:
         return self._backend.stat(self._key(object_key))
 
-    def save_file(self, source_path: Path, object_key: str, **kwargs: Any):
+    def save_file(self, source_path: Path, object_key: str, **kwargs: Any) -> StoredArtifact:
         raise RuntimeError('Bound artifact reader is read-only.')
 
     def delete(self, object_key: str) -> None:

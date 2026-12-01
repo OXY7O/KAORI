@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from uuid import uuid4
 
 from flask import current_app
@@ -35,8 +37,8 @@ def _canonical_root(value: str | Path) -> Path:
 
 
 def local_profile_digest(domain: str, revision: str, root: Path) -> str:
-    if domain not in {'report', 'archive'}:
-        raise ValueError('Unsupported storage domain.')
+    if domain not in {'report', 'archive'} or not re.fullmatch(r'[a-f0-9]{32}', revision):
+        raise ValueError('Unqualified Local profile identity.')
     return hashlib.sha256(json.dumps(
         ['local-v1', domain, revision, str(root)], separators=(',', ':'),
     ).encode()).hexdigest()
@@ -89,7 +91,7 @@ def _verify_local(root: Path) -> None:
                 raise ValueError('Local storage cleanup qualification failed.')
 
 
-def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageLocalProfile, dict]:
+def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageLocalProfile, dict[str, Any]]:
     """Stage a verified existing root and audit in the caller's transaction.
 
     Require exclusive ownership and preserve the deployment-managed location.

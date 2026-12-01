@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.artifact_storage import artifact_binding, local_profile
+from app.artifact_storage import artifact_binding, local_profile, runtime_lock
 
 
 def test_local_qualification_preserves_existing_files(tmp_path):
@@ -35,6 +35,7 @@ def test_local_digest_is_domain_specific(tmp_path):
 
 
 def test_binding_is_non_secret_and_exact(monkeypatch, tmp_path):
+    monkeypatch.setattr(artifact_binding, 'require_runtime_lock', Mock())
     row = SimpleNamespace(revision='a' * 32, verified_digest='b' * 64, root_dir=str(tmp_path))
     monkeypatch.setattr(artifact_binding, 'require_local_profile', lambda *_: row)
     (tmp_path / 'report.pdf').write_bytes(b'content')
@@ -51,6 +52,8 @@ def test_binding_is_non_secret_and_exact(monkeypatch, tmp_path):
         with pytest.raises(RuntimeError):
             reader.delete('report.pdf')
     assert (tmp_path / 'report.pdf').exists()
+    with pytest.raises(RuntimeError, match='scope has closed'):
+        reader.exists('report.pdf')
 
 
 @pytest.mark.parametrize('change', [
@@ -58,6 +61,7 @@ def test_binding_is_non_secret_and_exact(monkeypatch, tmp_path):
     {'object_keys': ['other.pdf']}, {'schema_version': True}, {'backend': 's3'},
 ])
 def test_binding_mismatch_denied_before_open(monkeypatch, tmp_path, change):
+    monkeypatch.setattr(artifact_binding, 'require_runtime_lock', Mock())
     row = SimpleNamespace(revision='a' * 32, verified_digest='b' * 64, root_dir=str(tmp_path))
     monkeypatch.setattr(artifact_binding, 'require_local_profile', lambda *_: row)
     binding = artifact_binding.build_artifact_binding(
@@ -80,3 +84,14 @@ def test_s3_binding_rejects_foreign_prefix(monkeypatch):
         artifact_binding.build_artifact_binding(
             'archive', 's3', revision='a' * 32, object_keys=['report/file'],
         )
+
+
+def test_reader_denied_without_runtime_ownership(monkeypatch, tmp_path):
+    load = Mock()
+    monkeypatch.setattr(artifact_binding, 'require_local_profile', load)
+    with pytest.raises(runtime_lock.StorageRuntimeBusy):
+        with artifact_binding.open_bound_reader(
+            'report', 'local', {}, object_keys=['report.pdf'], cache_root=tmp_path,
+        ):
+            pytest.fail('Reader opened without runtime ownership')
+    load.assert_not_called()
