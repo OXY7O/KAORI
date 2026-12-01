@@ -28,7 +28,9 @@ Typical uses:
 - each panel uses the matching `role="tabpanel"` and `aria-labelledby`;
 - state is URL-backed so refresh, browser history, and shared links preserve the active domain;
 - optional compact badges may show environment, readiness, runtime posture, target count, or scope count;
-- badge IDs follow `<prefix>-<key>-tab-badge` so HTMX OOB updates remain provider-neutral.
+- client badge IDs follow `<prefix>-<key>-tab-badge` so HTMX OOB updates remain provider-neutral; server navigation retains `<prefix>-<key>-nav-badge` and server-owned refresh.
+- client and server framed variants share compact badge geometry (`min-h-6`, `px-2`, rounded border, semibold text), active Violet/soft and inactive neutral/card tones; server links retain `aria-current`, normal href navigation and HTMX rather than Alpine tab semantics.
+- Access uses these framed variants for its existing multi-section workspaces; Authentication Security places its framed navigation below Hero while keeping the previously accepted flat assurance/control cards. Access semantic indicators remain count-free per #5718.
 
 ## Adapter ownership
 

@@ -22,8 +22,8 @@ def test_template_parses_and_reuses_existing_kaori_shared_components() -> None:
     Environment().parse(source)
     assert 'components/page_hero.html' in source
     assert 'components/table_label.html' in source
-    assert 'components/workspace_tabs.html' in source
-    assert 'workspace_tabs.render_navigation(' in source
+    assert 'components/framed_workspace_tabs.html' in source
+    assert 'framed_tabs.render_navigation(' in source
     assert 'authentication-security-page' in source
 
 
