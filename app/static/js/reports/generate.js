@@ -329,8 +329,18 @@
                     ...labels.map(function (label) {
                         const item = document.createElement('li')
                         item.className =
-                            'min-w-0 break-words rounded-md border border-outline-subtle bg-surface-subtle px-3 py-2 text-xs leading-5 text-content-secondary'
-                        item.textContent = label
+                            'flex min-w-0 max-w-full items-start gap-1.5 text-xs leading-5 text-content-secondary'
+                        if (selectedLabels.length) {
+                            const marker = document.createElement('i')
+                            marker.setAttribute('data-lucide', 'check')
+                            marker.setAttribute('aria-hidden', 'true')
+                            marker.className = 'mt-0.5 h-3.5 w-3.5 shrink-0 text-kaori-primary'
+                            item.appendChild(marker)
+                        }
+                        const name = document.createElement('span')
+                        name.className = 'min-w-0 break-words'
+                        name.textContent = label
+                        item.appendChild(name)
                         return item
                     })
                 )

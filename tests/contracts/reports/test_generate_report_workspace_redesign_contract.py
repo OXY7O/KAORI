@@ -556,7 +556,7 @@ def test_generate_review_guidance_and_readiness_glyphs_survive_runtime_updates()
     assert 'for section in payload.selected_section_options' in source
     assert 'previewIncludedSections.replaceChildren(' in runtime
     assert "document.createElement('li')" in runtime
-    assert 'item.textContent = label' in runtime
+    assert 'name.textContent = label' in runtime
     assert 'previewIncludedSections.textContent =' not in runtime
     assert 'data-readiness-glyph="normal"' in source
     assert 'data-readiness-glyph="warning"' in source
@@ -585,9 +585,32 @@ def test_generate_composition_uses_full_width_contracts_and_review() -> None:
     assert 'sm:grid-cols-2 xl:grid-cols-4' in source
     assert 'Only published sections are accepted; revalidated before queueing.' in source
     assert 'list-disc' not in source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
-    tile = (
-        'min-w-0 break-words rounded-md border border-outline-subtle '
-        'bg-surface-subtle px-3 py-2 text-xs leading-5 text-content-secondary'
+    item = (
+        'flex min-w-0 max-w-full items-start gap-1.5 '
+        'text-xs leading-5 text-content-secondary'
     )
-    assert tile in source
-    assert tile in runtime
+    assert item in source
+    assert item in runtime
+
+
+def test_generate_aligns_contract_inputs_and_wraps_read_only_section_checklist() -> None:
+    from jinja2 import Environment
+
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    Environment().parse(source)
+    step = source.split('data-wizard-panel="1">', 1)[1].split('</section>', 1)[0]
+    label_row = 'flex min-h-6 items-center gap-2 text-sm font-semibold text-content-primary'
+    assert step.count(label_row) == 2
+    assert 'All Namespaces uses cluster-wide committed inventory.' in source
+    checklist = source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
+    assert 'role="list"' in checklist
+    assert 'flex flex-wrap items-start gap-x-6 gap-y-2' in checklist
+    assert 'grid-cols-' not in checklist
+    assert 'rounded-md border' not in checklist
+    assert 'data-lucide="check"' in checklist
+    assert "marker.setAttribute('data-lucide', 'check')" in runtime
+    assert "marker.setAttribute('aria-hidden', 'true')" in runtime
+    assert 'if (selectedLabels.length)' in runtime
+    assert 'No sections selected.' in checklist
+    assert 'No sections selected.' in runtime
