@@ -770,6 +770,93 @@ OpenBao paired native checkpoint recovery, full server profile
 replacement, production ACL or deployment admission. The governed
 database-selector fence remains intact.
 
+### Coordinated Report database candidate transition (#5813)
+
+The accepted 26/26 disposable run at `820aee02f872d83188090e937927338de1398b10`
+qualifies the application credential/adapter, Redis readiness and separate
+PostgreSQL/Local artifact recovery. It does not authorize production cutover.
+This trial reuses the existing native lifecycle and is restricted to an
+independently restored, isolated native server candidate whose predecessor
+is still stopped and fenced by the existing paired native recovery contract.
+Use the exact clean review source, locally available immutable matching
+application image, and the same approved, independent Report HTTPS bucket
+with system trust and Local Archive. Do not use an active production host.
+
+The consolidated operator sequence is:
+
+1. Prepare/install the isolated source with the existing native setup command
+   and exact immutable identity. Use the Report Storage UI to save and verify
+   the independent database candidate; create and download a Local report.
+2. Capture its paired checkpoint (`--native-backup`). Independently prepare
+   a different virgin target using the existing `./kaori prepare-recovery
+   --environment staging --qualification` path, original protected custody
+   and checkpoint. Restore with `--native-restore`; verify native startup,
+   UI login, committed candidate, and historical Local download. Keep the
+   original source fenced; never resume both targets.
+3. On the restored target only, select its canonical deploy.env and same
+   exact image, source SHA, release version and verified Report revision.
+   Fence external writers before each mutation. The following actions
+   each require their existing private interactive confirmation/unseal as
+   applicable. Preserve original checkpoint and independent custody.
+
+```bash
+sudo --preserve-env=KAORI_DEPLOY_ENV_FILE bash deploy/server/deploy.sh \
+  --native-report-database-prepare "$IMAGE" "$SOURCE_SHA" "$RELEASE_VERSION" "$REVISION"
+sudo --preserve-env=KAORI_DEPLOY_ENV_FILE bash deploy/server/deploy.sh \
+  --native-report-database-activate "$IMAGE" "$SOURCE_SHA" "$RELEASE_VERSION" "$REVISION"
+```
+
+Activation revalidates the stopped receipt inside the lifecycle lock and
+requires the protected restored-data/material lineage, predecessor fence
+and stopped predecessor inventory. It preserves the original profile,
+binds pending state to the exact paired profiles, source, image, proof
+and checkpoint; restarts only infrastructure first and verifies original
+native material and fresh initial proof. Atomic profile replacement is
+followed by explicit isolated production-environment validation, bounded
+retained artifact download (up to 500 references), scoped Redis invalidation,
+maintenance-worker registry admission, fresh canonical strong readback and
+exact shared Redis publication. Only then are web and the other workers
+recreated, followed by Beat and final verification. The original forward
+receipt is retained. No governed release receipt is written.
+
+4. In the restored candidate UI, generate/download an actual new S3 report,
+   verify the earlier Local report, readiness and operational job history.
+   Keep the S3 artifacts and destination unchanged. Quiesce the operation
+   estate; fence external writers again. Execute the bounded retained-reader
+   rollback on that running candidate:
+
+```bash
+sudo --preserve-env=KAORI_DEPLOY_ENV_FILE bash deploy/server/deploy.sh \
+  --native-report-database-rollback "$IMAGE" "$SOURCE_SHA" "$RELEASE_VERSION" "$REVISION"
+```
+
+Rollback requires an actual historical S3 reference and successful retained
+artifact reads. It captures a **new** paired checkpoint under the S3 profile,
+drains/stops the target, rechecks the exact estate and switches only to
+the paired Local-write/retained-S3-reader profile. It never restores the
+pre-S3 database or falls back to ENV-only Local. Repeat actual new Local
+generation/download and both historical downloads; collect sanitized
+verification/transition markers and human acceptance.
+
+Expected activation and rollback markers:
+`REPORT_DATABASE_CANDIDATE_TRANSITION=PASS mode=s3-write` and
+`REPORT_DATABASE_CANDIDATE_TRANSITION=PASS mode=local-write-retain-s3`.
+The readback, retained estate, readiness and consumer markers must also pass.
+Pending state is written before profile mutation; failure attempts to stop
+application writers and preserves the pending receipt, both profile files,
+checkpoint payloads and broker. Keep the external fence, inspect actual
+container state and do not replay or manually remove receipts.
+
+The default production validator continues to deny database selectors.
+Native preflight admits only the exact protected pending/committed Report
+candidate receipt, not an environment opt-out; Archive remains fenced.
+After database selection, ordinary lifecycle is intentionally restricted to
+doctor, stop and the one forward-to-retained rollback. Do not stop and
+expect ordinary restart; active-database native backup/restore, later
+upgrade, general rotation, off-host custody and recovery after a failed
+transaction are not yet admitted. This is a bounded qualification, not
+a production deployment or a replacement for Full Admission.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
