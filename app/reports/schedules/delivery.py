@@ -13,6 +13,7 @@ def get_scheduler_context(
     return [
         {
             'label': 'Database Schedule',
+            'compact_description': 'Schedule contract and timing stored.',
             'description': (
                 'Cadence, scope, sections, owner, configured channel identities, '
                 'and next run time are stored with each schedule.'
@@ -30,6 +31,7 @@ def get_scheduler_context(
         },
         {
             'label': 'Artifact Storage',
+            'compact_description': 'Report artifact storage is writable.' if storage_context.get('ready') else '',
             'description': str(storage_context['description']),
             'status': str(storage_context['status']),
             'tone': 'normal' if storage_context['status'] == 'Ready' else 'warning',
@@ -37,6 +39,7 @@ def get_scheduler_context(
         },
         {
             'label': 'Notification Channels',
+            'compact_description': 'Managed in Integrations.',
             'description': (
                 'Reusable Telegram, email, and Microsoft Teams destinations are managed under Integrations.'
             ),

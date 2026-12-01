@@ -552,7 +552,14 @@
                                             <p class="text-xs font-semibold text-content-primary">{{ item.label }}</p>
                                             {{ table_label.status_indicator_label(item.status, item.tone) }}
                                         </div>
-                                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ item.description }}</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-muted">
+                                            {% if item.compact_description %}
+                                                <span aria-hidden="true" title="{{ item.description }}">{{ item.compact_description }}</span>
+                                                <span class="sr-only">{{ item.description }}</span>
+                                            {% else %}
+                                                {{ item.description }}
+                                            {% endif %}
+                                        </p>
                                     </div>
                                 </div>
                             {% endfor %}
