@@ -120,3 +120,37 @@ def test_archive_candidate_requires_independent_exact_jwt_settings():
         parser.parse_archive_candidate(raw.replace('https://s3.internal', ''))
     with pytest.raises(ValueError):
         parser.parse_archive_candidate(raw + 'REPORT_S3_BUCKET=other\n')
+
+
+def test_archive_activation_keeps_existing_report_authority(tmp_path):
+    import os
+
+    report = tmp_path / 'report'
+    archive = tmp_path / 'archive'
+    for directory, consumers in ((report, parser.CONSUMERS), (archive, parser.ARCHIVE_CONSUMERS)):
+        directory.mkdir()
+        for name in consumers:
+            key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+            path = directory / (name + '.secret-id')
+            path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()))
+            path.chmod(0o600)
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    raw = 'REPORT_STORAGE_BACKEND=local\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
+    report_settings = parser.parse_candidate(VALID.replace('role-id', 'kaori-report-reader-jwt'))
+    report_profile = parser.build_active_profile(raw, report_settings, cluster, report, os.geteuid())
+    old = parser.active_authority(report_profile, report, report / 's3-ca.crt', os.geteuid())
+    archive_settings = parser.parse_archive_candidate(
+        VALID.replace('ARCHIVE_S3_BUCKET=\n', '').replace('REPORT_', 'ARCHIVE_')
+        .replace('role-id', 'kaori-archive-reader-jwt').replace('test-reports', 'test-archives'))
+    active = parser.build_archive_active_profile(report_profile, archive_settings, cluster, archive, os.geteuid())
+    assert parser.active_authority(active, report, report / 's3-ca.crt', os.geteuid()) == old
+    authority = parser.archive_active_authority(active, archive, archive / 's3-ca.crt', os.geteuid())
+    assert authority['cluster_id'] == cluster
+    assert len(authority['readers']) == 2
+    with pytest.raises(ValueError):
+        parser.archive_active_authority(active.replace('test-archives', 'test-reports'), archive,
+                                        archive / 's3-ca.crt', os.geteuid())
+    (archive / 'web.secret-id').write_bytes((report / 'web.secret-id').read_bytes())
+    with pytest.raises(ValueError):
+        parser.archive_active_authority(active, archive, archive / 's3-ca.crt', os.geteuid())

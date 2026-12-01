@@ -16,24 +16,28 @@ from app.artifact_storage.openbao_credentials import (
 
 
 @click.command('archive-credentials-store')
-@click.option('--action', type=click.Choice(['verify-runtime', 'verify-candidate']), default='verify-runtime')
+@click.option('--action', type=click.Choice(['verify-runtime', 'verify-candidate', 'verify-active']), default='verify-runtime')
 @with_appcontext
 def archive_credentials_store(action: str) -> None:
     try:
         _, version = selector()
-        if action == 'verify-candidate':
+        if action in ('verify-candidate', 'verify-active'):
             from sqlalchemy import or_, select
             from app.extensions.db import db
             from app.models.archive import ArchiveArtifact
             from app.artifact_storage.service import build_artifact_storage
 
-            if (os.getenv('KAORI_ARCHIVE_NATIVE_CANDIDATE') != 'true'
-                    or current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 's3'
-                    or db.session.scalar(select(ArchiveArtifact.id).where(or_(
-                        ArchiveArtifact.storage_backend == 's3',
-                        ArchiveArtifact.data_uri.like('s3:%'), ArchiveArtifact.manifest_uri.like('s3:%'),
-                    )).limit(1)) is not None):
-                raise ValueError('Virgin Archive candidate required')
+            if current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 's3':
+                raise ValueError('Archive S3 required')
+            if action == 'verify-candidate':
+                if (os.getenv('KAORI_ARCHIVE_NATIVE_CANDIDATE') != 'true'
+                        or db.session.scalar(select(ArchiveArtifact.id).where(or_(
+                            ArchiveArtifact.storage_backend == 's3',
+                            ArchiveArtifact.data_uri.like('s3:%'), ArchiveArtifact.manifest_uri.like('s3:%'),
+                        )).limit(1)) is not None):
+                    raise ValueError('Virgin Archive candidate required')
+            elif os.getenv('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true':
+                raise ValueError('Admitted active Archive required')
             backend = build_artifact_storage('archive')
             with TemporaryDirectory() as directory:
                 source = Path(directory) / 'verification.txt'

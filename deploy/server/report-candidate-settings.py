@@ -125,6 +125,15 @@ ACTIVE_KEYS = {
     *READER_KEYS.values(),
 }
 ACTIVE_SCHEMA = 'kaori.report.native-active.v1'
+ARCHIVE_CONSUMERS = ('web', 'maintenance-worker')
+ARCHIVE_READER_KEYS = {name: 'KAORI_ARCHIVE_NATIVE_' + name.upper().replace('-', '_') + '_PUBLIC_SHA256'
+                       for name in ARCHIVE_CONSUMERS}
+ARCHIVE_KEYS = frozenset('ARCHIVE_' + key.removeprefix('REPORT_') for key in KEYS if key.startswith('REPORT_'))
+ARCHIVE_ACTIVE_KEYS = {
+    'KAORI_ARCHIVE_NATIVE_ACTIVE', 'KAORI_ARCHIVE_NATIVE_CLUSTER_ID', 'KAORI_ARCHIVE_NATIVE_S3_CA',
+    'ARCHIVE_OPENBAO_SECRET_ID_FILE', 'ARCHIVE_S3_CA_BUNDLE', 'ARCHIVE_S3_CREDENTIAL_SOURCE',
+    'ARCHIVE_S3_CA_MODE', *ARCHIVE_READER_KEYS.values(),
+}
 
 
 def app_assignments(raw: str) -> dict[str, str]:
@@ -167,7 +176,6 @@ def active_authority(raw: str, readers: Path, ca: Path, owner: int) -> dict[str,
     if (values.get('KAORI_REPORT_NATIVE_ACTIVE') != 'true' or values.get('REPORT_STORAGE_BACKEND') != 's3'
             or values.get('REPORT_S3_CREDENTIAL_SOURCE') != 'openbao'
             or values.get('REPORT_OPENBAO_SECRET_ID_FILE') != '/run/kaori/report-openbao/secret-id'
-            or values.get('ARCHIVE_STORAGE_BACKEND') != 'local'
             or values.get('REPORT_OPENBAO_ROLE_ID') != 'kaori-report-reader-jwt'
             or values.get('AWS_CA_BUNDLE') or values.get('REPORT_S3_ACCESS_KEY_ID')
             or values.get('REPORT_S3_SECRET_ACCESS_KEY')):
@@ -175,8 +183,18 @@ def active_authority(raw: str, readers: Path, ca: Path, owner: int) -> dict[str,
     cluster = values['KAORI_REPORT_NATIVE_CLUSTER_ID']
     if str(UUID(cluster)) != cluster:
         raise ValueError('Unqualified active cluster')
-    candidate = parse_candidate(''.join(f'{key}={values[key]}\n' for key in sorted(KEYS)) +
-                                f"REPORT_S3_CA_MODE={values['REPORT_S3_CA_MODE']}\n")
+    if values.get('ARCHIVE_STORAGE_BACKEND') == 's3':
+        if (values.get('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true'
+                or values.get('KAORI_ARCHIVE_NATIVE_CLUSTER_ID') != cluster
+                or values.get('ARCHIVE_S3_CREDENTIAL_SOURCE') != 'openbao'
+                or values.get('ARCHIVE_S3_BUCKET') in ('', values['REPORT_S3_BUCKET'])):
+            raise ValueError('Independent Archive active profile required')
+    elif values.get('ARCHIVE_STORAGE_BACKEND') != 'local' or values.get('ARCHIVE_S3_BUCKET'):
+        raise ValueError('Unqualified Archive profile')
+    # Keep the committed Report authority schema stable: its empty Archive
+    # selector is the original candidate fence, not Archive runtime authority.
+    candidate = parse_candidate(''.join(f'{key}={values[key]}\n' for key in sorted(KEYS - {'ARCHIVE_S3_BUCKET'})) +
+                                f"ARCHIVE_S3_BUCKET=\nREPORT_S3_CA_MODE={values['REPORT_S3_CA_MODE']}\n")
     trust = trust_identity(candidate, ca)
     if trust != 'system' and ca.stat().st_size > 16384:
         raise ValueError('Active Report public CA exceeds authority-file bound')
@@ -213,6 +231,64 @@ def build_active_profile(raw: str, candidate: dict[str, str], cluster: str, read
     return result
 
 
+def archive_active_authority(raw: str, readers: Path, ca: Path, owner: int) -> dict[str, object]:
+    values = app_assignments(raw)
+    if (values.get('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true' or values.get('ARCHIVE_STORAGE_BACKEND') != 's3'
+            or values.get('ARCHIVE_S3_CREDENTIAL_SOURCE') != 'openbao'
+            or values.get('ARCHIVE_OPENBAO_SECRET_ID_FILE') != '/run/kaori/archive-openbao/secret-id'
+            or values.get('ARCHIVE_OPENBAO_ROLE_ID') != 'kaori-archive-reader-jwt'
+            or values.get('AWS_CA_BUNDLE') or values.get('ARCHIVE_S3_ACCESS_KEY_ID')
+            or values.get('ARCHIVE_S3_SECRET_ACCESS_KEY')):
+        raise ValueError('Unqualified active Archive profile')
+    cluster = values['KAORI_ARCHIVE_NATIVE_CLUSTER_ID']
+    if str(UUID(cluster)) != cluster:
+        raise ValueError('Unqualified Archive cluster')
+    candidate = parse_archive_candidate(''.join(f'{key}={values[key]}\n' for key in sorted(ARCHIVE_KEYS)) +
+                                        f"ARCHIVE_S3_CA_MODE={values['ARCHIVE_S3_CA_MODE']}\n")
+    if values.get('REPORT_STORAGE_BACKEND') == 's3':
+        if (values.get('KAORI_REPORT_NATIVE_ACTIVE') != 'true'
+                or values.get('KAORI_REPORT_NATIVE_CLUSTER_ID') != cluster
+                or values.get('REPORT_S3_BUCKET') == candidate['ARCHIVE_S3_BUCKET']):
+            raise ValueError('Independent Report profile required')
+    elif values.get('REPORT_STORAGE_BACKEND') != 'local':
+        raise ValueError('Unqualified Report backend')
+    trust = trust_identity({'REPORT_S3_CA_MODE': candidate['ARCHIVE_S3_CA_MODE']}, ca)
+    if trust != 'system' and ca.stat().st_size > 16384:
+        raise ValueError('Archive public CA exceeds authority-file bound')
+    if (values.get('KAORI_ARCHIVE_NATIVE_S3_CA') != trust
+            or values.get('ARCHIVE_S3_CA_BUNDLE') != ('' if trust == 'system' else '/run/kaori/archive-active/s3-ca.crt')):
+        raise ValueError('Archive trust differs')
+    digests = {name: public_identity(readers / (name + '.secret-id'), owner) for name in ARCHIVE_CONSUMERS}
+    if (len(set(digests.values())) != len(ARCHIVE_CONSUMERS)
+            or any(values.get(ARCHIVE_READER_KEYS[name]) != digest for name, digest in digests.items())
+            or set(digests.values()) & {values.get(key) for key in READER_KEYS.values()}):
+        raise ValueError('Archive reader identity differs or is shared with Report')
+    return {'schema': 'kaori.archive.native-active.v1', 'cluster_id': cluster, 'settings': candidate,
+            'readers': digests, 'trust': trust}
+
+
+def build_archive_active_profile(raw: str, candidate: dict[str, str], cluster: str, readers: Path, owner: int) -> str:
+    values = app_assignments(raw)
+    if (values.get('ARCHIVE_STORAGE_BACKEND') != 'local' or values.get('ARCHIVE_S3_BUCKET')
+            or any(key in values for key in ARCHIVE_ACTIVE_KEYS)
+            or any(key.startswith('ARCHIVE_OPENBAO_') for key in values)
+            or candidate.get('ARCHIVE_OPENBAO_ROLE_ID') != 'kaori-archive-reader-jwt'):
+        raise ValueError('Virgin Local Archive required')
+    trust = trust_identity({'REPORT_S3_CA_MODE': candidate.get('ARCHIVE_S3_CA_MODE', 'system')}, readers / 's3-ca.crt')
+    updates = {**candidate, 'ARCHIVE_S3_CA_MODE': candidate.get('ARCHIVE_S3_CA_MODE', 'system'),
+               'ARCHIVE_STORAGE_BACKEND': 's3', 'ARCHIVE_S3_CREDENTIAL_SOURCE': 'openbao',
+               'ARCHIVE_OPENBAO_SECRET_ID_FILE': '/run/kaori/archive-openbao/secret-id',
+               'ARCHIVE_S3_CA_BUNDLE': '' if trust == 'system' else '/run/kaori/archive-active/s3-ca.crt',
+               'KAORI_ARCHIVE_NATIVE_ACTIVE': 'true', 'KAORI_ARCHIVE_NATIVE_CLUSTER_ID': cluster,
+               'KAORI_ARCHIVE_NATIVE_S3_CA': trust}
+    updates.update({key: public_identity(readers / (name + '.secret-id'), owner)
+                    for name, key in ARCHIVE_READER_KEYS.items()})
+    lines = [line for line in raw.splitlines() if line.partition('=')[0] not in updates]
+    result = '\n'.join(lines) + '\n' + ''.join(f'{key}={value}\n' for key, value in sorted(updates.items()))
+    archive_active_authority(result, readers, readers / 's3-ca.crt', owner)
+    return result
+
+
 def _private_profile(path: Path) -> str:
     if not path.is_absolute() or path.resolve() != path:
         raise ValueError('Noncanonical application profile')
@@ -230,14 +306,18 @@ def _authority_json(authority: dict[str, object]) -> str:
 
 
 def active_main(args: list[str]) -> None:
-    mode = args[0]
+    archive = args[0].startswith('archive-')
+    mode = args[0].removeprefix('archive-') if archive else args[0]
+    parser = parse_archive_candidate if archive else parse_candidate
+    builder = build_archive_active_profile if archive else build_active_profile
+    derive = archive_active_authority if archive else active_authority
     if mode == 'active-build' and len(args) == 6:
         _, app, settings, cluster, directory, owner = args
-        candidate = parse_candidate(_private_profile(Path(settings)))
-        print(build_active_profile(_private_profile(Path(app)), candidate, cluster, Path(directory), int(owner)), end='')
+        candidate = parser(_private_profile(Path(settings)))
+        print(builder(_private_profile(Path(app)), candidate, cluster, Path(directory), int(owner)), end='')
     elif mode in ('active-authority', 'active-verify') and len(args) == (5 if mode == 'active-authority' else 6):
         _, app, directory, ca, owner, *rest = args
-        authority = active_authority(_private_profile(Path(app)), Path(directory), Path(ca), int(owner))
+        authority = derive(_private_profile(Path(app)), Path(directory), Path(ca), int(owner))
         expected = _authority_json(authority)
         if mode == 'active-authority':
             print(expected, end='')
@@ -258,7 +338,7 @@ def active_main(args: list[str]) -> None:
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) > 1 and sys.argv[1].startswith('active-'):
+        if len(sys.argv) > 1 and sys.argv[1].startswith(('active-', 'archive-active-')):
             active_main(sys.argv[1:])
             sys.exit(0)
         if len(sys.argv) == 5 and sys.argv[1] == 'archive-candidate':

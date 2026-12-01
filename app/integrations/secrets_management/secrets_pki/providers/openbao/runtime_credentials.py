@@ -28,8 +28,8 @@ def _deny() -> SecretProviderError:
     return SecretProviderError('Exact internal OpenBao credential scope is unqualified.')
 
 
-def registered_target(provider_id: int, *, archive_candidate: bool = False) -> OpenBaoInstance:
-    if not local_provider_enabled() and not (archive_candidate and internal_provider_enabled()):
+def registered_target(provider_id: int, *, archive_server: bool = False) -> OpenBaoInstance:
+    if not local_provider_enabled() and not (archive_server and internal_provider_enabled()):
         raise _deny()
     row = db.session.execute(
         select(OpenBaoInstance)
