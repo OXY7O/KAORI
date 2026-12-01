@@ -14,7 +14,6 @@ from app.access.authentication.identity_provider.catalog import (
     provider_definition,
 )
 from app.access.authentication.identity_provider.configuration import (
-    apply_identity_provider_configuration,
     validate_identity_provider,
 )
 from app.access.authentication.identity_provider.credential_source import credential_source
@@ -50,6 +49,7 @@ from app.access.identity_providers.service import (
     commit_identity_projection,
     create_identity_provider,
     database_credential_candidate,
+    legacy_credential_candidate,
     normalize_provider_filters,
     provider_default_role_assignment_error,
     rollback_identity_provider_transaction,
@@ -129,6 +129,7 @@ def create():
                 configuration_from_form(form), service_secret=form.submitted_service_credential()
             )
         except (IdentityProviderCredentialError, ExternalProviderError, SsoProviderError, SsoAdmissionError):
+            rollback_identity_provider_transaction()
             form.key.errors = [*form.key.errors, 'Credential validation failed. Re-enter the credential and test again.']
         except IntegrityError:
             form.key.errors = [*form.key.errors, 'Provider key already exists.']
@@ -257,12 +258,10 @@ def test_configuration(provider_id: int | None = None):
                     database_credential_candidate(configuration, secret, provider)
                     message = 'Provider configuration validated. Re-enter new credentials before saving.'
                 else:
-                    if credential_source(provider) != 'env':
-                        raise ExternalProviderError('Validate the committed provider or enter a replacement credential.')
-                    candidate = IdentityProvider()
-                    apply_identity_provider_configuration(candidate, configuration)
-                    message = validate_identity_provider(candidate)
+                    legacy_credential_candidate(configuration, provider, verify=True)
+                    message = 'Existing credential configuration validated.'
             except (IdentityProviderCredentialError, ExternalProviderError, SsoProviderError, SsoAdmissionError):
+                rollback_identity_provider_transaction()
                 title, message = 'Connection Test Failed', 'Provider configuration or credential validation failed.'
             else:
                 status, title = 'success', 'Connection Test Passed'

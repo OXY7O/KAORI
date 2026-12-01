@@ -55,6 +55,11 @@ def identity_provider_configuration_complete(provider: IdentityProvider) -> bool
 
     definition = provider_definition(provider.provider_key)
     config = provider.configuration_json or {}
+    source = credential_source(provider)
+    if source not in {'database', 'env', 'openbao'}:
+        return False
+    if source == 'database' and (config.get('bind_password_env') or config.get('client_secret_env')):
+        return False
     if definition.configuration_profile == 'ldap':
         required = ('server_uri', 'base_dn', 'bind_dn')
         if credential_source(provider) != 'database':

@@ -18,3 +18,11 @@ identity_provider/
 ```
 
 Core code depends on `provider_key`, `adapter_key`, provider family/flow, and adapter capabilities. Product names are valid only in provider definitions or provider-specific implementation packages. Adding a provider that reuses an existing adapter must not require schema, route, user-lifecycle, or core authentication refactoring.
+
+## Static service credentials (#5611)
+
+Use the existing EncryptedText keyring for ordinary service credentials.
+The selected database source never falls back to ENV/OpenBao. Retain legacy
+sources only until explicit migration acceptance. LDAP end-user bind,
+provider OAuth exchange and MFA remain unchanged. Never include credentials
+in configuration JSON, registration proof, logs or audit.

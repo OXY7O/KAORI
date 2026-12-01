@@ -116,3 +116,19 @@ def test_token_exchange_rejects_redirects(monkeypatch: pytest.MonkeyPatch, modul
         )
     assert post.call_args.kwargs['allow_redirects'] is False
     response.json.assert_not_called()
+
+
+def test_database_source_never_falls_back_to_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _provider()
+    provider.configuration_json = {'client_id': 'synthetic', 'credential_source': 'database'}
+    provider.service_credential = 'synthetic-db-secret'
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'openbao')
+    monkeypatch.setenv('SYNTHETIC_CLIENT_SECRET', 'synthetic-legacy')
+    assert browser.load_client_secret(provider) == 'synthetic-db-secret'
+    provider.service_credential = None
+    with pytest.raises(browser.SsoProviderError):
+        browser.load_client_secret(provider)
+    provider.service_credential = 'synthetic-db-secret'
+    provider.configuration_json['client_secret_env'] = 'SYNTHETIC_CLIENT_SECRET'
+    with pytest.raises(browser.SsoProviderError):
+        browser.load_client_secret(provider)

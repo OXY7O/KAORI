@@ -27,7 +27,7 @@
                 (form.server_uri, 'ldaps://directory.example.com:636'),
                 (form.base_dn, 'DC=example,DC=com'),
                 (form.bind_dn, 'CN=kaori-reader,OU=Service Accounts,DC=example,DC=com'),
-                (form.bind_password, 'Enter service bind password'),
+                (form.bind_password, 'Leave blank to retain; enter to replace' if provider else 'Enter service bind password'),
                 (form.user_filter, '(&(objectClass=user)(|(sAMAccountName={query})(mail={query})))')
                 ] %}
                 <label class="block min-w-0">

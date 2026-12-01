@@ -305,6 +305,28 @@ def database_credential_candidate(
     return candidate
 
 
+def legacy_credential_candidate(
+    configuration: IdentityProviderConfiguration, provider: IdentityProvider, *, verify: bool = False
+) -> IdentityProvider:
+    """Preserve existing legacy ownership; never send an old secret to a new authority."""
+    candidate = IdentityProvider()
+    apply_identity_provider_configuration(candidate, configuration)
+    source = credential_source(provider)
+    if source not in {'env', 'openbao'}:
+        raise IdentityProviderCredentialError('Enter a replacement service credential.')
+    old = provider.configuration_json or {}
+    new = candidate.configuration_json or {}
+    if _credential_authority(provider) != _credential_authority(candidate) or any(
+        old.get(name) != new.get(name) for name in ('bind_password_env', 'client_secret_env')
+    ):
+        raise IdentityProviderCredentialError('Enter a replacement credential when changing its authority.')
+    if source == 'openbao' and (verify or configuration.enabled):
+        raise IdentityProviderCredentialError('Validate the committed provider or enter a replacement credential.')
+    if verify:
+        validate_identity_provider(candidate)
+    return candidate
+
+
 def create_identity_provider(
     configuration: IdentityProviderConfiguration, *, service_secret: str | None = None
 ) -> IdentityProvider:
@@ -386,6 +408,8 @@ def update_identity_provider(
             configuration = replace(configuration, configuration=candidate.configuration_json)
             if service_secret is not None:
                 provider.service_credential = service_secret
+        else:
+            legacy_credential_candidate(configuration, provider)
         apply_identity_provider_configuration(provider, configuration)
         # Conservatively invalidate every in-flight proof on a registry update,
         # including disable/re-enable and configuration-only changes.

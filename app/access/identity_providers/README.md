@@ -162,3 +162,17 @@ existing Info Flow component. One-line appearance is a Firefox Lenovo L13
 visual target; mobile text may wrap naturally. No forced nowrap/clipping,
 policy change, provider API work, or secret access. Post-fix Firefox UAT
 and human acceptance remain PENDING; official CI/CD admission HOLD.
+
+## Encrypted service credentials (#5611)
+
+New provider registration uses write-only LDAP bind password or OAuth client
+secret with the existing EncryptedText/keyring. Test Connection never returns
+secret material; enter it again before Save. Save revalidates the submitted
+configuration and credential (OAuth discovery is not token-exchange proof;
+actual sign-in UAT remains mandatory). Existing DB credentials can be retained
+only for the same authority or explicitly replaced. Legacy ENV/native providers
+remain on the original source until explicit replacement; native enabled edits
+require replacement because a revision change invalidates the old native scope.
+No automatic fallback, planned IDs, provider-role enrollment or normal CLI.
+The additive migration refuses downgrade while database credentials remain.
+Actual LDAP bind, OAuth login, MFA, migration, browser and human UAT are pending.

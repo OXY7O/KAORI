@@ -93,6 +93,7 @@ def _install(
     )
     monkeypatch.setattr(service.db, 'session', session)
     monkeypatch.setattr(service, 'ensure_provider_identity_continuity', lambda *_args: None)
+    monkeypatch.setattr(service, 'legacy_credential_candidate', lambda *_args: None)
     monkeypatch.setattr(
         service,
         'apply_identity_provider_configuration',
