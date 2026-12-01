@@ -19,6 +19,7 @@ from app.commands.retention import archive_retention
 from app.commands.secret_store import (
     bootstrap_secret_store,
     qualify_openbao,
+    registration_workload_candidate,
     rotate_internal_openbao_registration,
     secret_store_status,
     verify_internal_openbao_registration,
@@ -46,6 +47,7 @@ def register_commands(app: Flask) -> None:
     app.cli.add_command(bootstrap_secret_store)
     app.cli.add_command(verify_internal_openbao_registration)
     app.cli.add_command(rotate_internal_openbao_registration)
+    app.cli.add_command(registration_workload_candidate)
     app.cli.add_command(qualify_openbao)
     app.cli.add_command(register_internal_openbao)
     app.cli.add_command(collect_openbao_inventory)

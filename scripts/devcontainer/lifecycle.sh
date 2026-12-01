@@ -4,7 +4,7 @@ set +x
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -541,6 +541,51 @@ except Exception:
         bootstrap-secret-store --apply --cluster-id "$cluster_id"
       verify_registration
       printf '%s\n' "$cluster_id" > "$state/cluster-id"
+    fi
+    ;;
+  registration-workload-enroll|registration-workload-cycle)
+    [[ $# -eq 0 ]] || abort 'registration workload action takes no additional arguments'
+    require_same_source
+    verify_peer_inactive
+    verify_native_ready
+    [[ "$(cat "$state/install-mode")" = native && "$(id -u)" = 1000 ]] ||
+      abort 'isolated native target with admitted UID 1000 required'
+    [[ -z "$(git -C "$root" ls-files --others --exclude-standard)" ]] ||
+      abort 'exact clean source required'
+    keys="$state/runtime-registration-keys"
+    receipts="$state/runtime-registration-state"
+    if [[ "$action" = registration-workload-enroll ]]; then
+      [[ -t 0 && -t 1 ]] || abort 'private enrollment terminal required'
+      confirm 'Enroll independent registration identity on the isolated target; no normal scheduler activation'
+      [[ ! -e "$keys" && ! -L "$keys" && ! -e "$receipts" && ! -L "$receipts" ]] ||
+        abort 'existing enrollment custody; preserve for reconciliation'
+      mkdir -m 0700 -- "$keys" "$receipts"
+      for authority in registration registration-retirement inspection; do
+        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$keys/$authority.pem" 2>/dev/null
+        chmod 600 "$keys/$authority.pem"
+      done
+    fi
+    for directory in "$keys" "$receipts"; do
+      [[ -d "$directory" && ! -L "$directory" &&
+        "$(readlink -f -- "$directory")" = "$directory" &&
+        "$(stat -c %u:%a "$directory")" = 1000:700 ]] || abort 'unsafe independent workload custody'
+    done
+    for authority in registration registration-retirement inspection; do
+      path="$keys/$authority.pem"
+      [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:600:1 ]] ||
+        abort 'unsafe independent signing identity'
+    done
+    # Reuse the existing project and locks. Do not run a second job if an
+    # earlier one is still present, including a stopped failed one.
+    running=$(docker_local ps -aq --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=native-registration-workload") || abort 'cannot inspect operator job'
+    [[ -z "$running" ]] || abort 'existing registration workload job; reconcile first'
+    if [[ "$action" = registration-workload-enroll ]]; then
+      "${compose[@]}" run --rm --no-deps --no-build --pull never native-registration-workload \
+        --cluster-id "$cluster_id" --enroll
+    else
+      "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
+        --cluster-id "$cluster_id"
     fi
     ;;
   rotate-registration)

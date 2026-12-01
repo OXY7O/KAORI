@@ -594,3 +594,31 @@ must be reviewed and attached to #5605/#5606 before further activation.
 A FAIL remains a blocker; do not bypass restrictions or retry on the
 primary provider. The qualification harness itself is pending execution;
 no native evidence is claimed by the source change.
+
+### Isolated registration operator execution (review candidate)
+
+User-executed disposable native JWT qualification passed on 2026-12-01
+(see #5605 and #5606). Reuse that evidence; it is not integrated
+application or deployment admission.
+
+The isolated native Development lifecycle now has two explicit candidate
+actions, `registration-workload-enroll` and `registration-workload-cycle`.
+They reuse the existing fresh-target source pin, peer fence, provider
+cluster observation and lifecycle locks. Enrollment generates three
+independent private signing keys outside the checkout; a dedicated
+one-shot job mounts them read-only, compares or creates exact native
+policies and JWT objects under a transient operator-supplied root token,
+checks native readback and fresh scoped logins, and adopts the actual
+committed registration accessor into private state. Existing conflicting
+or partial objects block; no overwrite or silent retry. The cycle action
+requires that custody, has no token prompt, and calls the existing
+registration cycle. No key, socket, or receipt mount is added to a normal
+consumer. No production job or primary DevContainer is enabled.
+
+The candidate requires an already-installed exact native Linux
+`kaori-dev-fresh-*` target, UID 1000, existing local workspace image and
+private operator custody. It is not yet qualified on the actual runtime.
+The current foreground web action retains the lifecycle lock; scheduling
+must reconcile this existing lock contract before concurrent execution.
+Do not invoke the candidate on the primary or automatically schedule it.
+Optional file lifecycle transport and setup enforcement remain pending.
