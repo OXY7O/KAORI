@@ -7,6 +7,7 @@ consumer delivery and native cluster pin. No token or accessor is returned.
 
 from __future__ import annotations
 
+import hmac
 import os
 import re
 from dataclasses import dataclass
@@ -76,7 +77,13 @@ def _authority(transport: KV2HTTPTransport, token: str) -> None:
 
 
 def observe_runtime_expiry(
-    *, scope: str, cluster_id: str, delivery_ref: str, secret_id: str, token: str
+    *,
+    scope: str,
+    cluster_id: str,
+    delivery_ref: str,
+    secret_id: str,
+    token: str,
+    expected_accessor: str | None = None,
 ) -> RuntimeExpiryObservation:
     """Look up the actual delivered SecretID against its exact native role.
 
@@ -92,6 +99,7 @@ def observe_runtime_expiry(
             or not _REF.fullmatch(delivery_ref)
             or not _printable(secret_id)
             or not _printable(token)
+            or (expected_accessor is not None and not _printable(expected_accessor))
             or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip()
         ):
             raise _deny()
@@ -120,6 +128,10 @@ def observe_runtime_expiry(
             or data['secret_id_num_uses'] != 0
         ):
             raise _deny()
+        if expected_accessor is not None:
+            accessor = data.get('secret_id_accessor')
+            if not isinstance(accessor, str) or not accessor.isascii() or not hmac.compare_digest(accessor, expected_accessor):
+                raise _deny()
         created = _timestamp(data.get('creation_time'))
         expires = _timestamp(data.get('expiration_time'))
         _require_current_cluster(transport, cluster_id=cluster_id)

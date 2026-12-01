@@ -214,3 +214,34 @@ operations across a generation boundary are qualified. Status/doctor
 must remain read-only. Do not extend TTL, store root authority, or
 reintroduce retired ENV credential fallback. #5605 is separately gated
 independent unattended issuer authority, not a new runtime privilege.
+
+### Development collection boundary (review candidate)
+
+The next increment enumerates the exact currently admitted Development
+consumer roster (registration is mandatory; Report has three readers,
+Archive two, LDAP-1 one). The independent operator supplies active scopes
+and the exact expected non-secret delivery references from deployment
+metadata, not from the receipt under inspection. The collector accepts
+private current-delivery reads only through a trusted adapter. Native
+lookup compares the expected private accessor for file-delivered readers;
+registration can omit it because existing canonical registration stores
+encrypted SecretID, not an accessor receipt. Actual canonical row binding
+and its independently maintained generation reference remain prerequisites.
+
+Missing/mismatched deliveries, native denial, duplicate credential material,
+generation changes during the batch and stale observations are not qualified.
+The collector re-reads current delivery after the batch and returns only
+consumer/scope/cluster/reference and qualified observation or unknown. It
+does not persist evidence or claim native expiry when lookup fails. Recheck
+the current generation and freshness at consumption.
+
+The actual independent adapter still requires admission: lifecycle writer
+exclusion, exact active deployment selectors, protected receipt and actual
+read-only mount checks for files, and canonical committed registration
+identity/generation. Use existing protected-file readers and operator
+Compose boundary; never mount the Docker socket or deliver inspection
+tokens to workers. Do not enable scheduled collection, notifications or
+automatic rotation from this review primitive. Native exact policy and
+disposable qualification remain pending; server roster/activation is a
+separate boundary. Executable checks are deferred to consolidated staging
+admission by the maintainer.

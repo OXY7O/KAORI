@@ -153,3 +153,21 @@ def test_denied_native_lookup_does_not_infer_expired(native):
     ]
     with pytest.raises(SecretProviderError, match='expiry observation is unqualified'):
         observe()
+
+def test_expected_accessor_mismatch_denied(native):
+    with pytest.raises(SecretProviderError, match='expiry observation is unqualified'):
+        expiry.observe_runtime_expiry(
+            scope='report', cluster_id=CLUSTER, delivery_ref=REF,
+            secret_id='synthetic-secret', token='synthetic-inspector',
+            expected_accessor='wrong-accessor',
+        )
+
+
+def test_expected_accessor_match_qualified(native):
+    observation = expiry.observe_runtime_expiry(
+        scope='report', cluster_id=CLUSTER, delivery_ref=REF,
+        secret_id='synthetic-secret', token='synthetic-inspector',
+        expected_accessor='never-return-this-accessor',
+    )
+    assert observation.scope == 'report'
+    assert not hasattr(observation, 'secret_id_accessor')
