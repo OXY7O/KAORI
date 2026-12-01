@@ -111,7 +111,13 @@ def enroll_registration(*, root: Path, cluster_id: str, token: str) -> int:
 
         enrollments = [candidate_workload_enrollment(authority=name, cluster_id=cluster_id)
                        for name in _AUTHORITIES]
-        if len({entry.config['jwt_validation_pubkeys'][0] for entry in enrollments}) != len(enrollments):
+        public_keys: set[str] = set()
+        for entry in enrollments:
+            keys = entry.config.get('jwt_validation_pubkeys')
+            if not isinstance(keys, list) or len(keys) != 1 or not isinstance(keys[0], str):
+                raise _deny()
+            public_keys.add(keys[0])
+        if len(public_keys) != len(enrollments):
             raise _deny()
         mounts = _data(transport, token, '/v1/sys/auth')
         if mounts is None:
