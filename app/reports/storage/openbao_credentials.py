@@ -92,7 +92,9 @@ def active_reader_fingerprint(row: OpenBaoInstance) -> str:
     data = json.loads(raw)
     if (not isinstance(data, dict) or set(data) != {'schema', 'cluster_id', 'settings', 'readers', 'trust'}
             or data['schema'] != 'kaori.report.native-active.v1' or data['cluster_id'] != row.cluster_id
-            or row.auth_mount != REGISTRATION_JWT_MOUNT):
+            or row.auth_mount != REGISTRATION_JWT_MOUNT
+            or os.getenv('KAORI_REPORT_NATIVE_CLUSTER_ID') != row.cluster_id
+            or os.getenv('KAORI_REPORT_NATIVE_S3_CA') != data['trust']):
         raise _deny()
     settings, readers = data['settings'], data['readers']
     consumer = os.getenv('KAORI_REPORT_NATIVE_CONSUMER', '')
