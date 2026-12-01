@@ -15,6 +15,7 @@ from ldap3.utils.conv import escape_filter_chars
 from app.access.authentication.identity_provider.credential_source import (
     IdentityCredentialUnavailable,
     credential_source,
+    database_service_secret,
     provider_owned_secret,
 )
 from app.access.authentication.identity_provider.directory import ExternalIdentity
@@ -170,6 +171,16 @@ class LdapDirectoryClient:
 
     def _service_connection(self) -> Connection:
         source = credential_source(self.provider)
+        if source == 'database':
+            if not (self.transport.use_ssl or self.transport.start_tls) or not self._text('bind_dn'):
+                raise ExternalProviderError('Secured LDAP service principal required.')
+            if self.config != dict(self.provider.configuration_json or {}):
+                raise ExternalProviderError('Identity provider configuration changed.')
+            try:
+                password = database_service_secret(self.provider)
+            except IdentityCredentialUnavailable:
+                raise ExternalProviderError('Identity provider service credential is unavailable.') from None
+            return self._bound_connection(user=self._text('bind_dn'), password=password, allow_referrals=False)
         if source == 'openbao':
             if self.config != dict(self.provider.configuration_json or {}):
                 raise ExternalProviderError('Identity provider configuration changed.')

@@ -64,6 +64,11 @@ def enabled_sso_providers() -> list[IdentityProvider]:
 def _browser_configuration_ready(provider: IdentityProvider) -> bool:
     configuration = provider.configuration_json or {}
     source = credential_source(provider)
+    if source == 'database':
+        # Structural configuration only; never decrypt on the login page.
+        return bool(configuration.get('client_id')) and not bool(
+            configuration.get('client_secret_env') or configuration.get('bind_password_env')
+        )
     if source == 'openbao':
         return provider_owned_configuration_present(provider)
     if source != 'env':

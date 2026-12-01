@@ -15,11 +15,11 @@
                     {{ info_tip.render('identity-provider-ldap-connection-guide',
                                         'LDAP Connection Fields',
                                         'Use read-only directory connectivity while retaining external credential authority.',
-                                        items=['Server URI: prefer LDAPS or StartTLS in production.', 'Base DN: subtree searched for directory identities.', 'Bind DN: read-only service identity for directory searches.', 'Bind Password Environment Variable: only its name; no secret value is persisted.', 'User Filter: {query} is escaped before substitution.', 'TLS Mode: choose encrypted LDAPS or StartTLS; plaintext is not available in this form.'],
+                                        items=['Server URI: prefer LDAPS or StartTLS in production.', 'Base DN: subtree searched for directory identities.', 'Bind DN: read-only service identity for directory searches.', 'Bind Password: write-only service credential, encrypted at rest.', 'User Filter: {query} is escaped before substitution.', 'TLS Mode: choose encrypted LDAPS or StartTLS; plaintext is not available in this form.'],
                                         placement='right',
                                         variant='guide') }}
                 </div>
-                <p class="mt-1 text-sm leading-6 text-content-secondary">Configure directory transport and read-only bind evidence without storing secret values in KAORI.</p>
+                <p class="mt-1 text-sm leading-6 text-content-secondary">Configure directory transport and a read-only service credential encrypted at rest.</p>
             </div>
         </header>
         <div class="grid gap-5 p-5 sm:grid-cols-2 sm:p-6">
@@ -27,15 +27,22 @@
                 (form.server_uri, 'ldaps://directory.example.com:636'),
                 (form.base_dn, 'DC=example,DC=com'),
                 (form.bind_dn, 'CN=kaori-reader,OU=Service Accounts,DC=example,DC=com'),
-                (form.bind_password_env, 'KAORI_LDAP_BIND_PASSWORD'),
+                (form.bind_password, 'Enter service bind password'),
                 (form.user_filter, '(&(objectClass=user)(|(sAMAccountName={query})(mail={query})))')
                 ] %}
                 <label class="block min-w-0">
                     <span class="text-sm font-semibold text-content-primary">{{ field.label.text }}</span>
-                    {{ field(class_='mt-2 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm font-medium text-content-primary shadow-sm outline-none transition placeholder:text-content-disabled focus:border-outline-focus focus:ring-2 focus:ring-outline-focus/20', placeholder=placeholder) }}
+                    {{ field(class_='mt-2 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm font-medium text-content-primary shadow-sm outline-none transition placeholder:text-content-disabled focus:border-outline-focus focus:ring-2 focus:ring-outline-focus/20', placeholder=placeholder, autocomplete='new-password' if field.name == 'bind_password' else 'off') }}
                     {% for error in field.errors %}<span class="mt-1 block text-xs font-medium text-status-critical">{{ error }}</span>{% endfor %}
                 </label>
             {% endfor %}
+            {% if legacy_credential %}
+                <label class="block min-w-0">
+                    <span class="text-sm font-semibold text-content-primary">{{ form.bind_password_env.label.text }} (Legacy)</span>
+                    {{ form.bind_password_env(class_='mt-2 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm font-medium text-content-primary', readonly=true) }}
+                    {% for error in form.bind_password_env.errors %}<span class="mt-1 block text-xs text-status-critical">{{ error }}</span>{% endfor %}
+                </label>
+            {% endif %}
             <label class="block min-w-0">
                 <span class="text-sm font-semibold text-content-primary">{{ form.tls_mode.label.text }}</span>
                 {{ form.tls_mode(class_='mt-2 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm font-medium text-content-primary shadow-sm outline-none transition focus:border-outline-focus focus:ring-2 focus:ring-outline-focus/20') }}

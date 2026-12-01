@@ -14,10 +14,30 @@ class IdentityCredentialUnavailable(RuntimeError):
 
 
 def credential_source(provider: IdentityProvider) -> str:
+    # Committed database ownership never falls back to a deployment selector.
+    configured = (provider.configuration_json or {}).get('credential_source')
+    if configured is not None:
+        return 'database' if configured == 'database' else 'unsupported'
     provider_id = getattr(provider, 'id', None)
     if type(provider_id) is not int or provider_id <= 0:
         return 'env'
     return os.getenv(f'KAORI_IDP_{provider_id}_CREDENTIAL_SOURCE', 'env')
+
+
+def database_service_secret(provider: IdentityProvider) -> str:
+    """Resolve the selected encrypted field without fallback or disclosure."""
+    try:
+        if credential_source(provider) != 'database':
+            raise IdentityCredentialUnavailable()
+        config = provider.configuration_json or {}
+        if config.get('bind_password_env') or config.get('client_secret_env'):
+            raise IdentityCredentialUnavailable()
+        value = provider.service_credential
+        if not isinstance(value, str) or not value.strip() or value.startswith('enc:v1:'):
+            raise IdentityCredentialUnavailable()
+        return value
+    except Exception:
+        raise IdentityCredentialUnavailable('Identity provider service credential is unavailable.') from None
 
 
 def provider_owned_secret(provider: IdentityProvider) -> str:

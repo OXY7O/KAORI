@@ -99,7 +99,7 @@
                         <p class="min-w-0 text-xs leading-5 text-content-muted lg:flex-1"
                            data-connection-test-state
                            role="status"
-                           aria-live="polite">{{ 'Connection Verified — configuration ready to save.' if registration_proof else 'Connection Test Required — test this configuration before saving.' }}</p>
+                           aria-live="polite">{{ 'Configuration tested — re-enter the credential before saving.' if registration_proof else 'Connection Test Required — test this configuration before saving.' }}</p>
                     {% endif %}
                     <div class="flex flex-wrap justify-end gap-2 lg:shrink-0">
                         <a href="{{ url_for('identity_providers.index', tab='providers') }}"
