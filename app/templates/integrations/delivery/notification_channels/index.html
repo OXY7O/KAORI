@@ -50,42 +50,43 @@
                     ('channels', 'Channels', 'send', none, url_for('notification_channels.index', tab='channels')),
                     ('delivery', 'Delivery Activity', 'history', none, url_for('notification_channels.index', tab='delivery'))
                 ] %}
-        <div class="{{ workspace_tabs.header_band_classes() }}"
-             data-kaori-page-navigation-header>
-            {{ workspace_tabs.render_navigation(notification_tab_items,
+        <section class="{{ page_hero.shell_classes(navigation=true) }}">
+            <div class="{{ page_hero.navigation_body_classes() }}">
+                <div class="{{ page_hero.layout_classes() }}">
+                    <div class="{{ page_hero.content_classes() }}">
+                        {% call page_hero.intro('send', 'Platform Integrations', 'blocks') %}
+                            <h1 class="{{ page_hero.title_classes() }}">Notification Channels</h1>
+                            <p class="mt-2 {{ page_hero.description_classes() }}">
+                                Govern notification channels, adapters, and lifecycle evidence.
+                            </p>
+                            <div class="{{ page_hero.metadata_row_classes() }}">
+                                {{ page_hero.meta_label('send', 'Delivery Capability') }}
+                                {{ page_hero.meta_label('network', 'Provider Registry') }}
+                                {{ page_hero.meta_label('history', 'Delivery Evidence') }}
+                            </div>
+                        {% endcall %}
+                    </div>
+                    {{ page_hero.context_card('Notification channel posture',
+                                    'Delivery Posture',
+                                    'Channel Status',
+                                    payload.posture.label,
+                                    payload.posture.tone,
+                                    hero_metrics,
+                                    'Integrations Overview',
+                                    url_for('integrations.overview') ,
+                    'send'
+                    ) }}
+                </div>
+            </div>
+            {% call page_hero.navigation_footer() %}
+                {{ workspace_tabs.render_navigation(notification_tab_items,
                         active_tab,
                         prefix='notification-channels',
                         aria_label='Notification Channels Workspaces',
                         hx_target='#notification-channels-workspace',
                         hx_select='#notification-channels-workspace',
-                        header=true) }}
-        </div>
-        <section class="{{ page_hero.shell_classes() }}">
-            <div class="{{ page_hero.layout_classes() }}">
-                <div class="{{ page_hero.content_classes() }}">
-                    {% call page_hero.intro('send', 'Platform Integrations', 'blocks') %}
-                        <h1 class="{{ page_hero.title_classes() }}">Notification Channels</h1>
-                        <p class="mt-2 {{ page_hero.description_classes() }}">
-                            Govern notification channels, adapters, and lifecycle evidence.
-                        </p>
-                        <div class="{{ page_hero.metadata_row_classes() }}">
-                            {{ page_hero.meta_label('send', 'Delivery Capability') }}
-                            {{ page_hero.meta_label('network', 'Provider Registry') }}
-                            {{ page_hero.meta_label('history', 'Delivery Evidence') }}
-                        </div>
-                    {% endcall %}
-                </div>
-                {{ page_hero.context_card('Notification channel posture',
-                                'Delivery Posture',
-                                'Channel Status',
-                                payload.posture.label,
-                                payload.posture.tone,
-                                hero_metrics,
-                                'Integrations Overview',
-                                url_for('integrations.overview') ,
-                'send'
-                ) }}
-            </div>
+                        hero=true) }}
+            {% endcall %}
         </section>
         <section class="space-y-5" aria-label="Notification Channels Content">
             {% if active_tab == 'overview' %}

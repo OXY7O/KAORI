@@ -320,11 +320,38 @@ def test_header_integrated_navigation_preserves_page_owned_boundaries() -> None:
     lifecycle = _read('app/templates/secrets_pki/_lifecycle_navigation.html')
     assert 'group-has-[#global-flash-messages]/page-content:mt-0' in shared
     assert layout.index('_flash_messages.html') < layout.index('{% block page_capability_navigation %}')
-    assert notification.index('id="notification-channels-workspace"') < notification.index('workspace_tabs.header_band_classes()')
-    assert notification.index('workspace_tabs.header_band_classes()') < notification.index('page_hero.shell_classes()')
+    assert notification.index('id="notification-channels-workspace"') < notification.index('page_hero.shell_classes(navigation=true)')
+    assert notification.index('page_hero.shell_classes(navigation=true)') < notification.index('page_hero.navigation_footer()')
+    assert notification.index('page_hero.navigation_footer()') < notification.index('workspace_tabs.render_navigation(notification_tab_items,')
+    assert 'hero=true' in notification
+    assert 'workspace_tabs.header_band_classes()' not in notification
     assert "hx_target='#notification-channels-workspace'" in notification
     assert "hx_select='#notification-channels-workspace'" in notification
-    for source in (notification, lifecycle):
-        assert 'workspace_tabs.header_band_classes()' in source
-        assert 'data-kaori-page-navigation-header' in source
-        assert 'header=true' in source
+    assert 'workspace_tabs.header_band_classes()' in lifecycle
+    assert 'data-kaori-page-navigation-header' in lifecycle
+    assert 'header=true' in lifecycle
+
+
+def test_hero_surface_navigation_is_opt_in_and_preserves_route_contract() -> None:
+    from jinja2 import Environment
+
+    component = Environment(autoescape=True).from_string(_read('app/templates/components/workspace_tabs.html')).module
+    tabs = [
+        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+        ('channels', 'Channels', 'send', '3', '/channels'),
+    ]
+    default = component.render_navigation(tabs, 'channels', prefix='pilot', hx_target='#workspace')
+    hero = component.render_navigation(tabs, 'channels', prefix='pilot', hx_target='#workspace', hero=True)
+    assert str(component.hero_active_classes()) not in default
+    assert str(component.hero_active_classes()) in hero
+    assert str(component.hero_inactive_classes()) in hero
+    assert str(component.hero_inactive_badge_classes()) in hero
+    assert 'min-h-11' in hero
+    assert 'overflow-x-auto' in hero
+    assert 'href="/channels"' in hero
+    assert 'id="pilot-nav-channels"' in hero
+    assert 'id="pilot-tab-count-channels"' in hero
+    assert hero.count('aria-current="page"') == 1
+    assert 'hx-target="#workspace"' in hero
+    assert 'hx-push-url="true"' in hero
+    assert 'border-b border-outline-subtle' not in hero

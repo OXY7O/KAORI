@@ -78,3 +78,7 @@ Visual UAT refinement #5728 (2026-12-01) supersedes the solid-Violet rail in #57
 Do not use Tab Style 1 to hide blockers, required fields, errors, primary flows, or content that is not a peer workspace section.
 
 Do not create a new tab style only to change color, radius, or icon placement. A new style must represent a meaningfully different information architecture and must be registered in `TAB_STYLES.md`.
+
+## Hero surface mode — Notification Channels pilot (#5728)
+
+The latest operator-approved visual refinement places the existing server-owned peer tabs in the shared Hero footer on Notification Channels. Use `render_navigation(..., hero=true)` within `page_hero.navigation_footer()`: a white active control, transparent white-text inactive controls, visible focus and the existing 44px target/overflow. Route tuples, aria-current, IDs, badges, fallback links and HTMX targets remain unchanged. Hero and tabs are in the same existing replacement boundary. This is an opt-in surface treatment within Style 1, not another tab style. The prior header band remains the default for other consumers pending visual acceptance; no automatic route migration is implied.

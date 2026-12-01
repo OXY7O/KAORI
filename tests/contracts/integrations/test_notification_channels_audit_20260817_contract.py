@@ -178,7 +178,11 @@ def test_notification_channels_use_three_canonical_workspace_tabs() -> None:
     assert 'framed_workspace_tabs' not in page
     assert "hx_target='#notification-channels-workspace'" in page
     assert "hx_select='#notification-channels-workspace'" in page
-    assert page.index('workspace_tabs.render_navigation') < page.index('page_hero.shell_classes()')
+    assert page.index('page_hero.shell_classes(navigation=true)') < page.index('page_hero.navigation_footer()')
+    assert page.index('page_hero.navigation_footer()') < page.index('workspace_tabs.render_navigation')
+    assert page.index('workspace_tabs.render_navigation') < page.index('</section>', page.index('page_hero.navigation_footer()'))
+    assert 'page_hero.navigation_body_classes()' in page
+    assert 'hero=true' in page
     assert page.count('section_intro.render(') == 3
     assert "('overview', 'Overview', 'layout-dashboard', none," in page
     assert "('channels', 'Channels', 'send', none," in page

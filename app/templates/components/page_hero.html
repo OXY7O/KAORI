@@ -1,6 +1,15 @@
 {% import "components/table_label.html" as table_label %}
-{% macro shell_classes() -%}
-    kaori-hero-shell relative overflow-hidden rounded-2xl border border-brand-outline p-4 text-brand-foreground shadow-sm sm:min-h-[15.5rem] sm:p-5 lg:min-h-[17.5rem] lg:p-6
+{% macro shell_classes(navigation=false) -%}
+    kaori-hero-shell relative overflow-hidden rounded-2xl border border-brand-outline text-brand-foreground shadow-sm {{ '' if navigation else 'p-4 sm:min-h-[15.5rem] sm:p-5 lg:min-h-[17.5rem] lg:p-6' }}
+{%- endmacro %}
+{% macro navigation_body_classes() -%}
+    min-w-0 p-4 sm:min-h-[15.5rem] sm:p-5 lg:min-h-[17.5rem] lg:p-6
+{%- endmacro %}
+{% macro navigation_footer() -%}
+    <div data-kaori-hero-navigation
+         class="min-w-0 border-t border-white/15 bg-kaori-primary-dark px-4 py-2 sm:px-5 lg:px-6">
+        {{ caller() }}
+    </div>
 {%- endmacro %}
 {% macro layout_classes() -%}
     grid gap-4 sm:min-h-[13rem] sm:gap-5 lg:min-h-[14.5rem] xl:grid-cols-12 xl:items-stretch
