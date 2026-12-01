@@ -550,7 +550,7 @@ PY
 }
 
 transition_report_database_candidate() {
-  local next="$1" old_cluster old_ids observed checkpoint_hash
+  local next="$1" old_cluster old_ids observed checkpoint_hash transaction_checkpoint
   local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
   local original="$KAORI_STATE_DIR/report-database-transition-origin.env"
   local transaction="$KAORI_STATE_DIR/report-activation-pending"
@@ -573,6 +573,7 @@ transition_report_database_candidate() {
     read -r _ _ _ _ _ _ _ proof stage_hash checkpoint_hash _ _ < "$KAORI_STATE_DIR/report-database-prepared"
     [[ "$proof" =~ ^[a-f0-9]{64}$ && "$checkpoint_hash" =~ ^[a-f0-9]{64}$ ]] ||
       fail 'prepared proof unavailable'
+    transaction_checkpoint="$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")"
     (set -o noclobber; cat "$KAORI_APP_ENV_FILE" > "$original") ||
       fail 'original profile custody failed'
   else
@@ -585,6 +586,7 @@ transition_report_database_candidate() {
     # The existing checkpoint path drains and stops the entire candidate.
     # Capture current data, never restore the older pre-S3 database.
     capture_native_checkpoint
+    transaction_checkpoint="$checkpoint"
     checkpoint_hash="$(report_database_checkpoint_binding "$checkpoint")" ||
       fail 'rollback checkpoint binding failed'
     stage_hash="$(report_database_stage_binding)" || fail 'staged profiles unavailable'
@@ -599,7 +601,12 @@ transition_report_database_candidate() {
   selected_hash="$(sha256sum "$report_database_stage/$next.env" | cut -d ' ' -f1)"
   evidence="report-database-profile-v1 $project $sha $image $cluster $report_database_revision $proof $context_hash $origin_hash $stage_hash $checkpoint_hash $next $selected_hash"
   record "$transaction" "$evidence"
-  trap 'rc=$?; if [[ $rc != 0 ]]; then echo "Report database transition incomplete; retain pending, checkpoint, original and both profiles. No automatic replay or ENV-only rollback." >&2; fi' EXIT
+  trap 'rc=$?; if [[ $rc != 0 ]]; then
+    if ! "${compose[@]}" stop web beat "${workers[@]}" >/dev/null 2>&1; then
+      echo "Cannot confirm failed-transition writer stop; maintain external fence." >&2
+    fi
+    echo "Report database transition incomplete; retain pending, checkpoint, original and both profiles. No automatic replay or ENV-only rollback." >&2
+  fi' EXIT
   invalidate_latest_checkpoint
   "${compose[@]}" start postgres redis
   wait_infra
@@ -618,7 +625,7 @@ transition_report_database_candidate() {
       fail 'initial proof unavailable after infrastructure restart'
     [[ "$observed" = "$proof" ]] || fail 'initial candidate proof changed'
   else
-    report_database_command_proof verify-database-runtime RUNTIME "$proof" \
+    report_database_command_proof verify-database-rollback-estate ROLLBACK_ESTATE "$proof" \
       "${compose[@]}" run --rm --no-deps --pull never -T web
   fi
   assert_no_writers
@@ -626,6 +633,17 @@ transition_report_database_candidate() {
   [[ "$context_hash" = "$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)" &&
      "$stage_hash" = "$(report_database_stage_binding)" &&
      "$(cat "$transaction")" = "$evidence" ]] || fail 'transaction binding changed'
+  [[ "$origin_hash" = "$(sha256sum "$original" | cut -d ' ' -f1)" &&
+     "$checkpoint_hash" = "$(report_database_checkpoint_binding "$transaction_checkpoint")" ]] ||
+    fail 'original or captured checkpoint changed'
+  if [[ "$next" = s3-write ]]; then
+    cmp -s -- "$KAORI_APP_ENV_FILE" "$original" || fail 'original profile changed'
+  else
+    cmp -s -- "$KAORI_APP_ENV_FILE" "$report_database_stage/s3-write.env" || fail 'S3 profile changed'
+  fi
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" database-stage-verify \
+    "$original" "$report_database_revision" "$report_database_stage" >/dev/null ||
+    fail 'protected paired profiles changed'
   report_database_switch_profile "$next"
   source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
   [[ "$report_database_profile" = true && "$report_database_mode" = "$next" &&
@@ -644,6 +662,19 @@ transition_report_database_candidate() {
   assert_no_writers
   assert_broker_empty
   "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait maintenance-worker
+  local registered=false attempt
+  for attempt in {1..15}; do
+    if "${compose[@]}" exec -T maintenance-worker python -c '
+from celery_worker import flask_app
+from app.platform_operations.jobs.dispatcher import ensure_task_registered_for_queue
+from app.reports.storage.jobs import get_report_storage_verification_queue_name
+from app.reports.storage.tasks import verify_report_storage_task
+with flask_app.app_context():
+    ensure_task_registered_for_queue(task=verify_report_storage_task, queue_name=get_report_storage_verification_queue_name())
+' >/dev/null 2>&1; then registered=true; break; fi
+    sleep 2
+  done
+  [[ "$registered" = true ]] || fail 'maintenance verification worker unavailable'
   report_database_command_proof verify-database-transition-write TRANSITION_WRITE "$proof" \
     "${compose[@]}" run --rm --no-deps --pull never -T web
   assert_broker_empty
