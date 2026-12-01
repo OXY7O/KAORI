@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from urllib.parse import urlparse
 
@@ -49,7 +50,7 @@ def _validate_int_range(
             errors.append(f'{name} must be between {minimum} and {maximum}.')
 
 
-def main() -> int:
+def main(*, native_report_database_candidate: bool = False) -> int:
     errors: list[str] = []
     warnings: list[str] = []
     # Keep existing non-secret validation; never export resolved material.
@@ -290,13 +291,37 @@ def main() -> int:
     if resolver_actions and not _is_true('RESOLVER_MAINTENANCE_ENABLED', True):
         errors.append('RESOLVER_MAINTENANCE_ENABLED must remain enabled when resolver actions are enabled.')
 
-    # Source-level database readers are not a supported production cutover yet.
-    # Keep this fence until deployment, worker and paired recovery are admitted.
+    # Ordinary production validation remains fenced. The explicit candidate
+    # command is selected only by the protected native lifecycle transaction.
+    candidate_admitted = (
+        native_report_database_candidate and bool(native_values)
+        and all(os.getenv(name, 'env') != 'env' for name in (
+            'SECRET_KEY_SOURCE', 'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+            'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'DATABASE_URL_SOURCE', 'REDIS_CONNECTION_SOURCE',
+        ))
+        and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
+                         _value('KAORI_SERVER_NATIVE_TARGET')) is not None
+        and _value('REPORT_S3_CREDENTIAL_SOURCE') == 'database'
+        and re.fullmatch(r'[a-f0-9]{32}', _value('REPORT_S3_DATABASE_REVISION')) is not None
+        and _value('REPORT_STORAGE_BACKEND') in {'local', 's3'}
+        and _value('ARCHIVE_STORAGE_BACKEND') == 'local'
+        and not _value('ARCHIVE_S3_BUCKET')
+        and not any(_value(name) for name in (
+            'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+            'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+            'KAORI_REPORT_NATIVE_ACTIVE', 'KAORI_ARCHIVE_NATIVE_ACTIVE',
+            'KAORI_REPORT_NATIVE_CANDIDATE', 'KAORI_ARCHIVE_NATIVE_CANDIDATE',
+            'REPORT_S3_CA_BUNDLE', 'ARCHIVE_S3_CA_BUNDLE', 'AWS_CA_BUNDLE',
+        ))
+    )
+    if native_report_database_candidate and not candidate_admitted:
+        errors.append('Native Report database candidate context is unqualified.')
     for domain in ('REPORT', 'ARCHIVE'):
         if _value(f'{domain}_S3_CREDENTIAL_SOURCE').lower() == 'database' or _value(
             f'{domain}_S3_DATABASE_REVISION'
         ):
-            errors.append(f'{domain} database S3 cutover is not admitted.')
+            if domain != 'REPORT' or not candidate_admitted:
+                errors.append(f'{domain} database S3 cutover is not admitted.')
 
     storage_backend = _value('REPORT_STORAGE_BACKEND').lower() or 'local'
     if storage_backend not in {'local', 's3'}:
@@ -351,4 +376,8 @@ def main() -> int:
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--native-report-database-candidate']:
+        raise SystemExit(main(native_report_database_candidate=True))
+    if sys.argv[1:]:
+        raise SystemExit('Unsupported production validation action.')
     raise SystemExit(main())
