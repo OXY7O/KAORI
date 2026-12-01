@@ -343,3 +343,10 @@ service identity, rollback and an independently recoverable restore credential
 or envelope for recovery before PostgreSQL is available. Keep existing runtime
 and legacy custody until explicit acceptance. No OpenBao publication is required
 for the static candidate. Executable tests and UAT pending.
+
+Database-mode historical access requires the canonical locator's `archive`
+profile and `s3` backend identity together with the exact bucket, region,
+endpoint, prefix and JSON boolean addressing style. Missing, malformed or
+changed fields fail closed before credential resolution or SDK construction.
+Do not rewrite historical locators or infer missing metadata from the current
+profile; use independently admitted historical recovery or migration evidence.

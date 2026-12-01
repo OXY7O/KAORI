@@ -81,6 +81,24 @@ def build_artifact_storage(profile_name: str) -> ArtifactStorageBackend:
     return build_artifact_storage_for_backend(profile_name, profile.backend)
 
 
+def require_archive_database_locator(profile: StorageProfile, locator: dict[str, object]) -> None:
+    """Require the canonical historical Archive S3 destination and typed identity."""
+    expected = {
+        'profile_name': 'archive',
+        'backend': 's3',
+        's3_bucket': profile.s3_bucket,
+        's3_region': profile.s3_region,
+        's3_endpoint_url': profile.s3_endpoint_url,
+        's3_prefix': profile.s3_prefix,
+        's3_force_path_style': profile.s3_force_path_style,
+    }
+    if any(
+        key not in locator or type(locator[key]) is not type(value) or locator[key] != value
+        for key, value in expected.items()
+    ):
+        raise RuntimeError('Historical Archive S3 destination requires independent qualification.')
+
+
 def build_artifact_storage_for_backend(
     profile_name: str,
     backend_name: str,
@@ -122,13 +140,8 @@ def build_artifact_storage_for_backend(
 
             # A historical row must prove its complete destination; never
             # interpret an absent or partial locator as the current target.
-            expected = {
-                's3_bucket': profile.s3_bucket, 's3_region': profile.s3_region,
-                's3_endpoint_url': profile.s3_endpoint_url, 's3_prefix': profile.s3_prefix,
-                's3_force_path_style': profile.s3_force_path_style,
-            }
-            if historical and any(key not in locator or locator[key] != value for key, value in expected.items()):
-                raise RuntimeError('Historical Archive S3 destination requires independent qualification.')
+            if historical:
+                require_archive_database_locator(profile, locator)
             access_key_id, secret_access_key = resolve_database_pair('archive')
         elif source == 'openbao':
             # Never send the independently scoped pair to a historical
