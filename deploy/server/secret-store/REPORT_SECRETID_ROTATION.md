@@ -305,3 +305,33 @@ actual ACL/custody admission, collection cadence, audit retention and
 authorized destination UAT remain required. A warning is not rotation
 authority or a setup activation permit. Consolidate executable validation
 at staging per maintainer.
+
+### Independent issuer admission candidate (#5605)
+
+The review-only issuer contract generates four exact scope policies, with
+separate role read, SecretID issuance/lookup, accessor lookup and token
+self-inspection/revocation. These candidate names are deliberately distinct
+from locally admitted operator policies. Do not install or attach them
+implicitly. Retirement authority is separate and is not included. Exact
+policy definition, independently authenticated issuer identity and private
+short-lived token custody must be qualified on a disposable provider before
+any automation is enabled. Token policy name checks alone cannot establish
+effective ACL contents.
+
+The read-only inspection candidate compares exact cluster/role and finite
+non-root token posture. It issues nothing. The Development planning
+candidate distinguishes not due, overlap candidate and operator recovery;
+the six-hour existing proposed minimum is not yet a qualified schedule.
+A periodic collector must trigger sufficiently before that minimum using
+a measured execution/notification budget, not wait until the margin has
+already elapsed. Missing, expired or insufficient overlap is never a
+rollback permit.
+
+Remaining executable implementation boundary: independently admitted
+issuer authentication, durable pre-issuance intent, protected new
+generation and exact native readback, no blind retry on ambiguous issuance,
+canonical registration DB replacement, existing drain/selective recreation
+and admission, independent retirement after rollback/acceptance and residual
+token TTL. Do not store root, grant runtime self-issuance or auto-retire the
+prior generation. No live provider change or executable validation in this
+review increment; consolidated staging admission remains deferred.
