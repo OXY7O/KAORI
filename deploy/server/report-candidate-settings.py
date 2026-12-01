@@ -159,6 +159,8 @@ def active_authority(raw: str, readers: Path, ca: Path, owner: int) -> dict[str,
     candidate = parse_candidate(''.join(f'{key}={values[key]}\n' for key in sorted(KEYS)) +
                                 f"REPORT_S3_CA_MODE={values['REPORT_S3_CA_MODE']}\n")
     trust = trust_identity(candidate, ca)
+    if trust != 'system' and ca.stat().st_size > 16384:
+        raise ValueError('Active Report public CA exceeds authority-file bound')
     expected_ca = '' if trust == 'system' else '/run/kaori/report-active/s3-ca.crt'
     if values.get('KAORI_REPORT_NATIVE_S3_CA') != trust or values.get('REPORT_S3_CA_BUNDLE') != expected_ca:
         raise ValueError('Active Report trust identity differs')

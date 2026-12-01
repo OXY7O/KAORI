@@ -38,7 +38,7 @@ def test_reader_delivery_must_be_distinct_and_private(tmp_path):
 
 
 def test_activation_staging_does_not_modify_active_profile():
-    source = (ROOT / 'deploy/server/native-report-candidate.sh').read_text().split('stage_native_report_activation() {', 1)[1]
+    source = (ROOT / 'deploy/server/native-report-candidate.sh').read_text().split('stage_native_report_activation() {', 1)[1].split('activate_native_report() {', 1)[0]
     assert 'run --rm' in source
     assert 'report-activation-staged' in source
     assert 'Local remains active' in source
@@ -55,3 +55,11 @@ def test_jwt_readers_compare_public_identity_not_pem_format(tmp_path):
     assert admission.distinct_readers(paths, jwt=True)
     paths[-1].write_bytes(paths[0].read_bytes() + b'\n')
     assert not admission.distinct_readers(paths, jwt=True)
+
+
+def test_active_transition_requires_staged_evidence_and_preserves_old_profile():
+    source = (ROOT / 'deploy/server/native-report-candidate.sh').read_text().split('activate_native_report() {', 1)[1]
+    assert source.index('receipt "$receipt"') < source.index('record "$pending_report"') < source.index('  drain')
+    assert source.index('  drain') < source.index('mv -T -- "$new_profile"')
+    assert source.index('verify_before_beat') < source.index('--force-recreate beat')
+    assert source.index('verify_all') < source.index('report-activation-committed') < source.index('rm -- "$pending_report"')

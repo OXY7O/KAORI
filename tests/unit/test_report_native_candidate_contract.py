@@ -50,3 +50,14 @@ def test_publisher_is_independent_and_not_part_of_normal_runtime():
     assert len(publisher['volumes']) == 2
     assert all(m['read_only'] and not m['bind']['create_host_path'] for m in publisher['volumes'])
     assert 'report-publication-identity' not in (ROOT / 'deploy/server/compose.native-startup.yml').read_text()
+
+
+def test_active_overlay_mounts_only_admitted_consumer_identities():
+    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.report-active.yml').read_text())['services']
+    assert set(services) == {'web', 'maintenance-worker', 'reports-worker'}
+    for name, service in services.items():
+        assert service['environment']['KAORI_REPORT_NATIVE_CONSUMER'] == name
+        mounts = {mount['target']: mount for mount in service['volumes']}
+        assert mounts['/run/kaori/report-openbao/secret-id']['source'].endswith('/' + name + '.secret-id')
+        assert all(mount['read_only'] and not mount['bind']['create_host_path'] for mount in mounts.values())
+        assert len(mounts) == 3

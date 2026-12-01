@@ -150,3 +150,87 @@ stage_native_report_activation() {
   record "$KAORI_STATE_DIR/report-activation-staged" "$before $delivery $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo 'REPORT_ACTIVATION_STAGED=PASS; three independent candidate probes; Local remains active'
 }
+
+
+# Explicit transition after the existing candidate and staged evidence, under
+# the same exclusive lifecycle lock. No provider or infrastructure mutation.
+activate_native_report() {
+  report_candidate_context
+  [[ "$candidate_role" = kaori-report-reader-jwt ]] || fail 'active Report requires native JWT readers'
+  verify_registration
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "$registration_result" || fail 'native registration required'
+  local receipt="$KAORI_STATE_DIR/report-activation-staged"
+  private_checkpoint_file "$receipt"
+  local -a files=("$candidate_dir/web.secret-id" "$candidate_dir/maintenance-worker.secret-id" "$candidate_dir/reports-worker.secret-id")
+  local delivery original="$before" file new_profile temporary_authority active_dir pending_report previous
+  for file in "${files[@]}"; do
+    [[ -f "$file" && ! -L "$file" && "$(readlink -f -- "$file")" = "$file" &&
+       "$(stat -c %u:%a:%h "$file")" = "$web_uid:600:1" ]] || fail 'protected consumer identity missing'
+  done
+  python3 "$SCRIPT_DIR/report-activation-admission.py" distinct-jwt "$reader" "${files[@]}" ||
+    fail 'independent Report readers required'
+  delivery="$(stat -c '%d:%i:%s:%y:%z' "${files[@]}" | paste -sd, -)"
+  python3 "$SCRIPT_DIR/report-activation-admission.py" receipt "$receipt" "$before $delivery" ||
+    fail 'staged evidence stale or changed'
+  active_dir="/etc/kaori/targets/$project/report-active"
+  pending_report="$KAORI_STATE_DIR/report-activation-pending"
+  previous="$KAORI_STATE_DIR/report-local-profile.env"
+  for file in "$active_dir" "$pending_report" "$previous"; do
+    [[ ! -e "$file" && ! -L "$file" ]] || fail 'existing activation state; independent inspection required'
+  done
+  confirm 'Activate isolated Report S3; external writers fenced, Local artifacts retained, independently protected reader and CA custody confirmed'
+  report_candidate_context
+  [[ "$before" = "$original" && "$delivery" = "$(stat -c '%d:%i:%s:%y:%z' "${files[@]}" | paste -sd, -)" ]] ||
+    fail 'staged configuration or reader delivery changed'
+  python3 "$SCRIPT_DIR/report-activation-admission.py" receipt "$receipt" "$before $delivery" ||
+    fail 'staged evidence expired'
+  new_profile="$(mktemp "$(dirname "$KAORI_APP_ENV_FILE")/.report-app.XXXXXXXX")"
+  temporary_authority="$(mktemp -d "$(dirname "$KAORI_APP_ENV_FILE")/.report-active.XXXXXXXX")"
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" active-build "$KAORI_APP_ENV_FILE" "$settings" "$cluster" "$candidate_dir" "$web_uid" > "$new_profile" ||
+    fail 'active Report profile rejected'
+  chmod 0755 "$temporary_authority"
+  if [[ "$candidate_trust" != system ]]; then
+    install -m 0644 "$s3_ca" "$temporary_authority/s3-ca.crt"
+  fi
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" active-authority "$new_profile" "$candidate_dir" \
+    "$temporary_authority/s3-ca.crt" "$web_uid" > "$temporary_authority/intent.json" ||
+    fail 'active authority generation failed'
+  chmod 0644 "$temporary_authority/intent.json"
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" active-verify "$new_profile" "$candidate_dir" \
+    "$temporary_authority/s3-ca.crt" "$web_uid" "$temporary_authority/intent.json" >/dev/null ||
+    fail 'active authority verification failed'
+  # Retain the old Local configuration; this is not permission to roll back
+  # after S3 artifacts exist. Record pending before touching runtime state.
+  (set -o noclobber; cat "$KAORI_APP_ENV_FILE" > "$previous") || fail 'previous profile custody failed'
+  record "$pending_report" "$binding $cluster $candidate_hash $delivery"
+  trap 'echo "Report activation incomplete; preserve pending state, original profile and storage. Never automatically replay or switch to Local." >&2' ERR
+  local old_cluster="$cluster" old_ids
+  old_ids="$(for service in "${infrastructure[@]}"; do "${compose[@]}" ps -a -q "$service"; done)"
+  drain
+  invalidate_latest_checkpoint
+  mv -T -- "$temporary_authority" "$active_dir"
+  mv -T -- "$new_profile" "$KAORI_APP_ENV_FILE"
+  source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+  [[ "$report_active" = true ]] || fail 'active Report profile not selected'
+  profile="$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)"
+  binding="$project $sha $image $profile"
+  cluster="$old_cluster"
+  "${compose[@]}" run --rm --no-deps --pull never -T validate
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait web "${workers[@]}"
+  verify_before_beat
+  # Re-create Beat with the same active profile only after actual consumer
+  # strong probes and worker topology are admitted.
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate beat
+  verify_container_identity
+  [[ "$(for service in "${infrastructure[@]}"; do "${compose[@]}" ps -a -q "$service"; done)" = "$old_ids" ]] ||
+    fail 'infrastructure identity changed'
+  verify_all
+  local committed
+  committed="$(mktemp "$KAORI_STATE_DIR/.native-qualified.XXXXXXXX")"
+  printf '%s\n' "$binding $cluster" > "$committed"
+  chmod 0600 "$committed"
+  mv -T -- "$committed" "$qualified"
+  record "$KAORI_STATE_DIR/report-activation-committed" "$binding $cluster"
+  rm -- "$pending_report"
+  echo 'NATIVE_REPORT_ACTIVATION=PASS; actual consumer probes complete; functional human UAT and independent recovery remain required'
+}

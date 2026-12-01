@@ -68,6 +68,7 @@ record() {
   rm -- "$tmp"
 }
 require_qualified() {
+  [[ ! -e "$KAORI_STATE_DIR/report-activation-pending" && ! -L "$KAORI_STATE_DIR/report-activation-pending" ]] || fail 'pending Report activation; inspect before any ordinary lifecycle operation'
   [[ ! -e "$KAORI_STATE_DIR/native-upgrade-pending" && ! -L "$KAORI_STATE_DIR/native-upgrade-pending" ]] || fail 'pending upgrade; no ordinary lifecycle action'
   [[ ! -e "$KAORI_STATE_DIR/native-recovery-fence" && ! -L "$KAORI_STATE_DIR/native-recovery-fence" ]] || fail 'source fenced by independent recovery; no activation'
   [[ ! -e "$pending" && ! -L "$pending" && -f "$qualified" && ! -L "$qualified" &&
@@ -77,6 +78,9 @@ require_qualified() {
   [[ "$recorded_project $recorded_sha $recorded_image $recorded_profile" = "$binding" &&
      -z "$extra" && "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
     fail 'qualified release/profile identity mismatch'
+  if [[ "$report_active" = true ]]; then
+    [[ "$(grep -c "^KAORI_REPORT_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'active Report cluster differs from qualified identity'
+  fi
 }
 native() {
   "${compose[@]}" exec secret-store env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
@@ -224,10 +228,22 @@ verify_container_identity() {
   [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_NETWORK_NAME")" = "$project" ]] ||
     fail 'network ownership mismatch'
 }
+verify_active_report_consumers() {
+  [[ "$report_active" = true ]] || return 0
+  local service
+  for service in web maintenance-worker reports-worker; do
+    "${compose[@]}" exec -T "$service" flask --app run:app report-credentials-store --action "$1" ||
+      fail "active Report consumer verification failed: $service"
+  done
+  echo "NATIVE_REPORT_CONSUMERS=PASS 3/3 ($1)"
+}
 verify_before_beat() {
   local attempt
   for attempt in {1..12}; do
-    if bash "$SCRIPT_DIR/verify.sh" --native-before-beat "${identity[@]}"; then return 0; fi
+    if bash "$SCRIPT_DIR/verify.sh" --native-before-beat "${identity[@]}"; then
+      verify_active_report_consumers verify-active
+      return 0
+    fi
     sleep 3
   done
   fail 'worker/web admission incomplete; Beat remains stopped'
@@ -237,8 +253,10 @@ verify_all() {
   "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
   verify_registration
   bash "$SCRIPT_DIR/verify.sh" --native-candidate "${identity[@]}"
+  verify_active_report_consumers verify-runtime
 }
 check_virgin() {
+  [[ "$report_active" = false ]] || fail 'virgin install must use Local Report profile'
   [[ ! -e "$pending" && ! -L "$pending" && ! -e "$qualified" && ! -L "$qualified" ]] ||
     fail 'existing qualification or partial attempt; no automatic replay'
   [[ "${KAORI_BUNDLED_FRESH_BOOTSTRAP:-}" = true && "${KAORI_BUNDLED_SCHEMA_CUTOVER:-false}" = false ]] ||
@@ -289,6 +307,7 @@ case "$action" in
   --native-report-publish) publish_native_report_candidate ;;
   --native-report-verify) verify_native_report_candidate ;;
   --native-report-stage) stage_native_report_activation ;;
+  --native-report-activate) activate_native_report ;;
   --native-backup) capture_native_checkpoint ;;
   --native-restore) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
