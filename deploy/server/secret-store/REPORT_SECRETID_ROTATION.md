@@ -528,3 +528,36 @@ Actual all-service isolation, admitted identity enrollment, lifecycle
 exclusion, native operation/expiry UAT and independent recovery remain
 mandatory. No live provider operation or executable validation was
 performed in this increment.
+
+### Bounded recurring cycle routing (review candidate, #5690)
+
+The cycle coordinator connects existing registration handover and
+finalization, and existing file staging/cutover/finalization. Pending
+state takes precedence over new issuance. Each invocation advances at
+most one phase; residual-token wait returns immediately instead of
+sleeping while holding a lifecycle lock. A partial or ambiguous
+unprovable state remains blocked. The active private receipt supplies
+the generation reference, but actual delivery and native proof are
+still required by the underlying operations.
+
+Important admission gap: file mount inspection runs on the operator
+host; native authentication requires the exact internal HTTPS provider
+network and protected signing identity, and canonical registration
+requires the application database boundary. A host process cannot
+assume container DNS or application credentials. A normal application
+worker must not receive the Docker socket, operator signing keys or
+retirement authority. No scheduler, new CLI command, deployment
+activation or new authorization mechanism is introduced here. The
+trusted file stage/finalize callbacks require a separately qualified
+host-to-isolated-operator execution boundary; they are not implemented
+by this routing layer. Registration initial receipt adoption, native
+JWT plugin/ACL/key enrollment and actual recurring execution remain
+unqualified. Do not call this an operational rotation service.
+
+The next admission step is disposable native identity qualification
+under #5605/#5606, followed by execution-boundary integration and
+actual positive/negative generation transitions. Preserve the
+existing lifecycle lock and initial enrollment/exceptional recovery
+boundary. No routine operator interaction is acceptable in the
+eventual successful path. No live mutation or executable checks in
+this increment; consolidated staging validation remains deferred.
