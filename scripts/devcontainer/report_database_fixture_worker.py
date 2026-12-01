@@ -133,6 +133,60 @@ def workers(celery, inputs, backend, revision, queues):
         require_empty_broker()
 
 
+def verify_transition_readiness(app, inputs, backend, revision, proof):
+    """Run canonical active verification through Redis, then read shared evidence."""
+    from app.extensions.db import db
+    from app.models.job import JobExecution
+    from app.reports.storage.jobs import enqueue_report_storage_verification
+    from app.reports.storage.state import (
+        get_shared_report_storage_status,
+        get_storage_config_fingerprint,
+        publish_shared_report_storage_status,
+        require_published_report_storage_status,
+    )
+    from scripts.devcontainer.report_database_fixture import require
+
+    celery = configure_celery(app)
+    fingerprints = {name: get_storage_config_fingerprint(name) for name in ('local', 's3')}
+    # Simulate stale readiness from a previously used identical profile.
+    stale = {name: publish_shared_report_storage_status({
+        'backend': name, 'state': 'ready', 'available': True,
+        'read_available': True, 'write_available': True,
+    }, source='manual_verification') for name in fingerprints}
+    require(all(get_shared_report_storage_status(name) is not None for name in fingerprints))
+    client = Redis.from_url(app.config['REDIS_URL'], socket_connect_timeout=2, socket_timeout=2)
+    unrelated = 'kaori:reports:storage-readiness:unrelated-fixture'
+    try:
+        client.set(unrelated, 'preserve')
+        result = app.test_cli_runner().invoke(args=[
+            'report-credentials-store', '--action', 'invalidate-database-readiness', '--revision', revision,
+        ])
+        require(result.exit_code == 0 and result.output.strip() ==
+                f'REPORT_DATABASE_READINESS_INVALIDATED=PASS revision={revision} proof={proof}')
+        require(all(get_shared_report_storage_status(name, allow_stale=True) is None for name in fingerprints))
+        require(client.get(unrelated) == b'preserve')
+        with workers(celery, inputs, backend, revision, ('maintenance',)):
+            dispatched = enqueue_report_storage_verification(requested_by_user_id=None)
+            require(dispatched.created and dispatched.job is not None)
+            job_id, task_id = dispatched.job.id, dispatched.job.celery_task_id
+            require(task_id is not None)
+            evidence = celery.AsyncResult(task_id).get(timeout=90)
+            require(evidence.get('verified') is True and evidence.get('readback_verified') is True)
+        db.session.remove()
+        job = db.session.get(JobExecution, job_id)
+        require(job is not None and job.status == 'succeeded'
+                and (job.result_summary_json or {}).get('readback_verified') is True
+                and (job.payload_json or {}).get('config_fingerprint') == fingerprints[backend])
+        status = get_shared_report_storage_status(backend)
+        require(status is not None and status['checked_at'] != stale[backend]['checked_at'])
+        require_published_report_storage_status(status, expected_fingerprint=fingerprints[backend])
+        require(get_shared_report_storage_status('local' if backend == 's3' else 's3') is None)
+        require(client.get(unrelated) == b'preserve')
+    finally:
+        client.delete(unrelated)
+        client.close()
+
+
 def verify_consumers(app, inputs, backend, revision, proof, uris, payloads):
     from scripts.devcontainer.report_database_fixture import require
 
