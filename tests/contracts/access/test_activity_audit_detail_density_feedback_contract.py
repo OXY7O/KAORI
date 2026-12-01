@@ -35,12 +35,16 @@ def test_failure_summary_uses_wrapped_evidence_text_and_labelled_rows() -> None:
     outcome = detail[start:end]
     assert 'Recorded Outcome' in outcome
     assert 'data-activity-recorded-outcome-text' in outcome
-    assert 'rounded-lg bg-surface-elevated' in outcome
+    assert 'divide-y divide-outline-subtle' in outcome
+    assert 'rounded-lg bg-surface-elevated' not in outcome
     assert 'whitespace-pre-wrap break-words' in outcome
     assert '[overflow-wrap:anywhere]">{{ item.failure_summary }}</p>' in outcome
     assert 'truncate' not in outcome and 'line-clamp' not in outcome
     assert 'Recorded Impact' in outcome
-    assert 'border-t border-outline-subtle pt-3' in outcome
+    assert outcome.count('min-w-0 px-4 py-3') >= 3
+    assert 'data-activity-recorded-context-row' in outcome
+    assert 'detail_ui.stacked_detail_row(evidence.label, evidence.value)' in outcome
+    assert 'detail_ui.evidence_grid(item.failure_context' not in outcome
     assert 'rounded-lg border border-outline-subtle bg-surface-elevated px-4 py-3.5' not in outcome
     assert '{% if item.failure_context %}' in outcome
     assert 'No separate failure-context fields are available' in outcome
