@@ -113,10 +113,12 @@ def main():
             return command(['write', '-format=json', path, '-'], token,
                            json.dumps(values).encode('ascii'), expect_json=expect_json)
 
-        def denied(args, token='', payload=b''):
+        def denied(args, token='', payload=b'', *, acl=False):
             result = bao(args, token, payload)
             require(
-                result.returncode != 0 and re.search(rb'Code:\s*(400|403)\b', result.stderr) is not None,
+                result.returncode != 0 and re.search(
+                    rb'Code:\s*403\b' if acl else rb'Code:\s*(400|403)\b', result.stderr,
+                ) is not None,
                 stage,
             )
 
@@ -216,10 +218,10 @@ def main():
                            'role': 'operator', 'jwt': assertion(key, target_cluster, 'report', expired=expired),
                        }).encode('ascii'))
             denied(['write', '-format=json', 'auth/kaori-archive-approle/role/kaori-archive-runtime/secret-id', '-'],
-                   token, b'{}')
+                   token, b'{}', acl=True)
             denied(['write', '-format=json',
                     'auth/kaori-report-approle/role/kaori-report-runtime/secret-id-accessor/destroy', '-'],
-                   token, b'{"secret_id_accessor":"synthetic-nonexistent"}')
+                   token, b'{"secret_id_accessor":"synthetic-nonexistent"}', acl=True)
             print('JWT_LOGIN_AND_DENIAL=PASS', flush=True)
 
             stage = 'NATIVE_ISSUE_AND_LOOKUP'
