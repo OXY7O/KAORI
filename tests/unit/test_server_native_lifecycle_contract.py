@@ -202,3 +202,62 @@ if [[ "$before" = "$after" ]]; then echo SAME; else echo CHANGED; fi
     else:
         assert result.returncode != 0
         assert not result.stdout
+
+
+@pytest.mark.parametrize('case', [
+    'valid', 'old-version', 'revision', 'profile', 'receipt-line', 'missing-pointer',
+    'pointer', 'checkpoint', 'stopped', 'failed-observation',
+])
+def test_database_preparation_receipt_denies_stale_or_unqualified_binding(tmp_path, case):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+umask 077
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+report_active=false
+archive_active=false
+printf -v digest '%064d' 1
+printf -v other '%064d' 2
+printf -v report_database_revision '%032d' 1
+binding="kaori-app-fixture $digest fixture/image@sha256:$digest $digest"
+cluster=12345678-1234-4234-9234-123456789abc
+path="$KAORI_STATE_DIR/checkpoint.synthetic"
+receipt="$KAORI_STATE_DIR/report-database-prepared"
+pointer="$KAORI_STATE_DIR/latest-native-checkpoint"
+path_hash="$(printf '%s' "$path" | sha256sum | cut -d ' ' -f1)"
+printf '%s\\n' "$path" > "$pointer"
+version=report-database-prepared-v2
+revision="$report_database_revision"
+recorded_binding="$binding"
+if [[ "$scenario" = old-version ]]; then version=legacy; fi
+if [[ "$scenario" = revision ]]; then printf -v revision '%032d' 2; fi
+if [[ "$scenario" = profile ]]; then recorded_binding="kaori-app-fixture $digest fixture/image@sha256:$digest $other"; fi
+printf '%s\\n' "$version $recorded_binding $cluster $revision $digest $digest $digest $path_hash $digest" > "$receipt"
+if [[ "$scenario" = receipt-line ]]; then printf '\\n' >> "$receipt"; fi
+if [[ "$scenario" = missing-pointer ]]; then rm -- "$pointer"; fi
+if [[ "$scenario" = pointer ]]; then printf '%s\\n' "$path-other" > "$pointer"; fi
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+require_qualified() { :; }
+private_checkpoint_file() { [[ -f "$1" && ! -L "$1" && -s "$1" ]] || fail 'private file absent'; }
+report_database_verify_stage() { :; }
+report_database_check_preparation_binding() { :; }
+verify_container_identity() { :; }
+report_database_checkpoint_binding() {
+  if [[ "$scenario" = checkpoint ]]; then echo "$other"; else echo "$digest"; fi
+}
+report_database_stopped_binding() {
+  if [[ "$scenario" = stopped ]]; then echo "$other"
+  elif [[ "$scenario" = failed-observation ]]; then return 1
+  else echo "$digest"; fi
+}
+check_report_database_prepared
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), str(tmp_path), case,
+    ], capture_output=True, text=True, check=False)
+    if case == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS' in result.stdout
+    else:
+        assert result.returncode != 0
+        assert 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS' not in result.stdout
