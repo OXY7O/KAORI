@@ -20,6 +20,7 @@ from app.extensions.db import db
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution
 from app.models.report import Report, ReportStorageCandidate
+from app.platform_operations.jobs.service import mark_job_canceled
 from app.reports.storage.database_candidate import save_candidate
 from app.reports.storage.service import (
     build_report_download_path,
@@ -214,8 +215,9 @@ def main() -> None:
             stage = 'ACTIVE_JOB_PREFLIGHT_DENIED'
             blocker = queued_candidate_job(revision)
             require_initial_denial(revision, 'Operation estate is not quiescent.')
-            db.session.delete(blocker)
-            db.session.commit()
+            canceled = mark_job_canceled(blocker.celery_task_id, message='Fixture preflight negative control')
+            require(canceled is not None and canceled.status == 'canceled')
+            require(verify_database_initial(revision) == proof)
             mark(stage)
         stage = 'S3_WRITE_AND_LOCAL_READ'
         with make_app(inputs, 's3', revision).app_context():
