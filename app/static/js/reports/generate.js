@@ -140,6 +140,13 @@
             })
         }
 
+        function syncReadinessGlyph(wrapper, isReady) {
+            if (!wrapper) return
+            wrapper.querySelectorAll('[data-readiness-glyph]').forEach(function (glyph) {
+                glyph.classList.toggle('hidden', glyph.dataset.readinessGlyph !== (isReady ? 'normal' : 'warning'))
+            })
+        }
+
         function setReadinessItemTone(icon, status, isReady) {
             if (icon) {
                 icon.setAttribute(
@@ -159,13 +166,7 @@
                 : 'inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border border-status-warning-border bg-status-warning-soft px-2 py-0.5 text-xs font-semibold leading-4 text-status-warning-text'
 
             const statusIcon = status.querySelector('[data-readiness-status-icon]')
-            if (statusIcon) {
-                statusIcon.setAttribute('data-lucide', isReady ? 'check' : 'triangle-alert')
-                statusIcon.setAttribute(
-                    'class',
-                    isReady ? 'h-3 w-3 shrink-0 text-status-normal' : 'h-3 w-3 shrink-0 text-status-warning'
-                )
-            }
+            syncReadinessGlyph(statusIcon, isReady)
         }
 
         function setReadinessStatusLabel(status, label) {
@@ -232,15 +233,7 @@
                     ? 'mt-3 flex min-w-0 items-start gap-2 border-t border-outline-subtle pt-3 text-xs leading-5 text-status-normal-text'
                     : 'mt-3 flex min-w-0 items-start gap-2 border-t border-outline-subtle pt-3 text-xs leading-5 text-status-warning-text'
             }
-            if (readinessSummaryIcon) {
-                readinessSummaryIcon.setAttribute('data-lucide', isReady ? 'circle-check' : 'circle-alert')
-                readinessSummaryIcon.setAttribute(
-                    'class',
-                    isReady
-                        ? 'mt-0.5 h-4 w-4 shrink-0 text-status-normal'
-                        : 'mt-0.5 h-4 w-4 shrink-0 text-status-warning'
-                )
-            }
+            syncReadinessGlyph(readinessSummaryIcon, isReady)
             if (readinessSummaryText) {
                 readinessSummaryText.textContent = isReady
                     ? 'Scope and artifact requirements are valid. The request is ready to queue.'
@@ -251,13 +244,7 @@
             if (previewEligibilityStatus) {
                 previewEligibilityStatus.className = isReady ? readyStatusClasses : warningStatusClasses
             }
-            if (previewEligibilityIcon) {
-                previewEligibilityIcon.setAttribute('data-lucide', isReady ? 'circle-check' : 'triangle-alert')
-                previewEligibilityIcon.setAttribute(
-                    'class',
-                    isReady ? 'h-3 w-3 shrink-0 text-status-normal' : 'h-3 w-3 shrink-0 text-status-warning'
-                )
-            }
+            syncReadinessGlyph(previewEligibilityIcon, isReady)
             if (previewEligibilityLabel) {
                 previewEligibilityLabel.textContent = isReady ? 'Ready to Queue' : 'Action Required'
             }
@@ -337,9 +324,15 @@
                 previewSections.textContent = selectedCount + ' ' + sectionStateLabel
             }
             if (previewIncludedSections) {
-                previewIncludedSections.textContent = selectedLabels.length
-                    ? selectedLabels.join(', ')
-                    : 'No sections selected.'
+                const labels = selectedLabels.length ? selectedLabels : ['No sections selected.']
+                previewIncludedSections.replaceChildren(
+                    ...labels.map(function (label) {
+                        const item = document.createElement('li')
+                        item.className = 'min-w-0 list-disc break-words'
+                        item.textContent = label
+                        return item
+                    })
+                )
             }
             if (selectedSectionValidation) {
                 selectedSectionValidation.classList.toggle('hidden', selectedCount > 0)
