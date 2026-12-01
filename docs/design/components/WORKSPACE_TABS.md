@@ -65,20 +65,17 @@ This is the canonical KAORI treatment for route-level level-3 navigation under S
 ## Visual contract
 
 - full-width shell-surface header band for level-3 route navigation, a single bottom divider, no enclosing rounded rail or individual tab borders/shadows;
-- compact top-rounded controls, 44px minimum interaction height, existing Lucide icons and `text-sm font-semibold` labels;
-- soft Violet active surface and foreground with thin Violet underline; transparent inactive controls and restrained hover;
+- Level-3 route navigation (`header=true`) uses compact rounded controls, 44px minimum interaction height, existing Lucide icons, fixed medium-weight text to prevent width changes when switching routes, and a single soft Violet selected surface without an underline;
+- Level-3 peers display only the icon and route name; no count, posture, status, or supplementary label. Inactive controls remain transparent with restrained hover. The existing badge tuple position is retained for compatibility but never rendered in header mode;
+- local integrated workspace tabs retain their existing active underline, typography and optional badges;
 - horizontal overflow on narrow viewports, natural labels, existing focus indicators and theme tokens;
-- client and server renderers reuse one set of class macros; no page-local tab geometry;
+- shared class macros own both the compact route header and existing local workspace treatment; no page-local tab geometry;
 - query-backed HTMX variant and Styles 2–4 remain unchanged.
 
-Visual UAT refinement #5728 (2026-12-01) supersedes the solid-Violet rail in #5729, not the route/section hierarchy. Layout-owned navigation and page-owned Secrets & PKI Lifecycle use the shared `header_band_classes()` with `render_navigation(..., header=true)` to align with the navbar and the existing page padding. The band remains inside the existing scroll/HTMX boundary; flash messages retain their order and suppress negative top spacing when present. Other client/server consumers inherit the flat visual tokens without changing their DOM ownership or placement.
+Minimal Focus Navigation refinement #5728 (2026-12-01) supersedes both the solid-Violet rail and the Notification Channels Hero-navigation pilot (#5735/#5737/#5738). The Hero is a page identity and operational posture component, not a route-navigation container. The earlier pilot slot and Hero-only tab surface have been retired. Layout-owned navigation and page-owned Notification Channels / Secrets & PKI Lifecycle use the shared `header_band_classes()` with `render_navigation(..., header=true)` to align with the navbar and the existing page padding. The band remains inside the existing scroll/HTMX boundary; flash messages retain their order and suppress negative top spacing when present. All Level-3 header consumers share the same compact visual treatment, independent of peer count; local client/server workspace consumers keep their existing geometry and badge hooks. Selected state and keyboard focus are distinct: selected uses the soft fill and focus-visible uses the existing inset ring.
 
 ## Do not use
 
 Do not use Tab Style 1 to hide blockers, required fields, errors, primary flows, or content that is not a peer workspace section.
 
 Do not create a new tab style only to change color, radius, or icon placement. A new style must represent a meaningfully different information architecture and must be registered in `TAB_STYLES.md`.
-
-## Hero surface mode — Notification Channels pilot (#5728)
-
-The latest operator-approved visual refinement places the existing server-owned peer tabs in the shared Hero footer on Notification Channels. Use `render_navigation(..., hero=true)` within `page_hero.navigation_footer()`: a translucent selected control with a light outline, transparent light-text inactive controls, visible white keyboard focus and the existing 44px target/overflow. The Soft Glass footer uses a subtle 5% white overlay and 15% white separator; selected controls use a 16% dark tint and 30% white outline, with 95% inactive foreground and dark hover tint. Preserve full-strength keyboard focus and use dark translucent badges for readable text. These shared navigation-only tokens do not affect Hero panels, chips, CTAs or non-Hero tabs. Active navigation remains distinct from the white primary Hero CTA. Route tuples, aria-current, IDs, badges, fallback links and HTMX targets remain unchanged. Hero and tabs are in the same existing replacement boundary. This is an opt-in surface treatment within Style 1, not another tab style. The prior header band remains the default for other consumers pending visual acceptance; no automatic route migration is implied.

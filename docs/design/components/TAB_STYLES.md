@@ -40,7 +40,7 @@ Selection is semantic, not aesthetic. A fifth style is not created to change col
 | Component | `components/workspace_tabs.html` |
 | References | Kubernetes Operations Dashboard |
 | Content relationship | Peer sections within one workspace and one active scope |
-| Surface | Flat header-aligned navigation, soft Violet active state and underline; no detached card shell |
+| Surface | Flat header-aligned route navigation with a single soft Violet selected surface, no underline or extra badges; local workspace tabs retain their underline |
 | State | Stored in the URL and preserved through HTMX scope changes |
 | Layout | Horizontal tabs with narrow-screen overflow |
 
