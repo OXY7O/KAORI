@@ -185,7 +185,7 @@ Registry's generic scope filter includes active IntegrationInstance Registry opt
 
 ### Templates presentation (#5770)
 
-Template Governance Posture follows the compact Schedules metric geometry, with a dynamic ordinary indicator count, full-width KPI helpers, concise governance copy and independent source-owned catalog and customization status. Template Management is a shared external section introduction outside the registry HTMX boundary; Template Registry retains its filtered Results count and contextual ownership/contract Guide. The shared filter layout continues to fill wrapped rows. Catalog coverage, template lifecycle, permissions, forms, filters and pagination remain unchanged. Executable checks and browser Visual QA remain required.
+Template Governance Posture uses a full-width responsive indicator strip (one/two/four columns) followed by three peer governance, coverage and customization panels that stack on narrower viewports. This #5770 follow-up removes the unequal 5/7 split and avoids a tall sparse governance column without adding filler content. Dynamic ordinary indicator count, full-width KPI helpers, concise governance copy and independent source-owned catalog and customization status are preserved. Template Management is a shared external section introduction outside the registry HTMX boundary; Template Registry retains its filtered Results count and contextual ownership/contract Guide. The shared filter layout continues to fill wrapped rows. Catalog coverage, template lifecycle, permissions, forms, filters and pagination remain unchanged. Executable checks and browser Visual QA remain required.
 
 ### Report Templates POST type/status admission (#1561)
 

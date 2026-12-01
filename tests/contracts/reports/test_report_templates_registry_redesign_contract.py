@@ -241,3 +241,29 @@ def test_template_registry_external_intro_and_contextual_guide() -> None:
     assert "variant='guide'" in template
     assert 'registry_ui.filter_form(' in template
     assert 'registry_ui.footer(' in template
+
+
+def test_template_posture_uses_full_width_metrics_and_balanced_governance_panels() -> None:
+    template = read(TEMPLATE)
+    posture = template.split('data-template-posture="governance-v2"', 1)[1].split(
+        "section_intro.render('Template Management'", 1
+    )[0]
+    assert 'lg:grid-cols-12' not in posture
+    assert 'lg:col-span-5' not in posture
+    assert 'lg:col-span-7' not in posture
+    assert 'data-template-governance-indicators="full-width"' in posture
+    assert 'sm:grid-cols-2 lg:grid-cols-4' in posture
+    assert 'xl:grid-cols-3' in posture
+    assert posture.count('class="min-w-0 bg-surface-card p-5"') == 3
+    assert posture.index('data-template-governance-indicators') < posture.index(
+        'data-template-governance-coverage'
+    )
+    assert posture.index('data-template-governance-coverage') < posture.index(
+        'aria-labelledby="template-governance-contract-title"'
+    )
+    for marker in (
+        'template-governance-contract-title',
+        'template-catalog-coverage-title',
+        'template-customization-state-title',
+    ):
+        assert posture.count(f'aria-labelledby="{marker}"') == 1
