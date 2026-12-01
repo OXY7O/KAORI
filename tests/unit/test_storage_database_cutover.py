@@ -1,5 +1,7 @@
 """Source-level exact target and revision boundary."""
 
+import hashlib
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -23,6 +25,11 @@ def test_report_digest_binds_revision_and_full_destination(monkeypatch) -> None:
     )
     with app.app_context():
         first = qualification_digest('report', row)
+        previous_digest = hashlib.sha256(json.dumps([
+            'report', row.revision, row.endpoint_url, row.bucket, row.region,
+            row.prefix, row.force_path_style, 'system',
+        ], separators=(',', ':')).encode()).hexdigest()
+        assert first != previous_digest
         row.revision = 'b' * 32
         assert qualification_digest('report', row) != first
         row.prefix = 'another'
