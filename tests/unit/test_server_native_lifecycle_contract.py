@@ -123,3 +123,141 @@ report_database_initial_proof fake_cli
         assert result.returncode != 0
         assert not result.stdout
         assert output not in result.stderr
+
+
+def test_database_prepared_revalidation_is_read_only_and_binds_checkpoint():
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    report = (SERVER / 'native-report-candidate.sh').read_text()
+    deploy = (SERVER / 'deploy.sh').read_text()
+    assert '--native-report-database-check-prepared' in deploy
+    assert lifecycle.index('flock -n 8') < lifecycle.index(
+        '--native-report-database-check-prepared) check_report_database_prepared',
+    )
+    prepare = report.split('prepare_report_database_checkpoint() {', 1)[1].split(
+        'check_report_database_prepared() {', 1,
+    )[0]
+    assert prepare.index('capture_native_checkpoint') < prepare.index('report_database_verify_stage')
+    assert prepare.index('report_database_stopped_binding') < prepare.index('record "$report_database_receipt"')
+    check = report.split('check_report_database_prepared() {', 1)[1]
+    assert 'require_qualified' in check
+    assert 'report-database-prepared-v2' in check
+    assert 'checkpoint eligibility differs' in check
+    assert 'source was restarted or recreated' in check
+    assert 'checkpoint receipt digest differs' in check
+    assert check.count('report_database_verify_stage') == 2
+    assert check.count('report_database_stopped_binding') == 3
+    assert 'up -d' not in check and 'record "$' not in check and 'mv -T' not in check
+    assert 'database S3 cutover not admitted' in (SERVER / 'native-preflight.sh').read_text()
+
+
+@pytest.mark.parametrize('case', ['stable', 'restarted', 'recreated', 'running', 'failed', 'extra', 'duplicate'])
+def test_database_stopped_binding_detects_changed_or_unqualified_history(case):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+source "$1"
+scenario="$2"
+project=kaori-app-fixture
+infrastructure=(postgres)
+app=(web)
+compose=(fixture_compose)
+printf -v a '%064d' 1
+printf -v b '%064d' 2
+printf -v c '%064d' 3
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+fixture_compose() {
+  if [[ "$4" = postgres ]]; then printf '%s\\n' "$a"
+  elif [[ "$mode" = recreated ]]; then printf '%s\\n' "$c"
+  elif [[ "$mode" = duplicate ]]; then printf '%s\\n' "$a"
+  else printf '%s\\n' "$b"; fi
+}
+docker() {
+  if [[ "$1" = inspect ]]; then
+    local status=exited started=2026-12-01T01:00:00Z
+    if [[ "$mode" = restarted && "$4" = "$b" ]]; then started=2026-12-01T02:00:00Z; fi
+    printf '%s %s %s %s 0\\n' "$4" "$status" "$started" 2026-12-01T03:00:00Z
+  elif [[ "$2" = -q ]]; then
+    if [[ "$mode" = failed ]]; then return 1; fi
+    if [[ "$mode" = running ]]; then printf '%s\\n' "$a"; fi
+    return 0
+  elif [[ "$2" = -aq ]]; then
+    printf '%s\\n' "$a"
+    if [[ "$mode" = recreated ]]; then printf '%s\\n' "$c"
+    elif [[ "$mode" = duplicate ]]; then :
+    else printf '%s\\n' "$b"; fi
+    if [[ "$mode" = extra ]]; then printf '%s\\n' "$c"; fi
+    return 0
+  else return 1; fi
+}
+mode=stable
+before="$(report_database_stopped_binding)"
+mode="$scenario"
+after="$(report_database_stopped_binding)"
+if [[ "$before" = "$after" ]]; then echo SAME; else echo CHANGED; fi
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), case,
+    ], capture_output=True, text=True, check=False)
+    if case in {'stable', 'restarted', 'recreated'}:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == ('SAME' if case == 'stable' else 'CHANGED')
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+
+
+@pytest.mark.parametrize('case', [
+    'valid', 'old-version', 'revision', 'profile', 'receipt-line', 'missing-pointer',
+    'pointer', 'checkpoint', 'stopped', 'failed-observation',
+])
+def test_database_preparation_receipt_denies_stale_or_unqualified_binding(tmp_path, case):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+umask 077
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+report_active=false
+archive_active=false
+printf -v digest '%064d' 1
+printf -v other '%064d' 2
+printf -v report_database_revision '%032d' 1
+binding="kaori-app-fixture $digest fixture/image@sha256:$digest $digest"
+cluster=12345678-1234-4234-9234-123456789abc
+path="$KAORI_STATE_DIR/checkpoint.synthetic"
+receipt="$KAORI_STATE_DIR/report-database-prepared"
+pointer="$KAORI_STATE_DIR/latest-native-checkpoint"
+path_hash="$(printf '%s' "$path" | sha256sum | cut -d ' ' -f1)"
+printf '%s\\n' "$path" > "$pointer"
+version=report-database-prepared-v2
+revision="$report_database_revision"
+recorded_binding="$binding"
+if [[ "$scenario" = old-version ]]; then version=legacy; fi
+if [[ "$scenario" = revision ]]; then printf -v revision '%032d' 2; fi
+if [[ "$scenario" = profile ]]; then recorded_binding="kaori-app-fixture $digest fixture/image@sha256:$digest $other"; fi
+printf '%s\\n' "$version $recorded_binding $cluster $revision $digest $digest $digest $path_hash $digest" > "$receipt"
+if [[ "$scenario" = receipt-line ]]; then printf '\\n' >> "$receipt"; fi
+if [[ "$scenario" = missing-pointer ]]; then rm -- "$pointer"; fi
+if [[ "$scenario" = pointer ]]; then printf '%s\\n' "$path-other" > "$pointer"; fi
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+require_qualified() { :; }
+private_checkpoint_file() { [[ -f "$1" && ! -L "$1" && -s "$1" ]] || fail 'private file absent'; }
+report_database_verify_stage() { :; }
+report_database_check_preparation_binding() { :; }
+verify_container_identity() { :; }
+report_database_checkpoint_binding() {
+  if [[ "$scenario" = checkpoint ]]; then echo "$other"; else echo "$digest"; fi
+}
+report_database_stopped_binding() {
+  if [[ "$scenario" = stopped ]]; then echo "$other"
+  elif [[ "$scenario" = failed-observation ]]; then return 1
+  else echo "$digest"; fi
+}
+check_report_database_prepared
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), str(tmp_path), case,
+    ], capture_output=True, text=True, check=False)
+    if case == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS' in result.stdout
+    else:
+        assert result.returncode != 0
+        assert 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS' not in result.stdout

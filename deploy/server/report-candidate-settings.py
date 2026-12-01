@@ -366,6 +366,23 @@ def write_database_stage(source: Path, revision: str, destination: Path) -> None
             os.fsync(stream.fileno())
 
 
+def verify_database_stage(source: Path, revision: str, destination: Path) -> None:
+    """Reconstruct both profiles and require exact private staged file content."""
+    if not destination.is_absolute() or destination.resolve() != destination:
+        raise ValueError('Canonical stage destination required')
+    info = destination.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) != 0o700
+            or {path.name for path in destination.iterdir()} != {
+                's3-write.env', 'local-write-retain-s3.env',
+            }):
+        raise ValueError('Unqualified staged profile directory')
+    forward, retained = stage_database_profiles(_private_profile(source), revision)
+    for name, expected in (('s3-write.env', forward), ('local-write-retain-s3.env', retained)):
+        if _private_profile(destination / name) != expected:
+            raise ValueError('Staged database profile differs')
+
+
 def _authority_json(authority: dict[str, object]) -> str:
     return json.dumps(authority, sort_keys=True, separators=(',', ':')) + '\n'
 
@@ -403,6 +420,10 @@ def active_main(args: list[str]) -> None:
 
 if __name__ == '__main__':
     try:
+        if len(sys.argv) == 5 and sys.argv[1] == 'database-stage-verify':
+            verify_database_stage(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+            print('REPORT_DATABASE_STAGE_BINDING=PASS')
+            sys.exit(0)
         if len(sys.argv) == 5 and sys.argv[1] == 'database-stage':
             write_database_stage(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
             print('REPORT_DATABASE_PROFILES_STAGED=PASS; offline only')

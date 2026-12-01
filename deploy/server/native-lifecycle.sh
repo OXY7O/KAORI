@@ -6,13 +6,13 @@ unset bootstrap_root init_json parsed material
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 shift
 identity=("$1" "$2" "$3")
 requested_checkpoint="${4:-}"
 case "$action" in
-  --native-report-database-prepare) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{32}$ ]] || { echo "Exact Report database revision required" >&2; exit 1; }; report_database_revision="$4";;
+  --native-report-database-prepare|--native-report-database-check-prepared) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{32}$ ]] || { echo "Exact Report database revision required" >&2; exit 1; }; report_database_revision="$4";;
   --native-restore|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
   --native-upgrade|--native-resume-install) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
   *) [[ $# -eq 3 ]] || exit 1 ;;
@@ -325,6 +325,7 @@ case "$action" in
   --native-report-verify) verify_native_report_candidate ;;
   --native-report-stage) stage_native_report_activation ;;
   --native-report-database-prepare) prepare_report_database_checkpoint ;;
+  --native-report-database-check-prepared) check_report_database_prepared ;;
   --native-report-activate) activate_native_report ;;
   --native-archive-publish) publish_native_archive_candidate ;;
   --native-archive-verify) verify_native_archive_candidate ;;

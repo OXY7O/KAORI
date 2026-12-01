@@ -312,13 +312,81 @@ report_database_after_checkpoint_drain() {
   report_database_check_preparation_binding
   echo 'REPORT_DATABASE_POST_DRAIN=PASS'
 }
+# This is an observation of the stopped candidate, not an independent
+# writer fence. A host administrator must continue to exclude other writers.
+report_database_stopped_binding() {
+  local service cid row full_id status started finished restarts extra running actual expected='' rows=''
+  running="$(docker ps -q --filter "label=com.docker.compose.project=$project")" ||
+    fail 'cannot inspect running target services'
+  [[ -z "$running" ]] || fail 'source must remain stopped'
+  for service in "${infrastructure[@]}" "${app[@]}"; do
+    cid=$("${compose[@]}" ps -a -q "$service") || fail 'cannot inspect target service'
+    [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]] || fail 'missing or duplicate stopped service'
+    row="$(docker inspect --format '{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.State.FinishedAt}} {{.RestartCount}}' "$cid")" ||
+      fail 'cannot inspect stopped service history'
+    read -r full_id status started finished restarts extra <<< "$row"
+    [[ "$full_id" =~ ^[a-f0-9]{64}$ && "$full_id" = "$cid"* && "$status" = exited &&
+       "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ &&
+       "$finished" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ &&
+       "$started" != 0001-* && "$finished" != 0001-* &&
+       "$restarts" =~ ^[0-9]+$ && -z "$extra" &&
+       "$row" = "$full_id $status $started $finished $restarts" ]] ||
+      fail 'stopped service history unqualified'
+    expected+="$full_id"$'\n'
+    rows+="$service $row"$'\n'
+  done
+  actual="$(docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$project" | LC_ALL=C sort)" ||
+    fail 'cannot enumerate target containers'
+  [[ "$actual" = "$(printf '%s' "$expected" | LC_ALL=C sort)" &&
+     "$(printf '%s' "$expected" | LC_ALL=C sort -u | wc -l)" = "$(( ${#infrastructure[@]} + ${#app[@]} ))" ]] ||
+    fail 'unexpected or duplicate target container'
+  running="$(docker ps -q --filter "label=com.docker.compose.project=$project")" ||
+    fail 'cannot recheck running target services'
+  [[ -z "$running" ]] || fail 'source stopped state changed'
+  printf '%s' "$rows" | sha256sum | cut -d ' ' -f1
+}
+
+report_database_checkpoint_binding() {
+  local path="$1" file
+  [[ "$path" = "$KAORI_BACKUP_DIR"/checkpoint.* && "${path%/*}" = "$KAORI_BACKUP_DIR" &&
+     -d "$path" && ! -L "$path" && "$(readlink -f -- "$path")" = "$path" &&
+     "$(stat -c %u:%a "$path")" = 0:700 ]] ||
+    fail 'canonical private source checkpoint required'
+  for file in "${checkpoint_manifest[@]}" SHA256SUMS; do
+    private_checkpoint_file "$path/$file"
+  done
+  [[ "$(find "$path" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = "$(( ${#checkpoint_manifest[@]} + 1 ))" ]] ||
+    fail 'unexpected checkpoint files'
+  (cd "$path"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) ||
+    fail 'checkpoint manifest differs'
+  version_refs
+  [[ "$(cat "$path/checkpoint-format")" = native-server-v1 &&
+     "$(cat "$path/source-project")" = "$project" &&
+     "$(cat "$path/source-sha")" = "$sha" && "$(cat "$path/app-image")" = "$image" &&
+     "$(cat "$path/provider-image")" = "$KAORI_SECRET_STORE_IMAGE" &&
+     "$(cat "$path/postgres-image")" = "$KAORI_POSTGRES_IMAGE" &&
+     "$(cat "$path/redis-image")" = "$KAORI_REDIS_IMAGE" &&
+     "$(cat "$path/cluster-id")" = "$cluster" &&
+     "$(cat "$path/app-config.sha256")" = "$(sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1)" &&
+     "$(cat "$path/startup-versions")" = "$(printf '%s\n' "${refs[@]}")" ]] ||
+    fail 'checkpoint source/profile identity differs'
+  validate_instance_archive "$path/instance.tar" || fail 'checkpoint archive unqualified'
+  sha256sum "$path/SHA256SUMS" | cut -d ' ' -f1
+}
+
+report_database_verify_stage() {
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" database-stage-verify \
+    "$KAORI_APP_ENV_FILE" "$report_database_revision" "$report_database_stage" >/dev/null ||
+    fail 'staged profile differs from exact original and revision'
+}
+
 prepare_report_database_checkpoint() {
   require_qualified
   [[ "$report_active" = false && "$archive_active" = false ]] ||
     fail 'independent Local Report and Archive profile required'
   local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
   local report_database_receipt="$KAORI_STATE_DIR/report-database-prepared"
-  local report_database_stage_hash='' report_database_proof='' file checkpoint_hash
+  local report_database_stage_hash='' report_database_proof='' file checkpoint_hash checkpoint_path_hash stopped_hash
   for file in "$report_database_stage" "$report_database_receipt"; do
     [[ ! -e "$file" && ! -L "$file" ]] ||
       fail 'existing database preparation; preserve for independent inspection'
@@ -331,13 +399,61 @@ prepare_report_database_checkpoint() {
   private_checkpoint_file "$KAORI_STATE_DIR/latest-native-checkpoint"
   [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
     fail 'completed checkpoint is not eligible'
-  private_checkpoint_file "$checkpoint/SHA256SUMS"
-  (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) ||
-    fail 'completed checkpoint manifest differs'
-  checkpoint_hash="$(sha256sum "$checkpoint/SHA256SUMS" | cut -d ' ' -f1)"
-  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
-    fail 'source must remain stopped'
-  record "$report_database_receipt" "$binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash"
+  report_database_verify_stage
+  checkpoint_hash="$(report_database_checkpoint_binding "$checkpoint")" || fail 'completed checkpoint manifest differs'
+  checkpoint_path_hash="$(printf '%s' "$checkpoint" | sha256sum | cut -d ' ' -f1)"
+  verify_container_identity
+  stopped_hash="$(report_database_stopped_binding)" || fail 'source must remain stopped'
+  report_database_check_preparation_binding
+  [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
+    fail 'checkpoint eligibility changed'
+  record "$report_database_receipt" "report-database-prepared-v2 $binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash $checkpoint_path_hash $stopped_hash"
   trap - EXIT
   echo 'REPORT_DATABASE_PREPARATION=PASS; source stopped; original Local profile unchanged; activation not admitted'
+}
+
+check_report_database_prepared() {
+  require_qualified
+  [[ "$report_active" = false && "$archive_active" = false ]] ||
+    fail 'independent Local Report and Archive profile required'
+  local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
+  local receipt="$KAORI_STATE_DIR/report-database-prepared"
+  local pointer="$KAORI_STATE_DIR/latest-native-checkpoint"
+  local raw receipt_version rp rs ri rf rc revision proof report_database_stage_hash
+  local recorded_checkpoint recorded_path recorded_stop extra path checkpoint_hash checkpoint_path_hash stopped_hash
+  private_checkpoint_file "$receipt"
+  [[ "$(stat -c %s "$receipt")" -le 4096 ]] || fail 'preparation receipt oversized'
+  raw="$(cat "$receipt")" || fail 'cannot read preparation receipt'
+  [[ "$(stat -c %s "$receipt")" = "$(( ${#raw} + 1 ))" ]] || fail 'receipt must be one exact line'
+  read -r receipt_version rp rs ri rf rc revision proof report_database_stage_hash recorded_checkpoint recorded_path recorded_stop extra <<< "$raw"
+  [[ "$receipt_version" = report-database-prepared-v2 &&
+     "$rp $rs $ri $rf" = "$binding" && "$rc" = "$cluster" &&
+     "$revision" = "$report_database_revision" &&
+     "$proof" =~ ^[a-f0-9]{64}$ && "$report_database_stage_hash" =~ ^[a-f0-9]{64}$ &&
+     "$recorded_checkpoint" =~ ^[a-f0-9]{64}$ && "$recorded_path" =~ ^[a-f0-9]{64}$ &&
+     "$recorded_stop" =~ ^[a-f0-9]{64}$ && -z "$extra" &&
+     "$raw" = "$receipt_version $binding $cluster $revision $proof $report_database_stage_hash $recorded_checkpoint $recorded_path $recorded_stop" ]] ||
+    fail 'preparation receipt does not bind exact revision and target'
+  private_checkpoint_file "$pointer"
+  [[ "$(stat -c %s "$pointer")" -le 4096 ]] || fail 'checkpoint pointer oversized'
+  path="$(cat "$pointer")" || fail 'cannot read checkpoint pointer'
+  [[ "$path" != *$'\n'* && "$(stat -c %s "$pointer")" = "$(( ${#path} + 1 ))" ]] ||
+    fail 'checkpoint pointer must be one exact line'
+  checkpoint_path_hash="$(printf '%s' "$path" | sha256sum | cut -d ' ' -f1)"
+  [[ "$checkpoint_path_hash" = "$recorded_path" ]] || fail 'checkpoint eligibility differs'
+  report_database_verify_stage
+  report_database_check_preparation_binding
+  verify_container_identity
+  stopped_hash="$(report_database_stopped_binding)" || fail 'source stopped history unavailable'
+  [[ "$stopped_hash" = "$recorded_stop" ]] || fail 'source was restarted or recreated'
+  checkpoint_hash="$(report_database_checkpoint_binding "$path")" || fail 'checkpoint revalidation failed'
+  [[ "$checkpoint_hash" = "$recorded_checkpoint" ]] || fail 'checkpoint receipt digest differs'
+  [[ "$(report_database_stopped_binding)" = "$recorded_stop" &&
+     "$(cat "$pointer")" = "$path" && "$(cat "$receipt")" = "$raw" ]] ||
+    fail 'prepared source changed during revalidation'
+  report_database_verify_stage
+  report_database_check_preparation_binding
+  [[ "$(report_database_stopped_binding)" = "$recorded_stop" ]] ||
+    fail 'source stopped history changed during revalidation'
+  echo 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS; source stopped; activation not admitted'
 }
