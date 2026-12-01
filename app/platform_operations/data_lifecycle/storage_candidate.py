@@ -20,6 +20,7 @@ from sqlalchemy.orm import undefer
 from app.artifact_storage.candidate_profile import validate_candidate_profile
 from app.artifact_storage.database_cutover import generation_verified, latest_candidate, qualification_digest
 from app.artifact_storage.s3 import S3ArtifactStorage
+from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     SCHEMA,
@@ -96,7 +97,8 @@ def require_candidate_target(revision: str) -> None:
 def candidate_presentation() -> dict[str, object]:
     row = latest_candidate(ArchiveStorageCandidate)
     if row is None:
-        return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1'}
+        return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1',
+                **legacy_adoption_presentation('archive')}
     jobs = db.session.scalars(
         select(JobExecution).where(
             JobExecution.job_type == 'data_lifecycle',

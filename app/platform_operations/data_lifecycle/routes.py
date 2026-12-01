@@ -12,6 +12,7 @@ from flask_wtf.csrf import validate_csrf
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.access.rbac.decorators import permission_required
+from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.user import User
@@ -197,14 +198,24 @@ def save_storage_candidate() -> ResponseReturnValue:
             'csrf_token', 'current_password', 'revision', 'endpoint_url', 'bucket', 'region',
             'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
         }
-        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+        adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
+        submitted = set(request.form)
+        if submitted not in (fields, adoption_fields) or any(
+            len(request.form.getlist(key)) != 1 for key in submitted
+        ):
             raise ValueError('Invalid candidate input.')
-        revision = save_candidate(request.form)
+        adopting = submitted == adoption_fields
+        if adopting:
+            if request.form['adopt_existing'] != 'true' or request.form['revision'] != '':
+                raise ValueError('Legacy adoption requires an empty candidate.')
+            revision = save_candidate(legacy_adoption_values('archive'))
+        else:
+            revision = save_candidate(request.form)
         feedback = stage_operational_activity(
             user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
-            title='Archive S3 candidate saved',
+            title='Archive S3 Configuration Adopted' if adopting else 'Archive S3 candidate saved',
             message='Independent encrypted candidate saved; active Archive storage is unchanged.',
-            metadata={'revision': revision, 'outcome': 'saved', 'feedback_delivery': 'toast'},
+            metadata={'revision': revision, 'outcome': 'legacy_adopted' if adopting else 'saved', 'feedback_delivery': 'toast'},
         )
         db.session.commit()
     except Exception:

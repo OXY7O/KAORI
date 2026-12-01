@@ -13,6 +13,7 @@ from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile as _profile
 from app.artifact_storage.database_cutover import candidate_digest, generation_verified, latest_candidate, qualification_digest
+from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
@@ -87,7 +88,8 @@ def candidate_presentation() -> dict[str, object]:
     """Metadata only; deferred credential columns are never loaded for presentation."""
     row = latest_candidate(ReportStorageCandidate)
     if row is None:
-        return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1'}
+        return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1',
+                **legacy_adoption_presentation('report')}
     jobs = db.session.scalars(
         select(JobExecution).where(
             JobExecution.job_type == 'report_storage', JobExecution.operation == 'verify_backend',
