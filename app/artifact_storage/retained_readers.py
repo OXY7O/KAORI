@@ -44,6 +44,7 @@ def _key(value: object, prefix: str) -> str:
     if (
         not isinstance(value, str)
         or not value
+        or value != value.strip()
         or '\\' in value
         or any(part in ('', '.', '..') for part in value.split('/'))
         or any(ord(char) < 32 or ord(char) == 127 for char in value)
@@ -81,36 +82,44 @@ def _match_locator(actual: object, expected: dict[str, object]) -> None:
         raise _deny()
 
 
-def _report_inventory(prefix: str) -> list[dict[str, Any]]:
-    rows = db.session.scalars(
-        select(Report).where(Report.file_path.is_not(None), Report.file_path != '')
-        .order_by(Report.id).limit(_MAX_ROWS + 1).execution_options(populate_existing=True)
-    ).all()
+def _report_inventory(
+    prefix: str, backend: str = 's3', *, rows: list[Report] | None = None,
+) -> list[dict[str, Any]]:
+    if rows is None:
+        rows = list(db.session.scalars(
+            select(Report).where(Report.file_path.is_not(None), Report.file_path != '')
+            .order_by(Report.id).limit(_MAX_ROWS + 1).execution_options(populate_existing=True)
+        ).all())
     if len(rows) > _MAX_ROWS:
         raise _deny()
     result = []
     for row in rows:
         uri = row.file_path or ''
-        if uri.startswith('local:'):
-            _key(uri[6:], '')
-            continue
-        if not uri.startswith('s3:'):
+        name, separator, key = uri.partition(':')
+        if not separator or name not in {'local', 's3'}:
             raise _deny()
+        if name != backend:
+            _key(key, '')
+            continue
         result.append({
             'id': row.id, 'updated_at': str(row.updated_at), 'status': row.status,
-            'key': _key(uri[3:], prefix), 'size': _size(row.file_size_bytes),
+            'key': _key(key, prefix), 'size': _size(row.file_size_bytes),
         })
     return result
 
 
-def _archive_inventory(expected: dict[str, object], prefix: str) -> list[dict[str, Any]]:
-    rows = db.session.scalars(
-        select(ArchiveArtifact).where(or_(
-            ArchiveArtifact.storage_backend == 's3',
-            ArchiveArtifact.data_uri.like('s3:%'),
-            ArchiveArtifact.manifest_uri.like('s3:%'),
-        )).order_by(ArchiveArtifact.id).limit(_MAX_ROWS + 1).execution_options(populate_existing=True)
-    ).all()
+def _archive_inventory(
+    expected: dict[str, object], prefix: str, backend: str = 's3',
+    *, rows: list[ArchiveArtifact] | None = None,
+) -> list[dict[str, Any]]:
+    if rows is None:
+        rows = list(db.session.scalars(
+            select(ArchiveArtifact).where(or_(
+                ArchiveArtifact.storage_backend == backend,
+                ArchiveArtifact.data_uri.like(f'{backend}:%'),
+                ArchiveArtifact.manifest_uri.like(f'{backend}:%'),
+            )).order_by(ArchiveArtifact.id).limit(_MAX_ROWS + 1).execution_options(populate_existing=True)
+        ).all())
     if len(rows) > _MAX_ROWS:
         raise _deny()
     result = []
@@ -118,14 +127,19 @@ def _archive_inventory(expected: dict[str, object], prefix: str) -> list[dict[st
     for row in rows:
         if row.status == ARCHIVE_STATUS_EXPIRED and row.purged_at is not None:
             continue
-        if row.storage_backend != 's3' or not row.is_verifiable:
+        if row.storage_backend != backend or not row.is_verifiable:
             raise _deny()
         metadata = row.metadata_json or {}
         _match_locator(metadata.get('storage_locator'), expected)
         supplements = metadata.get('supplemental_artifacts', [])
         if not isinstance(supplements, list) or any(not isinstance(item, dict) for item in supplements):
             raise _deny()
-        if row.data_uri != f's3:{row.data_object_key}' or row.manifest_uri != f's3:{row.manifest_object_key}':
+        if row.data_uri != f'{backend}:{row.data_object_key}' or row.manifest_uri != f'{backend}:{row.manifest_object_key}':
+            raise _deny()
+        if any(
+            item.get('storage_backend') != backend or item.get('uri') != f"{backend}:{item.get('object_key')}"
+            for item in supplements
+        ):
             raise _deny()
         values = [
             (row.data_object_key, row.size_bytes, row.checksum_sha256),
@@ -217,6 +231,20 @@ def qualify_retained_s3_references(domain: str, revision: str) -> dict[str, obje
     else:
         raise _deny()
     fingerprint = _fingerprint(domain, revision, digest, inventory)
+    verified_objects = _verify_s3_inventory(domain, revision, row, inventory)
+    refreshed = require_verified_committed_generation(domain, revision)
+    after = _report_inventory(prefix) if domain == 'report' else _archive_inventory(expected, prefix)
+    if refreshed.approved_target_digest != digest or _fingerprint(domain, revision, digest, after) != fingerprint:
+        raise _deny()
+    return {
+        'domain': domain, 'revision': revision, 'target_digest': digest,
+        'estate_fingerprint': fingerprint, 'reference_count': len(inventory),
+        'verified_objects': verified_objects, 'qualification_only': True,
+    }
+
+
+def _verify_s3_inventory(domain: str, revision: str, row: Any, inventory: list[dict[str, Any]]) -> int:
+    """Read exact historical object evidence; never mutate the provider."""
     verified_objects = 0
     with TemporaryDirectory(prefix='kaori-retained-s3-') as temporary:
         directory = Path(temporary)
@@ -238,12 +266,4 @@ def qualify_retained_s3_references(domain: str, revision: str) -> dict[str, obje
                             if _read_digest(candidate, key, size) != checksum:
                                 raise _deny()
                             verified_objects += 1
-    refreshed = require_verified_committed_generation(domain, revision)
-    after = _report_inventory(prefix) if domain == 'report' else _archive_inventory(expected, prefix)
-    if refreshed.approved_target_digest != digest or _fingerprint(domain, revision, digest, after) != fingerprint:
-        raise _deny()
-    return {
-        'domain': domain, 'revision': revision, 'target_digest': digest,
-        'estate_fingerprint': fingerprint, 'reference_count': len(inventory),
-        'verified_objects': verified_objects, 'qualification_only': True,
-    }
+    return verified_objects
