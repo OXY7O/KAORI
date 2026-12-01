@@ -8,25 +8,26 @@
 <section class="space-y-5" aria-label="Tenant Capacity Governance">
     {% include "kubernetes/tenant/partials/_tenant_allocation_overview.html" %}
     {{ section_intro.render('Allocation Governance', 'Manage capacity policy or inspect committed allocation budgets by cluster.', 'tenant-allocation-governance-heading') }}
+    {% set allocation_query = {'allocation_cluster_id': allocation_cluster_id, 'allocation_search': allocation_search, 'capacity_search': capacity_filters.search, 'capacity_environment': capacity_filters.environment, 'capacity_state': capacity_filters.state, 'capacity_evidence': capacity_filters.evidence, 'capacity_resource': capacity_filters.resource, 'capacity_page': capacity_pagination.page, 'capacity_per_page': capacity_pagination.per_page} %}
     {% set allocation_tabs = [
             ('policy', 'Capacity Policy', 'shield-check',
             url_for('tenant.resource_profiles', view='capacity', allocation_view='policy',
-            allocation_cluster_id=allocation_cluster_id)),
+            **allocation_query)),
             ('budget', 'Allocation Budget', 'table-2',
             url_for('tenant.resource_profiles', view='capacity', allocation_view='budget',
-            allocation_cluster_id=allocation_cluster_id),
+            **allocation_query),
             table_label.count_text(capacity_pagination.total_items, 'Cluster'))
         ] %}
     <section id="tenant-capacity-allocation-tabs"
              class="min-w-0 overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
              aria-labelledby="tenant-allocation-governance-heading"
-             hx-select="#tenant-capacity-allocation-tabs">
+             hx-select="#resource-profile-workspace">
         {{ workspace_tabs.render_query_tabs(allocation_tabs,
                 active_allocation_view,
                 aria_label='Tenant allocation views',
-                hx_target='#tenant-capacity-allocation-tabs',
+                hx_target='#resource-profile-workspace',
                 hx_indicator='#resource-profile-workspace-loading',
-                hx_sync='#tenant-capacity-allocation-tabs:replace') }}
+                hx_sync='#resource-profile-workspace:replace') }}
         <div class="min-w-0 p-4 sm:p-5">
             {% if active_allocation_view == 'budget' %}
                 <div id="tenant-allocation-budget-panel"

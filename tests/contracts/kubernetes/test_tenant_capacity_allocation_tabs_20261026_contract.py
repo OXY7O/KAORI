@@ -1,4 +1,4 @@
-"""Tenant Capacity Governance UAT: query-backed Overview / Budget tabs and full registry."""
+"""Tenant Capacity Governance UAT: persistent overview and query-backed policy / budget tabs."""
 
 from pathlib import Path
 
@@ -22,7 +22,7 @@ def test_allocation_tabs_follow_membership_query_backed_navigation_standard() ->
     assert 'workspace_tabs.render_query_tabs(' in workspace
     assert 'workspace_tabs.render_query_tabs(' in membership
     assert 'tenant-capacity-allocation-tabs' in workspace
-    assert 'hx-select="#tenant-capacity-allocation-tabs"' in workspace
+    assert 'hx-select="#resource-profile-workspace"' in workspace
     assert "active_allocation_view == 'budget'" in workspace
     assert "('policy', 'Capacity Policy'" in workspace
     assert "('budget', 'Allocation Budget'" in workspace
@@ -145,3 +145,16 @@ def test_no_mutation_or_fabricated_headroom_in_budget_table() -> None:
     assert 'Logical Storage is an admission ceiling' in detail
     assert "'state': 'Unknown' if key != 'storage_bytes' else 'Not Governed'" in calculations
     assert 'def build_tenant_allocation_bars(' in calculations
+
+
+def test_capacity_workspace_refreshes_overview_and_budget_count_together() -> None:
+    workspace = read('_capacity_governance.html')
+    registry = read('_allocation_budget_registry.html')
+    overview = read('_tenant_allocation_overview.html')
+    assert "hx_target='#resource-profile-workspace'" in workspace
+    assert 'hx-select="#resource-profile-workspace"' in overview
+    assert "'resource-profile-workspace'," in registry
+    assert "guide=title_info" in registry
+    assert overview.index("table_label.count_text(allocation_overview.bars|length, 'Indicator')") < overview.index(
+        'tenant-allocation-overview-guide'
+    )

@@ -352,7 +352,7 @@
                                             {% if row.provider_key == 'capsule' and row.adoption_management_blocker and not tenant_adoption_attachment_only and allocation.control_reason == row.adoption_management_blocker %}
                                                 See Exact provider reason above. Allocation control remains unavailable.
                                             {% else %}
-                                            {{ allocation.control_reason|default('Observed allocation contains unsupported or ambiguous dimensions; governance cutover must fail closed.', true) }}
+                                                {{ allocation.control_reason|default('Observed allocation contains unsupported or ambiguous dimensions; governance cutover must fail closed.', true) }}
                                             {% endif %}
                                         </p>
                                     </div>

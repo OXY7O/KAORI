@@ -320,3 +320,16 @@ def test_tenant_cluster_and_registry_labels_use_loaded_totals() -> None:
     assert "table_label.count_text(access_grant_pagination.total_items, 'Grant')" in access
     for view in ('capsule', 'native'):
         assert f"active_access_inventory_view == '{view}' and access_evidence_pagination is defined" in access
+
+
+def test_registry_filter_refresh_includes_owning_tab_counts() -> None:
+    root = ROOT / 'app/templates/kubernetes/tenant/partials'
+    for filename, target in (
+        ('_membership_registry.html', 'tenant-membership-registries'),
+        ('_group_registry.html', 'tenant-membership-registries'),
+        ('_access_grant_registry.html', 'tenant-access-inventory-workspace'),
+        ('_external_capsule_access_inventory.html', 'tenant-access-inventory-workspace'),
+        ('_native_namespace_rbac_inventory.html', 'tenant-access-inventory-workspace'),
+    ):
+        source = (root / filename).read_text(encoding='utf-8')
+        assert source.count(f"'{target}',") == 3

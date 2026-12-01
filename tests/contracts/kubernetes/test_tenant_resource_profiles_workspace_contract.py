@@ -1000,7 +1000,7 @@ def test_capacity_governance_uses_canonical_cluster_budget_table() -> None:
     assert 'workspace_tabs.render_query_tabs(' in parent
     assert "active_allocation_view == 'budget'" in parent
     assert 'id="tenant-capacity-allocation-tabs"' in parent
-    assert 'hx-select="#tenant-capacity-allocation-tabs"' in parent
+    assert 'hx-select="#resource-profile-workspace"' in parent
     assert 'kubernetes/tenant/partials/_tenant_allocation_overview.html' in parent
     assert 'kubernetes/tenant/partials/_allocation_budget_registry.html' in parent
     assert "('policy', 'Capacity Policy'" in parent
