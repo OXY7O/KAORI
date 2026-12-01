@@ -325,6 +325,7 @@ prepare_report_database_checkpoint() {
   done
   # The shared checkpoint path confirms operator custody, then invokes the
   # two bounded hooks only for this action. It stops the entire source.
+  trap 'rc=$?; if [[ $rc != 0 ]]; then echo "Report database preparation incomplete; preserve original profile, staged files and any checkpoint. Inspect writer state before explicit recovery; do not replay." >&2; fi' EXIT
   capture_native_checkpoint
   report_database_check_preparation_binding
   private_checkpoint_file "$KAORI_STATE_DIR/latest-native-checkpoint"
@@ -337,5 +338,6 @@ prepare_report_database_checkpoint() {
   [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
     fail 'source must remain stopped'
   record "$report_database_receipt" "$binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash"
+  trap - EXIT
   echo 'REPORT_DATABASE_PREPARATION=PASS; source stopped; original Local profile unchanged; activation not admitted'
 }
