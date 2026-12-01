@@ -434,6 +434,51 @@ access and rollback/recovery including S3 reads for artifacts created
 after activation. No server profile mutation or browser activation is
 authorized by these qualification actions.
 
+### Offline Report database profile staging (#5784)
+
+The existing host-side `report-candidate-settings.py` supports
+`database-stage`. This produces two **offline** profiles from a
+root-owned mode-0600 existing Local application profile; never use the
+active configuration path as a destination. The input must already
+declare the approved literal HTTPS Report endpoint, bucket, region,
+prefix and addressing style, explicit Local Report and Archive backends,
+an explicitly empty Archive S3 bucket and system trust. Native overlays,
+raw S3 credential assignments, existing database pins and private CA
+profiles are out of scope. Use the exact revision from the independently
+successful initial qualification, not an implicit latest revision.
+
+```bash
+sudo python3 deploy/server/report-candidate-settings.py database-stage "$LOCAL_PROFILE" "$REVISION" "$NEW_PRIVATE_STAGE_DIRECTORY"
+```
+
+The destination must be a new absolute canonical directory under a
+root-owned mode-0700 parent. Outputs are private `s3-write.env` and
+`local-write-retain-s3.env`. Both retain all unrelated settings and the
+same Report target and database revision. Only the Report write backend
+differs. No credential is added or printed. Inspect incomplete stages
+independently; never overwrite or replay one automatically. The stage is
+not proof of successful database/provider access, or a checkpoint.
+
+Rollback of new writes to Local is different from restoring the old
+Local-only profile: after S3 report generation, retain the same exact S3
+reader so persisted `s3:<key>` references remain resolvable. Qualify
+the retained-reader profile in each isolated consumer using:
+
+```bash
+flask --app run:app report-credentials-store --action verify-database-retained-reader --revision "$REVISION"
+```
+
+This reuses database runtime qualification with the Local write backend.
+It does not make a provider request or prove artifact continuity.
+Before admitting a transition, test both profiles using the same
+database, Local root and approved S3 destination, with actual report
+generation/download and lifecycle reads. Require writer drain, exact
+profile/consumer agreement, readiness qualification and independently
+recoverable checkpoint custody. After an activation that writes S3
+artifacts, do not automatically restore an old database or unpinned
+Local profile. Existing governed server database-selector fence remains
+in place; these staged profiles are not authorized for live deployment.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
