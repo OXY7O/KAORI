@@ -197,7 +197,8 @@ def test_workspace_posture_and_boundaries_have_distinct_shared_metadata_and_guid
     assert 'header_badge=operating_boundary_context' in template
     assert "table_label.count_text(platform_overview.workspace_count, 'Boundary', 'Boundaries')" in template
     assert "section_intro.render('Operational Governance'" in template
-    assert template.index("section_intro.render('Operational Governance'") < template.index("'Operating Boundaries',", template.index("section_intro.render('Operational Governance'"))
+    intro = template.index("section_intro.render('Operational Governance'")
+    assert intro < template.index("'Operating Boundaries',", intro)
     assert "boundary_guide_items|reject('none')|list" in template
     for key in ('jobs', 'infrastructure-automation', 'data-lifecycle', 'kubernetes'):
         assert f"if '{key}' in workspace_keys else none" in template
