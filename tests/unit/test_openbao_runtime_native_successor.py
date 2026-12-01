@@ -22,7 +22,7 @@ def adapter(monkeypatch):
     monkeypatch.setattr(native, 'inspect_issuer_candidate', Mock())
     monkeypatch.setattr(native, '_authority', Mock())
     monkeypatch.setattr(native, '_require_current_cluster', Mock())
-    instance = native.NativeFileIssuer(
+    instance = native.NativeRuntimeIssuer(
         scope='ldap-1', cluster_id=CLUSTER, issuer_token='synthetic-issuer', inspection_token='synthetic-inspector',
     )
     return instance, transport

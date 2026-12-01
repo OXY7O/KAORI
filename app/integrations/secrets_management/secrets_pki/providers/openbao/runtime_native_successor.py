@@ -47,13 +47,13 @@ def _metadata(consumer: str, ref: str) -> dict[str, str]:
     return {'kaori_consumer': consumer, 'kaori_delivery_ref': ref}
 
 
-class NativeFileIssuer:
+class NativeRuntimeIssuer:
     """Exact scoped native request adapter, with no implicit retries."""
 
     def __init__(self, *, scope: str, cluster_id: str, issuer_token: str, inspection_token: str) -> None:
         try:
             if (
-                scope not in ('report', 'archive', 'ldap-1')
+                scope not in _DEVELOPMENT_SCOPES
                 or not _printable(issuer_token)
                 or not _printable(inspection_token)
                 or hmac.compare_digest(issuer_token, inspection_token)
@@ -151,7 +151,9 @@ def stage_native_file_successors(
     point. Neither the identity/ACL approval nor actual delivery bindings
     can be established by a caller passing syntactically valid arguments.
     """
-    adapter = NativeFileIssuer(
+    if scope not in ('report', 'archive', 'ldap-1'):
+        raise _deny()
+    adapter = NativeRuntimeIssuer(
         scope=scope, cluster_id=cluster_id, issuer_token=issuer_token, inspection_token=inspection_token,
     )
     return stage_file_successors(

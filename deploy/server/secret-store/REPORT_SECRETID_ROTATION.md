@@ -425,3 +425,27 @@ native validity, actual reads and restart behavior. Canonical registration
 remains an encrypted committed row; its separate automatic DB handover
 must preserve identity. Do not substitute unbounded SecretID TTL or
 persist root to bypass this release blocker.
+
+### Canonical registration workload handover (review candidate)
+
+The independent workload-backed registration helper now connects the
+existing encrypted canonical row, exact native prior lifetime observation,
+scope-specific issuer and successor proof. It checks rotation candidacy
+under the registration row lock and creates a durable private pending
+intent before one issuance request. It verifies the successor with the
+same canonical RoleID and existing connection verification, records the
+new private accessor and commit intent before updating the existing row,
+and re-reads the committed row after commit. No SecretID is written to
+the private receipt. An ambiguous request or commit leaves the pending
+slot and never triggers another issuance or automatic revocation.
+A not-due generation is unchanged.
+
+The pending slot is deliberately retained even on a confirmed commit:
+the next reconciliation increment must bind and publish the active
+receipt and retire the old accessor under separate authority. This is
+not a complete recurring rotation loop. No Docker restart is required
+by the database handover itself; actual runtime reads and cache behavior
+must be verified. The helper is not wired into a scheduler, setup CLI,
+server image or active deployment. Workload enrollment and effective ACL
+qualification, native failure/restart/expiry UAT and official admission
+remain pending. No root or runtime issuance authority is added.
