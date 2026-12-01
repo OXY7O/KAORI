@@ -31,8 +31,10 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_file_cutover import (
     DirectoryDelivery,
+    _isolated_project,
     _read_live,
     _secret,
+    verify_directory_topology,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import (
     _accessors,
@@ -112,7 +114,7 @@ def finalize_file_rotation(
     fds: dict[str, int] = {}
     try:
         if (
-            scope not in _FILE_SCOPES or project != 'kaori-dev' or not root.is_absolute()
+            scope not in _FILE_SCOPES or not _isolated_project(project) or not root.is_absolute()
             or str(UUID(cluster_id)) != cluster_id
         ):
             raise _deny()
@@ -123,6 +125,7 @@ def finalize_file_rotation(
             or len({item.docker_source for item in current.values()}) != len(consumers)
         ):
             raise _deny()
+        verify_directory_topology(project, current)
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         _private_directory(root_fd)
         pending_fd = os.open(scope + '.pending', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
@@ -214,6 +217,7 @@ def finalize_file_rotation(
                 raise _deny()
         if active == old:
             _publish(root_fd, scope, new)
+        verify_directory_topology(project, current)
         # Re-read the actual successor bytes immediately before native retirement.
         for consumer in consumers:
             _, value = _read_live(project, current[consumer], fds[consumer])

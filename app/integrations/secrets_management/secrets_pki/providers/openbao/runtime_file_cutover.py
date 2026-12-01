@@ -11,12 +11,13 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import secrets
 import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     RuntimeExpiryObservation,
@@ -75,8 +76,12 @@ def _secret(fd: int, name: str) -> str:
     return value
 
 
+def _isolated_project(project: str) -> bool:
+    return re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', project) is not None
+
+
 def _container(project: str, delivery: DirectoryDelivery) -> str:
-    if project != 'kaori-dev' or delivery.consumer not in _TARGETS:
+    if not _isolated_project(project) or delivery.consumer not in _TARGETS:
         raise _deny()
     service, target = _TARGETS[delivery.consumer]
     name = f'{project}-{service}-1'
@@ -109,6 +114,60 @@ def _container(project: str, delivery: DirectoryDelivery) -> str:
     if sum(item.get('Source') == delivery.docker_source for item in row['Mounts']) != 1:
         raise _deny()
     return row['Id']
+
+
+def verify_directory_topology(project: str, current: Mapping[str, DirectoryDelivery]) -> None:
+    """Host-only inspection of every local container, including stopped ones.
+
+    The independently admitted local daemon and canonical source mapping remain
+    prerequisites. Compare component boundaries, not string prefixes. Do not
+    allow another bind to expose the directory, its parent or its children.
+    This is not protection against a privileged host or an unrelated daemon.
+    """
+    if not _isolated_project(project) or not current:
+        raise _deny()
+    expected = {}
+    for consumer, item in current.items():
+        if consumer != item.consumer or consumer not in _TARGETS:
+            raise _deny()
+        source = PurePosixPath(item.docker_source)
+        if (
+            not source.is_absolute() or str(source) != item.docker_source
+            or '..' in source.parts or source == PurePosixPath('/')
+            or not item.directory.is_absolute() or item.directory.resolve(strict=True) != item.directory
+            or any(source == other or source in other.parents or other in source.parents for other in expected)
+        ):
+            raise _deny()
+        expected[source] = (_container(project, item), _TARGETS[consumer][1])
+    ids = _docker('ps', '-aq', '--no-trunc').decode('ascii').splitlines()
+    if not ids or len(set(ids)) != len(ids) or any(not _REF.fullmatch(cid) for cid in ids):
+        raise _deny()
+    seen = set()
+    for cid in ids:
+        rows = json.loads(_docker('inspect', '--type', 'container', cid))
+        if not isinstance(rows, list) or len(rows) != 1 or rows[0]['Id'] != cid:
+            raise _deny()
+        for mount in rows[0]['Mounts']:
+            if mount['Type'] != 'bind':
+                continue
+            actual = PurePosixPath(mount['Source'])
+            if not actual.is_absolute() or '..' in actual.parts:
+                raise _deny()
+            for source, (owner, target) in expected.items():
+                if actual == source or actual in source.parents or source in actual.parents:
+                    if (
+                        actual != source or cid != owner or mount['Destination'] != target
+                        or mount['RW'] is not False or source in seen
+                    ):
+                        raise _deny()
+                    seen.add(source)
+    if seen != set(expected) or any(
+        _container(project, item) != expected[PurePosixPath(item.docker_source)][0]
+        for item in current.values()
+    ):
+        raise _deny()
+    if _docker('ps', '-aq', '--no-trunc').decode('ascii').splitlines() != ids:
+        raise _deny()
 
 
 def _read_live(project: str, delivery: DirectoryDelivery, fd: int) -> tuple[str, str]:
@@ -157,12 +216,13 @@ def publish_directory_successors(
     try:
         consumers = _DEVELOPMENT_SCOPES.get(scope)
         if (
-            project != 'kaori-dev' or scope not in ('report', 'archive', 'ldap-1')
+            not _isolated_project(project) or scope not in ('report', 'archive', 'ldap-1')
             or consumers is None or set(current) != set(consumers) or not root.is_absolute()
             or len({item.directory for item in current.values()}) != len(consumers)
             or len({item.docker_source for item in current.values()}) != len(consumers)
         ):
             raise _deny()
+        verify_directory_topology(project, current)
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         _private_directory(root_fd)
         pending_fd = os.open(scope + '.pending', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
@@ -240,6 +300,7 @@ def publish_directory_successors(
             != 2 * len(consumers)
         ):
             raise _deny()
+        verify_directory_topology(project, current)
         # Backup stays in private operator custody, never in a consumer mount.
         _json(pending_fd, 'cutover-intent.json', {
             'generation_ref': generation, 'prior_refs': intent['prior_refs'],
@@ -282,6 +343,7 @@ def publish_directory_successors(
             container, value = _read_live(project, current[consumer], directory_fds[consumer])
             if container != container_ids[consumer] or not hmac.compare_digest(value, successors[consumer].secret_id):
                 raise _deny()
+        verify_directory_topology(project, current)
         _json(pending_fd, 'cutover-complete.json', {'generation_ref': generation})
         return generation
     except Exception:

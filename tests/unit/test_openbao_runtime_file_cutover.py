@@ -45,13 +45,15 @@ def candidate(tmp_path, monkeypatch):
     write(pending / (CONSUMER + '.verified.json'), receipt)
     target = '/run/kaori/identity-openbao/1'
     data = {
-        'Id': 'd' * 64, 'Name': '/kaori-dev-workspace-1', 'State': {'Running': True},
-        'Config': {'Labels': {'com.docker.compose.project': 'kaori-dev', 'com.docker.compose.service': 'workspace',
+        'Id': 'd' * 64, 'Name': '/kaori-dev-fresh-fixture-workspace-1', 'State': {'Running': True},
+        'Config': {'Labels': {'com.docker.compose.project': 'kaori-dev-fresh-fixture', 'com.docker.compose.service': 'workspace',
                               'com.docker.compose.container-number': '1'}},
         'Mounts': [{'Destination': target, 'Source': '/daemon/exact/consumer', 'RW': False, 'Type': 'bind'}],
     }
 
     def docker(*args):
+        if args[0] == 'ps':
+            return (data['Id'] + '\n').encode()
         if args[0] == 'inspect':
             return json.dumps([data]).encode()
         assert args[-1] == target + '/secret-id'
@@ -70,7 +72,7 @@ def candidate(tmp_path, monkeypatch):
         return True
 
     args = {
-        'root': root, 'project': 'kaori-dev', 'scope': 'ldap-1', 'cluster_id': CLUSTER,
+        'root': root, 'project': 'kaori-dev-fresh-fixture', 'scope': 'ldap-1', 'cluster_id': CLUSTER,
         'current': {CONSUMER: cutover.DirectoryDelivery(CONSUMER, directory, '/daemon/exact/consumer',
                                                        OLD, 'old-accessor')},
         'observe': observe, 'verify_consumer': Mock(side_effect=verify),
@@ -176,3 +178,34 @@ def test_file_retirement_denies_partial_cutover(candidate):
         retire.finalize_file_rotation(**args)
     assert (directory / 'secret-id').read_text() == 'old-private\n'
     assert not (pending / 'retirement-confirmed.json').exists()
+
+
+def test_primary_target_is_rejected_without_change(candidate):
+    args, directory, pending, _ = candidate
+    args['project'] = 'kaori-dev'
+    with pytest.raises(ValueError, match='reconcile actual delivery'):
+        cutover.publish_directory_successors(**args)
+    assert (directory / 'secret-id').read_text() == 'old-private\n'
+    assert not (pending / 'cutover-intent.json').exists()
+
+
+def test_stopped_unrelated_container_cannot_mount_parent(candidate, monkeypatch):
+    args, directory, pending, data = candidate
+    original = cutover._docker
+    other = {
+        'Id': 'e' * 64, 'State': {'Running': False},
+        'Mounts': [{'Type': 'bind', 'Source': '/daemon/exact', 'Destination': '/exposed', 'RW': False}],
+    }
+
+    def docker(*argv):
+        if argv[0] == 'ps':
+            return (data['Id'] + '\n' + other['Id'] + '\n').encode()
+        if argv[0] == 'inspect' and argv[-1] == other['Id']:
+            return json.dumps([other]).encode()
+        return original(*argv)
+
+    monkeypatch.setattr(cutover, '_docker', docker)
+    with pytest.raises(ValueError, match='reconcile actual delivery'):
+        cutover.publish_directory_successors(**args)
+    assert (directory / 'secret-id').read_text() == 'old-private\n'
+    assert not (pending / 'cutover-intent.json').exists()

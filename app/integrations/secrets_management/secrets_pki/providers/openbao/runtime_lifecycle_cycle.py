@@ -23,8 +23,10 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_file_cutover import (
     DirectoryDelivery,
+    _isolated_project,
     _read_live,
     publish_directory_successors,
+    verify_directory_topology,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_file_retirement import read_active_files
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import (
@@ -128,7 +130,7 @@ def file_cycle(
     try:
         consumers = _DEVELOPMENT_SCOPES.get(scope)
         if (
-            project != 'kaori-dev' or scope not in ('report', 'archive', 'ldap-1')
+            not _isolated_project(project) or scope not in ('report', 'archive', 'ldap-1')
             or consumers is None or set(deployment) != set(consumers)
         ):
             raise _deny()
@@ -144,6 +146,7 @@ def file_cycle(
         }
         if any(item.consumer != name for name, item in current.items()):
             raise _deny()
+        verify_directory_topology(project, current)
         pending_name = scope + '.pending'
         if _exists(fd, pending_name):
             pending_fd = os.open(pending_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)

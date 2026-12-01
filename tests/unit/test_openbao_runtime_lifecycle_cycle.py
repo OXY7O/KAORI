@@ -61,8 +61,9 @@ def files(tmp_path, monkeypatch):
     }}))
     publish = Mock()
     monkeypatch.setattr(cycle, 'publish_directory_successors', publish)
+    monkeypatch.setattr(cycle, 'verify_directory_topology', Mock())
     args = {
-        'root': tmp_path, 'project': 'kaori-dev', 'scope': 'ldap-1', 'cluster_id': CLUSTER,
+        'root': tmp_path, 'project': 'kaori-dev-fresh-fixture', 'scope': 'ldap-1', 'cluster_id': CLUSTER,
         'deployment': {consumer: cycle.DirectoryDelivery(
             consumer, tmp_path / 'synthetic-delivery', '/synthetic', 'b' * 64, 'fixture',
         )},
@@ -98,3 +99,14 @@ def test_file_completed_cutover_routes_to_finalizer(files):
     publish.assert_not_called()
     args['stage'].assert_not_called()
     args['finalize'].assert_called_once()
+
+
+def test_file_cycle_primary_refused_before_callbacks(files):
+    args, pending, publish = files
+    args['project'] = 'kaori-dev'
+    (pending / 'staged.json').touch()
+    with pytest.raises(ValueError, match='cycle blocked'):
+        cycle.file_cycle(**args)
+    publish.assert_not_called()
+    args['stage'].assert_not_called()
+    args['finalize'].assert_not_called()

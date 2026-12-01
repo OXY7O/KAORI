@@ -630,3 +630,20 @@ This lock change is source-only; test concurrent web/cycle and exclusive
 action denial on the disposable target before any scheduling.
 Do not invoke the candidate on the primary or automatically schedule it.
 Optional file lifecycle transport and setup enforcement remain pending.
+
+
+### Isolated file delivery target boundary (#5690)
+
+File cutover, cycle routing and retirement candidates require a distinct
+`kaori-dev-fresh-*` project; primary `kaori-dev` is denied. The host
+checks actual read-only directory mounts and scans all local containers,
+including stopped containers, for equal, ancestor or descendant bind
+sources. Another mount of the same private directory or its parent/child
+blocks progression. Container inventory and current consumer identity are
+rechecked. The trusted host must still establish local daemon identity,
+canonical daemon source mapping, private receipt isolation and lifecycle
+exclusion; a lexical mount check cannot exclude arbitrary host aliases or
+an administrator. The alternative directory overlay is not yet wired to
+the fresh native setup runner. Existing primary file mounts and read-only
+primary expiry inspection remain unchanged. No native mutation, deployment,
+scheduler activation or executable test in this source increment.
