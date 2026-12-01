@@ -7,6 +7,7 @@ owns the exclusive runtime lock and transaction; no active selector is changed.
 from __future__ import annotations
 
 import hashlib
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +132,7 @@ def stage_initial_artifact_bindings(
     the exclusive lock. Old processes and external writers must already be drained.
     """
     authority = _locked_authority(domain, transition_id, expected_epoch)
+    requested = (authority.requested_backend, authority.requested_revision)
     rows = _registry_rows(domain)
     backends = {
         (row.file_path or '').partition(':')[0] if domain == 'report' else row.storage_backend
@@ -141,29 +143,39 @@ def stage_initial_artifact_bindings(
     targets: dict[str, Any] = {}
     if 'local' in backends or authority.requested_backend == 'local':
         targets['local'] = require_local_profile(domain)
-    if authority.requested_backend == 's3':
-        require_custodied_generation(domain, authority.requested_revision)
+    if requested[0] == 's3':
+        if requested[1] is None:
+            raise ValueError('Requested S3 generation is missing.')
+        requested_digest = require_custodied_generation(domain, requested[1]).approved_target_digest
+    elif requested == ('local', None):
+        requested_digest = targets['local'].verified_digest
+    else:
+        raise ValueError('Requested backend is unqualified.')
     if 's3' in backends:
         if retained_s3_revision is None:
             raise ValueError('An exact retained S3 generation is required.')
         targets['s3'] = require_verified_committed_generation(domain, retained_s3_revision)
         require_custodied_generation(domain, retained_s3_revision)
-    before = _snapshot(domain, rows, targets)
-    original_bindings = {row.id: row.storage_binding for row in rows}
+    before = deepcopy(_snapshot(domain, rows, targets))
+    original_bindings = {row.id: deepcopy(row.storage_binding) for row in rows}
+    identities = {
+        backend: (target.revision, target.verified_digest if backend == 'local' else target.approved_target_digest)
+        for backend, target in targets.items()
+    }
     proposed: dict[Any, dict[str, Any]] = {}
     counts = {}
     fingerprints = {}
     for backend, inventory in before.items():
         target = targets[backend]
-        digest = target.verified_digest if backend == 'local' else target.approved_target_digest
+        revision, digest = identities[backend]
         counts[backend] = (
             _verify_local_inventory(domain, target, inventory) if backend == 'local'
-            else retained._verify_s3_inventory(domain, target.revision, target, inventory)
+            else retained._verify_s3_inventory(domain, revision, target, inventory)
         )
-        fingerprints[backend] = retained._fingerprint(domain, target.revision, digest, inventory)
+        fingerprints[backend] = retained._fingerprint(domain, revision, digest, inventory)
         for item in inventory:
             keys = [item['key']] if domain == 'report' else [key for key, _, _ in item['objects']]
-            binding = build_artifact_binding(domain, backend, revision=target.revision, object_keys=keys)
+            binding = build_artifact_binding(domain, backend, revision=revision, object_keys=keys)
             if binding['target_digest'] != digest:
                 raise ValueError('Qualified storage identity changed.')
             old = original_bindings[item['id']]
@@ -176,13 +188,31 @@ def stage_initial_artifact_bindings(
         or {row.id: row.storage_binding for row in refreshed} != original_bindings
     ):
         raise ValueError('Historical storage estate changed during qualification.')
-    _locked_authority(domain, transition_id, expected_epoch)
+    latest_authority = _locked_authority(domain, transition_id, expected_epoch)
+    if (latest_authority.requested_backend, latest_authority.requested_revision) != requested:
+        raise ValueError('Requested backend changed during qualification.')
+    for backend, (revision, digest) in identities.items():
+        if backend == 'local':
+            fresh = require_local_profile(domain)
+            identity = (fresh.revision, fresh.verified_digest)
+        else:
+            fresh = require_verified_committed_generation(domain, revision)
+            require_custodied_generation(domain, revision)
+            identity = (fresh.revision, fresh.approved_target_digest)
+        if identity != (revision, digest):
+            raise ValueError('Qualified storage identity changed.')
+    if requested[0] == 's3' and (
+        require_custodied_generation(domain, requested[1]).approved_target_digest != requested_digest
+    ):
+        raise ValueError('Requested S3 generation changed.')
     for row in refreshed:
         row.storage_binding = proposed[row.id]
     receipt = {
         'domain': domain, 'transition_id': transition_id, 'epoch': expected_epoch,
         'reference_count': len(refreshed), 'verified_objects': counts,
-        'estate_fingerprints': fingerprints, 'outcome': 'historical_bindings_staged',
+        'estate_fingerprints': fingerprints, 'requested_backend': requested[0],
+        'requested_revision': requested[1], 'requested_target_digest': requested_digest,
+        'outcome': 'historical_bindings_staged',
     }
     feedback = stage_operational_activity(
         user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',

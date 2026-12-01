@@ -97,3 +97,35 @@ def test_s3_reference_cannot_infer_latest_revision(estate):
     with app.app_context(), pytest.raises(ValueError, match='exact retained S3'):
         _stage()
     audit.assert_not_called()
+
+
+def test_local_target_change_denied_before_mutation(estate):
+    app, rows, audit = estate
+    target = migration.require_local_profile.return_value
+    changed = SimpleNamespace(root_dir=target.root_dir, revision=target.revision, verified_digest='c' * 64)
+    migration.require_local_profile.side_effect = [target, changed]
+    with app.app_context(), pytest.raises(ValueError, match='identity changed'):
+        _stage()
+    assert all(row.storage_binding is None for row in rows)
+    audit.assert_not_called()
+
+
+def test_archive_local_checks_all_objects_and_never_deletes(monkeypatch, tmp_path):
+    import hashlib
+
+    app = Flask(__name__)
+    app.config['ARCHIVE_LOCAL_STORAGE_DIR'] = str(tmp_path)
+    keys = ['archives/data.gz', 'archives/manifest.json', 'archives/supplement.pdf']
+    objects = []
+    for key in keys:
+        path = tmp_path / key
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(key.encode())
+        objects.append((key, len(key), hashlib.sha256(key.encode()).hexdigest()))
+    target = SimpleNamespace(root_dir=str(tmp_path))
+    with app.app_context():
+        assert migration._verify_local_inventory('archive', target, [{'objects': objects}]) == 3
+        objects[-1] = (*objects[-1][:2], '0' * 64)
+        with pytest.raises(ValueError, match='checksum differs'):
+            migration._verify_local_inventory('archive', target, [{'objects': objects}])
+    assert all((tmp_path / key).is_file() for key in keys)

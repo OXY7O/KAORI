@@ -44,6 +44,7 @@ def _key(value: object, prefix: str) -> str:
     if (
         not isinstance(value, str)
         or not value
+        or value != value.strip()
         or '\\' in value
         or any(part in ('', '.', '..') for part in value.split('/'))
         or any(ord(char) < 32 or ord(char) == 127 for char in value)
