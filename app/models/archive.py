@@ -129,6 +129,7 @@ class ArchiveStorageCandidate(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
     approved_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
+    approved_ca_bundle: Mapped[bytes | None] = mapped_column(db.LargeBinary, nullable=True, deferred=True)
     verified_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
     endpoint_url: Mapped[str] = mapped_column(db.String(500), nullable=False)
     bucket: Mapped[str] = mapped_column(db.String(255), nullable=False)

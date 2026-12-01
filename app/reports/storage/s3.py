@@ -25,6 +25,7 @@ class S3ReportStorage(S3ArtifactStorage):
         read_timeout_seconds: int = 3,
         max_attempts: int = 1,
         ca_bundle: str | None = None,
+        explicit_tls_trust: bool = False,
     ) -> None:
         super().__init__(
             bucket=bucket,
@@ -39,6 +40,7 @@ class S3ReportStorage(S3ArtifactStorage):
             read_timeout_seconds=read_timeout_seconds,
             max_attempts=max_attempts,
             ca_bundle=ca_bundle,
+            explicit_tls_trust=explicit_tls_trust,
         )
 
     def save_file(

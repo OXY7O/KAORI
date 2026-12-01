@@ -18,7 +18,7 @@ from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
 from app.artifact_storage.database_cutover import (
-    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate,
+    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate, materialize_candidate_ca,
 )
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
@@ -133,7 +133,8 @@ def verify_candidate(revision: str) -> str:
             bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
             access_key_id=pair.access_key_id, secret_access_key=pair.secret_access_key,
             prefix=row.prefix, force_path_style=row.force_path_style,
-            cache_dir=root / 'download', ca_bundle=current_app.config.get('ARCHIVE_S3_CA_BUNDLE'),
+            cache_dir=root / 'download', ca_bundle=materialize_candidate_ca('archive', row, root),
+            explicit_tls_trust=True,
         )
         data = root / 'data.jsonl.gz'
         data.write_bytes(gzip.compress(b'{"synthetic":true}\n', mtime=0))

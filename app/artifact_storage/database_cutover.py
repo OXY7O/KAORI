@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 from pathlib import Path
 from typing import Any
 
@@ -51,22 +52,50 @@ def _row(domain: str, revision: str, *, secrets: bool = False) -> Any:
     return row
 
 
-def storage_trust_identity(domain: str) -> str:
-    """Canonical bounded CA identity for qualification and readiness."""
+_MAX_CA_BYTES = 1024 * 1024
+_CA_CERTIFICATES = re.compile(
+    rb'\s*(?:-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+'
+)
+
+
+def _read_legacy_ca(domain: str) -> bytes | None:
     if os.getenv('AWS_CA_BUNDLE'):
         raise ValueError('Unexpected ambient AWS trust configuration.')
     ca_path = current_app.config.get(f'{domain.upper()}_S3_CA_BUNDLE')
     if not ca_path:
-        return 'system'
+        return None
     with Path(str(ca_path)).open('rb') as stream:
-        content = stream.read(1024 * 1024 + 1)
-    if not content or len(content) > 1024 * 1024:
+        content = stream.read(_MAX_CA_BYTES + 1)
+    if not content or len(content) > _MAX_CA_BYTES:
         raise ValueError('Storage CA bundle is unqualified.')
-    return hashlib.sha256(content).hexdigest()
+    return content
 
 
-def qualification_digest(domain: str, row: Any) -> str:
-    """Bind proof to the exact existing target and CA, without credential access."""
+def _trust_digest(content: bytes | None) -> str:
+    return 'system' if content is None else hashlib.sha256(content).hexdigest()
+
+
+def storage_trust_identity(domain: str) -> str:
+    """Canonical legacy trust identity for active deployment qualification."""
+    return _trust_digest(_read_legacy_ca(domain))
+
+
+def _validate_ca_material(content: bytes) -> None:
+    # Persist only bounded public certificate material, never a key, mixed
+    # PEM object, or arbitrary file contents from the legacy path.
+    if not content or len(content) > _MAX_CA_BYTES or _CA_CERTIFICATES.fullmatch(content) is None:
+        raise ValueError('Storage CA bundle must contain only PEM certificates.')
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=content.decode('ascii'))
+        if not context.get_ca_certs():
+            raise ValueError('No trusted CA certificates.')
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ValueError('Storage CA bundle is unqualified.') from exc
+
+
+def _require_legacy_destination(domain: str, row: Any) -> None:
+    """Preserve the exact legacy destination fence without reading trust."""
     prefix = domain.upper()
     config = current_app.config
     endpoint = str(config.get(f'{prefix}_S3_ENDPOINT_URL') or '')
@@ -100,6 +129,11 @@ def qualification_digest(domain: str, row: Any) -> str:
         config.get(f'{peer}_S3_ENDPOINT_URL') or ''
     ).rstrip('/'):
         raise ValueError('Archive and Report targets must be independent.')
+
+
+def qualification_digest(domain: str, row: Any) -> str:
+    """Bind active runtime proof to the exact deployment target and trust."""
+    _require_legacy_destination(domain, row)
     return _profile_digest(domain, row, storage_trust_identity(domain))
 
 
@@ -147,35 +181,58 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
         raise ValueError('Committed storage targets must be independent.')
 
 
-def candidate_qualification_digest(domain: str, row: Any) -> str:
-    """Qualify candidate-only I/O, without granting active runtime authority."""
+def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
+    legacy = _read_legacy_ca(domain)
+    stored = row.approved_ca_bundle
+    if stored is None:
+        return legacy
+    if row.approved_target_digest is None:
+        raise ValueError('Unbound storage trust material.')
+    _validate_ca_material(stored)
+    if legacy is not None and legacy != stored:
+        raise ValueError('Committed storage trust differs from deployment trust.')
+    return stored
+
+
+def _qualify_candidate_with_trust(domain: str, row: Any, material: bytes | None) -> str:
     approved = row.approved_target_digest
-    if approved is None:
-        # Older generations remain eligible only through the original fence.
-        digest = qualification_digest(domain, row)
-        _require_independent_committed_target(domain, row)
-        return digest
-    if _legacy_destination_declared(domain):
-        # An inconsistent or revoked deployment target cannot be bypassed by
-        # the committed snapshot while legacy destination declarations remain.
-        digest = qualification_digest(domain, row)
-    else:
-        digest = _profile_digest(domain, row, storage_trust_identity(domain))
-    if approved != digest:
+    if approved is None or _legacy_destination_declared(domain):
+        # Legacy declarations, including partial declarations, remain fenced.
+        _require_legacy_destination(domain, row)
+    digest = _profile_digest(domain, row, _trust_digest(material))
+    if approved is not None and approved != digest:
         raise ValueError('Committed storage target or trust differs.')
     _require_independent_committed_target(domain, row)
     return digest
 
 
+def candidate_qualification_digest(domain: str, row: Any) -> str:
+    """Qualify candidate-only I/O, without granting active runtime authority."""
+    return _qualify_candidate_with_trust(domain, row, _candidate_ca_material(domain, row))
+
+
+def materialize_candidate_ca(domain: str, row: Any, directory: Path) -> str | None:
+    """Materialize the exact qualified CA in a caller-owned private temp directory."""
+    material = _candidate_ca_material(domain, row)
+    _qualify_candidate_with_trust(domain, row, material)
+    if material is None:
+        return None
+    _validate_ca_material(material)
+    path = directory / 'storage-ca.pem'
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(material)
+    return str(path)
+
+
 def stage_candidate_target(domain: str, revision: str) -> bool:
-    """Bind an exact legacy-approved target in the caller's audited transaction.
+    """Bind an exact legacy-approved target and trust in the audited transaction.
 
     No arbitrary endpoint authorization. This is a candidate-only authority,
     never an active backend selector or a credential read.
     """
     if not _REVISION.fullmatch(revision):
         raise ValueError('Unqualified storage revision.')
-    # Serialize cross-domain approval on PostgreSQL, before taking row locks.
     if db.engine.dialect.name == 'postgresql':
         db.session.execute(
             text('SELECT pg_advisory_xact_lock(hashtext(:key))'),
@@ -185,11 +242,22 @@ def stage_candidate_target(domain: str, revision: str) -> bool:
     if row is None or row.revision != revision:
         raise ValueError('Candidate revision changed.')
     if row.approved_target_digest is not None:
-        candidate_qualification_digest(domain, row)
+        material = _candidate_ca_material(domain, row)
+        _qualify_candidate_with_trust(domain, row, material)
+        if row.approved_ca_bundle is None and material is not None:
+            # Backfill an older exact approval while its original CA is
+            # available; a changed or missing CA cannot qualify this path.
+            _validate_ca_material(material)
+            row.approved_ca_bundle = material
+            return True
         return False
-    digest = qualification_digest(domain, row)
+    _require_legacy_destination(domain, row)
+    material = _read_legacy_ca(domain)
+    if material is not None:
+        _validate_ca_material(material)
     _require_independent_committed_target(domain, row)
-    row.approved_target_digest = digest
+    row.approved_target_digest = _profile_digest(domain, row, _trust_digest(material))
+    row.approved_ca_bundle = material
     return True
 
 
