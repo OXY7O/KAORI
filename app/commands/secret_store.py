@@ -9,6 +9,8 @@ from flask import current_app
 from flask.cli import with_appcontext
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import (
+    REGISTRATION_JWT_MOUNT,
+    _registered,
     apply_bootstrap,
     retire_initial_root,
     rotate_registration,
@@ -205,9 +207,14 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
     _internal_endpoint()
     try:
         identity = verify_registered_internal(cluster_id)
+        row = _registered(cluster_id)
+        if row is None or row.integration_instance_id != identity:
+            raise ValueError('Registration identity changed during verification.')
+        method = 'jwt' if row.auth_mount == REGISTRATION_JWT_MOUNT else 'approle'
     except Exception:
         raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')
+    click.echo(f'REGISTRATION_AUTH_METHOD={method}')
 
 
 @click.command('rotate-internal-openbao-registration', short_help='Recover the exact internal registration SecretID.')
@@ -250,7 +257,6 @@ def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool,
     from datetime import timedelta
     from pathlib import Path
 
-    from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import _registered
     from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_handover import (
         enroll_registration,
         registration_cycle,

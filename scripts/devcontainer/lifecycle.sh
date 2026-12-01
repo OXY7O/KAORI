@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Consolidated local lifecycle entrypoint (#5577). Never target production.
 set +x
+set +a
+unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
@@ -186,8 +188,9 @@ verify_native_ready() {
 verify_registration() {
   verify_peer_inactive
   verify_native_ready
-  "${compose[@]}" exec -T -u vscode workspace flask --app run:app \
-    verify-internal-openbao-registration --cluster-id "$cluster_id"
+  registration_result=$("${compose[@]}" exec -T -u vscode workspace flask --app run:app \
+    verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
+  printf '%s\n' "$registration_result"
 }
 
 registration_operator_preflight() {
@@ -240,6 +243,12 @@ registration_operator_status() {
 }
 
 registration_admission_if_enrolled() {
+  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
+    [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
+       ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts; review required'
+    echo 'REGISTRATION_LIFETIME=NATIVE_REAUTH'
+    return
+  fi
   if [[ -e "$state/runtime-registration-state" || -L "$state/runtime-registration-state" ||
         -e "$state/runtime-registration-keys" || -L "$state/runtime-registration-keys" ]]; then
     local result

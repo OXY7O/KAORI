@@ -2,6 +2,8 @@
 # KAORI product CLI: environment-aware native-first lifecycle candidate (#5636).
 # Existing lifecycle remains the mutation authority. Never enable shell tracing.
 set +x
+set +a
+unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -92,7 +94,7 @@ initialize_native_provider() {
   local -a material
   [[ -t 0 && -t 1 && -w /dev/tty ]] || return 1
   init_json=$(native_input operator init -key-shares=5 -key-threshold=3 -format=json) || return 1
-  parsed=$(python3 -c 'import json,re,sys
+  parsed=$(printf '%s' "$init_json" | python3 -c 'import json,re,sys
 try:
     data=json.load(sys.stdin)
     shares=data["unseal_keys_b64"]
@@ -103,9 +105,9 @@ try:
     print(root,*shares,sep="\n")
 except Exception:
     raise SystemExit("Native initialization response invalid; preserve target.") from None
-' <<< "$init_json") || return 1
+') || return 1
   unset init_json
-  mapfile -t material <<< "$parsed"
+  mapfile -t material < <(printf '%s\n' "$parsed")
   unset parsed
   [[ ${#material[@]} = 6 ]] || return 1
   bootstrap_root="${material[0]}"
@@ -116,7 +118,7 @@ except Exception:
   [[ "$answer" = CUSTODY ]] || return 1
   local i
   for i in 1 2 3; do
-    printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null || return 1
+    printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null 2>&1 || return 1
   done
   unset material
 }
@@ -290,13 +292,18 @@ if [[ "$command_name" = doctor ]]; then
   [[ "$native_initialized" = true && "$native_sealed" = false &&
      "$cluster_id" = "$(cat "$state/cluster-id")" ]] || abort 'OpenBao identity or seal state failed'
   printf 'SECRET_STORE_STATUS=PASS\n'
-  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
-    flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id"
+  registration_result=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
+    flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
+  printf '%s\n' "$registration_result"
   printf 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate\n'
   verify_workers
   curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
   printf 'HTTP_READINESS=PASS\n'
-  if [[ -e "$state/runtime-registration-state" || -L "$state/runtime-registration-state" ]]; then
+  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "$registration_result"; then
+    [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
+       ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts; review required'
+    printf 'REGISTRATION_LIFETIME=NATIVE_REAUTH\n'
+  elif [[ -e "$state/runtime-registration-state" || -L "$state/runtime-registration-state" ]]; then
     life registration-workload-status
   else
     printf 'REGISTRATION_LIFETIME=NOT_ENROLLED\n'

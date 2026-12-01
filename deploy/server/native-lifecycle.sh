@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Isolated native server qualification, not an active release deployment.
 set +x
+set +a
+unset bootstrap_root init_json parsed material
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -90,7 +92,7 @@ initialize_native_provider() {
   local -a material
   [[ -t 0 && -t 1 && -w /dev/tty ]] || return 1
   init_json=$(native_input operator init -key-shares=5 -key-threshold=3 -format=json) || return 1
-  parsed=$(python3 -c 'import json,re,sys
+  parsed=$(printf '%s' "$init_json" | python3 -c 'import json,re,sys
 try:
     data=json.load(sys.stdin)
     shares=data["unseal_keys_b64"]
@@ -101,9 +103,9 @@ try:
     print(root,*shares,sep="\n")
 except Exception:
     raise SystemExit("Native initialization response invalid; preserve target.") from None
-' <<< "$init_json") || return 1
+') || return 1
   unset init_json
-  mapfile -t material <<< "$parsed"
+  mapfile -t material < <(printf '%s\n' "$parsed")
   unset parsed
   [[ ${#material[@]} = 6 ]] || return 1
   bootstrap_root="${material[0]}"
@@ -114,7 +116,7 @@ except Exception:
   [[ "$answer" = CUSTODY ]] || return 1
   local i
   for i in 1 2 3; do
-    printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null || return 1
+    printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null 2>&1 || return 1
   done
   unset material
 }

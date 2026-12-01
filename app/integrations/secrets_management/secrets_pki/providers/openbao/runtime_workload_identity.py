@@ -1,8 +1,9 @@
 """Independently enrolled operator workload identity candidate (#5605).
 
-Only a trusted isolated operator job may mount the signing identity. OpenBao
-JWT auth remains authoritative. No signing key in web/worker services, token
-files, ambient root, enrollment mutation or fallback to runtime AppRole.
+Only a trusted isolated operator job may mount an operator signing identity.
+The independent registration reader uses its own encrypted credential and
+read-only role. OpenBao JWT auth remains authoritative; no token files,
+ambient root or fallback to runtime AppRole.
 """
 
 from __future__ import annotations
