@@ -123,7 +123,6 @@ def build_access_overview() -> dict[str, Any]:
                     ('shield-check', 'Super Admins', users['active_super_admins'], 'Local Super Admins'),
                 ),
                 'supporting_text': _user_supporting_text(users),
-                'boundary_label': 'Account lifecycle authority',
                 'action_endpoint': 'users.index',
                 'action_label': 'Open Users',
             }
@@ -154,7 +153,6 @@ def build_access_overview() -> dict[str, Any]:
                     ('link', 'Identity Links', providers['identity_links'], 'Identity Links'),
                 ),
                 'supporting_text': _identity_provider_supporting_text(providers),
-                'boundary_label': 'Authentication source authority',
                 'action_endpoint': 'identity_providers.index',
                 'action_label': 'Open Identity Providers',
             }
@@ -184,7 +182,6 @@ def build_access_overview() -> dict[str, Any]:
                     ('shield-alert', 'Login Protection', security['login_protection'], 'Login Protection'),
                 ),
                 'supporting_text': 'Committed policy modes; session admission remains server-owned.',
-                'boundary_label': 'Authentication policy authority',
                 'action_endpoint': 'access.authentication_security.index',
                 'action_label': 'Open Authentication Security',
             }
@@ -208,7 +205,6 @@ def build_access_overview() -> dict[str, Any]:
                         ('badge-plus', 'Custom Roles', role_summary['custom_roles'], 'Custom Roles'),
                     ),
                     'supporting_text': _role_supporting_text(role_summary),
-                    'boundary_label': 'Authorization role authority',
                     'action_endpoint': 'access.roles.index',
                     'action_label': 'Open Roles',
                 },
@@ -225,7 +221,6 @@ def build_access_overview() -> dict[str, Any]:
                         ('triangle-alert', 'Drift', permission_summary['drift_count'], 'Drift'),
                     ),
                     'supporting_text': _permission_supporting_text(permission_summary),
-                    'boundary_label': 'Code-owned permission registry',
                     'action_endpoint': 'access.permissions.index',
                     'action_label': 'Open Permissions',
                 },
@@ -262,7 +257,6 @@ def build_access_overview() -> dict[str, Any]:
                     ('users-round', 'Actors · 24H', activity['actors_24h'], 'Actors · 24H'),
                 ),
                 'supporting_text': _activity_supporting_text(activity),
-                'boundary_label': 'Administrative evidence',
                 'action_endpoint': 'access.activity_audit.index',
                 'action_label': 'Open Activity Audit',
             }

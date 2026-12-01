@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -176,3 +178,56 @@ def test_access_overview_highlighted_descriptions_preserve_sources_and_rbac() ->
     assert "if summary['jit_policy_review']:" in source
     assert "summary['inactive_assigned_users']" in source
     assert "permission_summary['posture_tone']" in source
+
+
+@pytest.mark.parametrize('permission_allowed', [False, True])
+def test_authentication_security_summary_read_is_permission_scoped(permission_allowed: bool) -> None:
+    import ast
+    from typing import Any
+
+    source = ast.parse(read('app/access/overview/presentation.py'))
+    functions = [
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name != '_can'
+    ]
+    reads: list[str] = []
+
+    def security_summary() -> dict[str, str]:
+        reads.append('security')
+        return {
+            'mfa': 'Required · Privileged',
+            'bot': 'Disabled',
+            'login_protection': 'Monitor Only',
+            'posture_label': 'Controls Enabled',
+            'posture_tone': 'info',
+        }
+
+    namespace: dict[str, Any] = {
+        'Any': Any,
+        '_can': lambda permission: permission_allowed and permission == 'identity_providers.view',
+        'build_identity_provider_summary': lambda: {
+            'total': 0,
+            'enabled': 0,
+            'configured': 0,
+            'identity_links': 0,
+            'posture_label': 'Not Configured',
+            'posture_tone': 'unknown',
+        },
+        'build_authentication_security_summary': security_summary,
+    }
+    exec(compile(ast.Module(body=functions, type_ignores=[]), '<access-overview-scope>', 'exec'), namespace)
+    result = namespace['build_access_overview']()
+    assert reads == (['security'] if permission_allowed else [])
+    assert [row['key'] for row in result['workspaces']] == (
+        ['identity-providers', 'authentication-security'] if permission_allowed else []
+    )
+    assert result['workspace_count'] == (2 if permission_allowed else 0)
+    assert result['attention_workspace_count'] == 0
+    if permission_allowed:
+        assert result['workspaces'][1]['action_endpoint'] == 'access.authentication_security.index'
+        assert result['workspaces'][1]['metrics'][0][2] == 'Required · Privileged'
+
+
+def test_activity_attention_highlight_does_not_redefine_workspace_availability() -> None:
+    template = read('app/templates/access/overview/index.html')
+    assert "workspace.key == 'activity-audit' and label == 'Attention · 24H' and value > 0" in template
+    assert 'table_label.status_indicator_label(workspace.status_label, workspace.status_tone)' in template
