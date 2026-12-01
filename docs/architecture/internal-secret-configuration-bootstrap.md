@@ -479,6 +479,53 @@ artifacts, do not automatically restore an old database or unpinned
 Local profile. Existing governed server database-selector fence remains
 in place; these staged profiles are not authorized for live deployment.
 
+### Disposable Report adapter qualification (#5788)
+
+Run on the trusted local Docker host (WSL or Linux) from the exact
+review checkout. Use the existing development image with application
+dependencies and explicitly selected trusted locally available PostgreSQL
+16 and MinIO server images. No image is pulled by the fixture. References
+are resolved to immutable local image IDs before creating containers.
+
+```bash
+python3 -m scripts.devcontainer.qualify_report_database_storage \
+  --app-image "$APP_IMAGE" \
+  --postgres-image "$POSTGRES_IMAGE" \
+  --s3-image "$S3_IMAGE"
+```
+
+The runner creates a uniquely named internal Docker network and three
+disposable containers, without published ports or existing volumes or
+bind mounts. PostgreSQL and MinIO data use disposable tmpfs. The runner
+generates synthetic credentials and a one-day TLS CA and server
+certificate; only the public CA reaches the application. It copies the
+tracked `app` and `scripts` trees from the recorded Git SHA into the
+temporary non-root application container, not the working-tree secrets
+or DevContainer instance/database. Source and local image IDs are
+printed; raw logs and credential material are not emitted. Cleanup
+targets only IDs created by this invocation. If interrupted, inspect
+the uniquely labeled fixture resources independently; do not prune
+the working DevContainer.
+
+The fixture uses real PostgreSQL and MinIO with the existing
+`ReportStorageCandidate` encrypted persistence, candidate verification
+and canonical Report storage adapters. It verifies ciphertext, real
+upload/HEAD/GET/delete with cleanup, distinct Local/S3 artifact bytes
+across Local -> S3 -> Local-write retaining the same S3 revision,
+wrong revision and wrong encryption keyring denial. The S3 certificate
+uses the explicitly scoped fixture CA, not production trust admission.
+
+A PASS qualifies adapter continuity in isolated Flask application
+contexts only. The fixture uses synthetic provider administration
+credentials and a fresh PostgreSQL bootstrap role. It assigns the
+candidate proof after actual readback within the disposable table,
+rather than exercising canonical job completion. It does not qualify
+production least privilege, actual Report rendering/DB report records,
+web and Celery processes, UI verification, profile replacement, writer
+drain, readiness publication, or independently recoverable checkpoints.
+Those remain distinct acceptance gates. No governed server fence is
+removed and no deployment configuration is changed.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
