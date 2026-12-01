@@ -515,16 +515,31 @@ across Local -> S3 -> Local-write retaining the same S3 revision,
 wrong revision and wrong encryption keyring denial. The S3 certificate
 uses the explicitly scoped fixture CA, not production trust admission.
 
-A PASS qualifies adapter continuity in isolated Flask application
-contexts only. The fixture uses synthetic provider administration
-credentials and a fresh PostgreSQL bootstrap role. It assigns the
-candidate proof after actual readback within the disposable table,
-rather than exercising canonical job completion. It does not qualify
-production least privilege, actual Report rendering/DB report records,
-web and Celery processes, UI verification, profile replacement, writer
-drain, readiness publication, or independently recoverable checkpoints.
-Those remain distinct acceptance gates. No governed server fence is
-removed and no deployment configuration is changed.
+The original adapter fixture (#5788) passed all 11 runtime markers at
+`ac59fa61aca24e6de92de0f6343b19237699f209`. Its proof assignment was
+synthetic. The extension (#5792) creates the required mapped tables
+and foreign-key dependencies in the disposable database, seeds a queued
+canonical candidate job with matching task identity, and runs the
+existing Celery verification task synchronously in an isolated Flask
+context. No direct verification proof assignment remains. After a
+fresh database session, the fixture requires terminal success, cleared
+active deduplication key, exact revision and matching verification
+evidence on the canonical job, and the committed target digest.
+It persists synthetic Local and S3 Report references and calls the
+existing initial activation preflight: a quiescent Local estate must
+pass; active canonical jobs and retained S3 references must deny it.
+
+A PASS qualifies adapter continuity and synchronous canonical task
+completion in isolated Flask application contexts only. The fixture
+uses synthetic provider administration credentials and a fresh
+PostgreSQL bootstrap role. The queued record is seeded in the fixture,
+not produced by live canonical dispatch. Eager task execution does not
+qualify Celery broker delivery, actual worker processes, report
+rendering, production least privilege, UI verification, profile
+replacement, writer drain, readiness publication or independently
+recoverable checkpoints. Those remain distinct acceptance gates. No
+governed server fence is removed and no deployment configuration is
+changed.
 
 ## Historical architecture and implementation increments
 

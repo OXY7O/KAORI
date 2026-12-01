@@ -15,15 +15,17 @@ from flask import Flask
 from sqlalchemy import text
 
 from app.artifact_storage.database_cutover import candidate_digest, latest_candidate
-from app.commands.report_credentials import verify_database_runtime
+from app.commands.report_credentials import verify_database_initial, verify_database_runtime
 from app.extensions.db import db
-from app.models.report import ReportStorageCandidate
-from app.reports.storage.database_candidate import build_candidate_backend, save_candidate
+from app.models.audit import AuditEvent
+from app.models.job import JobExecution
+from app.models.report import Report, ReportStorageCandidate
+from app.platform_operations.jobs.service import mark_job_canceled
+from app.reports.storage.database_candidate import save_candidate
 from app.reports.storage.service import (
     build_report_download_path,
     get_report_storage_backend_for_uri,
     save_report_file,
-    verify_report_storage_backend,
 )
 
 ROOT = Path('/tmp/kaori-report-fixture')
@@ -76,6 +78,46 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
     return app
 
 
+def create_fixture_schema() -> None:
+    """Create only required mapped tables and their FK dependencies in the fresh DB."""
+    tables = set()
+    pending = [ReportStorageCandidate.__table__, JobExecution.__table__, Report.__table__, AuditEvent.__table__]
+    while pending:
+        table = pending.pop()
+        if table in tables:
+            continue
+        tables.add(table)
+        pending.extend(foreign_key.column.table for foreign_key in table.foreign_keys)
+    db.metadata.create_all(bind=db.engine, tables=list(tables))
+
+
+def queued_candidate_job(revision: str) -> JobExecution:
+    """Synthetic dispatch record; the actual task owns lifecycle and proof."""
+    task_id = uuid4().hex
+    job = JobExecution(
+        job_type='report_storage', operation='verify_backend', queue_name='maintenance',
+        status='queued', scope_type='report_storage_backend', scope_key='s3-candidate',
+        resource_group='report-storage:s3-candidate', deduplication_key=task_id,
+        active_deduplication_key=task_id, parameter_fingerprint=revision,
+        celery_task_id=task_id, payload_json={
+            'backend': 's3-candidate', 'config_fingerprint': revision,
+            'verification_mode': 'write_confirm_delete', 'trigger_type': 'manual',
+        },
+    )
+    db.session.add(job)
+    db.session.commit()
+    return job
+
+
+def require_initial_denial(revision: str, reason: str) -> None:
+    try:
+        verify_database_initial(revision)
+    except ValueError as exc:
+        require(str(exc) == reason)
+    else:
+        raise ValueError('Initial activation unexpectedly qualified')
+
+
 def main() -> None:
     stage = 'FIXTURE_INPUT'
     try:
@@ -106,8 +148,8 @@ def main() -> None:
         source.write_bytes(local_payload)
         stage = 'ENCRYPTED_POSTGRESQL'
         with app.app_context():
-            # Only this fresh fixture table; never migrate an existing database.
-            ReportStorageCandidate.__table__.create(db.engine)
+            # Only required tables in the fresh isolated database, never a live migration.
+            create_fixture_schema()
             revision = save_candidate({
                 'revision': '', 'endpoint_url': ENDPOINT, 'bucket': BUCKET,
                 'region': 'us-east-1', 'prefix': PREFIX, 'force_path_style': 'true',
@@ -125,17 +167,57 @@ def main() -> None:
             require(local_uri.startswith('local:'))
             require(build_report_download_path(local_uri).read_bytes() == local_payload)
             mark(stage)
-            stage = 'REAL_S3_CANDIDATE_READBACK'
-            backend = build_candidate_backend(revision)
-            result = verify_report_storage_backend(backend, 's3', require_readback=True)
-            require(result.get('verified') is True and result.get('readback_verified') is True
-                    and result.get('cleanup_confirmed') is True)
-            # Fixture-only proof after real I/O; does not qualify the canonical job transaction.
+            report = Report(name='Synthetic Local report', report_type='fixture', output_format='txt',
+                            status='ready', file_path=local_uri, file_size_bytes=len(local_payload))
+            db.session.add(report)
+            db.session.commit()
+            report_id = report.id
+            stage = 'CANONICAL_CANDIDATE_TASK'
+            from celery import Celery
+
+            # A local eager task executes the existing task body, not broker/worker delivery.
+            celery = Celery('report-database-fixture', broker='memory://', backend='cache+memory://')
+            celery.conf.update(task_store_eager_result=False)
+            celery.set_current()
+            from app.reports.storage.tasks import verify_report_storage_task
+
+            job = queued_candidate_job(revision)
+            job_id, task_id = job.id, job.celery_task_id
+            require(task_id is not None)
+            row = latest_candidate(ReportStorageCandidate)
+            require(row is not None and row.verified_target_digest is None)
+            result = verify_report_storage_task.apply(
+                kwargs={'backend_name': 's3-candidate', 'config_fingerprint': revision,
+                        'requested_by_user_id': None, 'job_execution_id': job_id},
+                task_id=task_id, throw=True,
+            )
+            require(result.successful() and result.result.get('readback_verified') is True)
+            db.session.remove()
+            mark(stage)
+            stage = 'CANONICAL_COMMITTED_PROOF'
             proof = candidate_digest('report', revision)
             row = latest_candidate(ReportStorageCandidate)
-            require(row is not None and row.revision == revision)
-            row.verified_target_digest = proof
-            db.session.commit()
+            job = db.session.get(JobExecution, job_id)
+            require(row is not None and row.revision == revision and row.verified_target_digest == proof)
+            require(job is not None and job.status == 'succeeded' and job.completed_at is not None
+                    and job.active_deduplication_key is None and job.celery_task_id == task_id
+                    and job.result_type == 'report_storage_verification' and job.result_reference == revision)
+            evidence = {'verified': True, 'candidate_revision': revision,
+                        'backend': 's3-candidate', 'readback_verified': True}
+            require(job.result_summary_json == evidence
+                    and (job.payload_json or {}).get('verification_evidence') == evidence)
+            require(not client.list_objects_v2(Bucket=BUCKET).get('Contents'))
+            mark(stage)
+            mark('REAL_S3_CANDIDATE_READBACK')
+            stage = 'INITIAL_ACTIVATION_PREFLIGHT'
+            require(verify_database_initial(revision) == proof)
+            mark(stage)
+            stage = 'ACTIVE_JOB_PREFLIGHT_DENIED'
+            blocker = queued_candidate_job(revision)
+            require_initial_denial(revision, 'Operation estate is not quiescent.')
+            canceled = mark_job_canceled(blocker.celery_task_id, message='Fixture preflight negative control')
+            require(canceled is not None and canceled.status == 'canceled')
+            require(verify_database_initial(revision) == proof)
             mark(stage)
         stage = 'S3_WRITE_AND_LOCAL_READ'
         with make_app(inputs, 's3', revision).app_context():
@@ -145,6 +227,15 @@ def main() -> None:
             require(s3_uri.startswith('s3:'))
             require(build_report_download_path(local_uri).read_bytes() == local_payload)
             require(build_report_download_path(s3_uri).read_bytes() == s3_payload)
+            historical = Report(name='Synthetic S3 report', report_type='fixture', output_format='txt',
+                                status='ready', file_path=s3_uri, file_size_bytes=len(s3_payload))
+            db.session.add(historical)
+            db.session.commit()
+            mark(stage)
+        stage = 'HISTORICAL_S3_PREFLIGHT_DENIED'
+        with make_app(inputs, 'local').app_context():
+            require_initial_denial(revision, 'Historical storage estate requires review.')
+            require(db.session.get(Report, report_id).file_path == local_uri)
             mark(stage)
         stage = 'LOCAL_WRITE_RETAINED_S3_READ'
         with make_app(inputs, 'local', revision).app_context():

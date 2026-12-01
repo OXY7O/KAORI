@@ -28,3 +28,11 @@ def test_fixture_requires_negative_controls_and_cleanup():
     assert len(set(fixture.MARKERS)) == len(fixture.MARKERS)
     assert {'WRONG_REVISION_DENIED', 'WRONG_KEYRING_DENIED', 'ARTIFACT_CLEANUP'} <= set(fixture.MARKERS)
     assert fixture.MARKERS[-1] == 'REPORT_DATABASE_ADAPTER_QUALIFICATION'
+
+
+def test_fixture_requires_canonical_completion_and_initial_preflight():
+    assert {
+        'CANONICAL_CANDIDATE_TASK', 'CANONICAL_COMMITTED_PROOF',
+        'INITIAL_ACTIVATION_PREFLIGHT', 'ACTIVE_JOB_PREFLIGHT_DENIED',
+        'HISTORICAL_S3_PREFLIGHT_DENIED',
+    } <= set(fixture.MARKERS)
