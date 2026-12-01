@@ -10,6 +10,7 @@ from app.models.job import JobExecution
 from app.platform_operations.jobs.execution import JobExecutionContext
 from app.platform_operations.jobs.service import subscriber_user_ids
 from app.platform_operations.notifications.service import record_operational_activity
+from app.artifact_storage.database_cutover import candidate_digest, record_verified_generation
 from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_target
 from app.reports.storage.service import (
     clear_report_storage_status_cache,
@@ -167,6 +168,10 @@ def verify_report_storage_task(
 ) -> dict[str, Any]:
     """Run strong write → confirm → delete verification in the storage worker."""
 
+    if backend_name == 's3-candidate':
+        job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
+        if job is None or job.celery_task_id != str(self.request.id) or job.scope_key != 's3-candidate':
+            raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
     lifecycle = JobExecutionContext(str(self.request.id), job_execution_id)
     lifecycle.start(
         message='Preparing strong report storage verification.',
@@ -365,17 +370,21 @@ def _verify_database_candidate(
         raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
     try:
         require_candidate_target(revision)
+        digest = candidate_digest('report', revision)
         backend = build_candidate_backend(revision)
         result = verify_report_storage_backend(backend, 's3', publish_readiness=False)
         if not result.get('verified'):
             raise ReportStorageVerificationIncomplete('Candidate storage verification incomplete.')
         require_candidate_target(revision)
+        if candidate_digest('report', revision) != digest:
+            raise ReportStorageConfigurationChanged('Candidate target changed.')
         _store_verification_evidence(
             job_execution_id=job_execution_id,
             evidence={'verified': True, 'candidate_revision': revision},
         )
         summary = {'backend': 's3-candidate', 'verified': True, 'candidate_revision': revision}
         lifecycle.succeed(result_type='report_storage_verification', result_reference=revision, result_summary=summary)
+        record_verified_generation('report', revision, digest, job_execution_id)
         return {'status': 'healthy', **summary}
     except Exception:
         db.session.rollback()

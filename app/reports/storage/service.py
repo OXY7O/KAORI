@@ -791,7 +791,9 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
         'artifact_summary': artifact_summary,
         'retention_policy': retention_policy,
         'configuration_source': (
-            'Environment / config.py + Internal OpenBao credentials'
+            'Deployment target + encrypted PostgreSQL credentials'
+            if backend_name == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database'
+            else 'Environment / config.py + Internal OpenBao credentials'
             if backend_name == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'openbao'
             else 'Environment / config.py'
         ),

@@ -19,6 +19,7 @@ from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
 from app.artifact_storage.s3 import S3ArtifactStorage
+from app.artifact_storage.database_cutover import latest_candidate, qualification_digest
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     SCHEMA,
@@ -56,12 +57,14 @@ def save_candidate(values: Mapping[str, str]) -> str:
     })
     if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
         raise ValueError('Enter raw credentials.')
-    row = db.session.get(ArchiveStorageCandidate, 1, with_for_update=True, populate_existing=True)
+    previous = latest_candidate(ArchiveStorageCandidate, lock=True)
+    row = previous
     if values['revision'] != (row.revision if row else ''):
         raise ValueError('Candidate changed; reload before replacing.')
-    if row is None:
-        row = ArchiveStorageCandidate(id=1)
-        db.session.add(row)
+    # Append an immutable generation. Concurrent saves collide on the next
+    # primary key and roll back; the selected revision is never overwritten.
+    row = ArchiveStorageCandidate(id=previous.id + 1 if previous is not None else 1)
+    db.session.add(row)
     row.revision = uuid4().hex
     row.endpoint_url = str(profile['endpoint_url'])
     row.bucket = str(profile['bucket'])
@@ -79,7 +82,7 @@ def require_candidate_target(revision: str) -> None:
         raise ValueError('Invalid revision.')
     target = db.session.execute(
         select(ArchiveStorageCandidate.endpoint_url, ArchiveStorageCandidate.bucket).where(
-            ArchiveStorageCandidate.id == 1, ArchiveStorageCandidate.revision == revision,
+            ArchiveStorageCandidate.revision == revision,
         )
     ).one_or_none()
     if target is None or not _approved_target(target.endpoint_url, target.bucket):
@@ -87,7 +90,7 @@ def require_candidate_target(revision: str) -> None:
 
 
 def candidate_presentation() -> dict[str, object]:
-    row = db.session.get(ArchiveStorageCandidate, 1, populate_existing=True)
+    row = latest_candidate(ArchiveStorageCandidate)
     if row is None:
         return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1'}
     jobs = db.session.scalars(
@@ -111,13 +114,14 @@ def candidate_presentation() -> dict[str, object]:
             status = {'queued': 'Queued', 'running': 'Verifying'}.get(job.status, 'Verification not accepted')
     approved = _approved_target(row.endpoint_url, row.bucket)
     return {
+        'selected_revision': current_app.config.get('ARCHIVE_S3_DATABASE_REVISION', '') if current_app.config.get('ARCHIVE_S3_CREDENTIAL_SOURCE') == 'database' else '',
         'revision': row.revision, 'status': status if approved else 'Independent target approval required',
         'target_approved': approved, 'endpoint_url': row.endpoint_url, 'bucket': row.bucket,
         'region': row.region, 'prefix': row.prefix, 'force_path_style': row.force_path_style,
     }
 
 
-def verify_candidate(revision: str) -> None:
+def verify_candidate(revision: str) -> str:
     """Run worker-only synthetic checksum proof, not a restore or retention run."""
     from app.platform_operations.data_lifecycle.retention.service import _verify_stored_file
 
@@ -125,7 +129,7 @@ def verify_candidate(revision: str) -> None:
     row = db.session.execute(
         select(ArchiveStorageCandidate).options(
             undefer(ArchiveStorageCandidate.access_key_id), undefer(ArchiveStorageCandidate.secret_access_key),
-        ).where(ArchiveStorageCandidate.id == 1, ArchiveStorageCandidate.revision == revision)
+        ).where(ArchiveStorageCandidate.revision == revision)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if row is None or not _approved_target(row.endpoint_url, row.bucket):
@@ -135,6 +139,7 @@ def verify_candidate(revision: str) -> None:
     })
     if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
         raise ValueError('Candidate credential is unqualified.')
+    digest = qualification_digest('archive', row)
     with TemporaryDirectory(prefix='kaori-archive-candidate-') as directory:
         root = Path(directory)
         backend = S3ArtifactStorage(
@@ -176,3 +181,6 @@ def verify_candidate(revision: str) -> None:
             if cleanup_failed:
                 raise RuntimeError('Synthetic object cleanup could not be confirmed.')
     require_candidate_target(revision)
+    if qualification_digest('archive', row) != digest:
+        raise ValueError('Archive target trust changed during verification.')
+    return digest

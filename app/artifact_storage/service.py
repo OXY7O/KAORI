@@ -49,7 +49,7 @@ def build_storage_profile(profile_name: str) -> StorageProfile:
     if backend not in {'local', 's3'}:
         raise RuntimeError(f'Unsupported {profile_name} storage backend: {backend}.')
 
-    provider_owned = prefix == 'ARCHIVE' and os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env') == 'openbao'
+    provider_owned = prefix == 'ARCHIVE' and os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env') != 'env'
     return StorageProfile(
         name=prefix.lower(),
         backend=backend,
@@ -84,6 +84,7 @@ def build_artifact_storage_for_backend(
 ) -> ArtifactStorageBackend:
     profile = build_storage_profile(profile_name)
     normalized_backend = backend_name.strip().lower()
+    historical = locator is not None
     locator = dict(locator or {})
 
     if normalized_backend == 'local':
@@ -111,7 +112,20 @@ def build_artifact_storage_for_backend(
     access_key_id, secret_access_key = profile.s3_access_key_id, profile.s3_secret_access_key
     if profile.name == 'archive':
         source = os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
-        if source == 'openbao':
+        if source == 'database':
+            from app.artifact_storage.database_cutover import resolve_database_pair
+
+            # A historical row must prove its complete destination; never
+            # interpret an absent or partial locator as the current target.
+            expected = {
+                's3_bucket': profile.s3_bucket, 's3_region': profile.s3_region,
+                's3_endpoint_url': profile.s3_endpoint_url, 's3_prefix': profile.s3_prefix,
+                's3_force_path_style': profile.s3_force_path_style,
+            }
+            if historical and any(key not in locator or locator[key] != value for key, value in expected.items()):
+                raise RuntimeError('Historical Archive S3 destination requires independent qualification.')
+            access_key_id, secret_access_key = resolve_database_pair('archive')
+        elif source == 'openbao':
             # Never send the independently scoped pair to a historical
             # destination that differs from the admitted current target.
             if (bucket, region, endpoint_url, s3_prefix, force_path_style) != (
