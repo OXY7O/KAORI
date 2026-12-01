@@ -5,6 +5,12 @@
     <h3 id="{{ candidate_title_id }}" class="text-sm font-semibold text-content-primary">{{ candidate_title }}</h3>
     <p class="mt-1 text-xs leading-5 text-content-muted">{{ candidate_description }}</p>
     <p class="mt-2 text-sm font-medium text-content-primary">{{ database_candidate.status }}</p>
+    {% if database_candidate.selected_revision %}
+        <p class="mt-1 text-xs text-content-muted">Selected revision: {{ database_candidate.selected_revision }}</p>
+    {% endif %}
+    {% if database_candidate.revision %}
+        <p class="mt-1 text-xs text-content-muted">Candidate revision: {{ database_candidate.revision }}</p>
+    {% endif %}
     {% if candidate_editable %}
         <form method="post" action="{{ candidate_save_url }}"
               autocomplete="off" class="mt-4 space-y-3">

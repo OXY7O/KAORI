@@ -75,6 +75,8 @@ def get_storage_config_fingerprint(backend_name: str) -> str:
             'REPORT_S3_CREDENTIAL_SOURCE', 'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION',
             'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE', 'REPORT_S3_CA_BUNDLE',
         )))
+    if normalized == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
+        parts = (*parts, str(current_app.config.get('REPORT_S3_DATABASE_REVISION') or ''))
     if normalized == 's3' and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
         parts = (*parts, os.getenv('KAORI_REPORT_NATIVE_S3_CA', ''))
     digest = hashlib.sha256('\x1f'.join(parts).encode('utf-8')).hexdigest()

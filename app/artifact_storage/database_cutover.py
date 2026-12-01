@@ -1,0 +1,191 @@
+"""Shared exact-revision database S3 runtime qualification; no activation side effects."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from flask import current_app
+from sqlalchemy import select
+from sqlalchemy.orm import undefer
+
+from app.extensions.db import db
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
+    SCHEMA as ARCHIVE_SCHEMA,
+    qualify_archive_s3_credential_payload,
+)
+from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
+    SCHEMA as REPORT_SCHEMA,
+    qualify_report_s3_credential_payload,
+)
+from app.models.archive import ArchiveStorageCandidate
+from app.models.job import JobExecution
+from app.models.report import ReportStorageCandidate
+
+_MODELS = {'report': ReportStorageCandidate, 'archive': ArchiveStorageCandidate}
+_REVISION = re.compile(r'[a-f0-9]{32}')
+
+
+def latest_candidate(model: Any, *, lock: bool = False) -> Any:
+    statement = select(model).order_by(model.id.desc()).limit(1).execution_options(populate_existing=True)
+    if lock:
+        statement = statement.with_for_update()
+    return db.session.scalars(statement).first()
+
+
+def _row(domain: str, revision: str, *, secrets: bool = False) -> Any:
+    if not _REVISION.fullmatch(revision):
+        raise ValueError('Unqualified storage revision.')
+    model = _MODELS[domain]
+    statement = select(model).where(model.revision == revision).execution_options(populate_existing=True)
+    if secrets:
+        statement = statement.options(undefer(model.access_key_id), undefer(model.secret_access_key))
+    row = db.session.scalars(statement).one_or_none()
+    if row is None:
+        raise ValueError('Unqualified storage revision.')
+    return row
+
+
+def qualification_digest(domain: str, row: Any) -> str:
+    """Bind proof to the exact existing target and CA, without credential access."""
+    prefix = domain.upper()
+    config = current_app.config
+    endpoint = str(config.get(f'{prefix}_S3_ENDPOINT_URL') or '')
+    bucket = str(config.get(f'{prefix}_S3_BUCKET') or '')
+    region = str(config.get(f'{prefix}_S3_REGION') or 'us-east-1')
+    key_prefix = str(config.get(f'{prefix}_S3_PREFIX') or '').strip().strip('/')
+    style = config.get(f'{prefix}_S3_FORCE_PATH_STYLE', False)
+    if type(style) is not bool or not endpoint.startswith('https://'):
+        raise ValueError('Storage target is unqualified.')
+    if (row.endpoint_url, row.bucket, row.region, row.prefix, row.force_path_style) != (
+        endpoint, bucket, region, key_prefix, style,
+    ):
+        raise ValueError('Storage target differs from the deployment target.')
+    if domain == 'archive':
+        # All destination fields must be independently declared; no Report defaults.
+        for suffix in ('ENDPOINT_URL', 'BUCKET', 'REGION', 'PREFIX', 'FORCE_PATH_STYLE'):
+            if f'ARCHIVE_S3_{suffix}' not in os.environ:
+                raise ValueError('Independent Archive target required.')
+        raw_style = os.environ['ARCHIVE_S3_FORCE_PATH_STYLE'].strip().lower()
+        if raw_style not in {'true', 'false'} or (
+            os.environ['ARCHIVE_S3_ENDPOINT_URL'].strip(),
+            os.environ['ARCHIVE_S3_BUCKET'].strip(),
+            os.environ['ARCHIVE_S3_REGION'].strip(),
+            os.environ['ARCHIVE_S3_PREFIX'].strip().strip('/'),
+            raw_style == 'true',
+        ) != (endpoint, bucket, region, key_prefix, style):
+            raise ValueError('Independent Archive target differs.')
+        if bucket == str(config.get('REPORT_S3_BUCKET') or '') and endpoint.rstrip('/') == str(
+            config.get('REPORT_S3_ENDPOINT_URL') or ''
+        ).rstrip('/'):
+            raise ValueError('Archive and Report targets must be independent.')
+    if os.getenv('AWS_CA_BUNDLE'):
+        raise ValueError('Unexpected ambient AWS trust configuration.')
+    ca_path = config.get(f'{prefix}_S3_CA_BUNDLE')
+    trust = 'system'
+    if ca_path:
+        with Path(str(ca_path)).open('rb') as stream:
+            content = stream.read(1024 * 1024 + 1)
+        if not content or len(content) > 1024 * 1024:
+            raise ValueError('Storage CA bundle is unqualified.')
+        trust = hashlib.sha256(content).hexdigest()
+    return hashlib.sha256(json.dumps([
+        domain, row.revision, endpoint, bucket, region, key_prefix, style, trust,
+    ], separators=(',', ':')).encode()).hexdigest()
+
+
+def candidate_digest(domain: str, revision: str) -> str:
+    return qualification_digest(domain, _row(domain, revision))
+
+
+def record_verified_generation(
+    domain: str, revision: str, digest: str, job_execution_id: int | None
+) -> None:
+    """Persist non-secret proof only after the canonical worker job succeeds."""
+    job = db.session.get(JobExecution, job_execution_id, populate_existing=True) if job_execution_id is not None else None
+    expected_scope = ('report_storage', 'verify_backend', 'report_storage_backend', 's3-candidate') if domain == 'report' else (
+        'data_lifecycle', 'verify_storage_candidate', 'archive_storage_candidate', 's3',
+    )
+    if job is None or job.status != 'succeeded' or (
+        job.job_type, job.operation, job.scope_type, job.scope_key
+    ) != expected_scope:
+        raise ValueError('Storage verification job is unqualified.')
+    evidence = (job.payload_json or {}).get('verification_evidence') or {}
+    if evidence.get('verified') is not True or evidence.get('candidate_revision') != revision:
+        raise ValueError('Storage verification evidence is unqualified.')
+    row = _row(domain, revision)
+    if qualification_digest(domain, row) != digest:
+        raise ValueError('Storage qualification target changed.')
+    row.verified_target_digest = digest
+    db.session.commit()
+
+
+def _selected_row(domain: str, *, secrets: bool = False) -> Any:
+    prefix = domain.upper()
+    config = current_app.config
+    if config.get(f'{prefix}_S3_CREDENTIAL_SOURCE') != 'database':
+        raise ValueError('Database storage source not selected.')
+    if domain == 'archive' and os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE') != 'database':
+        raise ValueError('Archive source declaration differs.')
+    # Existing active native contracts require coupled admission. No mixed
+    # native/database deployment or implicit bypass of native authority.
+    if any(os.getenv(f'KAORI_{name}_NATIVE_{mode}') == 'true'
+           for name in ('REPORT', 'ARCHIVE') for mode in ('ACTIVE', 'CANDIDATE')):
+        raise ValueError('Native storage cutover requires coordinated qualification.')
+    other = 'ARCHIVE' if domain == 'report' else 'REPORT'
+    other_source = config.get(f'{other}_S3_CREDENTIAL_SOURCE', 'env')
+    if other_source == 'openbao' or os.getenv(f'{other}_S3_CREDENTIAL_SOURCE') == 'openbao':
+        raise ValueError('Mixed native/database storage source is not qualified.')
+    # A legacy peer with an S3 target must have its own explicit pair.
+    # Do not let Archive inherit Report material or SDK ambient identity.
+    if other_source == 'env' and (
+        config.get(f'{other}_STORAGE_BACKEND') == 's3' or config.get(f'{other}_S3_BUCKET')
+    ):
+        if not all(os.getenv(f'{other}_S3_{name}', '').strip() for name in ('ACCESS_KEY_ID', 'SECRET_ACCESS_KEY')):
+            raise ValueError('Independent peer storage credentials are required.')
+        if config.get('REPORT_S3_BUCKET') == config.get('ARCHIVE_S3_BUCKET'):
+            raise ValueError('Storage targets must be independent.')
+    for name in ('ACCESS_KEY_ID', 'SECRET_ACCESS_KEY'):
+        key = f'{prefix}_S3_{name}'
+        if config.get(key) or os.getenv(key):
+            raise ValueError('Ambiguous storage credential source.')
+    revision = str(config.get(f'{prefix}_S3_DATABASE_REVISION') or '')
+    row = _row(domain, revision, secrets=secrets)
+    if row.verified_target_digest != qualification_digest(domain, row):
+        raise ValueError('Exact storage generation is not verified.')
+    return row
+
+
+def generation_verified(domain: str, row: Any) -> bool:
+    try:
+        return row.verified_target_digest == qualification_digest(domain, row)
+    except Exception:
+        return False
+
+
+def database_configuration_ready(domain: str) -> bool:
+    try:
+        _selected_row(domain)
+        return True
+    except Exception:
+        return False
+
+
+def resolve_database_pair(domain: str) -> tuple[str, str]:
+    """Read one qualified encrypted pair; never fall back to ENV or SDK auth."""
+    try:
+        row = _selected_row(domain, secrets=True)
+        schema, qualify = (
+            (REPORT_SCHEMA, qualify_report_s3_credential_payload) if domain == 'report'
+            else (ARCHIVE_SCHEMA, qualify_archive_s3_credential_payload)
+        )
+        pair = qualify({'schema': schema, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key})
+        if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
+            raise ValueError('Invalid storage material.')
+        return pair.access_key_id, pair.secret_access_key
+    except Exception:
+        raise RuntimeError('Database storage credential source is unavailable or unqualified.') from None

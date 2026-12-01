@@ -642,13 +642,14 @@ class ReportScheduleRun(db.Model):
 
 
 class ReportStorageCandidate(db.Model):
-    """One pending Report S3 configuration; never an active storage selector."""
+    """Immutable encrypted Report S3 generation; selected explicitly by revision."""
 
     __tablename__ = 'report_storage_candidates'
-    __table_args__ = (db.CheckConstraint('id = 1', name='ck_report_storage_candidate_singleton'),)
+    __table_args__ = (db.UniqueConstraint('revision', name='uq_report_storage_candidate_revision'),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
+    verified_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
     endpoint_url: Mapped[str] = mapped_column(db.String(500), nullable=False)
     bucket: Mapped[str] = mapped_column(db.String(255), nullable=False)
     region: Mapped[str] = mapped_column(db.String(80), nullable=False)

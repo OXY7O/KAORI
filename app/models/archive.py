@@ -121,13 +121,14 @@ class ArchiveArtifact(db.Model):
 
 
 class ArchiveStorageCandidate(db.Model):
-    """Independent inactive Archive S3 profile; never a live storage selector."""
+    """Immutable independent encrypted Archive S3 generation."""
 
     __tablename__ = 'archive_storage_candidates'
-    __table_args__ = (db.CheckConstraint('id = 1', name='ck_archive_storage_candidate_singleton'),)
+    __table_args__ = (db.UniqueConstraint('revision', name='uq_archive_storage_candidate_revision'),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
+    verified_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
     endpoint_url: Mapped[str] = mapped_column(db.String(500), nullable=False)
     bucket: Mapped[str] = mapped_column(db.String(255), nullable=False)
     region: Mapped[str] = mapped_column(db.String(80), nullable=False)

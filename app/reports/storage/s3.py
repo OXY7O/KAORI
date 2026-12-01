@@ -78,7 +78,11 @@ def build_s3_download_cache_path(
 
 def build_s3_report_storage() -> S3ReportStorage:
     source = credential_source()
-    if source == 'openbao':
+    if source == 'database':
+        from app.artifact_storage.database_cutover import resolve_database_pair
+
+        access_key_id, secret_access_key = resolve_database_pair('report')
+    elif source == 'openbao':
         pair = resolve_runtime_credentials()
         access_key_id, secret_access_key = pair.access_key_id, pair.secret_access_key
     elif source == 'env':

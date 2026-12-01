@@ -120,3 +120,29 @@ Candidate network verification is limited to the existing deployment-approved
 `REPORT_S3_ENDPOINT_URL` and `REPORT_S3_BUCKET`. A new target may be saved but
 not contacted until its destination is approved. This interim qualification
 fence does not introduce a new ENV credential or CLI publication procedure.
+
+## Database S3 migration qualification (#5532, #5609)
+
+Source-only qualification profile, not a supported live cutover procedure.
+Candidate saves append immutable revisions; earlier encrypted material is kept
+until independently approved retirement. A successful worker proof binds the
+exact revision, full deployment destination and TLS trust fingerprint. Candidate
+verification does not activate a profile. Explicit deployment selection of
+`REPORT_S3_CREDENTIAL_SOURCE=database` / `ARCHIVE_S3_CREDENTIAL_SOURCE=database`
+and the matching non-secret `*_S3_DATABASE_REVISION` is reserved for coordinated
+qualification; no automatic fallback or new credential ENV. Do not enable on
+an active deployment before accepted historical-read/restore and rollback proof.
+Both native active modes must be retired together if both are present; existing
+native guards are not relaxed. Keep original target, bucket, prefix, addressing
+style and CA trust; Report URIs cannot prove an earlier bucket by themselves.
+Archive historical S3 requires a complete matching locator, otherwise deny.
+The independent recovery credential must be verified outside the app database
+before Archive cutover. UI live activation and legacy retirement remain HOLD.
+
+For initial qualification the custom HTTPS endpoint, exact destination fields
+and explicit independent Archive ENV destination declarations are required.
+A legacy peer with an S3 target must retain its own explicit pair. A pin is
+non-secret deployment authority for this transition, not the final normal UI
+rotation workflow. Coordinated drain/restart, effective provider identity,
+actual historical object and recovery proof, and deployment-validator updates
+remain required. Do not retire prior encrypted generations or native custody.
