@@ -24,7 +24,7 @@ from app.artifact_storage.s3 import S3ArtifactStorage
 
 def require_scoped_key(key: str, prefix: str) -> str:
     if (
-        not isinstance(key, str) or not key
+        not isinstance(key, str) or not key or key != key.strip()
         or '\\' in key or any(part in {'', '.', '..'} for part in key.split('/'))
         or any(ord(char) < 32 or ord(char) == 127 for char in key)
         or (prefix and not key.startswith(prefix + '/'))
@@ -77,6 +77,7 @@ class CommittedS3Storage(S3ArtifactStorage):
 @contextmanager
 def open_committed_s3(
     domain: str, revision: str, *, cache_root: Path, writable: bool = False,
+    expected_digest: str | None = None,
 ) -> Iterator[CommittedS3Storage]:
     """Own TLS material and client lifetime for one exact generation.
 
@@ -85,6 +86,8 @@ def open_committed_s3(
     No own-domain ENV destination, credential, CA or timeout is consulted.
     """
     row = require_custodied_generation(domain, revision, secrets=True)
+    if expected_digest is not None and row.approved_target_digest != expected_digest:
+        raise ValueError('Committed S3 target differs from the artifact binding.')
     access_key, secret_key = _qualified_pair(domain, row)
     if not access_key or not secret_key:
         raise ValueError('Committed S3 credentials are unavailable.')

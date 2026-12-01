@@ -116,6 +116,11 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
         local.release()
 
 
+def require_runtime_lock(domain: str) -> None:
+    if domain not in _HELD.get():
+        raise StorageRuntimeBusy('Storage operation ownership is required.')
+
+
 def require_exclusive_runtime_lock(domain: str) -> None:
     if not _EXCLUSIVE.get() or _HELD.get() != frozenset({domain}):
         raise StorageRuntimeBusy('Exclusive storage transition ownership is required.')
