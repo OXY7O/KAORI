@@ -25,9 +25,11 @@ def test_legacy_runtime_denies_unadmitted_authority(state):
 def test_legacy_runtime_reads_domain_specific_committed_state():
     connection = MagicMock()
     connection.execute.return_value.mappings.return_value.one_or_none.return_value = {
-        'active_source': 'legacy', 'active_backend': None, 'active_revision': None, 'phase': 'idle',
+        'active_source': 'legacy', 'active_backend': None, 'active_revision': None, 'phase': 'idle', 'epoch': 4,
     }
-    runtime_state.require_legacy_runtime_open(connection, 'archive')
+    assert runtime_state.require_legacy_runtime_open(connection, 'archive') == runtime_state.RuntimeSelection(
+        'legacy', None, None, 4,
+    )
     assert connection.execute.call_args.args[1] == {'domain': 'archive'}
 
 

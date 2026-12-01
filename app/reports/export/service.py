@@ -6,7 +6,8 @@ from pathlib import Path
 from flask import current_app
 from sqlalchemy import select
 
-from app.artifact_storage.runtime_lock import storage_operation, storage_runtime_lock
+from app.artifact_storage.runtime_lock import runtime_selection, storage_operation, storage_runtime_lock
+from app.artifact_storage.runtime_writer import open_committed_writer
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.catalog import ReportContractError, validate_report_instance
@@ -82,15 +83,20 @@ def generate_report_artifact(
         artifact_format.renderer(report, staging_path)
 
         object_key = build_report_object_key(report)
-        stored_file = save_report_file(
-            source_path=staging_path,
-            object_key=object_key,
-            content_type=artifact_format.mimetype,
-        )
-
+        selection = runtime_selection('report')
+        if selection.source == 'legacy':
+            stored_file = save_report_file(
+                source_path=staging_path, object_key=object_key, content_type=artifact_format.mimetype,
+            )
+            binding = None
+        else:
+            with open_committed_writer('report') as writer:
+                stored_file = writer.save_file(
+                    staging_path, object_key, content_type=artifact_format.mimetype,
+                )
+                binding = writer.binding()
         report.file_path = stored_file.uri
-        # This writer is still legacy. Do not retain the previous artifact's pin.
-        report.storage_binding = None
+        report.storage_binding = binding
         report.file_size_bytes = stored_file.size_bytes
         report.status = 'ready'
         report.error_message = None

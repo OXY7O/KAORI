@@ -16,13 +16,14 @@ from typing import ParamSpec, TypeVar
 
 from sqlalchemy import text
 
-from app.artifact_storage.runtime_state import require_legacy_runtime_open
+from app.artifact_storage.runtime_state import RuntimeSelection, require_legacy_runtime_open
 from app.extensions.db import db
 
 _P = ParamSpec('_P')
 _R = TypeVar('_R')
 _DOMAINS = frozenset({'report', 'archive'})
 _HELD: ContextVar[frozenset[str]] = ContextVar('storage_runtime_held', default=frozenset())
+_SELECTIONS: ContextVar[tuple[tuple[str, RuntimeSelection], ...]] = ContextVar('storage_runtime_selections', default=())
 _EXCLUSIVE: ContextVar[bool] = ContextVar('storage_runtime_exclusive', default=False)
 _LOCAL_LOCKS = {domain: Lock() for domain in _DOMAINS}
 
@@ -70,16 +71,22 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
                     raise
                 if not acquired:
                     raise StorageRuntimeBusy('Storage runtime is busy; retry the operation after the transition.')
+                selection = None
                 if not exclusive:
-                    require_legacy_runtime_open(connection, domain)
+                    selection = require_legacy_runtime_open(connection, domain)
                     # Do not hold a read transaction open during provider I/O.
                     connection.commit()
                 token = _HELD.set(held | {domain})
+                selections = _SELECTIONS.get()
+                if selection is not None:
+                    selections = (*selections, (domain, selection))
+                selection_token = _SELECTIONS.set(selections)
                 exclusive_token = _EXCLUSIVE.set(exclusive)
                 try:
                     yield
                 finally:
                     _EXCLUSIVE.reset(exclusive_token)
+                    _SELECTIONS.reset(selection_token)
                     _HELD.reset(token)
             finally:
                 if acquired:
@@ -109,9 +116,11 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
     if not local.acquire(blocking=False):
         raise StorageRuntimeBusy('Storage runtime is busy.')
     token = _HELD.set(held | {domain})
+    selection_token = _SELECTIONS.set((*_SELECTIONS.get(), (domain, RuntimeSelection('legacy', None, None, 0))))
     try:
         yield
     finally:
+        _SELECTIONS.reset(selection_token)
         _HELD.reset(token)
         local.release()
 
@@ -119,6 +128,14 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
 def require_runtime_lock(domain: str) -> None:
     if domain not in _HELD.get():
         raise StorageRuntimeBusy('Storage operation ownership is required.')
+
+
+def runtime_selection(domain: str) -> RuntimeSelection:
+    require_runtime_lock(domain)
+    selection = dict(_SELECTIONS.get()).get(domain)
+    if selection is None:
+        raise StorageRuntimeBusy('Storage runtime selection is unavailable.')
+    return selection
 
 
 def require_exclusive_runtime_lock(domain: str) -> None:

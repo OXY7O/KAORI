@@ -17,7 +17,9 @@ def postgres(monkeypatch):
     engine.dialect.name = 'postgresql'
     engine.connect.return_value = connection
     monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(engine=engine))
-    monkeypatch.setattr(runtime_lock, 'require_legacy_runtime_open', MagicMock())
+    monkeypatch.setattr(runtime_lock, 'require_legacy_runtime_open', MagicMock(
+        return_value=runtime_lock.RuntimeSelection('legacy', None, None, 4),
+    ))
     return engine, connection
 
 
@@ -140,3 +142,12 @@ def test_exclusive_owner_can_inspect_pending_state(postgres):
     runtime_lock.require_legacy_runtime_open.assert_not_called()
     with pytest.raises(runtime_lock.StorageRuntimeBusy):
         runtime_lock.require_exclusive_runtime_lock('archive')
+
+
+def test_selection_snapshot_is_scoped_to_operation(postgres):
+    with runtime_lock.storage_runtime_lock('report'):
+        assert runtime_lock.runtime_selection('report').epoch == 4
+        with runtime_lock.storage_runtime_lock('report'):
+            assert runtime_lock.runtime_selection('report').source == 'legacy'
+    with pytest.raises(runtime_lock.StorageRuntimeBusy):
+        runtime_lock.runtime_selection('report')
