@@ -257,7 +257,13 @@ def test_level_three_integrated_workspace_tabs_do_not_float() -> None:
     assert 'workspace_tabs.render_navigation(' in layout
     assert 'content_tabs.render_links(' not in layout
     assert 'data-kaori-tab-variant="integrated-workspace-server"' in workspace_tabs
-    assert 'overflow-x-auto border-b border-outline-subtle' in workspace_tabs
+    assert 'w-full min-w-0 overflow-x-auto' in workspace_tabs
+    assert 'border-kaori-primary bg-kaori-soft text-kaori-primary-dark dark:text-kaori-accent' in workspace_tabs
+    assert 'border-transparent text-content-secondary hover:bg-surface-hover' in workspace_tabs
+    assert 'workspace_tabs.header_band_classes()' in layout
+    assert 'data-kaori-page-navigation-header' in layout
+    assert 'header=true' in layout
+    assert 'group/page-content' in layout
     assert 'rounded-xl border border-outline-default bg-surface-card' in content_tabs
 
 
@@ -270,3 +276,82 @@ def test_kubernetes_analytics_overview_always_uses_layout_route_navigation() -> 
     assert "capability_key == 'kubernetes_analytics' and resolved_endpoint == 'analytics.overview'" not in model
     assert '{% block page_capability_navigation %}' not in overview
     assert "content_tabs.render_buttons('overview-content'" in overview
+
+
+def test_integrated_workspace_client_and_server_share_visual_tokens_and_navigation_hooks() -> None:
+    from jinja2 import Environment
+
+    component = Environment(autoescape=True).from_string(_read('app/templates/components/workspace_tabs.html')).module
+    client = component.render([
+        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+        ('activity', 'Activity', 'history', '3'),
+    ], prefix='peer')
+    server = component.render_navigation([
+        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+        ('activity', 'Activity', 'history', '3', '/activity'),
+    ], 'overview', prefix='peer', hx_target='#workspace')
+    for html in (client, server):
+        assert str(component.rail_classes()) in html
+        assert str(component.item_classes()) in html
+        assert str(component.active_classes()) in html
+        assert str(component.inactive_classes()) in html
+        assert 'id="peer-tab-count-overview"' in html
+        assert 'id="peer-tab-count-activity"' in html
+        assert 'href="/overview"' in html
+    assert 'role="tablist"' in client
+    assert 'aria-controls="peer-panel-overview"' in client
+    assert '@keydown.arrow-right.prevent' in client
+    assert '@keydown.home.prevent' in client
+    assert server.count('aria-current="page"') == 1
+    assert 'hx-target="#workspace"' in server
+    assert 'hx-push-url="true"' in server
+    active = server.split('id="peer-tab-count-overview"', 1)[1].split('</span>', 1)[0]
+    inactive = server.split('id="peer-tab-count-activity"', 1)[1].split('</span>', 1)[0]
+    assert str(component.active_badge_classes()) in active
+    assert str(component.inactive_badge_classes()) in inactive
+    assert str(component.active_badge_classes()) not in inactive
+    assert str(component.rail_classes(True)) == 'w-full min-w-0 overflow-x-auto'
+
+
+def test_header_integrated_navigation_preserves_page_owned_boundaries() -> None:
+    layout = _read('app/templates/layouts/app.html')
+    shared = _read('app/templates/components/workspace_tabs.html')
+    notification = _read('app/templates/integrations/delivery/notification_channels/index.html')
+    lifecycle = _read('app/templates/secrets_pki/_lifecycle_navigation.html')
+    assert 'group-has-[#global-flash-messages]/page-content:mt-0' in shared
+    assert layout.index('_flash_messages.html') < layout.index('{% block page_capability_navigation %}')
+    assert notification.index('id="notification-channels-workspace"') < notification.index('page_hero.shell_classes(navigation=true)')
+    assert notification.index('page_hero.shell_classes(navigation=true)') < notification.index('page_hero.navigation_footer()')
+    assert notification.index('page_hero.navigation_footer()') < notification.index('workspace_tabs.render_navigation(notification_tab_items,')
+    assert 'hero=true' in notification
+    assert 'workspace_tabs.header_band_classes()' not in notification
+    assert "hx_target='#notification-channels-workspace'" in notification
+    assert "hx_select='#notification-channels-workspace'" in notification
+    assert 'workspace_tabs.header_band_classes()' in lifecycle
+    assert 'data-kaori-page-navigation-header' in lifecycle
+    assert 'header=true' in lifecycle
+
+
+def test_hero_surface_navigation_is_opt_in_and_preserves_route_contract() -> None:
+    from jinja2 import Environment
+
+    component = Environment(autoescape=True).from_string(_read('app/templates/components/workspace_tabs.html')).module
+    tabs = [
+        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+        ('channels', 'Channels', 'send', '3', '/channels'),
+    ]
+    default = component.render_navigation(tabs, 'channels', prefix='pilot', hx_target='#workspace')
+    hero = component.render_navigation(tabs, 'channels', prefix='pilot', hx_target='#workspace', hero=True)
+    assert str(component.hero_active_classes()) not in default
+    assert str(component.hero_active_classes()) in hero
+    assert str(component.hero_inactive_classes()) in hero
+    assert str(component.hero_inactive_badge_classes()) in hero
+    assert 'min-h-11' in hero
+    assert 'overflow-x-auto' in hero
+    assert 'href="/channels"' in hero
+    assert 'id="pilot-nav-channels"' in hero
+    assert 'id="pilot-tab-count-channels"' in hero
+    assert hero.count('aria-current="page"') == 1
+    assert 'hx-target="#workspace"' in hero
+    assert 'hx-push-url="true"' in hero
+    assert 'border-b border-outline-subtle' not in hero

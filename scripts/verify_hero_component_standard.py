@@ -330,7 +330,7 @@ def _primitive_shell_templates() -> list[Path]:
     return sorted(
         path
         for path in TEMPLATES.rglob('*.html')
-        if path != HERO and 'page_hero.shell_classes()' in path.read_text(encoding='utf-8')
+        if path != HERO and 'page_hero.shell_classes(' in path.read_text(encoding='utf-8')
     )
 
 
@@ -956,7 +956,7 @@ def _verify_primitive_shell(path: Path) -> None:
         source,
         (
             'import "components/page_hero.html" as page_hero',
-            'page_hero.shell_classes()',
+            'page_hero.shell_classes(',
             'page_hero.layout_classes()',
             'page_hero.content_classes()',
             'page_hero.intro(',

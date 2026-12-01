@@ -11,7 +11,7 @@ The numeric name is convenient during UI reviews. The semantic key is the stable
 
 ## Purpose
 
-Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs attach visually to the content area and do not render as a separate card or floating block.
+Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs form a flat navigation row aligned with the application header or owning workspace, without a detached rail, card, or independent shadows.
 
 Use this style when each tab represents a peer view of the same resource scope, operational context, or workspace. This includes server-rendered **level-3 route peers inside one sidebar capability** such as Kubernetes Inventory `Overview · Topology · Nodes · ...`.
 
@@ -64,16 +64,21 @@ This is the canonical KAORI treatment for route-level level-3 navigation under S
 
 ## Visual contract
 
-- no outer `rounded`, border, background, or shadow shell;
-- one bottom divider shared with the content workspace;
-- horizontal overflow on narrow viewports;
-- `text-sm font-semibold` tab labels;
-- Violet bottom border and text for the active tab;
-- transparent inactive state with restrained hover treatment;
-- no page-local tab geometry.
+- full-width shell-surface header band for level-3 route navigation, a single bottom divider, no enclosing rounded rail or individual tab borders/shadows;
+- compact top-rounded controls, 44px minimum interaction height, existing Lucide icons and `text-sm font-semibold` labels;
+- soft Violet active surface and foreground with thin Violet underline; transparent inactive controls and restrained hover;
+- horizontal overflow on narrow viewports, natural labels, existing focus indicators and theme tokens;
+- client and server renderers reuse one set of class macros; no page-local tab geometry;
+- query-backed HTMX variant and Styles 2–4 remain unchanged.
+
+Visual UAT refinement #5728 (2026-12-01) supersedes the solid-Violet rail in #5729, not the route/section hierarchy. Layout-owned navigation and page-owned Notification Channels / Secrets & PKI Lifecycle use the shared `header_band_classes()` with `render_navigation(..., header=true)` to align with the navbar and the existing page padding. The band remains inside the existing scroll/HTMX boundary; flash messages retain their order and suppress negative top spacing when present. Other client/server consumers inherit the flat visual tokens without changing their DOM ownership or placement.
 
 ## Do not use
 
 Do not use Tab Style 1 to hide blockers, required fields, errors, primary flows, or content that is not a peer workspace section.
 
 Do not create a new tab style only to change color, radius, or icon placement. A new style must represent a meaningfully different information architecture and must be registered in `TAB_STYLES.md`.
+
+## Hero surface mode — Notification Channels pilot (#5728)
+
+The latest operator-approved visual refinement places the existing server-owned peer tabs in the shared Hero footer on Notification Channels. Use `render_navigation(..., hero=true)` within `page_hero.navigation_footer()`: a white active control, transparent white-text inactive controls, visible focus and the existing 44px target/overflow. Route tuples, aria-current, IDs, badges, fallback links and HTMX targets remain unchanged. Hero and tabs are in the same existing replacement boundary. This is an opt-in surface treatment within Style 1, not another tab style. The prior header band remains the default for other consumers pending visual acceptance; no automatic route migration is implied.
