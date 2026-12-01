@@ -124,3 +124,30 @@ def test_native_db_wait_consumes_only_admitted_snapshot(native_env, monkeypatch,
     monkeypatch.setattr(native_server_startup, 'read_native_startup_material', admission)
     assert _database_url() == 'postgresql://kaori_runtime:synthetic@postgres:5432/kaori'
     admission.assert_called_once()
+
+@pytest.mark.parametrize('driver', ['postgresql', 'postgresql+psycopg2', 'postgresql+psycopg'])
+def test_production_validator_accepts_admitted_native_dsn(native_env, monkeypatch, capsys, driver):
+    from pathlib import Path
+
+    from scripts.validate_production_env import main
+
+    path = Path(__file__).resolve().parents[2] / 'deploy/env/app.env.example'
+    for line in path.read_text().splitlines():
+        if line and not line.startswith('#') and '=' in line:
+            key, value = line.split('=', 1)
+            monkeypatch.setenv(key, value)
+    for key, value in native_env.items():
+        monkeypatch.setenv(key, value)
+    for key in read_native_startup_material(native_env).values:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('KAORI_IMAGE', 'registry.invalid/kaori:v0.3.0')
+    monkeypatch.setenv('TRUSTED_HOSTS', 'kaori.invalid')
+    monkeypatch.setenv('KAORI_PUBLIC_BASE_URL', 'https://kaori.invalid')
+    database_file = Path(native_env['DATABASE_MATERIAL_FILE'])
+    envelope = json.loads(database_file.read_text())
+    envelope['material']['DATABASE_URL'] = f'{driver}://kaori_runtime:synthetic@postgres:5432/kaori'
+    database_file.write_text(json.dumps(envelope))
+    assert main() == 0
+    output = capsys.readouterr()
+    assert 'Production environment validation passed.' in output.out
+    assert 'synthetic' not in output.out + output.err

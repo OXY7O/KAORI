@@ -152,7 +152,9 @@ def main() -> int:
     database_url = material_value('DATABASE_URL')
     if not database_url:
         errors.append('DATABASE_URL is required.')
-    elif urlparse(database_url).scheme not in {'postgresql', 'postgres'}:
+    # Native admission already qualifies the exact PostgreSQL driver and role.
+    # Keep the legacy ENV scheme contract unchanged.
+    elif not native_values and urlparse(database_url).scheme not in {'postgresql', 'postgres'}:
         errors.append('DATABASE_URL must use a PostgreSQL URL.')
     elif _contains_placeholder(database_url):
         errors.append('DATABASE_URL still contains a placeholder value.')
