@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import ssl
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 KEYS = frozenset({
     'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION', 'REPORT_OPENBAO_ROLE_ID',
@@ -92,12 +95,155 @@ def ca_bundle_identity(raw: bytes) -> str:
     return 'private-ca:' + hashlib.sha256(raw).hexdigest()
 
 
+# The active profile uses the existing portable app.env and checkpoint hash.
+# Only public identity digests and non-secret selectors are persisted.
+CONSUMERS = ('web', 'maintenance-worker', 'reports-worker')
+READER_KEYS = {name: 'KAORI_REPORT_NATIVE_' + name.upper().replace('-', '_') + '_PUBLIC_SHA256'
+               for name in CONSUMERS}
+ACTIVE_KEYS = {
+    'KAORI_REPORT_NATIVE_ACTIVE', 'KAORI_REPORT_NATIVE_CLUSTER_ID', 'KAORI_REPORT_NATIVE_S3_CA',
+    'REPORT_OPENBAO_SECRET_ID_FILE', 'REPORT_S3_CA_BUNDLE', 'REPORT_S3_CREDENTIAL_SOURCE',
+    *READER_KEYS.values(),
+}
+ACTIVE_SCHEMA = 'kaori.report.native-active.v1'
+
+
+def app_assignments(raw: str) -> dict[str, str]:
+    if len(raw) > 262144 or '\x00' in raw or '\r' in raw:
+        raise ValueError('Unqualified application profile')
+    values: dict[str, str] = {}
+    for line in raw.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        name, sep, value = line.partition('=')
+        if not sep or not re.fullmatch(r'[A-Z][A-Z0-9_]*', name) or name in values:
+            raise ValueError('Unqualified or duplicate application assignment')
+        values[name] = value
+    return values
+
+
+def public_identity(path: Path, owner: int) -> str:
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError('Noncanonical reader path')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 8192):
+            raise ValueError('Unqualified private reader identity')
+        raw = stream.read(8193)
+    if len(raw) > 8192 or not raw.startswith(b'-----BEGIN PRIVATE KEY-----'):
+        raise ValueError('Unqualified reader identity format')
+    result = subprocess.run(
+        ['openssl', 'pkey', '-in', '/dev/stdin', '-passin', 'pass:', '-pubout', '-outform', 'DER'],
+        input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=5,
+    )
+    if result.returncode or not result.stdout:
+        raise ValueError('Unqualified reader public identity')
+    return hashlib.sha256(result.stdout).hexdigest()
+
+
+def active_authority(raw: str, readers: Path, ca: Path, owner: int) -> dict[str, object]:
+    values = app_assignments(raw)
+    if (values.get('KAORI_REPORT_NATIVE_ACTIVE') != 'true' or values.get('REPORT_STORAGE_BACKEND') != 's3'
+            or values.get('REPORT_S3_CREDENTIAL_SOURCE') != 'openbao'
+            or values.get('REPORT_OPENBAO_SECRET_ID_FILE') != '/run/kaori/report-openbao/secret-id'
+            or values.get('ARCHIVE_STORAGE_BACKEND') != 'local'
+            or values.get('REPORT_OPENBAO_ROLE_ID') != 'kaori-report-reader-jwt'
+            or values.get('AWS_CA_BUNDLE') or values.get('REPORT_S3_ACCESS_KEY_ID')
+            or values.get('REPORT_S3_SECRET_ACCESS_KEY')):
+        raise ValueError('Unqualified active Report profile')
+    cluster = values['KAORI_REPORT_NATIVE_CLUSTER_ID']
+    if str(UUID(cluster)) != cluster:
+        raise ValueError('Unqualified active cluster')
+    candidate = parse_candidate(''.join(f'{key}={values[key]}\n' for key in sorted(KEYS)) +
+                                f"REPORT_S3_CA_MODE={values['REPORT_S3_CA_MODE']}\n")
+    trust = trust_identity(candidate, ca)
+    expected_ca = '' if trust == 'system' else '/run/kaori/report-active/s3-ca.crt'
+    if values.get('KAORI_REPORT_NATIVE_S3_CA') != trust or values.get('REPORT_S3_CA_BUNDLE') != expected_ca:
+        raise ValueError('Active Report trust identity differs')
+    digests = {name: public_identity(readers / (name + '.secret-id'), owner) for name in CONSUMERS}
+    if len(set(digests.values())) != len(CONSUMERS) or any(values.get(READER_KEYS[name]) != digest
+                                                        for name, digest in digests.items()):
+        raise ValueError('Active reader identity differs')
+    return {'schema': ACTIVE_SCHEMA, 'cluster_id': cluster, 'settings': candidate,
+            'readers': digests, 'trust': trust}
+
+
+def build_active_profile(raw: str, candidate: dict[str, str], cluster: str, readers: Path, owner: int) -> str:
+    values = app_assignments(raw)
+    if (values.get('REPORT_STORAGE_BACKEND') != 'local' or values.get('ARCHIVE_STORAGE_BACKEND') != 'local'
+            or values.get('ARCHIVE_S3_BUCKET') or any(key in values for key in ACTIVE_KEYS)
+            or any(key.startswith('REPORT_OPENBAO_') for key in values)
+            or candidate['REPORT_OPENBAO_ROLE_ID'] != 'kaori-report-reader-jwt'):
+        raise ValueError('Virgin Local Report profile required')
+    trust = trust_identity(candidate, readers / 's3-ca.crt')
+    updates = {**candidate, 'REPORT_S3_CA_MODE': candidate.get('REPORT_S3_CA_MODE', 'system'),
+               'REPORT_STORAGE_BACKEND': 's3', 'REPORT_S3_CREDENTIAL_SOURCE': 'openbao',
+               'REPORT_OPENBAO_SECRET_ID_FILE': '/run/kaori/report-openbao/secret-id',
+               'REPORT_S3_CA_BUNDLE': '' if trust == 'system' else '/run/kaori/report-active/s3-ca.crt',
+               'KAORI_REPORT_NATIVE_ACTIVE': 'true', 'KAORI_REPORT_NATIVE_CLUSTER_ID': cluster,
+               'KAORI_REPORT_NATIVE_S3_CA': trust}
+    updates.update({key: public_identity(readers / (name + '.secret-id'), owner)
+                    for name, key in READER_KEYS.items()})
+    lines = [line for line in raw.splitlines() if line.partition('=')[0] not in updates]
+    result = '\n'.join(lines) + '\n' + ''.join(f'{k}={v}\n' for k, v in sorted(updates.items()))
+    active_authority(result, readers, readers / 's3-ca.crt', owner)
+    return result
+
+
+def _private_profile(path: Path) -> str:
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError('Noncanonical application profile')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 262144):
+            raise ValueError('Unqualified private profile')
+        return stream.read(262145).decode('utf-8')
+
+
+def _authority_json(authority: dict[str, object]) -> str:
+    return json.dumps(authority, sort_keys=True, separators=(',', ':')) + '\n'
+
+
+def active_main(args: list[str]) -> None:
+    mode = args[0]
+    if mode == 'active-build' and len(args) == 6:
+        _, app, settings, cluster, directory, owner = args
+        candidate = parse_candidate(_private_profile(Path(settings)))
+        print(build_active_profile(_private_profile(Path(app)), candidate, cluster, Path(directory), int(owner)), end='')
+    elif mode in ('active-authority', 'active-verify') and len(args) == (5 if mode == 'active-authority' else 6):
+        _, app, directory, ca, owner, *rest = args
+        authority = active_authority(_private_profile(Path(app)), Path(directory), Path(ca), int(owner))
+        expected = _authority_json(authority)
+        if mode == 'active-authority':
+            print(expected, end='')
+        else:
+            path = Path(rest[0])
+            info = path.lstat()
+            parent = path.parent.lstat()
+            if (path.resolve() != path or not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o644
+                    or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0
+                    or stat.S_IMODE(parent.st_mode) != 0o755 or not 0 < info.st_size <= 16384
+                    or path.read_text() != expected):
+                raise ValueError('Active Report authority differs')
+            print(authority['trust'])
+    else:
+        raise ValueError('Unknown active profile action')
+
+
 if __name__ == '__main__':
     try:
+        if len(sys.argv) > 1 and sys.argv[1].startswith('active-'):
+            active_main(sys.argv[1:])
+            sys.exit(0)
         path = Path(sys.argv[1])
         with path.open('rb') as handle:
             values = parse_candidate(handle.read(8193).decode('ascii'))
         identity = trust_identity(values, Path(sys.argv[2]))
         print(values['REPORT_OPENBAO_PROVIDER_ID'], values['REPORT_OPENBAO_VERSION'], values['REPORT_OPENBAO_ROLE_ID'], identity)
-    except (IndexError, OSError, ValueError):
+    except (IndexError, KeyError, OSError, ValueError, subprocess.SubprocessError):
         raise SystemExit('ABORT: unqualified non-secret Report candidate settings') from None

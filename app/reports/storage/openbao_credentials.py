@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import stat
+from pathlib import Path
 
 from flask import current_app
 from sqlalchemy import select
@@ -20,6 +24,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_w
     acquire_reader_token, reader_role,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    REGISTRATION_JWT_MOUNT,
     internal_provider_enabled,
     local_provider_enabled,
     verify_health,
@@ -30,6 +35,7 @@ from app.integrations.secrets_management.secrets_pki.providers.report_s3_credent
 )
 from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
+from app.security.authority_files import read_authority_file
 
 DATA_PATH = 'kaori-config/data/report-storage/s3'
 METADATA_PATH = 'kaori-config/metadata/report-storage/s3'
@@ -74,11 +80,64 @@ def require_archive_independence() -> None:
             raise SecretProviderError('Configure and qualify the independent Archive S3 credential pair first.')
 
 
+_ACTIVE_AUTHORITY = Path('/run/kaori/report-active')
+_ACTIVE_CONSUMERS = ('web', 'maintenance-worker', 'reports-worker')
+
+
+def active_reader_fingerprint(row: OpenBaoInstance) -> str:
+    """Verify deployment-owned active identity and exact non-secret configuration."""
+    raw = read_authority_file(_ACTIVE_AUTHORITY, 'intent.json')
+    if raw is None or os.getenv('KAORI_REPORT_NATIVE_ACTIVE') != 'true':
+        raise _deny()
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or set(data) != {'schema', 'cluster_id', 'settings', 'readers', 'trust'}
+            or data['schema'] != 'kaori.report.native-active.v1' or data['cluster_id'] != row.cluster_id
+            or row.auth_mount != REGISTRATION_JWT_MOUNT):
+        raise _deny()
+    settings, readers = data['settings'], data['readers']
+    consumer = os.getenv('KAORI_REPORT_NATIVE_CONSUMER', '')
+    if (not isinstance(readers, dict) or set(readers) != set(_ACTIVE_CONSUMERS)
+            or any(not isinstance(v, str) or not re.fullmatch(r'[a-f0-9]{64}', v) for v in readers.values())
+            or len(set(readers.values())) != 3 or consumer not in readers or not isinstance(settings, dict)
+            or os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') == 'true'):
+        raise _deny()
+    keys = ('REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION', 'REPORT_OPENBAO_ROLE_ID',
+            'REPORT_S3_BUCKET', 'REPORT_S3_REGION', 'REPORT_S3_ENDPOINT_URL', 'REPORT_S3_PREFIX',
+            'REPORT_S3_FORCE_PATH_STYLE', 'ARCHIVE_S3_BUCKET')
+    if set(settings) != {*keys, 'REPORT_S3_CA_MODE'}:
+        raise _deny()
+    for key in keys:
+        value = current_app.config.get(key)
+        actual = str(value or '') if key != 'REPORT_S3_FORCE_PATH_STYLE' else str(value).lower()
+        if settings[key] != actual:
+            raise _deny()
+    if (settings['REPORT_OPENBAO_ROLE_ID'] != reader_role('report')
+            or current_app.config.get('REPORT_STORAGE_BACKEND') != 's3'
+            or current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 'local'
+            or current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') != '/run/kaori/report-openbao/secret-id'):
+        raise _deny()
+    ca = str(current_app.config.get('REPORT_S3_CA_BUNDLE') or '')
+    if settings['REPORT_S3_CA_MODE'] == 'system':
+        if data['trust'] != 'system' or ca or os.getenv('AWS_CA_BUNDLE'):
+            raise _deny()
+    elif settings['REPORT_S3_CA_MODE'] == 'private-ca':
+        if ca != str(_ACTIVE_AUTHORITY / 's3-ca.crt') or os.getenv('AWS_CA_BUNDLE'):
+            raise _deny()
+        bundle = read_authority_file(_ACTIVE_AUTHORITY, 's3-ca.crt', max_bytes=16384)
+        if bundle is None or data['trust'] != 'private-ca:' + hashlib.sha256(bundle).hexdigest():
+            raise _deny()
+    else:
+        raise _deny()
+    return readers[consumer]
+
+
 def _registered_target() -> OpenBaoInstance:
     if not local_provider_enabled():
-        # Only the explicit isolated candidate job is admitted here. Normal
-        # server readers require separately qualified activation and delivery.
-        if os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') != 'true' or not internal_provider_enabled():
+        # An isolated candidate job or a deployment-owned admitted active reader.
+        if (not internal_provider_enabled() or not (
+            os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') == 'true'
+            or os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true'
+        )):
             raise _deny()
         if any(os.getenv(key) or current_app.config.get(key) for key in (
             'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
@@ -194,6 +253,9 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
         row = _registered_target()
         _, version = selector()
         role = str(current_app.config.get('REPORT_OPENBAO_ROLE_ID') or '')
+        active_fingerprint = None
+        if not local_provider_enabled() and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
+            active_fingerprint = active_reader_fingerprint(row)
         if role == reader_role('report'):
             if any(os.getenv(key) or current_app.config.get(key) for key in (
                 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
@@ -202,6 +264,7 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
             client, token = acquire_reader_token(
                 endpoint=row.endpoint, cluster_id=row.cluster_id, scope='report',
                 identity_file=str(current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') or ''),
+                expected_public_sha256=active_fingerprint,
             )
         else:
             if role.endswith('-reader-jwt'):

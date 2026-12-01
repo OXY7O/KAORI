@@ -72,7 +72,7 @@ def get_storage_config_fingerprint(backend_name: str) -> str:
     if normalized == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE', 'env') != 'env':
         parts = (*parts[:5], parts[-1], *(str(current_app.config.get(key) or '') for key in (
             'REPORT_S3_CREDENTIAL_SOURCE', 'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION',
-            'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE',
+            'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE', 'REPORT_S3_CA_BUNDLE',
         )))
     digest = hashlib.sha256('\x1f'.join(parts).encode('utf-8')).hexdigest()
     return digest[:16]

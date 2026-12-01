@@ -309,10 +309,14 @@ def acquire_registration_token(transport: KV2HTTPTransport, *, cluster_id: str, 
 
 
 def acquire_reader_token(*, endpoint: str, cluster_id: str, scope: str,
-                         identity_file: str) -> tuple[KV2HTTPTransport, str]:
+                         identity_file: str, expected_public_sha256: str | None = None) -> tuple[KV2HTTPTransport, str]:
     """Use the existing isolated consumer delivery slot, never a stored provider token."""
     try:
         key = _protected_runtime_key(identity_file)
+        if expected_public_sha256 is not None:
+            public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+            if sha256(public).hexdigest() != expected_public_sha256:
+                raise _deny()
         policy, _, _ = reader_contract(scope)
         transport = KV2HTTPTransport(
             endpoint=endpoint, provider_label=OpenBaoClient.provider_label,

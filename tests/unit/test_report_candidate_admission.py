@@ -86,3 +86,26 @@ def test_public_ca_bundle_identity_and_rejection():
     assert parser.ca_bundle_identity(pem + b'\n') != identity
     with pytest.raises(ValueError):
         parser.ca_bundle_identity(pem + b'-----BEGIN PRIVATE KEY-----\ninvalid\n-----END PRIVATE KEY-----\n')
+
+
+def test_active_profile_binds_independent_public_keys_and_exact_version(tmp_path):
+    for name in parser.CONSUMERS:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        path = tmp_path / (name + '.secret-id')
+        path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+        path.chmod(0o600)
+    import os
+    local = 'REPORT_STORAGE_BACKEND=local\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
+    candidate = parser.parse_candidate(VALID.replace('role-id', 'kaori-report-reader-jwt'))
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    active = parser.build_active_profile(local, candidate, cluster, tmp_path, os.geteuid())
+    authority = parser.active_authority(active, tmp_path, tmp_path / 's3-ca.crt', os.geteuid())
+    assert authority['cluster_id'] == cluster
+    assert len(set(authority['readers'].values())) == 3
+    assert 'PRIVATE KEY' not in active
+    with pytest.raises(ValueError):
+        parser.active_authority(active.replace('VERSION=1', 'VERSION=2'), tmp_path, tmp_path / 's3-ca.crt', os.geteuid())
+    (tmp_path / 'reports-worker.secret-id').write_bytes((tmp_path / 'web.secret-id').read_bytes())
+    with pytest.raises(ValueError):
+        parser.active_authority(active, tmp_path, tmp_path / 's3-ca.crt', os.geteuid())

@@ -14,7 +14,7 @@ from app.reports.storage.openbao_credentials import (
 
 
 @click.command('report-credentials-store')
-@click.option('--action', type=click.Choice(['verify-runtime', 'verify-candidate']), default='verify-runtime')
+@click.option('--action', type=click.Choice(['verify-runtime', 'verify-candidate', 'verify-active']), default='verify-runtime')
 @with_appcontext
 def report_credentials_store(action: str) -> None:
     try:
@@ -52,6 +52,16 @@ def report_credentials_store(action: str) -> None:
             result = verify_active_report_storage(publish_readiness=False)
             if result.get('verified') is not True or result.get('cleanup_confirmed') is not True:
                 raise ValueError('Candidate verification incomplete')
+        elif action == 'verify-active':
+            from app.reports.storage.service import verify_active_report_storage
+
+            if (os.getenv('KAORI_REPORT_NATIVE_ACTIVE') != 'true'
+                    or current_app.config.get('REPORT_STORAGE_BACKEND') != 's3'
+                    or credential_source() != 'openbao'):
+                raise ValueError('Unqualified active verification context')
+            result = verify_active_report_storage(publish_readiness=False)
+            if result.get('verified') is not True or result.get('cleanup_confirmed') is not True:
+                raise ValueError('Active verification incomplete')
         else:
             resolve_runtime_credentials()
     except Exception:

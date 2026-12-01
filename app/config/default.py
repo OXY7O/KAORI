@@ -790,6 +790,7 @@ class Config:
     REPORT_S3_ACCESS_KEY_ID = _env_optional_str('REPORT_S3_ACCESS_KEY_ID')
     REPORT_S3_SECRET_ACCESS_KEY = _env_optional_str('REPORT_S3_SECRET_ACCESS_KEY')
     REPORT_S3_ENDPOINT_URL = _env_optional_str('REPORT_S3_ENDPOINT_URL')
+    REPORT_S3_CA_BUNDLE = _env_optional_str('REPORT_S3_CA_BUNDLE')
 
     # Optional root prefix inside bucket. Keep empty by default because the
     # generated object key already starts with reports/YYYY/MM/...
