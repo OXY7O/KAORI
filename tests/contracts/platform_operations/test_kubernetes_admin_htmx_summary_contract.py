@@ -197,8 +197,10 @@ def test_kubernetes_admin_navigation_uses_inventory_shell_spacing() -> None:
 
     # Inventory is server-route navigation; Administration is two Alpine
     # panels, but both share Tab Style 1 and the same shell rhythm.
-    assert '<div class="mb-4 min-w-0">' in index
-    assert '<div class="mb-4 min-w-0"' in app_shell
+    for source in (index, app_shell):
+        assert 'workspace_tabs.header_band_classes()' in source
+        assert 'data-kaori-page-navigation-header' in source
+        assert 'header=true' in source
     assert 'workspace_tabs.render_navigation(' in app_shell
     assert index.count('workspace_tabs.render(') == 1
     assert 'data-kaori-tab-variant="integrated-workspace"' in tabs
