@@ -13,12 +13,12 @@ def test_access_overview_workspace_posture_matches_kaori_operational_card_gramma
     assert "'Workspace Posture'" in template
     assert 'table_label.status_indicator_label(access_overview.overall_status_label' in template
     assert 'table_label.status_indicator_label(workspace.status_label, workspace.status_tone)' in template
-    assert 'Control {{' in template
+    assert 'Control {{' not in template
     assert 'workspace.metrics' in template
     assert 'workspace.supporting_text' in template
-    assert 'workspace.boundary_label' in template
-    assert 'grid gap-4 md:grid-cols-2 xl:grid-cols-6' in template
-    assert 'workspace.grid_classes' in template
+    assert 'workspace.boundary_label' not in template
+    assert 'grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3' in template
+    assert 'workspace.grid_classes' not in template
 
 
 def test_access_overview_metric_labels_preserve_local_super_admin_semantics() -> None:
@@ -45,7 +45,7 @@ def test_access_overview_metric_labels_preserve_local_super_admin_semantics() ->
         for key, value in zip(node.keys, node.values, strict=True)
         if isinstance(key, ast.Constant) and key.value == 'metrics'
     ]
-    assert len(metric_groups) == 5
+    assert len(metric_groups) == 6
     assert all(isinstance(group, ast.Tuple) and len(group.elts) == 3 for group in metric_groups)
     assert all(
         isinstance(metric, ast.Tuple) and len(metric.elts) == 4
@@ -59,6 +59,7 @@ def test_access_overview_composes_domain_owned_posture_contracts() -> None:
     for token in (
         'build_user_access_summary',
         'build_identity_provider_summary',
+        'build_authentication_security_summary',
         'build_roles_overview_summary',
         'build_permission_registry_summary',
         'get_activity_audit_summary',
@@ -81,12 +82,12 @@ def test_access_overview_composes_domain_owned_posture_contracts() -> None:
     assert "activity['attention_24h']" in presentation
 
 
-def test_access_overview_balances_five_workspace_cards_without_empty_quadrant() -> None:
+def test_access_overview_uses_uniform_geometry_for_any_permission_scope() -> None:
     presentation = read('app/access/overview/presentation.py')
-    assert 'def _workspace_grid_classes(workspace_count: int, index: int)' in presentation
-    assert 'if workspace_count == 5:' in presentation
-    assert "'xl:col-span-2' if index < 3 else 'xl:col-span-3'" in presentation
-    assert "workspace['grid_classes'] = _workspace_grid_classes(workspace_count, index)" in presentation
+    template = read('app/templates/access/overview/index.html')
+    assert '_workspace_grid_classes' not in presentation
+    assert 'col-span' not in template.split('Workspace Posture', 1)[1].split('Access Boundaries', 1)[0]
+    assert 'grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3' in template
 
 
 def test_access_overview_explains_permission_scoped_control_boundaries() -> None:

@@ -28,6 +28,7 @@ from app.access.authentication.mfa.policy import MfaPolicyMode
 from app.access.authentication.mfa.service import mfa_enrolled, mfa_policy_mode
 from app.access.authentication.session import clear_authenticated_session, parse_authenticated_user_identifier
 from app.access.authentication.session_lifecycle import SessionPolicy
+from app.access.authentication_security.presentation import security_policy_summary, security_tab_badges
 from app.access.rbac.decorators import permission_required
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -58,24 +59,6 @@ def active_security_tab(requested: str | None) -> str:
     return requested if requested in supported else 'overview'
 
 
-def _security_tab_badges(mfa_mode: str, bot_mode: str, lockout_mode: str) -> dict[str, str]:
-    """Display committed policy modes, not runtime health or qualification."""
-    return {
-        'mfa': {
-            'disabled': 'Disabled',
-            'optional': 'Optional',
-            'required_privileged': 'Required · Privileged',
-            'required_all': 'Required · All Users',
-        }.get(mfa_mode, 'Unknown'),
-        'bot': {'disabled': 'Disabled', 'always': 'Always'}.get(bot_mode, 'Unknown'),
-        'login-protection': {
-            'disabled': 'Disabled',
-            'monitor_only': 'Monitor Only',
-            'enforced': 'Enforced',
-        }.get(lockout_mode, 'Unknown'),
-    }
-
-
 @bp.get('/')
 @permission_required('identity_providers.view')
 def index():
@@ -87,7 +70,8 @@ def index():
     mfa_mode = mfa_policy_mode()
     bot_mode = row.bot_mode if row is not None else 'disabled'
     lockout_mode = row.lockout_mode if row is not None else 'disabled'
-    tab_badges = _security_tab_badges(mfa_mode, bot_mode, lockout_mode)
+    tab_badges = security_tab_badges(mfa_mode, bot_mode, lockout_mode)
+    security_summary = security_policy_summary(mfa_mode, bot_mode, lockout_mode)
     submenu_tabs = tuple((key, label, icon, href, tab_badges.get(key)) for key, label, icon, href in tabs)
     context = {
         'lockout_mode': lockout_mode,
@@ -107,6 +91,7 @@ def index():
         'active_tab': active_tab,
         'tabs': tabs,
         'submenu_tabs': submenu_tabs,
+        'security_summary': security_summary,
         'mfa_modes': tuple(mode.value for mode in MfaPolicyMode),
         'mfa_policy_mode': mfa_mode,
         'session_policy': SessionPolicy.from_record(row),

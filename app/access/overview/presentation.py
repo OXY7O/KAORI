@@ -5,6 +5,7 @@ from typing import Any
 from flask_login import current_user
 
 from app.access.activity_audit.service import get_activity_audit_summary
+from app.access.authentication_security.presentation import build_authentication_security_summary
 from app.access.permissions.service import build_permission_registry_summary
 from app.access.roles.presentation import build_roles_overview_summary
 from app.access.users.access_summary import build_identity_provider_summary, build_user_access_summary
@@ -13,22 +14,6 @@ from app.access.users.access_summary import build_identity_provider_summary, bui
 def _can(permission: str) -> bool:
     checker = getattr(current_user, 'has_permission', None)
     return bool(callable(checker) and checker(permission))
-
-
-def _workspace_grid_classes(workspace_count: int, index: int) -> str:
-    """Balance one-to-five permission-scoped workspace cards without empty columns."""
-
-    if workspace_count <= 1:
-        return 'md:col-span-2 xl:col-span-6'
-    if workspace_count == 2:
-        return 'xl:col-span-3'
-    if workspace_count == 3:
-        return 'xl:col-span-2'
-    if workspace_count == 4:
-        return 'xl:col-span-3'
-    if workspace_count == 5:
-        return 'xl:col-span-2' if index < 3 else 'xl:col-span-3'
-    return 'xl:col-span-2'
 
 
 def _aggregate_access_posture(tones: list[str]) -> tuple[str, str]:
@@ -114,7 +99,7 @@ def _activity_supporting_text(summary: dict[str, Any]) -> str:
 def build_access_overview() -> dict[str, Any]:
     """Compose read-only Access posture from domain-owned summary contracts.
 
-    User, identity-provider, RBAC, permission-registry, and Activity Audit
+    User, identity-provider, authentication-security, RBAC, permission-registry, and Activity Audit
     workspaces remain authoritative for both detailed evidence and mutations.
     This page only projects their permission-scoped summaries.
     """
@@ -127,7 +112,7 @@ def build_access_overview() -> dict[str, Any]:
         workspaces.append(
             {
                 'key': 'users',
-                'label': 'User Management',
+                'label': 'Users',
                 'description': 'User lifecycle, source, activation, and roles.',
                 'icon': 'users-round',
                 'status_label': users['posture_label'],
@@ -140,12 +125,13 @@ def build_access_overview() -> dict[str, Any]:
                 'supporting_text': _user_supporting_text(users),
                 'boundary_label': 'Account lifecycle authority',
                 'action_endpoint': 'users.index',
-                'action_label': 'Open User Management',
+                'action_label': 'Open Users',
             }
         )
         boundaries.append(
             {
                 'title': 'Identity Lifecycle',
+                'icon': 'users-round',
                 'description': 'Users owns state, roles and break-glass authority.',
                 'status_label': users['posture_label'],
                 'status_tone': users['posture_tone'],
@@ -176,9 +162,31 @@ def build_access_overview() -> dict[str, Any]:
         boundaries.append(
             {
                 'title': 'Authentication Sources',
+                'icon': 'fingerprint',
                 'description': ('Identity Providers governs external sign-in and admission.'),
                 'status_label': providers['posture_label'],
                 'status_tone': providers['posture_tone'],
+            }
+        )
+
+        security = build_authentication_security_summary()
+        workspaces.append(
+            {
+                'key': 'authentication-security',
+                'label': 'Authentication Security',
+                'description': 'Authentication, session, and access protection policies.',
+                'icon': 'shield-check',
+                'status_label': security['posture_label'],
+                'status_tone': security['posture_tone'],
+                'metrics': (
+                    ('shield-check', 'MFA', security['mfa'], 'Multi-Factor Authentication'),
+                    ('bot', 'Bot Protection', security['bot'], 'Bot Protection'),
+                    ('shield-alert', 'Login Protection', security['login_protection'], 'Login Protection'),
+                ),
+                'supporting_text': 'Committed policy modes; session admission remains server-owned.',
+                'boundary_label': 'Authentication policy authority',
+                'action_endpoint': 'access.authentication_security.index',
+                'action_label': 'Open Authentication Security',
             }
         )
 
@@ -189,7 +197,7 @@ def build_access_overview() -> dict[str, Any]:
             [
                 {
                     'key': 'roles',
-                    'label': 'Roles & Access',
+                    'label': 'Roles',
                     'description': 'Protected defaults and custom authorization role management.',
                     'icon': 'badge-check',
                     'status_label': role_summary['posture_label'],
@@ -202,11 +210,11 @@ def build_access_overview() -> dict[str, Any]:
                     'supporting_text': _role_supporting_text(role_summary),
                     'boundary_label': 'Authorization role authority',
                     'action_endpoint': 'access.roles.index',
-                    'action_label': 'Open Roles & Access',
+                    'action_label': 'Open Roles',
                 },
                 {
                     'key': 'permissions',
-                    'label': 'Permission Catalog',
+                    'label': 'Permissions',
                     'description': 'Code-owned permission contracts, registry alignment, and role coverage.',
                     'icon': 'key-round',
                     'status_label': permission_summary['posture_label'],
@@ -219,7 +227,7 @@ def build_access_overview() -> dict[str, Any]:
                     'supporting_text': _permission_supporting_text(permission_summary),
                     'boundary_label': 'Code-owned permission registry',
                     'action_endpoint': 'access.permissions.index',
-                    'action_label': 'Open Permission Catalog',
+                    'action_label': 'Open Permissions',
                 },
             ]
         )
@@ -229,6 +237,7 @@ def build_access_overview() -> dict[str, Any]:
         boundaries.append(
             {
                 'title': 'Authorization Policy',
+                'icon': 'key-round',
                 'description': ('Code RBAC; inactive roles deny access.'),
                 'status_label': 'Review Required' if authorization_review else 'Current',
                 'status_tone': 'warning' if authorization_review else 'normal',
@@ -261,6 +270,7 @@ def build_access_overview() -> dict[str, Any]:
         boundaries.append(
             {
                 'title': 'Audit Evidence',
+                'icon': 'history',
                 'description': ('Audit actor snapshots; other sources stay gated.'),
                 'status_label': activity['posture_label'],
                 'status_tone': activity['posture_tone'],
@@ -272,9 +282,6 @@ def build_access_overview() -> dict[str, Any]:
     warning_workspace_count = sum(1 for workspace in workspaces if workspace['status_tone'] == 'warning')
     unknown_workspace_count = sum(1 for workspace in workspaces if workspace['status_tone'] == 'unknown')
     attention_workspace_count = warning_workspace_count + critical_workspace_count
-
-    for index, workspace in enumerate(workspaces):
-        workspace['grid_classes'] = _workspace_grid_classes(workspace_count, index)
 
     overall_status_label, overall_status_tone = _aggregate_access_posture(
         [workspace['status_tone'] for workspace in workspaces]

@@ -56,8 +56,8 @@
                 {{ assurance.render('authentication-posture',
                                 'Authentication Assurance Posture',
                                 'Committed security controls and their authorization boundaries.',
-                                'Controls Enabled' if mfa_active or bot_active or lockout_mode == 'enforced' else ('Monitoring Only' if lockout_mode == 'monitor_only' else 'Optional Controls Disabled'),
-                                'info' if mfa_active or bot_active or lockout_mode in ('monitor_only', 'enforced') else 'unknown',
+                                security_summary.posture_label,
+                                security_summary.posture_tone,
                                 'shield-check',
                                 [
                                 ('shield-check', 'MFA Policy', mfa_display, 'MFA follows committed policy.', 'bg-kaori-soft text-kaori-primary') ,
@@ -85,8 +85,8 @@
                         {{ assurance.control_header('overview',
                                                 'Authentication Controls',
                                                 'Policy workspaces and responsibility boundaries.',
-                                                'Controls Enabled' if mfa_active or bot_active or lockout_mode == 'enforced' else ('Monitoring Only' if lockout_mode == 'monitor_only' else 'Optional Controls Disabled'),
-                                                'info' if mfa_active or bot_active or lockout_mode in ('monitor_only', 'enforced') else 'unknown',
+                                                security_summary.posture_label,
+                                                security_summary.posture_tone,
                                                 'layout-grid',
                                                 guide=info_tip.render(
                                                 'authentication-assurance-posture-guide',

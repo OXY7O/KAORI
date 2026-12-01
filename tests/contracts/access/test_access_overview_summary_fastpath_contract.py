@@ -9,6 +9,7 @@ def read(path: str) -> str:
 
 def test_access_overview_uses_domain_owned_summary_only_paths() -> None:
     overview = read('app/access/overview/presentation.py')
+    assert 'build_authentication_security_summary()' in overview
     assert 'build_roles_overview_summary()' in overview
     assert 'build_permission_registry_summary()' in overview
     assert 'build_roles_index_context(' not in overview

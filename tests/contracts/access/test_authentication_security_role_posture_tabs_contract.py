@@ -106,7 +106,8 @@ def test_control_header_statuses_come_from_committed_security_state() -> None:
     mfa = data['mfa']
     bot = data['bot']
     session = data['sessions']
-    assert "'Controls Enabled' if mfa_active or bot_active or lockout_mode == 'enforced'" in overview
+    assert 'security_summary.posture_label' in overview
+    assert 'security_summary.posture_tone' in overview
     assert "'Policy Active' if mfa_policy_mode != 'disabled' else 'Disabled'" in mfa
     assert "'Enforced' if bot_mode == 'always' else 'Disabled'" in bot
     assert "'Policy Configured'" in session
