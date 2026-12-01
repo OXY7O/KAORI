@@ -87,6 +87,9 @@ def test_shared_form_distinguishes_configuration_choice_and_active_backend(candi
     assert ('name="access_key_id"' in html) is has_form
     assert ('name="secret_access_key"' in html) is has_form
     assert ('Configuration unavailable' in html) is (candidate is None)
+    assert 'data-storage-configuration-dialog' in html
+    assert 'data-kaori-dialog-open' in html
+    assert 'data-kaori-dialog-close' in html
     assert ('Save Configuration' in html) is has_form
     assert 'data-storage-configuration-choice="local"' in html
     assert 'data-storage-configuration-choice="s3"' in html
@@ -180,3 +183,15 @@ def test_local_view_only_exposes_active_verification_link(active):
     assert ('/managed/storage' in html) is (active == 'local')
     assert 'name="access_key_id"' not in html
     assert 'Apply Backend' not in html
+
+
+def test_modal_feedback_preserves_atomic_save_and_sanitized_rejection():
+    for route in ('app/reports/storage/routes.py', 'app/platform_operations/data_lifecycle/routes.py'):
+        source = (ROOT / route).read_text()
+        assert 'feedback = stage_operational_activity(' in source
+        assert 'queue_operational_feedback(feedback)' in source
+        assert source.index('db.session.commit()', source.index('feedback = stage_operational_activity(')) < source.index('queue_operational_feedback(feedback)')
+        assert "'outcome': 'save_rejected'" in source
+        assert "'outcome': 'verification_rejected'" in source
+        assert "'feedback_delivery': 'toast'" in source
+        assert 'code=303' in source

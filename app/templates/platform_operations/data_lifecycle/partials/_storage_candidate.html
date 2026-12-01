@@ -2,8 +2,10 @@
 {% set candidate_editable = lifecycle.candidate_editable %}
 {% set candidate_active_backend = config.get('ARCHIVE_STORAGE_BACKEND', 'unknown') %}
 {% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
-{% set candidate_local_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='local') %}
-{% set candidate_s3_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3') %}
+{% set candidate_local_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='local', open_configuration='1') %}
+{% set candidate_s3_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1') %}
+{% set candidate_domain_label = 'Archive Storage' %}
+{% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
 {% set candidate_title_id = 'archive-database-candidate-title' %}
 {% set candidate_local_location = lifecycle.storage.location if candidate_active_backend == 'local' else none %}
 {% set candidate_local_readiness = lifecycle.storage.status_label if candidate_active_backend == 'local' else 'Local is not active; verification requires a separate transition.' %}

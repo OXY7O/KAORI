@@ -22,7 +22,8 @@ from app.platform_operations.data_lifecycle.storage_candidate import (
 )
 from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
-from app.platform_operations.notifications.service import stage_operational_activity
+from app.platform_operations.notifications.feedback import queue_operational_feedback
+from app.platform_operations.notifications.service import stage_operational_activity, record_operational_activity
 
 from app.platform_operations.data_lifecycle.presentation import build_workspace_context
 from app.platform_operations.data_lifecycle.retention.domains import DOMAIN_FACTORIES
@@ -199,17 +200,25 @@ def save_storage_candidate() -> ResponseReturnValue:
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid candidate input.')
         revision = save_candidate(request.form)
-        stage_operational_activity(
+        feedback = stage_operational_activity(
             user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
             title='Archive S3 candidate saved',
             message='Independent encrypted candidate saved; active Archive storage is unchanged.',
-            metadata={'revision': revision, 'outcome': 'saved'},
+            metadata={'revision': revision, 'outcome': 'saved', 'feedback_delivery': 'toast'},
         )
         db.session.commit()
     except Exception:
         db.session.rollback()
-        return make_response('Candidate configuration or authorization rejected.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'))
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='archive_storage_database_candidate', status='error',
+            title='Archive Storage Configuration Rejected',
+            message='Configuration or authorization was rejected. No new revision was saved.',
+            metadata={'outcome': 'save_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        queue_operational_feedback(feedback)
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
 
 
 @bp.post('/storage/database-candidate/verify')
@@ -231,7 +240,7 @@ def verify_storage_candidate() -> ResponseReturnValue:
             metadata={'revision': revision, 'outcome': 'verification_requested'},
         )
         db.session.commit()
-        enqueue_canonical_job(
+        job, created = enqueue_canonical_job(
             task=verify_archive_storage_candidate_task,
             task_kwargs={'revision': revision},
             job_type='data_lifecycle', operation='verify_storage_candidate',
@@ -247,5 +256,20 @@ def verify_storage_candidate() -> ResponseReturnValue:
         )
     except Exception:
         db.session.rollback()
-        return make_response('Candidate verification could not be queued.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'))
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='archive_storage_database_candidate', status='error',
+            title='Archive Storage Verification Rejected',
+            message='Verification could not be requested. Review configuration and authorization before retrying.',
+            metadata={'outcome': 'verification_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        record_operational_activity(
+            user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
+            title='Archive Storage Verification Queued' if created else 'Archive Storage Verification Already Active',
+            message='The worker owns verification of the saved revision. Active storage is unchanged.',
+            metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
+                      'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
+            queue_feedback=True,
+        )
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
