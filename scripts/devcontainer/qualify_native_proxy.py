@@ -35,6 +35,7 @@ PROXY_CONFIG = '''
 vault {
   address = "https://127.0.0.1:8200"
   ca_cert = "/tmp/kaori-proxy-fixture/ca.crt"
+  retry { num_retries = -1 }
 }
 auto_auth {
   method "cert" {
@@ -98,9 +99,35 @@ def qualified_container(row: dict) -> bool:
             and all(mount['Type'] != 'bind' for mount in row['Mounts']))
 
 
+def token_contract(data: dict) -> bool:
+    ttl = data.get('ttl')
+    return (data.get('policies') == ['fixture-reader']
+            and data.get('renewable') is True and type(ttl) is int and 0 < ttl <= TTL
+            and isinstance(data.get('accessor'), str) and bool(data['accessor']))
+
+
+def diagnostic_codes(raw: bytes) -> tuple[str, ...]:
+    """Only fixed classifications; never forward provider logs or response data."""
+    lower = raw.lower()
+    categories = (
+        ('CONFIG', (b'error parsing', b'error loading config', b'error validating configuration', b'unknown configuration')),
+        ('TLS', (b'x509:', b'tls handshake', b'certificate signed by unknown', b'certificate verify')),
+        ('AUTH', (b'error authenticating', b'authentication failed', b'failed to authenticate')),
+        ('PERMISSION', (b'permission denied', b'operation not permitted')),
+        ('CONNECTION', (b'connection refused', b'connection reset', b'no such host')),
+        ('TOKEN', (b'invalid token', b'no token', b'token not found')),
+    )
+    codes = [name for name, patterns in categories if any(pattern in lower for pattern in patterns)]
+    for status in sorted(set(re.findall(rb'code:\s*([45][0-9][0-9])\b', lower))):
+        codes.append('HTTP_' + status.decode('ascii'))
+    return tuple(codes) or ('UNCLASSIFIED',)
+
+
 def main() -> int:
     cid = None
     stage = 'LOCAL_DOCKER'
+    last_error = b''
+    proxy_started = False
     try:
         require(not os.getenv('DOCKER_HOST') and not os.getenv('DOCKER_TLS_VERIFY'), stage)
         endpoint = checked(['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], stage)
@@ -124,19 +151,22 @@ def main() -> int:
             checked(['docker', 'exec', '-i', cid, '/bin/sh', '-ec',
                      'umask 077; cat > "$1"', 'fixture', f'{PRIVATE}/{name}'], stage, value)
 
-        def bao(args, token='', payload=b'', *, proxy=False, wrong=False):
+        def bao(args, token='', payload=b'', *, proxy=False, certificate=''):
             # Synthetic token and payload only over stdin; no persistent token helper.
             address = PROXY if proxy else DIRECT
             command = ('IFS= read -r BAO_TOKEN; export BAO_TOKEN; export BAO_ADDR="$1"; shift; '
                        'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE BAO_CLIENT_CERT BAO_CLIENT_KEY; '
                        f'export BAO_CACERT={PRIVATE}/ca.crt; export BAO_MAX_RETRIES=0; ')
-            if wrong:
-                command += f'export BAO_CLIENT_CERT={PRIVATE}/wrong.crt BAO_CLIENT_KEY={PRIVATE}/wrong.key; '
+            if certificate:
+                require(certificate in ('reader', 'wrong') and not proxy, stage)
+                command += f'export BAO_CLIENT_CERT={PRIVATE}/{certificate}.crt BAO_CLIENT_KEY={PRIVATE}/{certificate}.key; '
             return run(['docker', 'exec', '-i', cid, '/bin/sh', '-ec', command + 'exec bao "$@"',
                         'fixture', address, *args], token.encode('ascii') + b'\n' + payload)
 
         def command(args, token='', payload=b'', *, proxy=False, expect_json=False):
+            nonlocal last_error
             result = bao(args, token, payload, proxy=proxy)
+            last_error = result.stderr
             require(result.returncode == 0, stage)
             return json.loads(result.stdout) if expect_json else None
 
@@ -145,6 +175,8 @@ def main() -> int:
                            json.dumps(values).encode('ascii'), expect_json=expect_json)
 
         def denied(result):
+            nonlocal last_error
+            last_error = result.stderr
             require(result.returncode != 0 and re.search(rb'Code:\s*(400|403)\b', result.stderr) is not None, stage)
 
         stage = 'SYNTHETIC_CERTIFICATES'
@@ -186,28 +218,50 @@ def main() -> int:
             'token_ttl': TTL, 'token_max_ttl': MAX_TTL, 'token_explicit_max_ttl': MAX_TTL,
         }, root)
         denied(bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
-                   payload=b'{"name":"reader"}', wrong=True))
+                   payload=b'{"name":"reader"}', certificate='wrong'))
         print('WRONG_CERTIFICATE_DENIED=PASS', flush=True)
-        stage = 'NATIVE_PROXY'
+        stage = 'DIRECT_CERTIFICATE_LOGIN'
+        login = bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
+                    payload=b'{"name":"reader"}', certificate='reader')
+        last_error = login.stderr
+        require(login.returncode == 0, stage)
+        auth = json.loads(login.stdout)['auth']
+        direct = command(['read', '-format=json', 'auth/token/lookup-self'],
+                         auth['client_token'], expect_json=True)['data']
+        require(token_contract(direct), stage)
+        write('auth/token/revoke-accessor', {'accessor': direct['accessor']}, root)
+        del login, auth, direct
+        print('DIRECT_CERTIFICATE_LOGIN=PASS', flush=True)
+        stage = 'PROXY_STARTUP'
         checked(['docker', 'exec', '-d', cid, '/bin/sh', '-ec',
-                 f'exec bao proxy -config={PRIVATE}/proxy.hcl >{PRIVATE}/proxy.log 2>&1'], stage)
+                 f'umask 077; set +e; env -i PATH="$PATH" HOME={PRIVATE} '
+                 f'bao proxy -config={PRIVATE}/proxy.hcl >{PRIVATE}/proxy.log 2>&1; '
+                 f'printf "%s\\n" "$?" >{PRIVATE}/proxy.exit'], stage)
+        proxy_started = True
 
         def lookup(previous=None):
+            nonlocal last_error
             deadline = time.monotonic() + 60
             while True:
                 result = bao(['read', '-format=json', 'auth/token/lookup-self'], proxy=True)
+                last_error = result.stderr
                 if result.returncode == 0:
                     data = json.loads(result.stdout)['data']
                     if previous is None or data.get('accessor') != previous:
-                        require(data.get('policies') == ['fixture-reader'] and data.get('renewable') is True
-                                and 0 < data.get('ttl', 0) <= TTL and bool(data.get('accessor')), stage)
+                        require(token_contract(data), stage + '_TOKEN_CONTRACT')
                         return data['accessor']
+                exited = run(['docker', 'exec', cid, 'test', '-f', f'{PRIVATE}/proxy.exit'])
+                require(exited.returncode != 0, 'PROXY_PROCESS_EXITED')
                 require(time.monotonic() < deadline, stage)
                 time.sleep(1)
 
+        stage = 'PROXY_TOKEN_LOOKUP'
         accessor = lookup()
+        print('PROXY_TOKEN_LOOKUP=PASS', flush=True)
+        stage = 'PROXY_SCOPED_READ'
         data = command(['read', '-format=json', 'fixture/data/allowed'], proxy=True, expect_json=True)
         require(data['data']['data'] == {'value': 'synthetic-allowed'}, stage)
+        stage = 'PROXY_FORCED_TOKEN_DENIAL'
         # Even supplying the synthetic root token cannot override the proxy's role.
         denied(bao(['read', '-format=json', 'fixture/data/denied'], root, proxy=True))
         denied(bao(['read', '-format=json', 'sys/auth'], root, proxy=True))
@@ -229,7 +283,17 @@ def main() -> int:
         cid = None
         print('DISPOSABLE_PROXY_QUALIFICATION=PASS', flush=True)
         return 0
-    except Exception:
+    except Exception as exc:
+        if proxy_started and cid is not None:
+            try:
+                logs = run(['docker', 'exec', cid, 'cat', f'{PRIVATE}/proxy.log'])
+                last_error += b'\n' + logs.stdout
+            except Exception:
+                pass
+        detail = str(exc) if isinstance(exc, ValueError) else ''
+        if detail in {'PROXY_PROCESS_EXITED', stage + '_TOKEN_CONTRACT'}:
+            stage = detail
+        print('PROXY_DIAGNOSTIC=' + ','.join(diagnostic_codes(last_error)), flush=True)
         print(f'DISPOSABLE_PROXY_QUALIFICATION=FAIL stage={stage}', flush=True)
         return 1
     finally:

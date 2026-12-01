@@ -31,3 +31,24 @@ def test_bind_mount_denied():
     changed = deepcopy(row)
     changed['Mounts'].append({'Type': 'bind'})
     assert not fixture.qualified_container(changed)
+
+
+@pytest.mark.parametrize('raw,expected', [
+    (b'Error parsing configuration: private material', ('CONFIG',)),
+    (b'error authenticating: Code: 403 token=private', ('AUTH', 'HTTP_403')),
+    (b'x509: unknown issuer; connection refused', ('TLS', 'CONNECTION')),
+    (b'permission denied; Code: 400', ('PERMISSION', 'HTTP_400')),
+    (b'unknown secret content', ('UNCLASSIFIED',)),
+])
+def test_sanitized_diagnostic(raw, expected):
+    assert fixture.diagnostic_codes(raw) == expected
+
+
+@pytest.mark.parametrize('change', [
+    {'ttl': 0}, {'ttl': 31}, {'ttl': True}, {'renewable': False},
+    {'policies': ['root']}, {'accessor': ''},
+])
+def test_token_contract(change):
+    valid = {'ttl': 29, 'renewable': True, 'policies': ['fixture-reader'], 'accessor': 'synthetic'}
+    assert fixture.token_contract(valid)
+    assert not fixture.token_contract({**valid, **change})
