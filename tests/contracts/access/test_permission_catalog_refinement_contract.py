@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from jinja2 import Environment
+import pytest
+from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -449,3 +450,28 @@ def test_permission_workspace_owns_guides_and_overview_has_contract_metadata() -
         ):
             assert meaning in source
     assert 'whitespace-nowrap' not in overview
+
+
+@pytest.mark.parametrize('posture', ['Synchronized', 'Review Required'])
+def test_permission_registry_tab_uses_posture_without_coverage_count(posture: str) -> None:
+    loader = ChoiceLoader(
+        [
+            DictLoader(
+                {
+                    'access/permissions/partials/_registry.html': '',
+                    'access/permissions/partials/_coverage.html': '',
+                }
+            ),
+            FileSystemLoader(ROOT / 'app/templates'),
+        ]
+    )
+    environment = Environment(loader=loader, autoescape=True)
+    environment.globals['url_for'] = lambda endpoint, **kwargs: f"/{endpoint}?view={kwargs['view']}"
+    html = environment.get_template('access/permissions/partials/_workspace.html').render(
+        active_view='registry', summary={'posture_label': posture, 'matching_count': 0}
+    )
+    assert 'id="permission-workspace-registry-nav-badge"' in html
+    assert f'>{posture}</span>' in html
+    assert 'id="permission-workspace-coverage-nav-badge"' not in html
+    assert 'aria-current="page"' in html
+    assert 'hx-target="#permission-workspace"' in html

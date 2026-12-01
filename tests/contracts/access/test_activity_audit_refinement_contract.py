@@ -1,6 +1,9 @@
 import re
 from pathlib import Path
 
+import pytest
+from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -482,8 +485,6 @@ def test_uat_administrative_evidence_uses_shared_title_result_count() -> None:
 
 
 def test_activity_audit_workspaces_own_guides_and_overview_has_24h_metadata() -> None:
-    from jinja2 import Environment
-
     overview = read('app/templates/access/activity_audit/partials/_activity_summary_cards.html')
     activity = read('app/templates/access/activity_audit/partials/_activity_table_card.html')
     administrative = read('app/templates/access/activity_audit/partials/_administrative_evidence.html')
@@ -522,7 +523,6 @@ def test_activity_audit_workspaces_own_guides_and_overview_has_24h_metadata() ->
     assert administrative.count('table_label.result_count(') == 1
 
 
-
 def test_activity_audit_tabs_distinguish_evidence_ownership_without_count_badges() -> None:
     workspace = read('app/templates/access/activity_audit/partials/_audit_records_workspace.html')
     assert "url_for('access.activity_audit.index', view='activity'), 'Committed')" in workspace
@@ -530,3 +530,30 @@ def test_activity_audit_tabs_distinguish_evidence_ownership_without_count_badges
     assert "url_for('access.activity_audit.index', view='administrative'), 'Source-owned')" in gated
     assert 'summary.' not in workspace
     assert 'matching_count' not in workspace
+
+
+@pytest.mark.parametrize('has_sources', [False, True])
+def test_rendered_activity_audit_tab_indicators_respect_source_access(has_sources: bool) -> None:
+    # Isolate navigation while keeping the real shared macro and workspace.
+    loader = ChoiceLoader(
+        [
+            DictLoader(
+                {
+                    'access/activity_audit/partials/_activity_table_card.html': '',
+                    'access/activity_audit/partials/_administrative_evidence.html': '',
+                }
+            ),
+            FileSystemLoader(ROOT / 'app/templates'),
+        ]
+    )
+    environment = Environment(loader=loader, autoescape=True)
+    environment.globals['url_for'] = lambda endpoint, **kwargs: f"/{endpoint}?view={kwargs['view']}"
+    html = environment.get_template('access/activity_audit/partials/_audit_records_workspace.html').render(
+        selected_audit_tab='activity', has_administrative_sources=has_sources
+    )
+    assert 'id="audit-records-activity-nav-badge"' in html
+    assert '>Committed</span>' in html
+    assert ('id="audit-records-administrative-nav-badge"' in html) is has_sources
+    assert ('>Source-owned</span>' in html) is has_sources
+    assert 'aria-current="page"' in html
+    assert 'hx-target="#activity-audit-records"' in html
