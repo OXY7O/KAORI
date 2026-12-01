@@ -79,7 +79,13 @@ command -v flock >/dev/null || abort 'flock required for exclusive lifecycle com
 exec 8>"$HOME/.kaori-dev/fresh/lifecycle.lock"
 flock -n 8 || abort 'another local lifecycle action is active'
 exec 9>"$state/lifecycle.lock"
-flock -n 9 || abort 'another lifecycle command is active'
+if [[ "$action" = registration-workload-cycle ]]; then
+  # The global exclusive lock still serializes every cycle and peer check.
+  # Only this bounded action may coexist with an enrolled foreground web.
+  flock -sn 9 || abort 'exclusive target lifecycle action is active'
+else
+  flock -n 9 || abort 'another lifecycle command is active'
+fi
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 workers=(inventory-worker registry-security-worker maintenance-worker runtime-worker validation-worker
   analytics-worker reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker beat)
@@ -552,6 +558,17 @@ except Exception:
       abort 'isolated native target with admitted UID 1000 required'
     [[ -z "$(git -C "$root" ls-files --others --exclude-standard)" ]] ||
       abort 'exact clean source required'
+    [[ ! -e "$state/worker-recreate-pending" && ! -L "$state/worker-recreate-pending" ]] ||
+      abort 'pending runtime replacement; no registration cycle'
+    # The explicit job uses the exact local Compose workspace image. Do
+    # not permit a rebuilt tag to silently diverge from the installed runtime.
+    workspace_id=$(docker_local ps -q --no-trunc --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=workspace") || abort 'cannot inspect workspace identity'
+    [[ "$workspace_id" =~ ^[0-9a-f]{64}$ ]] || abort 'single running workspace required'
+    installed_image=$(docker_local inspect --format '{{.Image}}' "$workspace_id") || abort 'cannot inspect workspace image'
+    candidate_image=$(docker_local image inspect --format '{{.Id}}' "$project-workspace") || abort 'operator image unavailable'
+    [[ "$installed_image" =~ ^sha256:[0-9a-f]{64}$ && "$installed_image" = "$candidate_image" ]] ||
+      abort 'operator image differs from installed workspace'
     keys="$state/runtime-registration-keys"
     receipts="$state/runtime-registration-state"
     if [[ "$action" = registration-workload-enroll ]]; then
@@ -663,9 +680,16 @@ except Exception:
     done
     prepare_frontend
     echo 'WEB_ADMISSION=PASS; local development server only.'
-    # Keep the per-target lock while web is serving, but allow unrelated
-    # projects to perform their own lifecycle actions. Peer fencing checks
-    # active containers and cluster receipts under the global lock.
+    # Keep target exclusion during foreground web. Only an already
+    # enrolled native candidate may downgrade to a shared target lock.
+    # The global lock is still held during conversion, preventing another
+    # reviewed lifecycle action from entering during flock conversion.
+    # All mutations except the bounded registration cycle remain exclusive.
+    if [[ "$(cat "$state/install-mode")" = native &&
+          -f "$state/runtime-registration-state/registration.active.json" &&
+          ! -L "$state/runtime-registration-state/registration.active.json" ]]; then
+      flock -s 9 || abort 'cannot establish shared web lifecycle lock'
+    fi
     flock -u 8
     exec 8>&-
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000

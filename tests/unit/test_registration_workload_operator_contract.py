@@ -26,3 +26,17 @@ def test_existing_lock_and_no_interactive_cycle():
     assert 'verify_peer_inactive' in action and 'verify_native_ready' in action
     assert '--no-build --pull never -T native-registration-workload' in action
     assert 'openss' in action
+
+
+def test_registration_cycle_shares_only_with_enrolled_web():
+    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    lock = script.split('exec 9>"$state/lifecycle.lock"', 1)[1].split('compose=(', 1)[0]
+    assert 'if [[ "$action" = registration-workload-cycle ]]' in lock
+    assert 'flock -sn 9' in lock and 'flock -n 9' in lock
+    assert script.index('flock -n 8') < script.index('flock -sn 9')
+    web = script.split('  web)', 1)[1].split('  config-apply|config-rollback)', 1)[0]
+    assert 'registration.active.json' in web
+    assert web.index('flock -s 9') < web.index('flock -u 8')
+    action = script.split('  registration-workload-enroll|registration-workload-cycle)', 1)[1].split('  rotate-registration)', 1)[0]
+    assert 'worker-recreate-pending' in action
+    assert '"$installed_image" = "$candidate_image"' in action

@@ -618,7 +618,15 @@ consumer. No production job or primary DevContainer is enabled.
 The candidate requires an already-installed exact native Linux
 `kaori-dev-fresh-*` target, UID 1000, existing local workspace image and
 private operator custody. It is not yet qualified on the actual runtime.
-The current foreground web action retains the lifecycle lock; scheduling
-must reconcile this existing lock contract before concurrent execution.
+The foreground web action retains the target lifecycle lock. For an already
+enrolled native candidate, it downgrades that lock to shared while still
+holding the global lock. Only the bounded registration cycle takes the
+shared target lock; the existing global exclusive lock still serializes
+cycles and peer checks. All install, enrollment, recovery, upgrade,
+configuration and backup actions retain exclusive target exclusion.
+The candidate job also checks that the local workspace image ID matches
+the actual running installed workspace and rejects pending worker replacement.
+This lock change is source-only; test concurrent web/cycle and exclusive
+action denial on the disposable target before any scheduling.
 Do not invoke the candidate on the primary or automatically schedule it.
 Optional file lifecycle transport and setup enforcement remain pending.
