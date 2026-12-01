@@ -229,7 +229,7 @@ def main():
                         print(marker + '=PASS', flush=True)
                 if result.returncode != 0:
                     failures = [line for line in lines if re.fullmatch(
-                        r'REPORT_DATABASE_ADAPTER_QUALIFICATION=FAIL stage=[A-Z_]+', line)]
+                        r'REPORT_DATABASE_ADAPTER_QUALIFICATION=FAIL stage=[A-Z0-9_]+', line)]
                     if failures:
                         print(failures[-1], flush=True)
                 require(result.returncode == 0)
