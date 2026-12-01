@@ -53,3 +53,21 @@ def test_late_install_resume_requires_original_boundary_and_no_replay():
     assert source.index('verify_all') < source.index('record "$qualified"') < source.index('rm -- "$pending"')
     for forbidden in ('operator init', 'native-storage prepare', 'native-startup-provision', 'db-bootstrap-admin', 'pg_restore'):
         assert forbidden not in source
+
+
+def test_fresh_install_transports_root_without_operator_token_input():
+    cli = (ROOT / 'kaori').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    server = (SERVER / 'native-lifecycle.sh').read_text()
+    for source in (cli, server):
+        assert 'operator init -key-shares=5 -key-threshold=3 -format=json' in source
+        assert '> /dev/tty' in source
+        assert 'write -format=json sys/unseal -' in source
+        assert 'unset bootstrap_root' in source
+    assert '7< <(printf' in cli
+    assert 'IFS= read -r -u 7 bootstrap_root' in lifecycle
+    assert 'bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin' in lifecycle
+    assert 'bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin' in server
+    command = (ROOT / 'app/commands/secret_store.py').read_text()
+    assert 'apply_bootstrap(cluster_id, token, native_workload=True)' in command
+    assert 'retire_initial_root(cluster_id, token)' in command

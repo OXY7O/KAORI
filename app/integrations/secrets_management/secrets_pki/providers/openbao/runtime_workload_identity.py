@@ -41,6 +41,8 @@ _POLICIES = {
     'inspection': _INSPECTION_POLICY,
     **{f'{scope}-retirement': f'kaori-runtime-{scope}-retirement-candidate' for scope in _ISSUER_POLICIES},
 }
+_REGISTRATION_AUTHORITY = 'registration-reader'
+_REGISTRATION_POLICY = 'kaori-registration'
 _TOKEN_TTL = 300
 _ASSERTION_TTL = 60
 
@@ -58,12 +60,13 @@ def _deny() -> SecretProviderError:
 
 
 def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
-    if authority not in _POLICIES or str(UUID(cluster_id)) != cluster_id:
+    if authority not in (*_POLICIES, _REGISTRATION_AUTHORITY) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
     # shared static-key mount could sign each other's subject claims.
     mount = f'kaori-runtime-{authority}-jwt'
-    issuer = f'urn:kaori:operator:{cluster_id}:{authority}'
+    kind = 'runtime' if authority == _REGISTRATION_AUTHORITY else 'operator'
+    issuer = f'urn:kaori:{kind}:{cluster_id}:{authority}'
     audience = f'urn:kaori:openbao:{cluster_id}:{authority}'
     return mount, issuer, audience
 
@@ -105,43 +108,86 @@ def _read_signing_key(authority: str) -> rsa.RSAPrivateKey:
         os.close(directory_fd)
 
 
+def _enrollment(*, authority: str, cluster_id: str, key: rsa.RSAPrivateKey,
+                role: str, policy: str) -> WorkloadEnrollment:
+    mount, issuer, audience = _identity(authority, cluster_id)
+    public_pem = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode('ascii')
+    return WorkloadEnrollment(
+        mount=mount,
+        role=role,
+        config={
+            'jwt_validation_pubkeys': [public_pem],
+            'jwt_supported_algs': ['RS256'],
+            'bound_issuer': issuer,
+        },
+        role_config={
+            'role_type': 'jwt',
+            'user_claim': 'sub',
+            'bound_subject': issuer,
+            'bound_audiences': [audience],
+            'bound_claims': {'kaori_cluster': cluster_id, 'kaori_authority': authority},
+            'bound_claims_type': 'string',
+            'expiration_leeway': -1,
+            'not_before_leeway': -1,
+            'clock_skew_leeway': -1,
+            'token_policies': [policy],
+            'token_no_default_policy': True,
+            'token_type': 'batch',
+            'token_ttl': _TOKEN_TTL,
+            'token_max_ttl': _TOKEN_TTL,
+            'token_period': 0,
+            'token_num_uses': 0,
+        },
+    )
+
+
 def candidate_workload_enrollment(*, authority: str, cluster_id: str) -> WorkloadEnrollment:
-    """Return only the public create-or-compare contract; never install it."""
+    """Return only the public operator contract; never install it."""
     try:
-        mount, issuer, audience = _identity(authority, cluster_id)
-        key = _read_signing_key(authority)
-        public_pem = key.public_key().public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
-        ).decode('ascii')
-        return WorkloadEnrollment(
-            mount=mount,
-            role='operator',
-            config={
-                'jwt_validation_pubkeys': [public_pem],
-                'jwt_supported_algs': ['RS256'],
-                'bound_issuer': issuer,
-            },
-            role_config={
-                'role_type': 'jwt',
-                'user_claim': 'sub',
-                'bound_subject': issuer,
-                'bound_audiences': [audience],
-                'bound_claims': {'kaori_cluster': cluster_id, 'kaori_authority': authority},
-                'bound_claims_type': 'string',
-                'expiration_leeway': -1,
-                'not_before_leeway': -1,
-                'clock_skew_leeway': -1,
-                'token_policies': [_POLICIES[authority]],
-                'token_no_default_policy': True,
-                'token_type': 'batch',
-                'token_ttl': _TOKEN_TTL,
-                'token_max_ttl': _TOKEN_TTL,
-                'token_period': 0,
-                'token_num_uses': 0,
-            },
-        )
+        return _enrollment(authority=authority, cluster_id=cluster_id,
+                           key=_read_signing_key(authority), role='operator',
+                           policy=_POLICIES[authority])
     except Exception:
         raise _deny() from None
+
+
+def registration_workload_enrollment(*, cluster_id: str, key: rsa.RSAPrivateKey) -> WorkloadEnrollment:
+    """Separate runtime reader from all operator/issuer identities."""
+    return _enrollment(authority=_REGISTRATION_AUTHORITY, cluster_id=cluster_id,
+                       key=key, role='runtime', policy=_REGISTRATION_POLICY)
+
+
+def acquire_registration_token(transport: KV2HTTPTransport, *, cluster_id: str, signing_key: str) -> str:
+    """Fresh scoped native authentication using the encrypted registration identity."""
+    try:
+        if transport.endpoint != 'https://secret-store:8200' or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
+            raise _deny()
+        key = serialization.load_pem_private_key(signing_key.encode('ascii'), password=None)
+        if not isinstance(key, rsa.RSAPrivateKey) or key.key_size != 3072:
+            raise _deny()
+        mount, _, _ = _identity(_REGISTRATION_AUTHORITY, cluster_id)
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        assertion = _assertion(authority=_REGISTRATION_AUTHORITY, cluster_id=cluster_id, key=key)
+        code, response = transport._request(
+            f'/v1/auth/{mount}/login', method='POST',
+            payload={'role': 'runtime', 'jwt': assertion},
+        )
+        auth = response.get('auth')
+        if (
+            code != 200 or not isinstance(auth, dict)
+            or auth.get('policies') != [_REGISTRATION_POLICY]
+            or auth.get('renewable') is not False
+            or type(auth.get('lease_duration')) is not int
+            or not 0 < auth['lease_duration'] <= _TOKEN_TTL
+            or not _printable(auth.get('client_token'))
+        ):
+            raise _deny()
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        return auth['client_token']
+    except Exception:
+        raise SecretProviderError('Internal registration workload authentication is unqualified.') from None
 
 
 def _encode(raw: bytes) -> bytes:
@@ -175,6 +221,8 @@ def acquire_operator_token(*, authority: str, cluster_id: str) -> str:
     SecretID is needed. Never expose this helper through a web or runtime API.
     """
     try:
+        if authority not in _POLICIES:
+            raise _deny()
         mount, _, _ = _identity(authority, cluster_id)
         if not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
             raise _deny()

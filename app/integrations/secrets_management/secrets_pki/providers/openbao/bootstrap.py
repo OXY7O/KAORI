@@ -12,6 +12,9 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
@@ -21,7 +24,10 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    REGISTRATION_JWT_MOUNT,
+    REGISTRATION_JWT_ROLE,
     OpenBaoConnectionInput,
+    authenticate_connection,
     connection_values,
     internal_provider_enabled,
     local_provider_enabled,
@@ -181,7 +187,7 @@ def _registered(cluster_id: str, *, lock: bool = False) -> OpenBaoInstance | Non
         row.ownership != 'internal'
         or row.cluster_id != cluster_id
         or row.endpoint != ENDPOINT
-        or row.auth_mount != REGISTRATION_MOUNT
+        or row.auth_mount not in (REGISTRATION_MOUNT, REGISTRATION_JWT_MOUNT)
         or not row.enabled
         or row.integration_instance.lifecycle_status != 'active'
         or row.provider_key != 'openbao'
@@ -192,17 +198,13 @@ def _registered(cluster_id: str, *, lock: bool = False) -> OpenBaoInstance | Non
 
 
 def _verify_registration_policy(values: OpenBaoConnectionInput) -> None:
-    client = OpenBaoClient(
-        endpoint=values.endpoint, auth_mount=values.auth_mount,
-        role_id=values.role_id, secret_id=values.secret_id,
-    )
-    _require_current_cluster(client, cluster_id=values.cluster_id)
-    token = client.login()
+    client, token = authenticate_connection(values)
     data = _data(client, token, '/v1/auth/token/lookup-self')
     if (
         data is None or data.get('policies') != ['kaori-registration']
         or data.get('identity_policies') not in (None, [])
-        or type(data.get('ttl')) is not int or not 0 < data['ttl'] <= 900
+        or type(data.get('ttl')) is not int
+        or not 0 < data['ttl'] <= (300 if values.auth_mount == REGISTRATION_JWT_MOUNT else 900)
     ):
         raise _deny()
 
@@ -218,7 +220,7 @@ def verify_registered_internal(cluster_id: str) -> int:
     return row.integration_instance_id
 
 
-def apply_bootstrap(cluster_id: str, token: str) -> tuple[int, int]:
+def apply_bootstrap(cluster_id: str, token: str, *, native_workload: bool = False) -> tuple[int, int]:
     """Explicit operator-only apply; returns canonical ID and created resource count."""
     transport = _transport(cluster_id)
     authority = _data(transport, token, '/v1/auth/token/lookup-self')
@@ -232,7 +234,7 @@ def apply_bootstrap(cluster_id: str, token: str) -> tuple[int, int]:
     if row is not None:
         # A registration must not be silently recreated or repaired. Missing
         # provider objects on an existing registered cluster need review.
-        if pending:
+        if pending or (native_workload and row.auth_mount != REGISTRATION_JWT_MOUNT):
             raise _deny()
         return verify_registered_internal(cluster_id), 0
     for path, payload in pending:
@@ -241,6 +243,41 @@ def apply_bootstrap(cluster_id: str, token: str) -> tuple[int, int]:
     if _plan(transport, token):
         raise _deny()
     _require_current_cluster(transport, cluster_id=cluster_id)
+    if native_workload:
+        from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+            registration_workload_enrollment,
+        )
+
+        # Fresh installer only. A conflicting or partial mount is never overwritten.
+        mounts = _read_metadata(transport, token, '/v1/sys/auth')
+        if REGISTRATION_JWT_MOUNT + '/' in mounts:
+            raise _deny()
+        key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        enrollment = registration_workload_enrollment(cluster_id=cluster_id, key=key)
+        mount = '/v1/auth/' + enrollment.mount
+        if enrollment.mount != REGISTRATION_JWT_MOUNT or enrollment.role != REGISTRATION_JWT_ROLE:
+            raise _deny()
+        _write(transport, token, '/v1/sys/auth/' + enrollment.mount, {'type': 'jwt'})
+        _write(transport, token, mount + '/config', enrollment.config)
+        _write(transport, token, mount + '/role/' + enrollment.role, enrollment.role_config)
+        for path, expected in (
+            (mount + '/config', enrollment.config),
+            (mount + '/role/' + enrollment.role, enrollment.role_config),
+        ):
+            actual = _data(transport, token, path)
+            if actual is None or any(actual.get(name) != value for name, value in expected.items()):
+                raise _deny()
+        signer = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode('ascii')
+        values = OpenBaoConnectionInput(
+            'KAORI Internal Secret Store', 'internal', ENDPOINT, cluster_id,
+            REGISTRATION_JWT_MOUNT, REGISTRATION_JWT_ROLE, signer,
+        )
+        _verify_registration_policy(values)
+        row = register_connection(values, actor_id=None)
+        return row.integration_instance_id, len(pending) + 3
     role_path = f'/v1/auth/{REGISTRATION_MOUNT}/role/{REGISTRATION_ROLE}'
     data = _data(transport, token, role_path + '/role-id')
     role_id = data.get('role_id') if data is not None else None
@@ -257,6 +294,23 @@ def apply_bootstrap(cluster_id: str, token: str) -> tuple[int, int]:
     verify_connection(values)
     row = register_connection(values, actor_id=None)
     return row.integration_instance_id, len(pending)
+
+
+def retire_initial_root(cluster_id: str, token: str) -> None:
+    """Retire installer authority only after committed native runtime login works."""
+    transport = _transport(cluster_id)
+    row = _registered(cluster_id)
+    if row is None or row.auth_mount != REGISTRATION_JWT_MOUNT:
+        raise _deny()
+    verify_registered_internal(cluster_id)
+    authority = _data(transport, token, '/v1/auth/token/lookup-self')
+    if authority is None or authority.get('policies') != ['root']:
+        raise _deny()
+    _write(transport, token, '/v1/auth/token/revoke-self', {})
+    code, _ = transport._request('/v1/auth/token/lookup-self', token=token)
+    if code != 403:
+        raise _deny()
+    verify_registered_internal(cluster_id)
 
 
 def _retire_registration_secret(
@@ -307,7 +361,7 @@ def rotate_registration(cluster_id: str, token: str, *, server_recovery: bool = 
     commit_attempted = False
     try:
         row = _registered(cluster_id, lock=True)
-        if row is None:
+        if row is None or row.auth_mount != REGISTRATION_MOUNT:
             raise _deny()
         previous = connection_values(row)
         role = _data(transport, token, role_path + '/role-id')

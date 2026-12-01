@@ -81,6 +81,46 @@ native() {
   bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec secret-store \
     env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
 }
+native_input() {
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T secret-store \
+    env -u BAO_TOKEN -u VAULT_TOKEN BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
+}
+# The native init result never reaches stdout, argv, Docker ENV or a file.
+# Display only the five recovery shares to the confirmed independent custodian.
+initialize_native_provider() {
+  local init_json parsed
+  local -a material
+  [[ -t 0 && -t 1 && -w /dev/tty ]] || return 1
+  init_json=$(native_input operator init -key-shares=5 -key-threshold=3 -format=json) || return 1
+  parsed=$(python3 -c 'import json,re,sys
+try:
+    data=json.load(sys.stdin)
+    shares=data["unseal_keys_b64"]
+    root=data["root_token"]
+    assert len(shares)==5 and len(set(shares))==5
+    assert all(re.fullmatch(r"[A-Za-z0-9+/=]+",s) for s in shares)
+    assert re.fullmatch(r"[!-~]{1,4096}",root)
+    print(root,*shares,sep="\n")
+except Exception:
+    raise SystemExit("Native initialization response invalid; preserve target.") from None
+' <<< "$init_json") || return 1
+  unset init_json
+  mapfile -t material <<< "$parsed"
+  unset parsed
+  [[ ${#material[@]} = 6 ]] || return 1
+  bootstrap_root="${material[0]}"
+  printf 'Independent custody: retain these five unseal shares separately (3 required).\n' > /dev/tty
+  printf '%s\n' "${material[@]:1}" > /dev/tty
+  local answer
+  read -r -p 'Type CUSTODY to confirm independent share custody: ' answer
+  [[ "$answer" = CUSTODY ]] || return 1
+  local i
+  for i in 1 2 3; do
+    printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null || return 1
+  done
+  unset material
+}
+
 observe_native() {
   local rc attempt
   # Compose start is asynchronous. Retry only native status transport, never
@@ -464,13 +504,12 @@ if [[ "$native_initialized" = false ]]; then
   [[ ! -e "$state/installed-source" && ! -e "$state/cluster-id" &&
      ! -e "$state/native-schema-ready" && ! -e "$state/wizard-bootstrap-attempted" ]] ||
     abort 'unexpected uninitialized provider after bootstrap boundary'
-  printf 'Vault server initialization displays five unseal shares and a root token ONCE.\n'
-  cli_status ACTION 'Arrange independent protected custody before continuing. Never record this terminal.'
+  cli_status ACTION 'Arrange independent protected recovery-share custody. Never record this terminal.'
   read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
   [[ "$answer" = INITIALIZE ]] || abort 'initialization not confirmed'
-  native operator init -key-shares=5 -key-threshold=3
+  initialize_native_provider || abort 'native initial bootstrap interrupted; use independent recovery custody'
   observe_native
-  [[ "$native_initialized" = true ]] || abort 'native initialization not verified'
+  [[ "$native_initialized" = true && "$native_sealed" = false ]] || abort 'native initialization or unseal not verified'
 fi
 for ((attempt=0; attempt<5; attempt++)); do
   [[ "$native_sealed" = true ]] || break
@@ -499,7 +538,9 @@ else
       abort 'partial native provisioning; operator inspection required'
     : > "$state/wizard-bootstrap-attempted"
   fi
-  life bootstrap "$cluster_id"
+  [[ -n "${bootstrap_root:-}" ]] || abort 'initial bootstrap authority no longer in memory; exceptional independent recovery required'
+  life bootstrap "$cluster_id" --installer-stdin 7< <(printf '%s\n' "$bootstrap_root")
+  unset bootstrap_root
 fi
 ok
 

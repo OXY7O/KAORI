@@ -17,6 +17,7 @@ from typing import Any
 
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import (
+    REGISTRATION_MOUNT,
     _data,
     _plan,
     _policy,
@@ -283,7 +284,7 @@ def enroll_registration(*, root: Path, cluster_id: str, token: str) -> int:
         if authority is None or authority.get('policies') != ['root'] or _plan(transport, token):
             raise _enrollment_denied()
         row = _registered(cluster_id, lock=True)
-        if row is None:
+        if row is None or row.auth_mount != REGISTRATION_MOUNT:
             raise _enrollment_denied()
         values = connection_values(row)
         _verify_registration_policy(values)

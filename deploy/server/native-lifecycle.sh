@@ -79,6 +79,46 @@ require_qualified() {
 native() {
   "${compose[@]}" exec secret-store env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
 }
+native_input() {
+  "${compose[@]}" exec -T secret-store env -u BAO_TOKEN -u VAULT_TOKEN BAO_ADDR=https://secret-store:8200 \
+    BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
+}
+# The native init result never reaches stdout, argv, Docker ENV or a file.
+# Display only the five recovery shares to the confirmed independent custodian.
+initialize_native_provider() {
+  local init_json parsed
+  local -a material
+  [[ -t 0 && -t 1 && -w /dev/tty ]] || return 1
+  init_json=$(native_input operator init -key-shares=5 -key-threshold=3 -format=json) || return 1
+  parsed=$(python3 -c 'import json,re,sys
+try:
+    data=json.load(sys.stdin)
+    shares=data["unseal_keys_b64"]
+    root=data["root_token"]
+    assert len(shares)==5 and len(set(shares))==5
+    assert all(re.fullmatch(r"[A-Za-z0-9+/=]+",s) for s in shares)
+    assert re.fullmatch(r"[!-~]{1,4096}",root)
+    print(root,*shares,sep="\n")
+except Exception:
+    raise SystemExit("Native initialization response invalid; preserve target.") from None
+' <<< "$init_json") || return 1
+  unset init_json
+  mapfile -t material <<< "$parsed"
+  unset parsed
+  [[ ${#material[@]} = 6 ]] || return 1
+  bootstrap_root="${material[0]}"
+  printf 'Independent custody: retain these five unseal shares separately (3 required).\n' > /dev/tty
+  printf '%s\n' "${material[@]:1}" > /dev/tty
+  local answer
+  read -r -p 'Type CUSTODY to confirm independent share custody: ' answer
+  [[ "$answer" = CUSTODY ]] || return 1
+  local i
+  for i in 1 2 3; do
+    printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null || return 1
+  done
+  unset material
+}
+
 observe() {
   local status rc=0 parsed
   status=$("${compose[@]}" exec -T secret-store env BAO_ADDR=https://secret-store:8200 \
@@ -255,19 +295,21 @@ case "$action" in
     "${compose[@]}" up -d --no-deps --pull never secret-store
     wait_provider
     [[ "$initialized" = false && "$sealed" = true ]] || fail 'expected virgin uninitialized provider'
-    printf 'Native init displays five recovery shares and a root token ONCE. Never record this terminal.\n'
+    printf 'Independent recovery-share custody required. Never record this terminal.\n'
     read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
     [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
-    native operator init -key-shares=5 -key-threshold=3
-    unseal
+    initialize_native_provider || fail 'native initial bootstrap interrupted; use independent recovery custody'
+    observe && [[ "$initialized" = true && "$sealed" = false &&
+      "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail 'native initialization or unseal not verified'
     cluster="$observed_cluster"
-    "${compose[@]}" run --rm --no-deps --pull never native-startup-provision --server-provision "$cluster"
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-startup-provision --server-provision "$cluster" --installer-stdin
     "${compose[@]}" run --rm --no-deps --pull never -T validate
     "${compose[@]}" run --rm --no-deps --pull never -T migrate
     "${compose[@]}" run --rm --no-deps --pull never db-bootstrap-admin
     "${compose[@]}" run --rm --no-deps --pull never -T db-verify
-    "${compose[@]}" run --rm --no-deps --pull never native-registration \
-      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster"
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
+      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin
+    unset bootstrap_root
     "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
     verify_before_beat
     "${compose[@]}" up -d --no-deps --pull never beat

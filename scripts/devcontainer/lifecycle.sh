@@ -529,7 +529,15 @@ case "$action" in
     ;;
   bootstrap)
     if [[ "$(cat "$state/install-mode")" = native && ! -f "$state/installed-source" ]]; then
-      [[ $# -eq 1 && -f "$state/native-preinit" && "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort "native pre-init source/cluster argument missing"
+      [[ ( $# -eq 1 || ( $# -eq 2 && "$2" = --installer-stdin ) ) &&
+         -f "$state/native-preinit" && "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort "native pre-init source/cluster argument missing"
+      installer=false
+      if [[ "${2:-}" = --installer-stdin ]]; then
+        installer=true
+        IFS= read -r -u 7 bootstrap_root || abort 'fresh installer authority unavailable'
+        exec 7<&-
+        [[ -n "$bootstrap_root" && ! -e "$state/native-schema-ready" ]] || abort 'fresh installer authority boundary mismatch'
+      fi
       require_clean
       cluster_id="$1"
       [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || abort "invalid native cluster UUID"
@@ -541,7 +549,11 @@ case "$action" in
         [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
           abort 'partial native provisioning; operator inspection required'
         confirm "Confirm native startup provisioning and virgin schema bootstrap"
-        "${compose[@]}" run --rm --no-deps native-startup-provision "$cluster_id"
+        if [[ "$installer" = true ]]; then
+          printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-startup-provision "$cluster_id" --installer-stdin
+        else
+          "${compose[@]}" run --rm --no-deps native-startup-provision "$cluster_id"
+        fi
         rm -- "$state/postgres-runtime.input"
         "${compose[@]}" up -d --no-deps workspace
         prepare_frontend
@@ -584,7 +596,11 @@ except Exception:
         *) abort 'unexpected administrator state' ;;
       esac
       verify_app
-      if ! "${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id"; then
+      if [[ "$installer" = true ]]; then
+        printf '%s\n' "$bootstrap_root" | "${compose[@]}" exec -T -u vscode workspace flask --app run:app \
+          bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin
+        unset bootstrap_root
+      elif ! "${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id"; then
         "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster_id"
       fi
       verify_registration

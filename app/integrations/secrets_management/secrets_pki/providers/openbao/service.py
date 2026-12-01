@@ -30,6 +30,8 @@ from app.models.runtime import IntegrationRuntimeObservation
 from app.platform_operations.notifications.service import stage_operational_activity
 
 _INTERNAL = 'https://secret-store:8200'
+REGISTRATION_JWT_MOUNT = 'kaori-runtime-registration-reader-jwt'
+REGISTRATION_JWT_ROLE = 'runtime'
 
 
 def local_provider_enabled() -> bool:
@@ -90,6 +92,10 @@ def _require_connection(values: OpenBaoConnectionInput) -> None:
             raise SecretProviderError('Internal OpenBao must match the deployment-owned configuration.')
     elif values.endpoint == _INTERNAL:
         raise SecretProviderError('The bundled endpoint cannot be registered as external.')
+    if values.auth_mount == REGISTRATION_JWT_MOUNT and (
+        values.ownership != 'internal' or values.role_id != REGISTRATION_JWT_ROLE
+    ):
+        raise SecretProviderError('Internal registration workload identity is required.')
     if (
         validate_secret_endpoint(
             values.endpoint, allowed_origins_env=OpenBaoClient.allowed_origins_env, provider_label='OpenBao'
@@ -124,17 +130,32 @@ def verify_health(row: OpenBaoInstance) -> None:
     _require_current_cluster(transport, cluster_id=row.cluster_id)
 
 
-def verify_connection(values: OpenBaoConnectionInput) -> None:
-    """Fresh identity and AppRole test; token is bounded and never returned."""
+def authenticate_connection(values: OpenBaoConnectionInput) -> tuple[KV2HTTPTransport, str]:
+    """Dispatch by the committed exact auth mount; never fall back after failure."""
     _require_connection(values)
+    if values.auth_mount == REGISTRATION_JWT_MOUNT:
+        from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+            acquire_registration_token,
+        )
+
+        transport = KV2HTTPTransport(
+            endpoint=values.endpoint, provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env, ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        )
+        return transport, acquire_registration_token(
+            transport, cluster_id=values.cluster_id, signing_key=values.secret_id,
+        )
     client = OpenBaoClient(
-        endpoint=values.endpoint,
-        auth_mount=values.auth_mount,
-        role_id=values.role_id,
-        secret_id=values.secret_id,
+        endpoint=values.endpoint, auth_mount=values.auth_mount,
+        role_id=values.role_id, secret_id=values.secret_id,
     )
     _require_current_cluster(client, cluster_id=values.cluster_id)
-    token = client.login()
+    return client, client.login()
+
+
+def verify_connection(values: OpenBaoConnectionInput) -> None:
+    """Fresh exact identity test; token is bounded and never returned."""
+    client, token = authenticate_connection(values)
     try:
         _verify_inspection_authority(client, token, max_ttl=3600)
         _require_current_cluster(client, cluster_id=values.cluster_id)
@@ -156,7 +177,10 @@ def register_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
         identity.readiness_status = 'validation_required'
         identity.health_status = 'connected'
         identity.last_checked_at = datetime.now(UTC)
-        identity.metadata_json = {'provider_label': 'OpenBao', 'ownership': values.ownership, 'auth_type': 'approle'}
+        identity.metadata_json = {
+            'provider_label': 'OpenBao', 'ownership': values.ownership,
+            'auth_type': 'jwt' if values.auth_mount == REGISTRATION_JWT_MOUNT else 'approle',
+        }
         row = OpenBaoInstance()
         row.integration_instance = identity
         row.ownership = values.ownership
@@ -165,6 +189,8 @@ def register_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
         row.cluster_id = values.cluster_id
         row.auth_mount = values.auth_mount
         row.role_id = values.role_id
+        # Existing encrypted credential storage: JWT mounts hold the enrolled private signer,
+        # never a JWT assertion or a provider token. Legacy AppRole rows retain their SecretID.
         row.secret_id = values.secret_id
         row.detected_version = '2.7.3'
         db.session.add(row)

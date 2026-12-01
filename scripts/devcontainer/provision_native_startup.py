@@ -384,6 +384,14 @@ def main() -> None:
         if len(sys.argv) == 3 and sys.argv[1] == '--reconcile-runtime':
             reconcile_runtime(parse_version(sys.argv[2]))
             return
+        if len(sys.argv) in (3, 4) and sys.argv[-1] == '--installer-stdin':
+            _require(not sys.stdin.isatty())
+            server = sys.argv[1] == '--server-provision'
+            _require(len(sys.argv) == (4 if server else 3))
+            root = sys.stdin.readline(4098).removesuffix('\n')
+            _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
+            provision(sys.argv[2] if server else sys.argv[1], root, server=server)
+            return
         _require(sys.stdin.isatty())
         if len(sys.argv) >= 2 and sys.argv[1] in ('--server-provision', '--server-recover', '--server-compare'):
             _server_target()
