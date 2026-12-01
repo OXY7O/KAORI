@@ -265,9 +265,14 @@ class IdentityProviderCredentialError(ValueError):
 def _credential_authority(provider: IdentityProvider) -> tuple[object, ...]:
     config = provider.configuration_json or {}
     return (
-        provider.key, provider.provider_key, provider.adapter_key,
-        config.get('server_uri'), config.get('tls_mode'), config.get('bind_dn'),
-        config.get('base_dn'), config.get('client_id'),
+        provider.key,
+        provider.provider_key,
+        provider.adapter_key,
+        config.get('server_uri'),
+        config.get('tls_mode'),
+        config.get('bind_dn'),
+        config.get('base_dn'),
+        config.get('client_id'),
     )
 
 

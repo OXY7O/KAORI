@@ -12,7 +12,6 @@
     const admissionField = form.querySelector('[data-admission-policy-field]')
     const admissionLabel = form.querySelector('[data-admission-label]')
     const admissionHelp = form.querySelector('[data-admission-help]')
-    const clientSecretInput = form.querySelector('[data-client-secret-input]')
     const browserCallback = page.querySelector('[data-browser-callback]')
     const callbackKey = page.querySelector('[data-callback-key]')
     const keyInput = form.querySelector('#key')
@@ -101,8 +100,6 @@
         if (admissionHelp)
             admissionHelp.textContent =
                 option?.dataset.admissionHelp || 'Values are evaluated by the selected admission policy.'
-        if (clientSecretInput)
-            clientSecretInput.placeholder = 'Enter client secret'
         if (browserTitle)
             browserTitle.textContent = option
                 ? `${option.dataset.providerLabel} Application`

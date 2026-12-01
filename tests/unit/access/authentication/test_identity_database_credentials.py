@@ -67,3 +67,17 @@ def test_encrypted_text_roundtrip_and_missing_credential(monkeypatch) -> None:
         assert encrypted is not None and encrypted.startswith('enc:v1:')
         assert 'synthetic-password' not in encrypted
         assert boundary.process_result_value(encrypted, None) == 'synthetic-password'
+
+
+def test_legacy_secret_reference_cannot_be_changed_without_replacement(monkeypatch) -> None:
+    from app.models import IdentityProvider
+    from app.access.authentication.identity_provider.configuration import apply_identity_provider_configuration
+
+    monkeypatch.setattr(service, 'validate_identity_provider', Mock())
+    config = _configuration()
+    existing = IdentityProvider()
+    apply_identity_provider_configuration(existing, config)
+    changed = replace(config, configuration={**config.configuration, 'bind_password_env': 'OTHER_SECRET'})
+    with pytest.raises(service.IdentityProviderCredentialError, match='replacement'):
+        service.legacy_credential_candidate(changed, existing, verify=True)
+    service.validate_identity_provider.assert_not_called()

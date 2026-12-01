@@ -34,7 +34,8 @@ def test_unsaved_test_connection_uses_canonical_feedback_without_inline_alert() 
         for call in ast.walk(ast.parse(test_route))
     )
     assert 'test_result' not in test_route
-    assert 'validate_identity_provider(candidate)' in test_route
+    assert 'database_credential_candidate(configuration, secret, provider)' in test_route
+    assert 'legacy_credential_candidate(configuration, provider, verify=True)' in test_route
 
     form = source('app/templates/access/identity_providers/form.html')
     Environment().parse(form)

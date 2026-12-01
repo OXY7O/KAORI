@@ -70,7 +70,7 @@ def _form_context(form: IdentityProviderForm, provider: IdentityProvider | None,
         'form': form,
         'provider': provider,
         'provider_options': configurable_provider_definitions(),
-        'legacy_credential': provider is not None and credential_source(provider) == 'env',
+        'legacy_credential': provider is not None and credential_source(provider) in {'env', 'openbao'},
         'selected_definition': selected_definition,
         **extra,
     }
