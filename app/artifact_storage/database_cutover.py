@@ -137,8 +137,18 @@ def _selected_row(domain: str, *, secrets: bool = False) -> Any:
            for name in ('REPORT', 'ARCHIVE') for mode in ('ACTIVE', 'CANDIDATE')):
         raise ValueError('Native storage cutover requires coordinated qualification.')
     other = 'ARCHIVE' if domain == 'report' else 'REPORT'
-    if config.get(f'{other}_S3_CREDENTIAL_SOURCE', 'env') == 'openbao':
+    other_source = config.get(f'{other}_S3_CREDENTIAL_SOURCE', 'env')
+    if other_source == 'openbao' or os.getenv(f'{other}_S3_CREDENTIAL_SOURCE') == 'openbao':
         raise ValueError('Mixed native/database storage source is not qualified.')
+    # A legacy peer with an S3 target must have its own explicit pair.
+    # Do not let Archive inherit Report material or SDK ambient identity.
+    if other_source == 'env' and (
+        config.get(f'{other}_STORAGE_BACKEND') == 's3' or config.get(f'{other}_S3_BUCKET')
+    ):
+        if not all(os.getenv(f'{other}_S3_{name}', '').strip() for name in ('ACCESS_KEY_ID', 'SECRET_ACCESS_KEY')):
+            raise ValueError('Independent peer storage credentials are required.')
+        if config.get('REPORT_S3_BUCKET') == config.get('ARCHIVE_S3_BUCKET'):
+            raise ValueError('Storage targets must be independent.')
     for name in ('ACCESS_KEY_ID', 'SECRET_ACCESS_KEY'):
         key = f'{prefix}_S3_{name}'
         if config.get(key) or os.getenv(key):
@@ -148,6 +158,13 @@ def _selected_row(domain: str, *, secrets: bool = False) -> Any:
     if row.verified_target_digest != qualification_digest(domain, row):
         raise ValueError('Exact storage generation is not verified.')
     return row
+
+
+def generation_verified(domain: str, row: Any) -> bool:
+    try:
+        return row.verified_target_digest == qualification_digest(domain, row)
+    except Exception:
+        return False
 
 
 def database_configuration_ready(domain: str) -> bool:

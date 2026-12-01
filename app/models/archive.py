@@ -121,7 +121,7 @@ class ArchiveArtifact(db.Model):
 
 
 class ArchiveStorageCandidate(db.Model):
-    """Independent inactive Archive S3 profile; never a live storage selector."""
+    """Immutable independent encrypted Archive S3 generation."""
 
     __tablename__ = 'archive_storage_candidates'
     __table_args__ = (db.UniqueConstraint('revision', name='uq_archive_storage_candidate_revision'),)

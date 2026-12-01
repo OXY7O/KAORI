@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile as _profile
-from app.artifact_storage.database_cutover import latest_candidate, qualification_digest
+from app.artifact_storage.database_cutover import generation_verified, latest_candidate
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
@@ -35,9 +35,8 @@ def save_candidate(values: Mapping[str, str]) -> str:
     if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
         raise ValueError('Enter raw S3 credentials.')
     previous = latest_candidate(ReportStorageCandidate, lock=True)
-    row = previous
     expected = values['revision']
-    if expected != (row.revision if row else ''):
+    if expected != (previous.revision if previous else ''):
         raise ValueError('Candidate changed; reload before replacing.')
     # Append an immutable generation. Concurrent saves collide on the next
     # primary key and roll back; the selected revision is never overwritten.
@@ -95,10 +94,13 @@ def candidate_presentation() -> dict[str, object]:
         ).order_by(JobExecution.created_at.desc()).limit(20)
     ).all()
     job = next((j for j in jobs if (j.payload_json or {}).get('config_fingerprint') == row.revision), None)
-    status = 'Verification required'
+    status = 'Verified candidate' if generation_verified('report', row) else 'Verification required'
     if job is not None:
         evidence = (job.payload_json or {}).get('verification_evidence') or {}
-        if job.status == 'succeeded' and evidence.get('verified') is True and evidence.get('candidate_revision') == row.revision:
+        if (
+            job.status == 'succeeded' and evidence.get('verified') is True
+            and evidence.get('candidate_revision') == row.revision and generation_verified('report', row)
+        ):
             status = 'Verified candidate'
         else:
             status = {'queued': 'Queued', 'running': 'Verifying', 'retrying': 'Verifying'}.get(

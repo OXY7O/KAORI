@@ -138,3 +138,11 @@ style and CA trust; Report URIs cannot prove an earlier bucket by themselves.
 Archive historical S3 requires a complete matching locator, otherwise deny.
 The independent recovery credential must be verified outside the app database
 before Archive cutover. UI live activation and legacy retirement remain HOLD.
+
+For initial qualification the custom HTTPS endpoint, exact destination fields
+and explicit independent Archive ENV destination declarations are required.
+A legacy peer with an S3 target must retain its own explicit pair. A pin is
+non-secret deployment authority for this transition, not the final normal UI
+rotation workflow. Coordinated drain/restart, effective provider identity,
+actual historical object and recovery proof, and deployment-validator updates
+remain required. Do not retire prior encrypted generations or native custody.

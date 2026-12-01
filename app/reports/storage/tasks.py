@@ -170,7 +170,12 @@ def verify_report_storage_task(
 
     if backend_name == 's3-candidate':
         job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
-        if job is None or job.celery_task_id != str(self.request.id) or job.scope_key != 's3-candidate':
+        if (
+            job is None or job.celery_task_id != str(self.request.id)
+            or job.job_type != 'report_storage' or job.operation != 'verify_backend'
+            or job.scope_type != 'report_storage_backend' or job.scope_key != 's3-candidate'
+            or (job.payload_json or {}).get('config_fingerprint') != config_fingerprint
+        ):
             raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
     lifecycle = JobExecutionContext(str(self.request.id), job_execution_id)
     lifecycle.start(

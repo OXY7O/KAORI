@@ -8,7 +8,8 @@ from flask import Flask
 from app.artifact_storage.database_cutover import qualification_digest, resolve_database_pair
 
 
-def test_report_digest_binds_revision_and_full_destination() -> None:
+def test_report_digest_binds_revision_and_full_destination(monkeypatch) -> None:
+    monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
     app = Flask(__name__)
     app.config.update(
         REPORT_S3_ENDPOINT_URL='https://s3.example.invalid', REPORT_S3_BUCKET='reports',
@@ -30,5 +31,13 @@ def test_report_digest_binds_revision_and_full_destination() -> None:
 def test_database_source_rejects_mixed_env_without_db_access(monkeypatch) -> None:
     app = Flask(__name__)
     app.config.update(REPORT_S3_CREDENTIAL_SOURCE='database', REPORT_S3_ACCESS_KEY_ID='synthetic')
+    with app.app_context(), pytest.raises(RuntimeError, match='unqualified'):
+        resolve_database_pair('report')
+
+
+def test_database_read_rejects_native_overlay(monkeypatch) -> None:
+    app = Flask(__name__)
+    app.config.update(REPORT_S3_CREDENTIAL_SOURCE='database')
+    monkeypatch.setenv('KAORI_ARCHIVE_NATIVE_ACTIVE', 'true')
     with app.app_context(), pytest.raises(RuntimeError, match='unqualified'):
         resolve_database_pair('report')

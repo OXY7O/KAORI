@@ -642,7 +642,7 @@ class ReportScheduleRun(db.Model):
 
 
 class ReportStorageCandidate(db.Model):
-    """One pending Report S3 configuration; never an active storage selector."""
+    """Immutable encrypted Report S3 generation; selected explicitly by revision."""
 
     __tablename__ = 'report_storage_candidates'
     __table_args__ = (db.UniqueConstraint('revision', name='uq_report_storage_candidate_revision'),)
