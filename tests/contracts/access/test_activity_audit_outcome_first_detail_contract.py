@@ -130,7 +130,7 @@ def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(
             'failure_context': context if attention else [],
             'user_label': 'KAORI System',
             'user_role': 'System Runtime',
-            'target_name': 'Session Security',
+            'target_name': 'Production <target> ' + 'x' * 180,
             'target_type': 'Security Control',
             'created_at': '2026-12-01',
             'created_label': 'Recorded',
@@ -140,6 +140,12 @@ def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(
         }
     )
     assert 'data-resource-detail-header' in html
+    assert 'data-kaori-summary-layout="balanced"' in html
+    assert html.count('line-clamp-1') == 1
+    full_target = html.split('data-activity-full-target-name', 1)[1].split('</dd>', 1)[0]
+    assert 'Production &lt;target&gt; ' + 'x' * 180 in full_target
+    assert 'line-clamp' not in full_target
+    assert '<target>' not in html
     assert 'data-activity-audit-context' in html
     assert 'Trace References' in html
     assert ('data-activity-outcome="recorded"' in html) is attention
@@ -156,3 +162,35 @@ def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(
             assert f'&lt;raw_{index}&gt;' in html
             assert f'Support {index}' in html
             assert f'<raw_{index}>' not in html
+
+
+@pytest.mark.parametrize(
+    ('layout', 'preview_index', 'expected_preview'),
+    [
+        ('default', 1, False),
+        ('unified', 1, False),
+        ('target-wide', 1, False),
+        ('balanced', None, False),
+        ('balanced', 1, True),
+    ],
+)
+def test_summary_preview_is_opt_in_and_preserves_legacy_variants(
+    layout: str, preview_index: int | None, expected_preview: bool
+) -> None:
+    environment = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    macro = environment.get_template('components/details/_detail_content.html').module.summary_strip
+    metrics = [
+        ('Actor', 'KAORI System', 'System Runtime'),
+        ('Target', 'Long <target> ' + 'x' * 180, 'Security Control'),
+        ('Recorded', '2026-12-01', 'Recorded'),
+        ('Evidence', 'Activity Register', 'Notification-backed'),
+    ]
+    html = macro(metrics, layout=layout, pinned=False, preview_index=preview_index)
+    assert ('line-clamp-1' in html) is expected_preview
+    assert ('xl:col-span-2' in html) is (layout == 'target-wide')
+    assert ('lg:col-span-2' in html) is (layout == 'unified')
+    assert 'Long &lt;target&gt; ' + 'x' * 180 in html
+    assert '<target>' not in html
