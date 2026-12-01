@@ -456,6 +456,9 @@ class Config:
             'app.reports.jobs.tasks.generate_report_job': {
                 'queue': REPORTS_CELERY_QUEUE,
             },
+            'app.platform_operations.data_lifecycle.retention.tasks.verify_archive_storage_candidate': {
+                'queue': RETENTION_CELERY_QUEUE,
+            },
             'app.reports.storage.tasks.refresh_report_storage_readiness_task': {
                 'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
             },
@@ -652,6 +655,8 @@ class Config:
         ).split(',')
         if item.strip()
     )
+    ARCHIVE_S3_CREDENTIAL_SOURCE = _env_str('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
+    ARCHIVE_S3_DATABASE_REVISION = _env_str('ARCHIVE_S3_DATABASE_REVISION', '')
     ARCHIVE_S3_BUCKET = _env_str('ARCHIVE_S3_BUCKET', _env_str('REPORT_S3_BUCKET', ''))
     ARCHIVE_S3_REGION = _env_str('ARCHIVE_S3_REGION', _env_str('REPORT_S3_REGION', 'us-east-1'))
     ARCHIVE_S3_ACCESS_KEY_ID, ARCHIVE_S3_SECRET_ACCESS_KEY = _archive_legacy_credentials()
@@ -784,6 +789,7 @@ class Config:
     REPORT_S3_BUCKET = _env_str('REPORT_S3_BUCKET', '')
     REPORT_S3_REGION = _env_str('REPORT_S3_REGION', 'us-east-1')
     REPORT_S3_CREDENTIAL_SOURCE = _env_str('REPORT_S3_CREDENTIAL_SOURCE', 'env')
+    REPORT_S3_DATABASE_REVISION = _env_str('REPORT_S3_DATABASE_REVISION', '')
     REPORT_OPENBAO_PROVIDER_ID = _env_optional_str('REPORT_OPENBAO_PROVIDER_ID')
     REPORT_OPENBAO_VERSION = _env_optional_str('REPORT_OPENBAO_VERSION')
     REPORT_OPENBAO_ROLE_ID = _env_optional_str('REPORT_OPENBAO_ROLE_ID')

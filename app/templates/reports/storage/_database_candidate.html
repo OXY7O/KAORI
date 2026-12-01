@@ -1,0 +1,9 @@
+{% set candidate_title_id = 'report-database-candidate-title' %}
+{% set candidate_title = 'S3 Configuration Candidate' %}
+{% set candidate_description = 'Save an encrypted credential pair and verify it from the storage worker. Active storage remains unchanged.' %}
+{% set candidate_save_url = url_for('reports.save_database_storage_candidate') %}
+{% set candidate_verify_url = url_for('reports.verify_database_storage_candidate') %}
+{% set candidate_bucket_placeholder = 'kaori-reports' %}
+{% set candidate_prefix_placeholder = 'reports' %}
+{% set candidate_approval_message = 'Verification requires the existing deployment-approved S3 endpoint and bucket.' %}
+{% include 'components/storage_candidate_form.html' %}

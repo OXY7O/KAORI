@@ -180,10 +180,17 @@ def build_s3_storage_health() -> dict[str, Any]:
         access_key and secret_key,
     )
 
-    source = str(current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE', 'env'))
+    from app.artifact_storage.service import storage_credential_source
+
+    source = storage_credential_source('report')
     if source != 'env':
         access_key = secret_key = ''
         explicit_credentials_configured = False
+    database_ready = False
+    if source == 'database':
+        from app.artifact_storage.database_cutover import database_configuration_ready
+
+        database_ready = database_configuration_ready('report')
     provider_selected = source == 'openbao'
     selector_configured = all(current_app.config.get(key) for key in (
         'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION', 'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE',
@@ -207,12 +214,13 @@ def build_s3_storage_health() -> dict[str, Any]:
         ),
         'credential_mode': (
             'Internal OpenBao — exact version (verify storage for readiness)' if provider_selected
+            else 'Encrypted PostgreSQL — exact verified revision' if source == 'database'
             else 'Unsupported credential source' if source != 'env'
             else 'Explicit access key from ENV' if explicit_credentials_configured
             else 'IAM role / ambient AWS credentials'
         ),
         'configuration_complete': bool(
-            bucket and boto3_available and (source == 'env' or (provider_selected and selector_configured)),
+            bucket and boto3_available and (source == 'env' or database_ready or (provider_selected and selector_configured)),
         ),
         'bucket_reachability': 'Use Test Storage to verify bucket access.',
     }

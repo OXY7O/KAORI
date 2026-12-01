@@ -398,3 +398,14 @@ invalidates staged evidence. TLS hostname and certificate verification remain
 required. A TLS proxy terminating into HTTP is a bounded lab topology, not
 end-to-end TLS or production admission. Exact source/image admission still
 applies; do not retrofit a qualified runtime or edit its receipts.
+
+### Refined fresh setup boundary (#5683 / #5727)
+
+Fresh server installation initializes only the required platform trust and
+registration boundary; it no longer plans LDAP IDs or enrolls optional static
+Report/Archive/LDAP readers. Keep Local storage on fresh installation. Ordinary
+static credential onboarding belongs to the KAORI UI, after its functional
+qualification. Existing admitted native profiles and independent recovery remain
+unchanged. Production validation and native preflight explicitly reject the
+transitional database S3 revision selectors until coordinated cutover, historical
+access and paired recovery are admitted. No live deployment is authorized.

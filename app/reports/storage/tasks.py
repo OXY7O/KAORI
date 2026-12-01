@@ -10,12 +10,15 @@ from app.models.job import JobExecution
 from app.platform_operations.jobs.execution import JobExecutionContext
 from app.platform_operations.jobs.service import subscriber_user_ids
 from app.platform_operations.notifications.service import record_operational_activity
+from app.artifact_storage.database_cutover import candidate_digest, commit_verified_generation
+from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_target
 from app.reports.storage.service import (
     clear_report_storage_status_cache,
     get_configured_storage_backend_name,
     refresh_report_storage_readiness,
     scan_report_storage_integrity,
     verify_active_report_storage,
+    verify_report_storage_backend,
 )
 from app.reports.storage.state import get_storage_config_fingerprint
 
@@ -165,6 +168,15 @@ def verify_report_storage_task(
 ) -> dict[str, Any]:
     """Run strong write → confirm → delete verification in the storage worker."""
 
+    if backend_name == 's3-candidate':
+        job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
+        if (
+            job is None or job.celery_task_id != str(self.request.id)
+            or job.job_type != 'report_storage' or job.operation != 'verify_backend'
+            or job.scope_type != 'report_storage_backend' or job.scope_key != 's3-candidate'
+            or (job.payload_json or {}).get('config_fingerprint') != config_fingerprint
+        ):
+            raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
     lifecycle = JobExecutionContext(str(self.request.id), job_execution_id)
     lifecycle.start(
         message='Preparing strong report storage verification.',
@@ -173,6 +185,12 @@ def verify_report_storage_task(
         stage='Preparing Storage Verification',
         target=backend_name.upper(),
     )
+
+    if backend_name == 's3-candidate':
+        return _verify_database_candidate(
+            lifecycle=lifecycle, revision=config_fingerprint, job_execution_id=job_execution_id,
+            task_id=str(self.request.id),
+        )
 
     current_backend = get_configured_storage_backend_name()
     current_fingerprint = get_storage_config_fingerprint(current_backend)
@@ -343,3 +361,38 @@ def scan_report_storage_integrity_task(
                 queue_feedback=False,
             )
         raise
+
+
+def _verify_database_candidate(
+    *, lifecycle: JobExecutionContext, revision: str, job_execution_id: int | None, task_id: str
+) -> dict[str, Any]:
+    """Bind candidate work to canonical job and exact revision, never active readiness."""
+    job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
+    if (
+        job is None or job.job_type != 'report_storage' or job.operation != 'verify_backend'
+        or job.scope_type != 'report_storage_backend' or job.scope_key != 's3-candidate'
+        or (job.payload_json or {}).get('config_fingerprint') != revision
+    ):
+        raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
+    try:
+        require_candidate_target(revision)
+        digest = candidate_digest('report', revision)
+        backend = build_candidate_backend(revision)
+        result = verify_report_storage_backend(backend, 's3', publish_readiness=False)
+        if not result.get('verified'):
+            raise ReportStorageVerificationIncomplete('Candidate storage verification incomplete.')
+        require_candidate_target(revision)
+        if candidate_digest('report', revision) != digest:
+            raise ReportStorageConfigurationChanged('Candidate target changed.')
+        summary = commit_verified_generation('report', revision, digest, job_execution_id, task_id=task_id)
+        return {'status': 'healthy', **summary}
+    except Exception:
+        db.session.rollback()
+        logger.warning('Report S3 candidate verification failed.')
+        # The canonical failure writer preserves any already terminal job;
+        # do not overwrite another worker's committed verification evidence.
+        lifecycle.fail(
+            'Candidate verification failed or configuration changed.',
+            error_code='report_storage_candidate_verification_failed',
+        )
+        raise ReportStorageVerificationIncomplete('Candidate storage verification failed.') from None

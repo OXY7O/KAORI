@@ -3,7 +3,7 @@ from pathlib import Path
 
 def test_verification_uses_unique_object_keys_and_confirms_cleanup():
     s = (Path(__file__).resolve().parents[3] / 'app/reports/storage/service.py').read_text()
-    block = s[s.index('def verify_active_report_storage()') : s.index('def scan_report_storage_integrity(')]
+    block = s[s.index('def verify_report_storage_backend(') : s.index('def scan_report_storage_integrity(')]
     assert 'uuid4().hex' in block
     assert 'cleanup_confirmed = not bool(backend.exists(stored_file.object_key))' in block
     assert 'verified = exists and cleanup_confirmed' in block

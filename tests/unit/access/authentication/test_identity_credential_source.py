@@ -116,3 +116,66 @@ def test_token_exchange_rejects_redirects(monkeypatch: pytest.MonkeyPatch, modul
         )
     assert post.call_args.kwargs['allow_redirects'] is False
     response.json.assert_not_called()
+
+
+def test_database_source_never_falls_back_to_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _provider()
+    provider.configuration_json = {'client_id': 'synthetic', 'credential_source': 'database'}
+    provider.service_credential = 'synthetic-db-secret'
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'openbao')
+    monkeypatch.setenv('SYNTHETIC_CLIENT_SECRET', 'synthetic-legacy')
+    assert browser.load_client_secret(provider) == 'synthetic-db-secret'
+    provider.service_credential = None
+    with pytest.raises(browser.SsoProviderError):
+        browser.load_client_secret(provider)
+    provider.service_credential = 'synthetic-db-secret'
+    provider.configuration_json['client_secret_env'] = 'SYNTHETIC_CLIENT_SECRET'
+    with pytest.raises(browser.SsoProviderError):
+        browser.load_client_secret(provider)
+
+
+@pytest.mark.parametrize('adapter', ['google_oidc', 'github_oauth', 'ldap'])
+@pytest.mark.parametrize('declaration', [None, '', 'env', 'openbao', 'unknown'])
+def test_invalid_committed_source_never_falls_back(monkeypatch, adapter, declaration) -> None:
+    provider = _provider(adapter)
+    provider.configuration_json['credential_source'] = declaration
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'env')
+    monkeypatch.setenv('SYNTHETIC_CLIENT_SECRET', 'synthetic-legacy')
+    monkeypatch.setenv('SYNTHETIC_BIND_SECRET', 'synthetic-legacy')
+    assert credential_source.credential_source(provider) == 'unsupported'
+    with pytest.raises(credential_source.IdentityCredentialUnavailable):
+        credential_source.database_service_secret(provider)
+    if adapter == 'ldap':
+        client = ldap_client.LdapDirectoryClient(provider)
+        bind = Mock()
+        monkeypatch.setattr(client, '_bound_connection', bind)
+        with pytest.raises(ldap_client.ExternalProviderError):
+            client._service_connection()
+        bind.assert_not_called()
+    else:
+        assert not _browser_configuration_ready(provider)
+        with pytest.raises(browser.SsoProviderError):
+            browser.load_client_secret(provider)
+
+
+@pytest.mark.parametrize('adapter', ['google_oidc', 'github_oauth', 'ldap'])
+def test_deployment_cannot_select_uncommitted_database_source(monkeypatch, adapter) -> None:
+    provider = _provider(adapter)
+    provider.configuration_json.pop('client_secret_env')
+    provider.configuration_json.pop('bind_password_env')
+    provider.service_credential = 'synthetic-uncommitted'
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'database')
+    assert credential_source.credential_source(provider) == 'unsupported'
+    with pytest.raises(credential_source.IdentityCredentialUnavailable):
+        credential_source.database_service_secret(provider)
+    if adapter == 'ldap':
+        client = ldap_client.LdapDirectoryClient(provider)
+        bind = Mock()
+        monkeypatch.setattr(client, '_bound_connection', bind)
+        with pytest.raises(ldap_client.ExternalProviderError):
+            client._service_connection()
+        bind.assert_not_called()
+    else:
+        assert not _browser_configuration_ready(provider)
+        with pytest.raises(browser.SsoProviderError):
+            browser.load_client_secret(provider)

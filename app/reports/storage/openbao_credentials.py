@@ -43,7 +43,9 @@ RUNTIME_POLICY = 'kaori-report-storage-read'
 
 
 def credential_source() -> str:
-    return str(current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE', 'env'))
+    from app.artifact_storage.service import storage_credential_source
+
+    return storage_credential_source('report')
 
 
 def _deny() -> SecretProviderError:
@@ -69,7 +71,9 @@ def selector() -> tuple[int, int]:
 def require_archive_independence() -> None:
     # Historical Archive S3 access may remain relevant with a local active backend.
     if current_app.config.get('ARCHIVE_STORAGE_BACKEND') == 's3' or current_app.config.get('ARCHIVE_S3_BUCKET'):
-        source = os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
+        from app.artifact_storage.service import storage_credential_source
+
+        source = storage_credential_source('archive')
         if source == 'openbao':
             from app.artifact_storage.openbao_credentials import require_independent_configuration
 

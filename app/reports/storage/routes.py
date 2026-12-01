@@ -16,10 +16,12 @@ from app.models.user import User
 from app.platform_operations.notifications.service import stage_operational_activity
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA, qualify_report_s3_credential_payload
 from app.reports.storage import publication_handoff as handoff
+from app.reports.storage.database_candidate import candidate_presentation, require_candidate_target, save_candidate
 from app.platform_operations.notifications.service import record_operational_activity
 from app.reports.storage.jobs import (
     ReportStorageVerificationEnqueueError,
     enqueue_report_storage_integrity_scan,
+    enqueue_report_storage_candidate_verification,
     enqueue_report_storage_verification,
 )
 from app.reports.storage.service import (
@@ -52,9 +54,18 @@ def storage() -> ResponseReturnValue:
         approved and approved.actor == int(current_user.id) and login_fresh()
         and not current_user.is_external and handoff.socket_ready(approved)
     )
-    response = make_response(render_template('reports/storage/index.html', payload=payload, publication_ready=publication_ready))
-    if publication_ready:
-        response.headers['Cache-Control'] = 'no-store, max-age=0'
+    candidate = None
+    if workspace == 'overview':
+        try:
+            candidate = candidate_presentation()
+        except Exception:
+            db.session.rollback()
+            logger.warning('Report S3 candidate metadata is unavailable.')
+    response = make_response(render_template(
+        'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
+        database_candidate=candidate, candidate_editable=login_fresh() and not current_user.is_external,
+    ))
+    response.headers['Cache-Control'] = 'no-store, max-age=0'
     return response
 
 
@@ -210,3 +221,72 @@ def publish_storage_candidate() -> ResponseReturnValue:
     response = redirect(url_for('reports.storage', workspace='overview'))
     response.headers['Cache-Control'] = 'no-store'
     return response
+
+
+def _candidate_actor() -> User:
+    """Reuse the existing local fresh-primary assurance boundary."""
+    validate_csrf(request.form.get('csrf_token'))
+    actor_id = int(current_user.id)
+    presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+    actor = db.session.get(User, actor_id, with_for_update=True, populate_existing=True)
+    if (
+        not login_fresh() or actor is None or not actor.is_active or actor.is_external
+        or actor.id != presented_id or actor.auth_session_version != generation
+        or not actor.has_permission('reports.manage_storage')
+    ):
+        raise ValueError('Unqualified actor')
+    require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
+    return actor
+
+
+@permission_required('reports.manage_storage')
+@limiter.limit('5 per minute', methods=['POST'])
+def save_database_storage_candidate() -> ResponseReturnValue:
+    """Persist an encrypted, inactive candidate and audit in one transaction."""
+    try:
+        actor = _candidate_actor()
+        fields = {
+            'csrf_token', 'current_password', 'revision', 'endpoint_url', 'bucket', 'region',
+            'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
+        }
+        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid candidate input')
+        revision = save_candidate(request.form)
+        stage_operational_activity(
+            user_id=actor.id, event_type='report_storage_database_candidate',
+            status='info', title='Report S3 candidate saved',
+            message='Encrypted candidate saved. Active storage remains unchanged.',
+            metadata={'revision': revision, 'outcome': 'saved'},
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return make_response('Candidate configuration or authorization rejected.', 400, {'Cache-Control': 'no-store'})
+    return redirect(url_for('reports.storage', workspace='overview'))
+
+
+@permission_required('reports.manage_storage')
+@limiter.limit('5 per minute', methods=['POST'])
+def verify_database_storage_candidate() -> ResponseReturnValue:
+    """Queue verification with a revision only, never credential material."""
+    try:
+        actor = _candidate_actor()
+        fields = {'csrf_token', 'current_password', 'revision'}
+        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid candidate verification input')
+        revision = request.form['revision']
+        require_candidate_target(revision)
+        actor_id = actor.id
+        # Release the user lock before canonical job dispatch.
+        stage_operational_activity(
+            user_id=actor_id, event_type='report_storage_database_candidate',
+            status='info', title='Report S3 candidate verification requested',
+            message='Worker verification requested for an inactive candidate.',
+            metadata={'revision': revision, 'outcome': 'verification_requested'},
+        )
+        db.session.commit()
+        enqueue_report_storage_candidate_verification(revision=revision, requested_by_user_id=actor_id)
+    except Exception:
+        db.session.rollback()
+        return make_response('Candidate verification could not be queued.', 400, {'Cache-Control': 'no-store'})
+    return redirect(url_for('reports.storage', workspace='overview'))

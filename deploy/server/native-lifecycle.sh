@@ -339,7 +339,6 @@ case "$action" in
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
-    plan_native_ldap_identities
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
     record "$pending" "$binding"
     trap 'echo "Native install incomplete; preserve target and pending receipt. No automatic replay." >&2' ERR
@@ -362,15 +361,13 @@ case "$action" in
     "${compose[@]}" run --rm --no-deps --pull never -T migrate
     "${compose[@]}" run --rm --no-deps --pull never db-bootstrap-admin
     "${compose[@]}" run --rm --no-deps --pull never -T db-verify
-    report_manifest=$(prepare_native_storage_identities report) || fail 'Report identity preparation incomplete; preserve target'
-    archive_manifest=$(prepare_native_storage_identities archive) || fail 'Archive identity preparation incomplete; preserve target'
-    ldap_manifest=$(prepare_native_ldap_identities) || fail 'LDAP identity preparation incomplete; preserve target'
-    reader_manifest=$(printf '%s\n%s\n%s\n' "$report_manifest" "$archive_manifest" "$ldap_manifest" | python3 -c 'import json,sys; print(json.dumps([v for line in sys.stdin for v in json.loads(line)]))') ||
-      fail 'optional public manifest assembly failed'
-    unset report_manifest archive_manifest ldap_manifest ldap_plan
-    { printf '%s\n' "$bootstrap_root"; printf '%s' "$reader_manifest"; } | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
+    # Static application credentials use the existing encrypted database boundary.
+    # Fresh Local installation needs neither planned LDAP IDs nor optional S3 signers.
+    # Existing native registration, checkpoint custody and root retirement remain.
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
       flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin
-    unset reader_manifest bootstrap_root
+    unset bootstrap_root
+    echo 'OPTIONAL_STATIC_CREDENTIAL_ENROLLMENT=NOT_REQUIRED; UI configuration remains separately qualified'
     verify_registration
     version_refs
     compare_startup_material

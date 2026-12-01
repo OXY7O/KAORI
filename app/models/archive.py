@@ -8,6 +8,7 @@ from sqlalchemy import Index
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.extensions.db import db
+from app.security.credentials import EncryptedText
 
 ARCHIVE_STATUS_PENDING = 'pending'
 ARCHIVE_STATUS_ARCHIVING = 'archiving'
@@ -117,3 +118,22 @@ class ArchiveArtifact(db.Model):
         } and bool(
             self.data_object_key and self.manifest_object_key and self.checksum_sha256 and self.manifest_checksum_sha256
         )
+
+
+class ArchiveStorageCandidate(db.Model):
+    """Immutable independent encrypted Archive S3 generation."""
+
+    __tablename__ = 'archive_storage_candidates'
+    __table_args__ = (db.UniqueConstraint('revision', name='uq_archive_storage_candidate_revision'),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
+    verified_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
+    endpoint_url: Mapped[str] = mapped_column(db.String(500), nullable=False)
+    bucket: Mapped[str] = mapped_column(db.String(255), nullable=False)
+    region: Mapped[str] = mapped_column(db.String(80), nullable=False)
+    prefix: Mapped[str] = mapped_column(db.String(500), nullable=False)
+    force_path_style: Mapped[bool] = mapped_column(db.Boolean, nullable=False)
+    access_key_id: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
+    secret_access_key: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
+    updated_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False)

@@ -126,21 +126,31 @@ def init_runtime_connections(app: Flask) -> None:
     try:
         if config.get('TESTING') or config.get('APP_ENV') not in ('development', 'production'):
             raise _deny()
+        native_values: dict[str, str] | None = None
         if config.get('APP_ENV') == 'production':
             import os
 
             from app.security.native_server_startup import read_native_startup_material
 
-            read_native_startup_material(os.environ)
             if db_source != 'protected-file' or redis_source != 'protected-file':
                 raise _deny()
+            for name in (
+                'DATABASE_URL_SOURCE', 'DATABASE_OPENBAO_VERSION', 'DATABASE_MATERIAL_FILE',
+                'REDIS_CONNECTION_SOURCE', 'REDIS_OPENBAO_VERSION', 'REDIS_MATERIAL_FILE',
+            ):
+                if config.get(name) != os.environ.get(name):
+                    raise _deny()
+            native_values = read_native_startup_material(os.environ).values
         if db_source not in ('env', 'protected-file') or redis_source not in ('env', 'protected-file'):
             raise _deny()
         updates: dict[str, object] = {}
         if db_source == 'protected-file':
             if config.get('SQLALCHEMY_DATABASE_URI') not in (None, ''):
                 raise _deny()
-            updates['SQLALCHEMY_DATABASE_URI'] = qualify_database_payload(_read(config, 'DATABASE'))
+            updates['SQLALCHEMY_DATABASE_URI'] = (
+                native_values['DATABASE_URL'] if native_values is not None
+                else qualify_database_payload(_read(config, 'DATABASE'))
+            )
         if redis_source == 'protected-file':
             if any(config.get(key) not in (None, '') for key in REDIS_KEYS):
                 raise _deny()
@@ -149,7 +159,10 @@ def init_runtime_connections(app: Flask) -> None:
                 celery.get(key) not in (None, '') for key in ('broker_url', 'result_backend')
             ):
                 raise _deny()
-            redis_values = qualify_redis_payload(_read(config, 'REDIS'))
+            redis_values = (
+                {name: native_values[name] for name in REDIS_KEYS} if native_values is not None
+                else qualify_redis_payload(_read(config, 'REDIS'))
+            )
             updates.update(redis_values)
             updates['CELERY'] = {
                 **celery,

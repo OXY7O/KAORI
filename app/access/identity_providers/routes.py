@@ -14,7 +14,6 @@ from app.access.authentication.identity_provider.catalog import (
     provider_definition,
 )
 from app.access.authentication.identity_provider.configuration import (
-    apply_identity_provider_configuration,
     validate_identity_provider,
 )
 from app.access.authentication.identity_provider.credential_source import credential_source
@@ -43,11 +42,14 @@ from app.access.identity_providers.provisioning_proof import (
 from app.access.identity_providers.registration_proof import issue_registration_proof, verify_registration_proof
 from app.access.identity_providers.repository import get_identity_provider
 from app.access.identity_providers.service import (
+    IdentityProviderCredentialError,
     ProviderIdentityRebindError,
     assign_provider_role_choices,
     build_identity_provider_payload,
     commit_identity_projection,
     create_identity_provider,
+    database_credential_candidate,
+    legacy_credential_candidate,
     normalize_provider_filters,
     provider_default_role_assignment_error,
     rollback_identity_provider_transaction,
@@ -68,6 +70,7 @@ def _form_context(form: IdentityProviderForm, provider: IdentityProvider | None,
         'form': form,
         'provider': provider,
         'provider_options': configurable_provider_definitions(),
+        'legacy_credential': provider is not None and credential_source(provider) in {'env', 'openbao'},
         'selected_definition': selected_definition,
         **extra,
     }
@@ -122,12 +125,17 @@ def create():
             )
             return render_template('access/identity_providers/form.html', **_form_context(form, None))
         try:
-            provider = create_identity_provider(configuration_from_form(form))
+            provider = create_identity_provider(
+                configuration_from_form(form), service_secret=form.submitted_service_credential()
+            )
+        except (IdentityProviderCredentialError, ExternalProviderError, SsoProviderError, SsoAdmissionError):
+            rollback_identity_provider_transaction()
+            form.key.errors = [*form.key.errors, 'Credential validation failed. Re-enter the credential and test again.']
         except IntegrityError:
             form.key.errors = [*form.key.errors, 'Provider key already exists.']
         except SQLAlchemyError:
             rollback_identity_provider_transaction()
-            current_app.logger.exception('Failed to create identity provider configuration.')
+            current_app.logger.error('Failed to create identity provider configuration.')
             form.key.errors = [*form.key.errors, 'The provider could not be saved. Please retry.']
             identity_provider_feedback(
                 actor=actor,
@@ -161,6 +169,7 @@ def edit(provider_id: int):
     actor = cast(User, current_user)
     form = IdentityProviderForm()
     assign_provider_role_choices(form, actor=actor)
+    form.existing_credential = credential_source(provider) in {'database', 'openbao'}
     if request.method == 'GET':
         populate_form(form, provider)
     if form.validate_on_submit():
@@ -172,7 +181,11 @@ def edit(provider_id: int):
             return render_template('access/identity_providers/form.html', **_form_context(form, provider))
         revoked_identity_count = 0
         try:
-            _, revoked_identity_count = update_identity_provider(provider, configuration_from_form(form))
+            _, revoked_identity_count = update_identity_provider(
+                provider, configuration_from_form(form), service_secret=form.submitted_service_credential()
+            )
+        except (IdentityProviderCredentialError, ExternalProviderError, SsoProviderError, SsoAdmissionError):
+            form.key.errors = [*form.key.errors, 'Credential validation failed. Re-enter the credential and test again.']
         except ProviderIdentityRebindError as exc:
             if form.provider_key.data != provider.provider_key:
                 form.provider_key.errors = [*form.provider_key.errors, str(exc)]
@@ -182,7 +195,7 @@ def edit(provider_id: int):
             form.key.errors = [*form.key.errors, 'Provider key already exists.']
         except SQLAlchemyError:
             rollback_identity_provider_transaction()
-            current_app.logger.exception('Failed to update identity provider id %s.', provider.id)
+            current_app.logger.error('Failed to update identity provider id %s.', provider.id)
             form.key.errors = [*form.key.errors, 'The provider changes could not be saved. Please retry.']
             identity_provider_feedback(
                 actor=actor,
@@ -226,6 +239,7 @@ def test_configuration(provider_id: int | None = None):
     actor = cast(User, current_user)
     form = IdentityProviderForm()
     assign_provider_role_choices(form, actor=actor)
+    form.existing_credential = provider is not None and credential_source(provider) in {'database', 'openbao'}
     status = 'error'
     title = 'Connection Test Blocked'
     message = 'Complete the required provider fields before testing the current configuration.'
@@ -237,17 +251,18 @@ def test_configuration(provider_id: int | None = None):
         if role_error:
             form.default_role_id.errors = [*form.default_role_id.errors, role_error]
         else:
-            candidate = IdentityProvider()
-            apply_identity_provider_configuration(candidate, configuration_from_form(form))
             try:
-                if provider is not None and credential_source(provider) != 'env':
-                    raise ExternalProviderError(
-                        'Unsaved connection tests require separate credential qualification. '
-                        'Validate the committed provider instead.'
-                    )
-                message = validate_identity_provider(candidate)
-            except (ExternalProviderError, SsoProviderError, SsoAdmissionError) as exc:
-                title, message = 'Connection Test Failed', str(exc)
+                configuration = configuration_from_form(form)
+                secret = form.submitted_service_credential()
+                if provider is None or secret is not None or credential_source(provider) == 'database':
+                    database_credential_candidate(configuration, secret, provider)
+                    message = 'Provider configuration validated. Re-enter new credentials before saving.'
+                else:
+                    legacy_credential_candidate(configuration, provider, verify=True)
+                    message = 'Existing credential configuration validated.'
+            except (IdentityProviderCredentialError, ExternalProviderError, SsoProviderError, SsoAdmissionError):
+                rollback_identity_provider_transaction()
+                title, message = 'Connection Test Failed', 'Provider configuration or credential validation failed.'
             else:
                 status, title = 'success', 'Connection Test Passed'
                 if provider is None:
@@ -267,6 +282,9 @@ def test_configuration(provider_id: int | None = None):
         ),
         delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
     )
+    # PasswordField renders empty; also drop the submitted value from form state.
+    form.bind_password.data = None
+    form.client_secret.data = None
     return render_template(
         'access/identity_providers/form.html',
         **_form_context(form, provider, registration_proof=registration_proof),

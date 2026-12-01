@@ -12,8 +12,13 @@ KAORI | Environment setup
 Usage: ./kaori setup
        ./kaori COMMAND --environment staging|production --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
-Commands: prepare, prepare-recovery, report-publish, report-verify, report-stage, report-activate, archive-publish, archive-verify, archive-activate, ldap-publish, ldap-verify, preflight, install, start, stop, restart, doctor, registration-recover, backup,
-          restore, resume, resume-install, upgrade, rollback, stop-failed-upgrade
+Commands: prepare, prepare-recovery, preflight, install, start, stop, restart, doctor,
+          registration-recover, backup, restore, resume, resume-install, upgrade, rollback, stop-failed-upgrade
+Existing native candidate compatibility only (not normal fresh onboarding):
+          report-publish, report-verify, report-stage, report-activate,
+          archive-publish, archive-verify, archive-activate, ldap-publish, ldap-verify
+Fresh install uses Local storage; ordinary static credentials are configured
+in KAORI UI after qualification. Database S3 cutover is not yet admitted.
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
          --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
 Prepare-recovery: same prepare flags plus --checkpoint PATH --custody-dir PATH

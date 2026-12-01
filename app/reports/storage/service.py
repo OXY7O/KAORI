@@ -339,6 +339,24 @@ def get_report_storage_backend_status(
             source=source,
         )
 
+    if normalized_backend == 's3':
+        from app.artifact_storage.database_cutover import database_configuration_ready
+        from app.artifact_storage.service import storage_credential_source
+
+        selected_source = storage_credential_source('report')
+        # Cached success cannot override mismatched source, revision or trust.
+        if selected_source == 'unsupported' or (
+            selected_source == 'database' and not database_configuration_ready('report')
+        ):
+            return _cache_storage_status(normalized_backend, {
+                'backend': 's3', 'label': 'S3-compatible storage', 'configured': False,
+                'reachable': False, 'available': False, 'read_available': False, 'write_available': False,
+                'state': 'misconfigured', 'status': 'Needs Review', 'tone': 'amber', 'icon': 'cloud-off',
+                'title': 'Storage Credential Source Is Unqualified',
+                'description': 'Review the selected revision and approved storage destination.',
+                'action_label': 'Review Storage',
+            }, source=source)
+
     cache = _get_storage_status_cache()
     if not force and normalized_backend in cache:
         return cache[normalized_backend]
@@ -791,7 +809,9 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
         'artifact_summary': artifact_summary,
         'retention_policy': retention_policy,
         'configuration_source': (
-            'Environment / config.py + Internal OpenBao credentials'
+            'Deployment target + encrypted PostgreSQL credentials'
+            if backend_name == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database'
+            else 'Environment / config.py + Internal OpenBao credentials'
             if backend_name == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'openbao'
             else 'Environment / config.py'
         ),
@@ -819,6 +839,13 @@ def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str,
     """Worker-owned write, confirm and delete probe with a unique object key."""
     backend = get_active_report_storage_backend()
     backend_name = get_configured_storage_backend_name()
+    return verify_report_storage_backend(backend, backend_name, publish_readiness=publish_readiness)
+
+
+def verify_report_storage_backend(
+    backend: ArtifactStorageBackend, backend_name: str, *, publish_readiness: bool = False
+) -> dict[str, Any]:
+    """Reuse strong verification for isolated candidates without publishing active readiness."""
     test_key = f'reports/storage-verification/{uuid4().hex}.txt'
 
     with NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.txt', delete=False) as temp_file:

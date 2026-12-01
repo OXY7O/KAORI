@@ -38,6 +38,8 @@ from app.reports.schedules.routes import (
 )
 from app.reports.storage.routes import (
     publish_storage_candidate,
+    save_database_storage_candidate,
+    verify_database_storage_candidate,
     scan_storage_integrity,
     storage,
     storage_verification_status,
@@ -330,5 +332,19 @@ reports_bp.add_url_rule(
     '/storage/publish-candidate',
     endpoint='publish_storage_candidate',
     view_func=publish_storage_candidate,
+    methods=['POST'],
+)
+
+
+reports_bp.add_url_rule(
+    '/storage/database-candidate',
+    endpoint='save_database_storage_candidate',
+    view_func=save_database_storage_candidate,
+    methods=['POST'],
+)
+reports_bp.add_url_rule(
+    '/storage/database-candidate/verify',
+    endpoint='verify_database_storage_candidate',
+    view_func=verify_database_storage_candidate,
     methods=['POST'],
 )

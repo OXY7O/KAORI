@@ -300,15 +300,15 @@ def test_review3_provider_header_guides_replace_static_input_helpers() -> None:
     assert 'form.tls_mode.errors' in ldap
     assert 'for error in field.errors' in ldap
     assert 'form.client_id.errors' in sso
-    assert 'form.client_secret_env.errors' in sso
+    assert 'form.client_secret.errors' in sso
     assert 'data-admission-help' in sso
     assert 'data-jit-off-note' in sso
     assert 'form.jit_enabled.errors' in sso
     assert 'form.admission_values.errors' in sso
-    assert 'KAORI resolves the secret at runtime' in sso
+    assert 'KAORI encrypts it at rest and never displays it again' in sso
     assert '{query} is escaped before substitution' in ldap
     assert 'TLS Mode: choose encrypted LDAPS or StartTLS; plaintext is not available in this form.' in ldap
-    assert 'Bind Password Environment Variable: only its name; no secret value is persisted.' in ldap
+    assert 'Bind Password: write-only service credential, encrypted at rest.' in ldap
     for source in (form, ldap, sso):
         assert 'whitespace-nowrap' not in source
 

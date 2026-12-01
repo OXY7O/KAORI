@@ -12,7 +12,6 @@
     const admissionField = form.querySelector('[data-admission-policy-field]')
     const admissionLabel = form.querySelector('[data-admission-label]')
     const admissionHelp = form.querySelector('[data-admission-help]')
-    const clientSecretInput = form.querySelector('[data-client-secret-input]')
     const browserCallback = page.querySelector('[data-browser-callback]')
     const callbackKey = page.querySelector('[data-callback-key]')
     const keyInput = form.querySelector('#key')
@@ -32,12 +31,13 @@
             : 'Complete Test Connection before saving'
         if (registrationStatus)
             registrationStatus.textContent = verified
-                ? 'Connection Verified — configuration ready to save.'
+                ? 'Configuration tested — re-enter the credential before saving.'
                 : 'Connection Test Required — test this configuration before saving.'
     }
     const invalidateRegistrationTest = (event) => {
         if (!registrationProof) return
-        if (['csrf_token', 'connection_test_proof'].includes(event.target?.name)) return
+        // The server revalidates submitted secrets on Save; the proof covers configuration only.
+        if (['csrf_token', 'connection_test_proof', 'bind_password', 'client_secret'].includes(event.target?.name)) return
         registrationProof.value = ''
         syncRegistrationGate()
     }
@@ -100,8 +100,6 @@
         if (admissionHelp)
             admissionHelp.textContent =
                 option?.dataset.admissionHelp || 'Values are evaluated by the selected admission policy.'
-        if (clientSecretInput)
-            clientSecretInput.placeholder = option?.dataset.clientSecretPlaceholder || 'KAORI_IDP_CLIENT_SECRET'
         if (browserTitle)
             browserTitle.textContent = option
                 ? `${option.dataset.providerLabel} Application`
