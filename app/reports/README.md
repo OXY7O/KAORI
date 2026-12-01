@@ -74,6 +74,8 @@ The shared `components/section_intro.html` macro owns the two outer section head
 
 Generic helper callouts are avoided on the Overview. Operational interpretation uses `Operational Reading`, while export guidance is expressed as an `Output Contract` boundary. Planned Server/VM and HCI coverage is definition-owned in `app/definitions/catalogs/reports/coverage.yaml`; the Overview service must not embed future report catalogs as Python literals.
 
+The #5780 visual refinement retains the three independent Overview cards and shared section introductions. Operational Posture uses a dynamic indicator count, contextual Guide, compact metrics and explicit UTC/all-time cohort reading; Estate uses a domain count, publication Guide, naturally wrapping domain evidence and shared compact role-free snapshot tiles (default tile behavior unchanged). Contracts & Automation uses a full-width three-indicator strip, peer family panels and a compact boundary without duplicated values. Existing statuses, permission scopes, incident evidence and publication rules remain authoritative. Executable and browser QA remain required.
+
 The Overview deliberately does not repeat the Generated Reports artifact registry. Artifact browsing, row-level status, file size, and report-detail actions remain owned by `Reports -> Generated Reports`.
 
 Overview must not expose storage credentials, storage paths, retention configuration, cron definitions, or other configuration-level detail. Those remain owned by their dedicated Reports workspaces.

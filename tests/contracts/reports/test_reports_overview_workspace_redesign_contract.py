@@ -155,14 +155,14 @@ def test_estate_visual_density_reuses_evidence_tiles_and_preserves_readability()
     source = read(OVERVIEW / 'partials' / '_reporting_estate_capability.html')
 
     assert '{% import "components/operational_evidence_tile.html" as evidence_tile %}' in source
-    assert 'sm:line-clamp-2 sm:min-h-10' in source
+    assert 'sm:line-clamp-2 sm:min-h-10' not in source
     assert 'title="{{ domain.description }}"' in source
-    assert 'xl:whitespace-nowrap' in source
+    assert 'xl:whitespace-nowrap' not in source
     assert 'Published = registered contract + renderer; candidates cannot run.' in source
     assert 'data-artifact-family-tiles="true"' in source
     assert 'data-artifact-format-tiles="true"' in source
-    assert "evidence_tile.snapshot(item.label, item.value, item.icon, 'Retained family')" in source
-    assert "evidence_tile.snapshot(item.label, item.value, 'file-stack', 'Output format')" in source
+    assert "evidence_tile.snapshot(item.label, item.value, item.icon, none, compact=true)" in source
+    assert "evidence_tile.snapshot(item.label, item.value, 'file-stack', none, compact=true)" in source
     assert 'mt-auto pt-4' not in source
     assert 'Ready or archived artifacts.' in source
     assert 'Ready or archived artifacts retained in the reporting estate.' not in source
@@ -185,7 +185,7 @@ def test_overview_removes_floating_heading_icons_without_losing_operational_icon
 
     # Preserve icons that communicate report-domain identity or metric meaning.
     assert 'data-lucide="{{ domain.icon }}"' in estate
-    assert "evidence_tile.snapshot(item.label, item.value, item.icon, 'Retained family')" in estate
+    assert "evidence_tile.snapshot(item.label, item.value, item.icon, none, compact=true)" in estate
     assert 'data-lucide="{{ group.icon }}"' in contracts
 
 
@@ -213,3 +213,31 @@ def test_overview_is_not_an_artifact_registry_or_configuration_page() -> None:
         'Reporting Capability',
     ):
         assert forbidden not in combined
+
+
+def test_overview_compact_metadata_and_automation_values_have_one_owner() -> None:
+    from jinja2 import Environment
+
+    partials = OVERVIEW / 'partials'
+    posture = read(partials / '_reporting_operational_posture.html')
+    estate = read(partials / '_reporting_estate_capability.html')
+    contracts = read(partials / '_reporting_contracts_automation.html')
+    component = read(ROOT / 'app/templates/components/operational_evidence_tile.html')
+
+    for source, guide in (
+        (posture, 'reporting-operational-posture-guide'),
+        (estate, 'reporting-estate-capability-guide'),
+        (contracts, 'reporting-contracts-automation-guide'),
+    ):
+        Environment().parse(source)
+        assert source.count(f"info_tip.render('{guide}'") == 1
+        assert 'table_label.count_text(' in source
+    Environment().parse(component)
+    assert 'macro snapshot(label, value, icon, role, compact=false)' in component
+    assert '{% if compact %}' in component
+    assert 'data-reporting-automation-indicators="full-width"' in contracts
+    assert 'md:grid-cols-2' in contracts
+    for value in ('available_contracts', 'active_schedules', 'total_schedules', 'custom_templates'):
+        assert contracts.count(f'payload.automation_summary.{value}') == 1
+    assert "'Retained family'" not in estate
+    assert "'Output format'" not in estate
