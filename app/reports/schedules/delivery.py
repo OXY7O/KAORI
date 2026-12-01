@@ -24,6 +24,7 @@ def get_scheduler_context(
         },
         {
             'label': 'Reports Worker',
+            'compact_description': '',
             'description': str(worker_context['description']),
             'status': str(worker_context['label']),
             'tone': str(worker_context['tone']),
