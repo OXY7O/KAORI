@@ -47,9 +47,9 @@
             header_badge=table_label.status_indicator_label(access_overview.overall_status_label, access_overview.overall_status_tone),
             body_classes='bg-surface-page p-4 sm:p-5'
             ) %}
-            <div class="grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                 {% for workspace in access_overview.workspaces %}
-                    <article class="group flex min-w-0 flex-col rounded-xl border border-outline-default bg-surface-card transition hover:border-outline-strong">
+                    <article class="group flex min-w-0 flex-col rounded-xl border border-outline-default bg-surface-card transition hover:border-outline-strong md:row-span-5 md:grid md:grid-rows-subgrid md:gap-y-0">
                         <div class="flex flex-wrap items-start justify-between gap-2 px-4 pt-4">
                             <div class="flex min-w-0 items-start gap-3">
                                 <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
@@ -62,7 +62,7 @@
                             </div>
                             {{ table_label.status_indicator_label(workspace.status_label, workspace.status_tone) }}
                         </div>
-                        <p class="flex-1 px-4 pt-2 text-xs leading-5 text-content-secondary">{{ workspace.description }}</p>
+                        <p class="px-4 pt-2 text-xs leading-5 text-content-secondary">{{ workspace.description }}</p>
                         <dl class="mt-3 grid grid-cols-1 divide-y divide-outline-subtle border-y border-outline-subtle sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                             {% for icon, label, value, full_label in workspace.metrics %}
                                 <div class="flex min-w-0 flex-col px-3 py-2.5">
@@ -81,7 +81,7 @@
                             {% endfor %}
                         </dl>
                         <p class="px-4 pt-3 text-xs leading-5 text-content-muted">{{ workspace.supporting_text }}</p>
-                        <div class="mt-auto flex flex-wrap items-center justify-end gap-2 px-4 pb-4 pt-3">
+                        <div class="mt-auto flex flex-wrap items-end justify-end gap-2 px-4 pb-4 pt-3 md:mt-0">
                             {{ section_link_button.render(url_for(workspace.action_endpoint) , workspace.action_label, icon='arrow-right') }}
                         </div>
                     </article>

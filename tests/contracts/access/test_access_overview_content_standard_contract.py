@@ -19,8 +19,9 @@ def test_access_overview_workspace_posture_matches_kaori_operational_card_gramma
     assert 'workspace.metrics' in template
     assert 'workspace.supporting_text' in template
     assert 'workspace.boundary_label' not in template
-    assert 'grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3' in template
+    assert 'grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3' in template
     assert 'workspace.grid_classes' not in template
+    assert 'md:row-span-5 md:grid md:grid-rows-subgrid md:gap-y-0' in template
 
 
 def test_access_overview_metric_labels_preserve_local_super_admin_semantics() -> None:
@@ -89,7 +90,7 @@ def test_access_overview_uses_uniform_geometry_for_any_permission_scope() -> Non
     template = read('app/templates/access/overview/index.html')
     assert '_workspace_grid_classes' not in presentation
     assert 'col-span' not in template.split('Workspace Posture', 1)[1].split('Access Boundaries', 1)[0]
-    assert 'grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3' in template
+    assert 'grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3' in template
 
 
 def test_access_overview_explains_permission_scoped_control_boundaries() -> None:
@@ -281,3 +282,23 @@ def test_full_access_scope_has_six_sidebar_ordered_workspaces() -> None:
     assert result['overall_status_label'] == 'Informational'
     assert result['attention_workspace_count'] == 0
     assert result['workspaces'][-1]['status_label'] == 'Available'
+
+
+def test_permission_supporting_copy_preserves_dynamic_counts_and_drift_review() -> None:
+    import ast
+    from typing import Any
+
+    source = ast.parse(read('app/access/overview/presentation.py'))
+    function = next(
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_permission_supporting_text'
+    )
+    namespace: dict[str, Any] = {'Any': Any}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), '<permission-copy>', 'exec'), namespace)
+    supporting = namespace['_permission_supporting_text']
+    assert supporting({'drift_count': 0, 'role_mappings': 192, 'unused_contracts': 5}) == (
+        '192 role-permission mappings; 5 unassigned contracts.'
+    )
+    assert supporting({'drift_count': 0, 'role_mappings': 1, 'unused_contracts': 1}) == (
+        '1 role-permission mapping; 1 unassigned contract.'
+    )
+    assert 'RBAC convergence workflow after review' in supporting({'drift_count': 2})
