@@ -501,6 +501,7 @@ def test_wizard_footer_actions_compose_shared_button_variants_and_keep_js_visibi
         assert token in runtime
     assert 'min-h-9 items-center justify-center' not in footer
 
+
 def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_aligned() -> None:
     from jinja2 import Environment
 
