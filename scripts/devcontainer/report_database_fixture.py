@@ -1,0 +1,178 @@
+"""Run only in the isolated Report database qualification container (#5788)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import boto3
+from botocore.config import Config
+from cryptography.fernet import Fernet
+from flask import Flask
+from sqlalchemy import text
+
+from app.artifact_storage.database_cutover import candidate_digest, latest_candidate
+from app.commands.report_credentials import verify_database_runtime
+from app.extensions.db import db
+from app.models.report import ReportStorageCandidate
+from app.reports.storage.database_candidate import build_candidate_backend, save_candidate
+from app.reports.storage.service import (
+    build_report_download_path,
+    get_report_storage_backend_for_uri,
+    save_report_file,
+    verify_report_storage_backend,
+)
+
+ROOT = Path('/tmp/kaori-report-fixture')
+ENDPOINT = 'https://fixture-s3:9000'
+BUCKET = 'fixture-reports'
+PREFIX = 'reports'
+
+
+def require(condition: bool) -> None:
+    if not condition:
+        raise ValueError('Fixture contract failed')
+
+
+def mark(name: str) -> None:
+    print(name + '=PASS', flush=True)
+
+
+def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
+    app = Flask(__name__)
+    source = 'database' if revision else 'env'
+    # Synthetic process declarations only; no inherited deployment config.
+    for key in ('AWS_CA_BUNDLE', 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+                'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+                'ARCHIVE_S3_DATABASE_REVISION', 'ARCHIVE_S3_CREDENTIAL_SOURCE'):
+        os.environ.pop(key, None)
+    os.environ['REPORT_S3_CREDENTIAL_SOURCE'] = source
+    os.environ['REPORT_S3_DATABASE_REVISION'] = revision
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI=(
+            'postgresql+psycopg2://fixture:' + inputs['db_password'] + '@fixture-db:5432/fixture'
+        ),
+        INTEGRATION_CREDENTIAL_KEY_SOURCE='env',
+        INTEGRATION_CREDENTIAL_KEY=inputs['encryption_key'],
+        REPORT_STORAGE_BACKEND=backend,
+        REPORT_S3_CREDENTIAL_SOURCE=source,
+        REPORT_S3_DATABASE_REVISION=revision,
+        REPORT_S3_ENDPOINT_URL=ENDPOINT,
+        REPORT_S3_BUCKET=BUCKET,
+        REPORT_S3_REGION='us-east-1',
+        REPORT_S3_PREFIX=PREFIX,
+        REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_CA_BUNDLE=str(ROOT / 'ca.crt'),
+        REPORT_LOCAL_STORAGE_DIR=str(ROOT / 'local'),
+        REPORT_DOWNLOAD_CACHE_DIR=str(ROOT / 'cache'),
+        ARCHIVE_STORAGE_BACKEND='local',
+        ARCHIVE_S3_BUCKET='',
+        REDIS_URL='',
+    )
+    db.init_app(app)
+    return app
+
+
+def main() -> None:
+    stage = 'FIXTURE_INPUT'
+    try:
+        inputs = json.load(sys.stdin)
+        require(set(inputs) == {'db_password', 'access_key', 'secret_key'})
+        require(all(isinstance(v, str) and v.isalnum() and 16 <= len(v) <= 64 for v in inputs.values()))
+        inputs['encryption_key'] = Fernet.generate_key().decode('ascii')
+        require((ROOT / 'ca.crt').is_file())
+        stage = 'REAL_PROVIDER_SETUP'
+        client = boto3.client(
+            's3', endpoint_url=ENDPOINT, region_name='us-east-1',
+            aws_access_key_id=inputs['access_key'], aws_secret_access_key=inputs['secret_key'],
+            verify=str(ROOT / 'ca.crt'),
+            config=Config(s3={'addressing_style': 'path'}, connect_timeout=2, read_timeout=3,
+                          retries={'total_max_attempts': 1}),
+        )
+        client.create_bucket(Bucket=BUCKET)
+        app = make_app(inputs, 'local')
+        payload = b'KAORI synthetic report artifact ' + uuid4().hex.encode()
+        source = ROOT / 'source.txt'
+        source.write_bytes(payload)
+        stage = 'ENCRYPTED_POSTGRESQL'
+        with app.app_context():
+            # Only this fresh fixture table; never migrate an existing database.
+            ReportStorageCandidate.__table__.create(db.engine)
+            revision = save_candidate({
+                'revision': '', 'endpoint_url': ENDPOINT, 'bucket': BUCKET,
+                'region': 'us-east-1', 'prefix': PREFIX, 'force_path_style': 'true',
+                'access_key_id': inputs['access_key'], 'secret_access_key': inputs['secret_key'],
+            })
+            db.session.commit()
+            raw = db.session.execute(text(
+                'SELECT access_key_id, secret_access_key FROM report_storage_candidates'
+            )).one()
+            require(all(isinstance(v, str) and v.startswith('enc:v1:') for v in raw))
+            require(inputs['access_key'] not in raw[0] and inputs['secret_key'] not in raw[1])
+            mark(stage)
+            stage = 'LOCAL_ARTIFACT'
+            local_uri = save_report_file(source, 'local-first.txt', content_type='text/plain').uri
+            require(local_uri.startswith('local:'))
+            require(build_report_download_path(local_uri).read_bytes() == payload)
+            mark(stage)
+            stage = 'REAL_S3_CANDIDATE_READBACK'
+            backend = build_candidate_backend(revision)
+            result = verify_report_storage_backend(backend, 's3', require_readback=True)
+            require(result.get('verified') is True and result.get('readback_verified') is True
+                    and result.get('cleanup_confirmed') is True)
+            # Fixture-only proof after real I/O; does not qualify the canonical job transaction.
+            proof = candidate_digest('report', revision)
+            row = latest_candidate(ReportStorageCandidate)
+            require(row is not None and row.revision == revision)
+            row.verified_target_digest = proof
+            db.session.commit()
+            mark(stage)
+        stage = 'S3_WRITE_AND_LOCAL_READ'
+        with make_app(inputs, 's3', revision).app_context():
+            require(verify_database_runtime(revision) == proof)
+            s3_uri = save_report_file(source, 's3-first.txt', content_type='text/plain').uri
+            require(s3_uri.startswith('s3:'))
+            require(build_report_download_path(local_uri).read_bytes() == payload)
+            require(build_report_download_path(s3_uri).read_bytes() == payload)
+            mark(stage)
+        stage = 'LOCAL_WRITE_RETAINED_S3_READ'
+        with make_app(inputs, 'local', revision).app_context():
+            require(verify_database_runtime(revision, retained_reader=True) == proof)
+            rollback_uri = save_report_file(source, 'local-after.txt', content_type='text/plain').uri
+            require(rollback_uri.startswith('local:'))
+            for uri in (local_uri, s3_uri, rollback_uri):
+                require(build_report_download_path(uri).read_bytes() == payload)
+            mark(stage)
+        stage = 'WRONG_REVISION_DENIED'
+        wrong = uuid4().hex
+        with make_app(inputs, 'local', wrong).app_context():
+            try:
+                get_report_storage_backend_for_uri(s3_uri)
+            except RuntimeError as exc:
+                require(str(exc) == 'Database storage credential source is unavailable or unqualified.')
+            else:
+                raise ValueError('Wrong revision unexpectedly resolved')
+            mark(stage)
+        stage = 'ARTIFACT_CLEANUP'
+        with make_app(inputs, 'local', revision).app_context():
+            from app.reports.storage.service import parse_report_storage_uri
+
+            for uri in (local_uri, s3_uri, rollback_uri):
+                _, key = parse_report_storage_uri(uri)
+                backend = get_report_storage_backend_for_uri(uri)
+                backend.delete(key)
+                require(not backend.exists(key))
+            require(not client.list_objects_v2(Bucket=BUCKET).get('Contents'))
+            client.delete_bucket(Bucket=BUCKET)
+            mark(stage)
+        mark('REPORT_DATABASE_ADAPTER_QUALIFICATION')
+    except Exception:
+        print('REPORT_DATABASE_ADAPTER_QUALIFICATION=FAIL stage=' + stage, flush=True)
+        raise SystemExit(1) from None
+
+
+if __name__ == '__main__':
+    main()
