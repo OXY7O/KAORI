@@ -1,6 +1,7 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/pagination.html" as pagination_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% import "components/table_registry.html" as registry_ui %}
 {% set filters = lifecycle.history_filters %}
@@ -19,7 +20,21 @@
             <div class="flex items-start gap-3">
                 <span class="{{ table_ui.block_icon_classes() }}"><i data-lucide="history" class="h-5 w-5"></i></span>
                 <div>
-                    <h2 class="{{ table_ui.block_title_classes() }}">Archive History</h2>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h2 class="{{ table_ui.block_title_classes() }}">Archive History</h2>
+                        {{ table_label.metadata_label(table_label.count_text(pager.total, 'Archive'), icon='list-filter') }}
+                        {{ info_tip.render('data-lifecycle-archive-history-guide',
+                                           'Archive History',
+                                           'Review committed archive artifacts and recorded cleanup outcomes, not individual archived records.',
+                                           items=[
+                                           'The archive count follows the current filters across all result pages.',
+                                           'Archive data and manifest verification are required before eligible cleanup; failed or partial outcomes remain visible.',
+                                           'Download and verification actions require their existing permissions and source admission. Administrative Audit Event bundles are not downloadable here.',
+                                           'Lifecycle policy and archive evidence stay in Data Lifecycle. Worker runtime, retries, and cancellation remain canonical in Jobs & Executions.'
+                                           ],
+                                           placement='right',
+                                           variant='guide') }}
+                    </div>
                     <p class="{{ table_ui.block_description_classes() }}">Review verified archive artifacts and cleanup evidence across managed KAORI data domains.</p>
                 </div>
             </div>

@@ -100,3 +100,7 @@ behavior. Related authority: foundation #2889, archive child #2890,
 source-security and retention policy #2891, verified compaction and
 permissioned archive lookup #2892. DevContainer functional/security UAT
 and official gates remain pending.
+
+## Workspace indicators and contextual Guides (#5749, 2026-12-01)
+
+Framed workspace navigation displays the permission-scoped enabled-policy count on Retention Policies and the existing failed/purge-failed archive attention count on Archive History only when nonzero. Both come from the common lifecycle context, not filtered results or live probes. Archive Storage has no tab indicator because its authoritative posture is loaded only in that view; the existing right-side storage status remains authoritative. Archive History uses a filtered archive total metadata label and contextual Guide; Archive Storage uses Storage Contract metadata and contextual Guide. The domain rail footer retains Execution Boundary, accessible context and permission-scoped Jobs & Executions link but no Guide trigger, superseding the Data Lifecycle-specific placement in #2961/#3102/#3888; the nine policy Guides and Jobs Configuration footer are unchanged. The archive Guides preserve artifact verification, candidate isolation and Jobs execution ownership. No change to archive eligibility, source authorization, cleanup admission, storage probes, queries, routes or HTMX. Actual browser and executable validation remain required.

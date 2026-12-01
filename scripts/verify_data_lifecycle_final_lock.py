@@ -146,6 +146,18 @@ def main() -> int:
 
     domain_workspace = read('app/templates/platform_operations/data_lifecycle/partials/_domain_workspace.html')
     storage = read('app/templates/platform_operations/data_lifecycle/partials/_storage.html')
+    archive_history_header = read('app/templates/platform_operations/data_lifecycle/partials/_history.html')
+    if (
+        "lifecycle.enabled_domain_count ~ ' Enabled'" not in index
+        or "lifecycle.failed_archive_total ~ ' Attention' if lifecycle.failed_archive_total else none" not in index
+        or 'info_tip.render(' in index
+        or 'data-lifecycle-execution-boundary-description' not in index
+        or "table_label.metadata_label(table_label.count_text(pager.total, 'Archive')" not in archive_history_header
+        or "info_tip.render('data-lifecycle-archive-history-guide'" not in archive_history_header
+        or "table_label.metadata_label('Storage Contract', icon='hard-drive')" not in storage
+        or "info_tip.render('data-lifecycle-archive-storage-guide'" not in storage
+    ):
+        errors.append('Data Lifecycle must retain scoped tab indicators, archive Guides and compact boundary footer')
     for required in (
         'components/loading_bar.html',
         "loading_bar.render('data-lifecycle-policy-loading'",

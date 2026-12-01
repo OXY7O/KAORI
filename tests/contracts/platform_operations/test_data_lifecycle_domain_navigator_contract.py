@@ -22,7 +22,7 @@ def test_navigator_template_has_valid_jinja_and_keeps_shared_workspace() -> None
     assert 'components/framed_workspace_tabs.html' in source
     assert 'framed_workspace_tabs.render_navigation(' in source
     assert 'components/table_label.html' in source
-    assert 'components/info_tip.html' in source
+    assert 'components/info_tip.html' not in source
     assert 'xl:grid-cols-12 xl:items-stretch' in source
     assert 'xl:col-span-4' in source
     assert '<main class="min-w-0 xl:col-span-8">' in source
@@ -74,12 +74,11 @@ def test_mobile_disclosure_has_readable_no_js_fallback() -> None:
     assert 'x-cloak' not in source
 
 
-def test_execution_boundary_uses_canonical_guide_and_permission_scoped_jobs_link() -> None:
+def test_execution_boundary_keeps_accessible_context_and_permission_scoped_jobs_link() -> None:
     source = read()
-    assert "info_tip.render('data-lifecycle-execution-boundary'," in source
-    guide = source.split("info_tip.render('data-lifecycle-execution-boundary',", 1)[1].split('}}', 1)[0]
-    assert "variant='guide'" in guide
-    assert "placement='top'" in guide
+    assert 'info_tip.render(' not in source
+    assert 'id="data-lifecycle-execution-boundary-description" class="sr-only"' in source
+    assert 'aria-describedby="data-lifecycle-execution-boundary-description"' in source
     assert 'Lifecycle policy and archive evidence stay in Data Lifecycle.' in source
     assert 'Execution Boundary' in source
     assert "{% if current_user.has_permission('jobs.view') %}" in source
@@ -131,21 +130,20 @@ def test_compact_footer_and_search_are_anchored_above_and_below_only_list() -> N
     list_end = left.index('</nav>')
     footer = left.index('<footer class="flex shrink-0 items-center')
     assert search < list_start < list_end < footer
-    assert "info_tip.render('data-lifecycle-execution-boundary'," in left
+    assert 'info_tip.render(' not in left
+    assert 'data-lifecycle-execution-boundary-description' in left
     assert "current_user.has_permission('jobs.view')" in left
     assert 'xl:overflow-y-auto' not in left[:list_start]
     assert 'xl:overflow-y-auto' not in left[list_end:]
 
 
-def test_boundary_footer_top_placement_uses_canonical_viewport_safe_controller() -> None:
-    source = read()
+def test_archive_guides_use_canonical_viewport_safe_controller() -> None:
+    history = (INDEX.parent / 'partials/_history.html').read_text(encoding='utf-8')
+    storage = (INDEX.parent / 'partials/_storage.html').read_text(encoding='utf-8')
     controller = (ROOT / 'app/static/js/info_tips.js').read_text(encoding='utf-8')
-    assert "placement='top'" in source
-    assert "const preferAbove = placement === 'top'" in controller
-    assert 'triggerRect.top - triggerGap - previewRect.height' in controller
-    assert 'if (preferAbove && top < viewportMargin)' in controller
-    assert 'top = triggerRect.bottom + triggerGap' in controller
-    assert "const openDialog = root.closest('dialog[open]')" in controller
+    for template in (history, storage):
+        assert "placement='right'" in template
+        assert "variant='guide'" in template
     assert "document.addEventListener('focusin'" in controller
     assert "document.addEventListener('pointerover'" in controller
     assert 'Math.max(top, viewportMargin)' in controller
