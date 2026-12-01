@@ -203,6 +203,13 @@ scoped read, wrong-certificate and cross-scope/admin denial, renewal beyond
 initial TTL and a new accessor after revocation, and removes only its own
 container. Only sanitized stage results are printed. The final marker is
 `DISPOSABLE_PROXY_QUALIFICATION=PASS`; any failed stage blocks progression.
+A direct positive certificate-login control precedes Proxy startup. On failure,
+`PROXY_DIAGNOSTIC` reports fixed categories only, followed by the exact failed
+stage (process exit, token lookup/contract, scoped read or forced-token denial).
+Raw provider logs, response bodies and tokens are never printed. The original
+2026-12-01 operator run passed pinned TLS provider and wrong-certificate denial
+but failed the combined `NATIVE_PROXY` stage; native qualification is not yet
+accepted. The refined diagnostic fixture must be executed again.
 
 This is a qualification candidate, not deployment configuration or actual
 renewable workload identity acceptance. Synthetic certificate generation
