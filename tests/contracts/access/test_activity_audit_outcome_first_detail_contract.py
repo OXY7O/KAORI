@@ -130,7 +130,7 @@ def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(
             'failure_context': context if attention else [],
             'user_label': 'KAORI System',
             'user_role': 'System Runtime',
-            'target_name': 'Session Security',
+            'target_name': 'Production <target> ' + 'x' * 180,
             'target_type': 'Security Control',
             'created_at': '2026-12-01',
             'created_label': 'Recorded',
@@ -140,6 +140,12 @@ def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(
         }
     )
     assert 'data-resource-detail-header' in html
+    assert 'data-kaori-summary-layout="balanced"' in html
+    assert html.count('line-clamp-1') == 1
+    full_target = html.split('data-activity-full-target-name', 1)[1].split('</dd>', 1)[0]
+    assert 'Production &lt;target&gt; ' + 'x' * 180 in full_target
+    assert 'line-clamp' not in full_target
+    assert '<target>' not in html
     assert 'data-activity-audit-context' in html
     assert 'Trace References' in html
     assert ('data-activity-outcome="recorded"' in html) is attention
