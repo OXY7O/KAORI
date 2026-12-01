@@ -96,7 +96,7 @@ def test_failed_preflight_denies_mutation(local_target):
 def test_remote_context_denied(local_target):
     root, capture, run = local_target
     capture.side_effect = ['tcp://remote.invalid:2376']
-    with pytest.raises(migrate.MigrationError, match='local Unix'):
+    with pytest.raises(migrate.MigrationError, match='local Docker context'):
         migrate.migrate(root, check=False)
     run.assert_not_called()
 
@@ -147,3 +147,52 @@ def test_compose_permission_error_is_sanitized(monkeypatch):
     with pytest.raises(migrate.MigrationError, match='Permission denied') as error:
         migrate.capture(['docker'], {}, 'Cannot resolve local Compose environment.')
     assert 'synthetic secret' not in str(error.value)
+
+
+@pytest.mark.parametrize('endpoint,windows,allowed', [
+    ('npipe:////./pipe/docker_engine', True, True),
+    ('npipe:////./pipe/dockerDesktopLinuxEngine', True, True),
+    ('npipe:////remote/pipe/docker_engine', True, False),
+    ('npipe:////./pipe/unreviewed', True, False),
+    ('tcp://127.0.0.1:2375', True, False),
+    ('ssh://remote', True, False),
+    ('unix:///var/run/docker.sock', True, False),
+    ('npipe:////./pipe/docker_engine', False, False),
+    ('unix:///var/run/docker.sock', False, True),
+    ('unix://remote/socket', False, False),
+])
+def test_platform_docker_endpoint(endpoint, windows, allowed):
+    assert migrate.local_docker_endpoint(endpoint, windows=windows) is allowed
+
+
+def test_windows_preserves_unc_and_process_environment(monkeypatch):
+    key = migrate.BIND_KEYS[0]
+    value = r'\\wsl.localhost\Ubuntu\home\protected.json'
+    env = {key: value, 'COMPOSE_REMOVE_ORPHANS': 'true'}
+    normalize = Mock(side_effect=AssertionError('Windows must not convert UNC paths'))
+    monkeypatch.setattr(migrate, 'normalize_bind', normalize)
+    output = f'KAORI_DEV_RUNTIME_MODE=openbao\n{key}={value}\n'
+    actual = migrate.compose_environment(output, env, windows=True)
+    assert actual[key] == value
+    assert actual['COMPOSE_REMOVE_ORPHANS'] == 'false'
+    assert env['COMPOSE_REMOVE_ORPHANS'] == 'true'
+    normalize.assert_not_called()
+
+
+def test_windows_linux_engine_preflight(local_target, monkeypatch):
+    root, capture, run = local_target
+    monkeypatch.setattr(migrate, 'sys', Mock(platform='win32'))
+    capture.side_effect = ['npipe:////./pipe/dockerDesktopLinuxEngine', 'linux', '', '', 'db\nredis\n']
+    migrate.migrate(root, check=True)
+    assert capture.call_args_list[1].args[0] == ['docker', 'info', '--format', '{{.OSType}}']
+    assert run.call_count == 1
+    assert '--entrypoint' in run.call_args.args[0]
+
+
+def test_windows_container_engine_denied(local_target, monkeypatch):
+    root, capture, run = local_target
+    monkeypatch.setattr(migrate, 'sys', Mock(platform='win32'))
+    capture.side_effect = ['npipe:////./pipe/docker_engine', 'windows']
+    with pytest.raises(migrate.MigrationError, match='Linux containers'):
+        migrate.migrate(root, check=False)
+    run.assert_not_called()
