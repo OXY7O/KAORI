@@ -152,7 +152,9 @@ def candidate_qualification_digest(domain: str, row: Any) -> str:
     approved = row.approved_target_digest
     if approved is None:
         # Older generations remain eligible only through the original fence.
-        return qualification_digest(domain, row)
+        digest = qualification_digest(domain, row)
+        _require_independent_committed_target(domain, row)
+        return digest
     if _legacy_destination_declared(domain):
         # An inconsistent or revoked deployment target cannot be bypassed by
         # the committed snapshot while legacy destination declarations remain.
