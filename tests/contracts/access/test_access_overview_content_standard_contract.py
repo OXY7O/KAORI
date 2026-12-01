@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -13,12 +15,12 @@ def test_access_overview_workspace_posture_matches_kaori_operational_card_gramma
     assert "'Workspace Posture'" in template
     assert 'table_label.status_indicator_label(access_overview.overall_status_label' in template
     assert 'table_label.status_indicator_label(workspace.status_label, workspace.status_tone)' in template
-    assert 'Control {{' in template
+    assert 'Control {{' not in template
     assert 'workspace.metrics' in template
     assert 'workspace.supporting_text' in template
-    assert 'workspace.boundary_label' in template
-    assert 'grid gap-4 md:grid-cols-2 xl:grid-cols-6' in template
-    assert 'workspace.grid_classes' in template
+    assert 'workspace.boundary_label' not in template
+    assert 'grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3' in template
+    assert 'workspace.grid_classes' not in template
 
 
 def test_access_overview_metric_labels_preserve_local_super_admin_semantics() -> None:
@@ -45,7 +47,7 @@ def test_access_overview_metric_labels_preserve_local_super_admin_semantics() ->
         for key, value in zip(node.keys, node.values, strict=True)
         if isinstance(key, ast.Constant) and key.value == 'metrics'
     ]
-    assert len(metric_groups) == 5
+    assert len(metric_groups) == 6
     assert all(isinstance(group, ast.Tuple) and len(group.elts) == 3 for group in metric_groups)
     assert all(
         isinstance(metric, ast.Tuple) and len(metric.elts) == 4
@@ -59,6 +61,7 @@ def test_access_overview_composes_domain_owned_posture_contracts() -> None:
     for token in (
         'build_user_access_summary',
         'build_identity_provider_summary',
+        'build_authentication_security_summary',
         'build_roles_overview_summary',
         'build_permission_registry_summary',
         'get_activity_audit_summary',
@@ -81,12 +84,12 @@ def test_access_overview_composes_domain_owned_posture_contracts() -> None:
     assert "activity['attention_24h']" in presentation
 
 
-def test_access_overview_balances_five_workspace_cards_without_empty_quadrant() -> None:
+def test_access_overview_uses_uniform_geometry_for_any_permission_scope() -> None:
     presentation = read('app/access/overview/presentation.py')
-    assert 'def _workspace_grid_classes(workspace_count: int, index: int)' in presentation
-    assert 'if workspace_count == 5:' in presentation
-    assert "'xl:col-span-2' if index < 3 else 'xl:col-span-3'" in presentation
-    assert "workspace['grid_classes'] = _workspace_grid_classes(workspace_count, index)" in presentation
+    template = read('app/templates/access/overview/index.html')
+    assert '_workspace_grid_classes' not in presentation
+    assert 'col-span' not in template.split('Workspace Posture', 1)[1].split('Access Boundaries', 1)[0]
+    assert 'grid auto-rows-fr gap-4 md:grid-cols-2 xl:grid-cols-3' in template
 
 
 def test_access_overview_explains_permission_scoped_control_boundaries() -> None:
@@ -175,3 +178,106 @@ def test_access_overview_highlighted_descriptions_preserve_sources_and_rbac() ->
     assert "if summary['jit_policy_review']:" in source
     assert "summary['inactive_assigned_users']" in source
     assert "permission_summary['posture_tone']" in source
+
+
+@pytest.mark.parametrize('permission_allowed', [False, True])
+def test_authentication_security_summary_read_is_permission_scoped(permission_allowed: bool) -> None:
+    import ast
+    from typing import Any
+
+    source = ast.parse(read('app/access/overview/presentation.py'))
+    functions = [
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name != '_can'
+    ]
+    reads: list[str] = []
+
+    def security_summary() -> dict[str, str]:
+        reads.append('security')
+        return {
+            'mfa': 'Required · Privileged',
+            'bot': 'Disabled',
+            'login_protection': 'Monitor Only',
+            'posture_label': 'Controls Enabled',
+            'posture_tone': 'info',
+        }
+
+    namespace: dict[str, Any] = {
+        'Any': Any,
+        '_can': lambda permission: permission_allowed and permission == 'identity_providers.view',
+        'build_identity_provider_summary': lambda: {
+            'total': 0,
+            'enabled': 0,
+            'configured': 0,
+            'identity_links': 0,
+            'posture_label': 'Not Configured',
+            'posture_tone': 'unknown',
+        },
+        'build_authentication_security_summary': security_summary,
+    }
+    exec(compile(ast.Module(body=functions, type_ignores=[]), '<access-overview-scope>', 'exec'), namespace)
+    result = namespace['build_access_overview']()
+    assert reads == (['security'] if permission_allowed else [])
+    assert [row['key'] for row in result['workspaces']] == (
+        ['identity-providers', 'authentication-security'] if permission_allowed else []
+    )
+    assert result['workspace_count'] == (2 if permission_allowed else 0)
+    assert result['attention_workspace_count'] == 0
+    if permission_allowed:
+        assert result['workspaces'][1]['action_endpoint'] == 'access.authentication_security.index'
+        assert result['workspaces'][1]['metrics'][0][2] == 'Required · Privileged'
+
+
+def test_activity_attention_highlight_does_not_redefine_workspace_availability() -> None:
+    template = read('app/templates/access/overview/index.html')
+    assert "workspace.key == 'activity-audit' and label == 'Attention · 24H' and value > 0" in template
+    assert 'table_label.status_indicator_label(workspace.status_label, workspace.status_tone)' in template
+
+
+def test_full_access_scope_has_six_sidebar_ordered_workspaces() -> None:
+    import ast
+    from typing import Any
+
+    source = ast.parse(read('app/access/overview/presentation.py'))
+    functions = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name != '_can']
+    namespace: dict[str, Any] = {
+        'Any': Any,
+        '_can': lambda _permission: True,
+        'build_user_access_summary': lambda: {
+            'active': 4, 'total': 4, 'external': 1, 'active_super_admins': 1,
+            'access_review': 0, 'posture_label': 'Ready', 'posture_tone': 'normal',
+        },
+        'build_identity_provider_summary': lambda: {
+            'total': 1, 'enabled': 1, 'configured': 1, 'identity_links': 1,
+            'enabled_incomplete': 0, 'jit_policy_review': 0,
+            'posture_label': 'Enabled', 'posture_tone': 'normal',
+        },
+        'build_authentication_security_summary': lambda: {
+            'mfa': 'Optional', 'bot': 'Disabled', 'login_protection': 'Monitor Only',
+            'posture_label': 'Controls Enabled', 'posture_tone': 'info',
+        },
+        'build_roles_overview_summary': lambda: {
+            'active_roles': 5, 'system_roles': 5, 'custom_roles': 0,
+            'baseline_drift_count': 0, 'inactive_assigned_users': 0,
+            'posture_label': 'Ready', 'posture_tone': 'normal',
+        },
+        'build_permission_registry_summary': lambda: {
+            'canonical_permissions': 72, 'control_modules': 20, 'drift_count': 0,
+            'role_mappings': 192, 'unused_contracts': 5,
+            'posture_label': 'Synchronized', 'posture_tone': 'normal',
+        },
+        'get_activity_audit_summary': lambda: {
+            'events_24h': 29, 'attention_24h': 15, 'actors_24h': 2,
+            'posture_label': 'Available', 'posture_tone': 'normal',
+        },
+    }
+    exec(compile(ast.Module(body=functions, type_ignores=[]), '<access-overview-full>', 'exec'), namespace)
+    result = namespace['build_access_overview']()
+    assert [row['label'] for row in result['workspaces']] == [
+        'Users', 'Identity Providers', 'Authentication Security', 'Roles', 'Permissions', 'Activity Audit'
+    ]
+    assert result['workspace_count'] == 6
+    assert len(result['boundaries']) == 4
+    assert all(len(row['metrics']) == 3 for row in result['workspaces'])
+    assert result['overall_status_label'] == 'Informational'
+    assert result['attention_workspace_count'] == 0
+    assert result['workspaces'][-1]['status_label'] == 'Available'

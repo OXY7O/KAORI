@@ -102,6 +102,7 @@ def main() -> int:
     for required in (
         'build_user_access_summary',
         'build_identity_provider_summary',
+        'build_authentication_security_summary',
         'build_roles_overview_summary',
         'build_permission_registry_summary',
         'get_activity_audit_summary',

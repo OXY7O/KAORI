@@ -174,11 +174,13 @@ def test_selected_tab_is_allowlisted_to_prevent_untrusted_template_selection() -
 
 def test_security_tab_indicators_use_same_committed_modes_as_page_context() -> None:
     route = source('app/access/authentication_security/__init__.py')
-    assert 'tab_badges = _security_tab_badges(mfa_mode, bot_mode, lockout_mode)' in route
+    assert 'tab_badges = security_tab_badges(mfa_mode, bot_mode, lockout_mode)' in route
     assert "'mfa_policy_mode': mfa_mode" in route
     assert "'bot_mode': bot_mode" in route
     assert "'lockout_mode': lockout_mode" in route
     assert 'tab_badges.get(key)' in route
+    assert 'security_summary = security_policy_summary(mfa_mode, bot_mode, lockout_mode)' in route
+    assert "'security_summary': security_summary" in route
 
 
 def test_framed_server_badges_match_integration_client_geometry_and_active_state() -> None:
