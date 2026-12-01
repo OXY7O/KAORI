@@ -245,3 +245,43 @@ automatic rotation from this review primitive. Native exact policy and
 disposable qualification remain pending; server roster/activation is a
 separate boundary. Executable checks are deferred to consolidated staging
 admission by the maintainer.
+
+### Independent custody and readiness candidate (#5604 / #5690)
+
+The Development host custody helper compares the exact admitted Docker
+project/service, container identity, read-only bind source and actual
+mounted bytes with the protected current file. The daemon-native source
+must be independently admitted for the host path (including WSL path
+translation); it must not be inferred from the inspect response. No Docker
+socket is mounted in an application container. The host helper is not an
+operator job launcher or a transport between host and operator network.
+
+Canonical registration custody is a separate trusted application DB
+transaction holding the exact bundled row lock. Require a private native
+accessor and independent generation reference for registration as well as
+file readers; a committed row ID by itself is not a generation reference.
+Initial receipt adoption and successor receipt publication must be
+separately qualified. Do not expose the decrypted row outside operator
+custody or grant a worker the inspection token.
+
+The candidate `kaori-runtime-expiry-check.hcl` permits only lookup-self
+and four exact native role lookup paths. It is not installed by bootstrap
+or attached to a runtime role. An existing policy with the same name must
+be explicitly reviewed and compared; no automatic replacement.
+
+Lifetime readiness aggregates complete independently expected active
+consumer evidence, preserving unknown, expired, rotation-due and healthy
+states. A missing registration or reader cannot be silently excluded.
+This is a source-level readiness contract, not durable committed evidence
+or a CLI activation permit. Host-to-operator orchestration, receipt
+custody/adoption, native policy admission, committed observation storage
+and notification delivery remain pending. No change to current CLI
+behavior or existing accepted functional UAT.
+
+For the consolidated staging candidate, reuse prior accepted Setup CLI
+fresh/start/stop/recovery and Development functional evidence where the
+exact affected boundary is unchanged. Requalify the changed lifetime
+boundary, including actual generation replacement, failure/recovery and
+optional activation. Do not repeat unrelated MinIO or Archive migration
+operations. Kubespray design/review can proceed separately without
+asserting Setup lifetime admission or promoting an unqualified release.
