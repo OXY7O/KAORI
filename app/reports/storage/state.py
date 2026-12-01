@@ -73,7 +73,7 @@ def _database_profile_parts() -> tuple[str, ...]:
     return (
         'report-database-readiness-v1', source, str(config.get(revision_key) or ''),
         str(os.getenv(revision_key) or ''),
-        *(str(config.get(key) or '') for key in (
+        *(str(config.get(key, '')) for key in (
             'REPORT_STORAGE_BACKEND', 'REPORT_LOCAL_STORAGE_DIR', 'REPORT_S3_ENDPOINT_URL',
             'REPORT_S3_BUCKET', 'REPORT_S3_REGION', 'REPORT_S3_PREFIX', 'REPORT_S3_FORCE_PATH_STYLE',
             'REPORT_S3_CA_BUNDLE',
@@ -109,7 +109,7 @@ def get_storage_config_fingerprint(backend_name: str) -> str:
     if database_parts:
         # No ENV credential material or native selectors contribute to database identity.
         parts = (normalized, *database_parts)
-    if normalized == 's3' and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
+    if not database_parts and normalized == 's3' and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
         parts = (*parts, os.getenv('KAORI_REPORT_NATIVE_S3_CA', ''))
     digest = hashlib.sha256('\x1f'.join(parts).encode('utf-8')).hexdigest()
     return digest[:16]
