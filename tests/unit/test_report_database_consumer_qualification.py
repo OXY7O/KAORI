@@ -1,0 +1,132 @@
+"""Operator CLI qualification of Report database storage; no provider I/O."""
+
+from importlib import import_module
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from flask import Flask
+
+from app.artifact_storage import database_cutover as cutover
+from app.commands import report_credentials as command
+from app.reports.storage import database_candidate, health
+
+REVISION = 'a' * 32
+PROOF = 'b' * 64
+
+
+@pytest.fixture
+def app(monkeypatch):
+    app = Flask(__name__)
+    app.cli.add_command(command.report_credentials_store)
+    app.config.update(REPORT_STORAGE_BACKEND='local', REPORT_S3_DATABASE_REVISION='')
+    for domain in ('REPORT', 'ARCHIVE'):
+        for mode in ('ACTIVE', 'CANDIDATE'):
+            monkeypatch.delenv(f'KAORI_{domain}_NATIVE_{mode}', raising=False)
+    return app
+
+
+@pytest.fixture
+def initial(monkeypatch):
+    row = SimpleNamespace(revision=REVISION, verified_target_digest=PROOF)
+    monkeypatch.setattr(command, 'credential_source', lambda: 'env')
+    monkeypatch.setattr(database_candidate, 'require_candidate_target', Mock())
+    monkeypatch.setattr(cutover, 'latest_candidate', Mock(return_value=row))
+    monkeypatch.setattr(cutover, 'generation_verified', Mock(return_value=True))
+    monkeypatch.setattr(cutover, 'qualification_digest', Mock(return_value=PROOF))
+    monkeypatch.setattr(health, 'build_storage_artifact_summary', Mock(return_value={
+        'reports_with_files': 2, 'local_reports': 2, 's3_reports': 0,
+    }))
+    scalar = Mock(side_effect=[None, None])
+    monkeypatch.setattr(import_module('app.extensions.db'), 'db', SimpleNamespace(
+        session=SimpleNamespace(scalar=scalar),
+    ))
+    return scalar
+
+
+def test_initial_preflight_returns_exact_proof(app, initial):
+    with app.app_context():
+        assert command.verify_database_initial(REVISION) == PROOF
+    assert initial.call_count == 2
+
+
+@pytest.mark.parametrize('failure', [
+    'backend', 'source', 'native', 'revision', 'proof', 'inventory', 'job', 'generating', 'changed',
+])
+def test_initial_preflight_fails_closed(app, initial, monkeypatch, failure):
+    if failure == 'backend':
+        app.config['REPORT_STORAGE_BACKEND'] = 's3'
+    elif failure == 'source':
+        monkeypatch.setattr(command, 'credential_source', lambda: 'unsupported')
+    elif failure == 'native':
+        monkeypatch.setenv('KAORI_ARCHIVE_NATIVE_ACTIVE', 'true')
+    elif failure == 'revision':
+        cutover.latest_candidate.return_value.revision = 'c' * 32
+    elif failure == 'proof':
+        cutover.generation_verified.return_value = False
+    elif failure == 'inventory':
+        health.build_storage_artifact_summary.return_value = {
+            'reports_with_files': 2, 'local_reports': 1, 's3_reports': 1,
+        }
+    elif failure == 'job':
+        initial.side_effect = [1]
+    elif failure == 'generating':
+        initial.side_effect = [None, 1]
+    elif failure == 'changed':
+        cutover.qualification_digest.side_effect = [PROOF, 'c' * 64]
+    with app.app_context(), pytest.raises(ValueError):
+        command.verify_database_initial(REVISION)
+
+
+@pytest.mark.parametrize('failure', [None, 'source', 'revision', 'changed', 'unverified', 'decrypt'])
+def test_runtime_qualification(app, monkeypatch, failure):
+    app.config.update(REPORT_STORAGE_BACKEND='s3', REPORT_S3_DATABASE_REVISION=REVISION)
+    monkeypatch.setattr(command, 'credential_source', lambda: 'unsupported' if failure == 'source' else 'database')
+    digest = Mock(side_effect=[PROOF, 'c' * 64 if failure == 'changed' else PROOF])
+    resolve = Mock(return_value=('synthetic-access', 'synthetic-secret'))
+    if failure == 'decrypt':
+        resolve.side_effect = RuntimeError('unqualified')
+    monkeypatch.setattr(cutover, 'candidate_digest', digest)
+    monkeypatch.setattr(cutover, 'resolve_database_pair', resolve)
+    monkeypatch.setattr(cutover, 'database_configuration_ready', lambda _: failure != 'unverified')
+    if failure == 'revision':
+        app.config['REPORT_S3_DATABASE_REVISION'] = 'c' * 32
+    with app.app_context():
+        if failure is None:
+            assert command.verify_database_runtime(REVISION) == PROOF
+            resolve.assert_called_once_with('report')
+        else:
+            with pytest.raises((ValueError, RuntimeError)):
+                command.verify_database_runtime(REVISION)
+            if failure in {'source', 'revision'}:
+                resolve.assert_not_called()
+
+
+def test_cli_requires_revision_and_sanitizes_failure(app, monkeypatch):
+    verify = Mock(side_effect=ValueError('synthetic-private-value'))
+    monkeypatch.setattr(command, 'verify_database_initial', verify)
+    runner = app.test_cli_runner()
+    result = runner.invoke(args=['report-credentials-store', '--action', 'verify-database-initial'])
+    assert result.exit_code != 0
+    verify.assert_not_called()
+    result = runner.invoke(args=['report-credentials-store', '--action', 'verify-database-initial',
+                                 '--revision', REVISION])
+    assert result.exit_code != 0
+    assert 'synthetic-private-value' not in result.output
+    assert 'PASS' not in result.output
+
+
+def test_cli_outputs_metadata_only_and_preserves_native_runtime(app, monkeypatch):
+    monkeypatch.setattr(command, 'verify_database_runtime', Mock(return_value=PROOF))
+    monkeypatch.setattr(command, 'selector', Mock(return_value=(1, 2)))
+    native = Mock()
+    monkeypatch.setattr(command, 'resolve_runtime_credentials', native)
+    runner = app.test_cli_runner()
+    result = runner.invoke(args=['report-credentials-store', '--action', 'verify-database-runtime',
+                                 '--revision', REVISION])
+    assert result.exit_code == 0
+    assert result.output.strip() == f'REPORT_DATABASE_RUNTIME=PASS revision={REVISION} proof={PROOF}'
+    native.assert_not_called()
+    result = runner.invoke(args=['report-credentials-store'])
+    assert result.exit_code == 0
+    native.assert_called_once_with()
