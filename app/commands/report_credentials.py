@@ -162,7 +162,8 @@ def verify_database_retained_estate(revision: str, *, require_s3: bool = False) 
     saw_s3 = False
     for uri, size in rows:
         backend, key = parse_report_storage_uri(uri)
-        if uri != f'{backend}:{key}' or any(part in ('', '.', '..') for part in key.split('/')):
+        if (uri != f'{backend}:{key}' or '\\' in key
+                or any(part in ('', '.', '..') for part in key.split('/'))):
             raise ValueError('Noncanonical retained reference.')
         if backend == 's3':
             saw_s3 = True
