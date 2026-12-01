@@ -36,11 +36,11 @@
 {% macro inactive_badge_classes() -%}
     bg-kaori-soft text-kaori-primary dark:text-kaori-accent
 {%- endmacro %}
-{% macro render(tabs, prefix='workspace', aria_label='Workspace Sections') -%}
-    <nav class="{{ rail_classes() }}"
+{% macro render(tabs, prefix='workspace', aria_label='Workspace Sections', header=false) -%}
+    <nav class="{{ rail_classes(header) }}"
          aria-label="{{ aria_label }}"
          data-kaori-tab-variant="integrated-workspace">
-        <div class="flex min-w-max gap-2"
+        <div class="flex min-w-max {{ 'gap-1' if header else 'gap-2' }}"
              role="tablist"
              aria-label="{{ aria_label }}">
             {% for tab in tabs %}
@@ -56,9 +56,9 @@
                        aria-controls="{{ prefix }}-panel-{{ tab_key }}"
                        :aria-selected="activeTab === '{{ tab_key }}' ? 'true' : 'false'"
                        :tabindex="activeTab === '{{ tab_key }}' ? '0' : '-1'"
-                       :class="activeTab === '{{ tab_key }}' ? '{{ active_classes() }}' : '{{ inactive_classes() }}'"
+                       :class="activeTab === '{{ tab_key }}' ? '{{ header_active_classes() if header else active_classes() }}' : '{{ header_inactive_classes() if header else inactive_classes() }}'"
                        data-kaori-tab-fallback="server-navigation"
-                       class="{{ item_classes() }}"
+                       class="{{ header_item_classes() if header else item_classes() }}"
                        @click.prevent="setTab('{{ tab_key }}')"
                        @keydown.arrow-right.prevent="moveTab('{{ tab_key }}', 1, '{{ prefix }}')"
                        @keydown.arrow-left.prevent="moveTab('{{ tab_key }}', -1, '{{ prefix }}')"
@@ -66,7 +66,7 @@
                        @keydown.end.prevent="moveTab('{{ tab_key }}', 'end', '{{ prefix }}')">
                         <i data-lucide="{{ tab_icon }}" class="h-4 w-4" aria-hidden="true"></i>
                         <span>{{ tab_label }}</span>
-                        {% if tab_badge is not none and tab_badge != '' %}
+                        {% if not header and tab_badge is not none and tab_badge != '' %}
                             <span id="{{ prefix }}-tab-count-{{ tab_key }}"
                                   class="{{ badge_classes() }}"
                                   :class="activeTab === '{{ tab_key }}' ? '{{ active_badge_classes() }}' : '{{ inactive_badge_classes() }}'">{{ tab_badge }}</span>
@@ -79,8 +79,8 @@
                             aria-controls="{{ prefix }}-panel-{{ tab_key }}"
                             :aria-selected="activeTab === '{{ tab_key }}' ? 'true' : 'false'"
                             :tabindex="activeTab === '{{ tab_key }}' ? '0' : '-1'"
-                            :class="activeTab === '{{ tab_key }}' ? '{{ active_classes() }}' : '{{ inactive_classes() }}'"
-                            class="{{ item_classes() }}"
+                            :class="activeTab === '{{ tab_key }}' ? '{{ header_active_classes() if header else active_classes() }}' : '{{ header_inactive_classes() if header else inactive_classes() }}'"
+                            class="{{ header_item_classes() if header else item_classes() }}"
                             @click="setTab('{{ tab_key }}')"
                             @keydown.arrow-right.prevent="moveTab('{{ tab_key }}', 1, '{{ prefix }}')"
                             @keydown.arrow-left.prevent="moveTab('{{ tab_key }}', -1, '{{ prefix }}')"
@@ -88,7 +88,7 @@
                             @keydown.end.prevent="moveTab('{{ tab_key }}', 'end', '{{ prefix }}')">
                         <i data-lucide="{{ tab_icon }}" class="h-4 w-4" aria-hidden="true"></i>
                         <span>{{ tab_label }}</span>
-                        {% if tab_badge is not none and tab_badge != '' %}
+                        {% if not header and tab_badge is not none and tab_badge != '' %}
                             <span id="{{ prefix }}-tab-count-{{ tab_key }}"
                                   class="{{ badge_classes() }}"
                                   :class="activeTab === '{{ tab_key }}' ? '{{ active_badge_classes() }}' : '{{ inactive_badge_classes() }}'">{{ tab_badge }}</span>

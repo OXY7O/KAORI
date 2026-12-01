@@ -46,7 +46,7 @@ Selection is semantic, not aesthetic. A fifth style is not created to change col
 
 Use Tab Style 1 for operational dashboards and other peer workspace domains where the tab bar is part of the workspace hierarchy. Under Sidebar v2.1, route-level level-3 peers inside one capability also use this style so navigation stays aligned with the workspace rather than floating.
 
-For server-rendered peer workspaces that need URL persistence, use `render_navigation()` as the canonical URL-backed workspace contract. Do not duplicate tab styling or introduce a second page-local state owner.
+For server-rendered peer workspaces that need URL persistence, use `render_navigation()` as the canonical URL-backed workspace contract. For page-owned client-side peers above the Hero, use `render(..., header=true)` with the same shared header band and visual tokens, retaining the existing Alpine controller. Do not duplicate tab styling or introduce a second page-local state owner.
 
 ## Tab Style 2 — Framed Workspace Tabs
 

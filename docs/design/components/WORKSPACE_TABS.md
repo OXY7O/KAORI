@@ -41,7 +41,7 @@ Use this style when each tab represents a peer view of the same resource scope, 
 {{ workspace_tabs.render(tabs, prefix='kubernetes-dashboard') }}
 ```
 
-The owning page supplies `activeTab`, `setTab()`, and `moveTab()` state and renders panels with matching IDs.
+The owning page supplies `activeTab`, `setTab()`, and `moveTab()` state and renders panels with matching IDs. For a page-owned above-Hero peer navigator that must retain client-side switching, use `render(..., header=true)` inside `header_band_classes()` with `data-kaori-page-navigation-header`. Kubernetes Administration retains its Alpine state, keyboard semantics, URL state and lazy HTMX hydration. Both client and server header modes share the same class macros and suppress supplementary badges; local mode remains the default.
 
 ## Server-owned route mode
 
@@ -65,7 +65,7 @@ This is the canonical KAORI treatment for route-level level-3 navigation under S
 ## Visual contract
 
 - full-width shell-surface header band for level-3 route navigation, a single bottom divider, no enclosing rounded rail or individual tab borders/shadows;
-- Level-3 route navigation (`header=true`) uses compact rounded controls, 44px minimum interaction height, existing Lucide icons, fixed medium-weight text to prevent width changes when switching routes, and a single soft Violet selected surface without an underline;
+- Above-Hero peer navigation (`header=true` on either renderer) uses compact rounded controls, 44px minimum interaction height, existing Lucide icons, fixed medium-weight text to prevent width changes when switching routes, and a single soft Violet selected surface without an underline;
 - Level-3 peers display only the icon and route name; no count, posture, status, or supplementary label. Inactive controls remain transparent with restrained hover. The existing badge tuple position is retained for compatibility but never rendered in header mode;
 - local integrated workspace tabs retain their existing active underline, typography and optional badges;
 - horizontal overflow on narrow viewports, natural labels, existing focus indicators and theme tokens;

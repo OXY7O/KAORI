@@ -41,7 +41,7 @@ The lock freezes presentation and interaction contracts. Backend behavior may ev
 
 ### Kubernetes Administration
 
-- `Overview` and `Secret Reveal` use shared Framed Workspace Tabs.
+- `Overview` and `Secret Reveal` use shared Integrated Workspace Tabs in above-Hero Minimal Focus header mode (`workspace_tabs.render(..., header=true)` and `header_band_classes()`, #5752). Local workspace controls remain unchanged.
 - Selecting Secret Reveal may lazily hydrate its workspace through HTMX.
 - Namespace filter/pagination context is preserved through HTMX requests.
 - Namespace policy mutation stays explicit and auditable; no automatic policy mutation is introduced by filtering or navigation.

@@ -324,7 +324,12 @@ def test_header_integrated_navigation_preserves_page_owned_boundaries() -> None:
     assert notification.index('workspace_tabs.header_band_classes()') < notification.index('page_hero.shell_classes()')
     assert "hx_target='#notification-channels-workspace'" in notification
     assert "hx_select='#notification-channels-workspace'" in notification
-    for source in (notification, lifecycle):
+    kubernetes_admin = _read('app/templates/platform_operations/kubernetes/index.html')
+    assert kubernetes_admin.index('workspace_tabs.header_band_classes()') < kubernetes_admin.index('page_hero.shell_classes()')
+    assert 'workspace_tabs.render(' in kubernetes_admin
+    assert 'kubernetes:load-secret-reveal from:window once' in kubernetes_admin
+    assert 'window.history.replaceState' in kubernetes_admin
+    for source in (notification, lifecycle, kubernetes_admin):
         assert 'workspace_tabs.header_band_classes()' in source
         assert 'data-kaori-page-navigation-header' in source
         assert 'header=true' in source
@@ -377,3 +382,47 @@ def test_retired_hero_navigation_pilot_has_no_remaining_shared_hooks() -> None:
     assert 'hero=true' not in notification
     assert 'page_hero.shell_classes()' in notification
     assert notification.index('workspace_tabs.render_navigation(') < notification.index('page_hero.shell_classes()')
+
+
+
+def test_client_header_navigation_shares_server_minimal_focus_without_changing_local_tabs() -> None:
+    from jinja2 import Environment
+
+    component = Environment(autoescape=True).from_string(_read('app/templates/components/workspace_tabs.html')).module
+    tabs = [
+        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+        ('secret-reveal', 'Secret Reveal', 'scan-eye', 'Review Required'),
+    ]
+    header = component.render(tabs, prefix='admin', header=True)
+    local = component.render(tabs, prefix='local')
+    for classes in (component.rail_classes(True), component.header_item_classes(),
+                    component.header_active_classes(), component.header_inactive_classes()):
+        assert str(classes) in header
+    assert 'min-w-max gap-1' in header
+    assert 'border-b-2' not in header and 'border-kaori-primary' not in header
+    assert 'Review Required' not in header and '-tab-count-' not in header
+    assert 'href="/overview"' in header and 'data-kaori-tab-fallback="server-navigation"' in header
+    assert 'role="tablist"' in header and 'aria-controls="admin-panel-secret-reveal"' in header
+    assert '@keydown.arrow-right.prevent' in header and '@keydown.home.prevent' in header
+    assert 'setTab(' in header and 'moveTab(' in header
+    assert 'border-b-2' in local and 'Review Required' in local
+    assert 'local-tab-count-secret-reveal' in local
+
+
+def test_direct_above_hero_integrated_tab_consumers_use_header_mode() -> None:
+    import re
+
+    templates = ROOT / 'app/templates'
+    offenders = []
+    for path in templates.rglob('*.html'):
+        if path.is_relative_to(templates / 'components') or path.is_relative_to(templates / 'layouts'):
+            continue
+        source = path.read_text(encoding='utf-8')
+        hero = re.search(r'page_hero\.(?:shell_classes|operational_dashboard)\(', source)
+        if not hero:
+            continue
+        before_hero = source[:hero.start()]
+        for call in re.finditer(r'\{\{\s*workspace_tabs\.(?:render|render_navigation)\(.*?\}\}', before_hero, re.DOTALL):
+            if 'header=true' not in call.group() or 'workspace_tabs.header_band_classes()' not in before_hero:
+                offenders.append(str(path.relative_to(ROOT)))
+    assert not offenders, f'Above-Hero integrated navigation must use shared header mode: {offenders}'
