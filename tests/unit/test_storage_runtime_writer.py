@@ -36,6 +36,8 @@ def test_local_writer_tracks_exact_keys_and_denies_other_reads(monkeypatch, tmp_
         assert stored.uri == 'local:reports/one'
         assert writer.binding()['object_keys'] == ['reports/one']
         assert writer.build_download_path(stored.object_key).read_bytes() == b'artifact'
+        with pytest.raises(ValueError, match='existing object'):
+            writer.save_file(source, 'reports/one')
         with pytest.raises(ValueError, match='outside'):
             writer.exists('reports/other')
         with pytest.raises(RuntimeError, match='deletion'):
@@ -61,4 +63,16 @@ def test_writer_denies_changed_epoch_before_io(monkeypatch, tmp_path):
     writer = runtime_writer.CommittedWriter('report', selection, 'a' * 32, 'b' * 64, backend, {})
     with pytest.raises(RuntimeError, match='authority changed'):
         writer.save_file(tmp_path / 'source', 'reports/one')
+    backend.save_file.assert_not_called()
+
+
+def test_writer_rejects_preexisting_object_before_upload(monkeypatch, tmp_path):
+    selection = RuntimeSelection('committed', 's3', 'a' * 32, 1)
+    monkeypatch.setattr(runtime_writer, 'runtime_selection', lambda *_: selection)
+    backend = Mock(backend_name='s3')
+    backend.exists.return_value = True
+    writer = runtime_writer.CommittedWriter('report', selection, 'a' * 32, 'b' * 64, backend, {'s3_prefix': 'reports'})
+    with pytest.raises(ValueError, match='existing object'):
+        writer.save_file(tmp_path / 'source', 'one.pdf')
+    backend.exists.assert_called_once_with('reports/one.pdf')
     backend.save_file.assert_not_called()

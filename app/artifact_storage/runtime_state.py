@@ -41,4 +41,7 @@ def require_legacy_runtime_open(connection: Connection, domain: str) -> RuntimeS
     ) != ('legacy', None, None, 'idle'):
         raise StorageRuntimeFenced('Storage runtime authority requires coordinated recovery.')
 
-    return RuntimeSelection('legacy', None, None, row['epoch'])
+    epoch = row['epoch']
+    if type(epoch) is not int or epoch < 0:
+        raise StorageRuntimeFenced('Storage runtime authority epoch is unqualified.')
+    return RuntimeSelection('legacy', None, None, epoch)

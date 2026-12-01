@@ -6,6 +6,7 @@ only; the coordinator must later admit committed operations explicitly.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -50,16 +51,27 @@ class CommittedWriter:
     ) -> StoredArtifact:
         self._require_open()
         require_scoped_key(object_key, '')
+        prefix = str(self.locator.get('s3_prefix') or '') if self.backend_name == 's3' else ''
+        expected_key = object_key if not prefix or object_key.startswith(prefix + '/') else f'{prefix}/{object_key}'
+        require_scoped_key(expected_key, prefix)
+        if expected_key in self._keys or self._backend.exists(expected_key):
+            raise ValueError('Committed writer refuses an existing object key.')
         if len(self._keys) >= 1000:
             raise ValueError('Committed artifact exceeds bounded object scope.')
         stored = self._backend.save_file(source_path, object_key, content_type=content_type, metadata=metadata)
         if (
             stored.backend != self.backend_name or stored.uri != f'{stored.backend}:{stored.object_key}'
-            or stored.object_key in self._keys or stored.size_bytes != source_path.stat().st_size
+            or stored.object_key != expected_key or stored.size_bytes != source_path.stat().st_size
         ):
             raise ValueError('Stored artifact evidence differs from the writer scope.')
         require_scoped_key(stored.object_key, '')
         self._keys.add(stored.object_key)
+        if self._domain == 'report':
+            # Report publication needs actual content readback, not upload acknowledgement.
+            downloaded = self.build_download_path(stored.object_key)
+            with source_path.open('rb') as original, downloaded.open('rb') as copied:
+                if hashlib.file_digest(original, 'sha256').digest() != hashlib.file_digest(copied, 'sha256').digest():
+                    raise ValueError('Committed report content readback differs.')
         return stored
 
     def binding(self) -> dict[str, Any]:

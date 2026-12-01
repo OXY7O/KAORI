@@ -77,7 +77,10 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
                     # Do not hold a read transaction open during provider I/O.
                     connection.commit()
                 token = _HELD.set(held | {domain})
-                selection_token = _SELECTIONS.set((*_SELECTIONS.get(), (domain, selection)) if selection is not None else _SELECTIONS.get())
+                selections = _SELECTIONS.get()
+                if selection is not None:
+                    selections = (*selections, (domain, selection))
+                selection_token = _SELECTIONS.set(selections)
                 exclusive_token = _EXCLUSIVE.set(exclusive)
                 try:
                     yield
