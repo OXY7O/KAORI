@@ -252,8 +252,9 @@ that exact entry. Do not edit the crontab concurrently. Status reports
 configuration, not successful execution; check actual subsequent native cycle
 evidence and host logs. The host and cron daemon must remain running (WSL
 shutdown suspends execution); no automatic production enablement. A stopped,
-sealed, mismatched or unqualified target cannot issue credentials. Failed
-cycles emit only a fixed redacted host log. Lock contention can also log a
+sealed, mismatched or unqualified target cannot issue credentials. Each scheduled tick emits a fixed redacted host log indicating command
+completion or blockage; completion is not proof of rotation. Failed
+cycles never log provider responses. Lock contention can also log a
 blocked tick. Use existing manual recovery for exceptional conditions; an
 already enrolled recovery needs explicit receipt reconciliation before resume.
 

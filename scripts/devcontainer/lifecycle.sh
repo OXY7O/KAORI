@@ -191,6 +191,7 @@ verify_registration() {
 }
 
 registration_operator_preflight() {
+    local phase="${1:-cycle}"
     require_same_source
     verify_peer_inactive
     verify_native_ready
@@ -198,8 +199,10 @@ registration_operator_preflight() {
       abort 'isolated native target with admitted UID 1000 required'
     [[ -z "$(git -C "$root" ls-files --others --exclude-standard)" ]] ||
       abort 'exact clean source required'
-    [[ ! -e "$state/worker-recreate-pending" && ! -L "$state/worker-recreate-pending" ]] ||
-      abort 'pending runtime replacement; no registration cycle'
+    if [[ "$phase" != status ]]; then
+      [[ ! -e "$state/worker-recreate-pending" && ! -L "$state/worker-recreate-pending" ]] ||
+        abort 'pending runtime replacement; no registration cycle'
+    fi
     # The explicit job uses the exact local Compose workspace image. Do
     # not permit a rebuilt tag to silently diverge from the installed runtime.
     workspace_id=$(docker_local ps -q --no-trunc --filter "label=com.docker.compose.project=$project" \
@@ -230,7 +233,7 @@ registration_operator_custody() {
 }
 
 registration_operator_status() {
-  registration_operator_preflight
+  registration_operator_preflight status
   registration_operator_custody
   "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
     --cluster-id "$cluster_id" --status
@@ -617,7 +620,11 @@ except Exception:
       shift
     fi
     [[ $# -eq 0 ]] || abort 'registration workload action takes no additional arguments'
-    registration_operator_preflight
+    if [[ "$action" = registration-workload-status ]]; then
+      registration_operator_preflight status
+    else
+      registration_operator_preflight
+    fi
     keys="$state/runtime-registration-keys"
     receipts="$state/runtime-registration-state"
     if [[ "$action" = registration-workload-enroll ]]; then
@@ -659,7 +666,7 @@ except Exception:
        "$(docker_local context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
       abort 'scheduled operation requires the default local Docker daemon'
     marker="# KAORI_REGISTRATION_SCHEDULE:$project"
-    entry="*/5 * * * * /usr/bin/env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin /bin/bash $root/kaori registration-cycle --project $project >/dev/null 2>&1 || /usr/bin/logger -t kaori-registration '$project cycle blocked; inspect registration-status' $marker"
+    entry="*/5 * * * * /usr/bin/env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin /bin/bash $root/kaori registration-cycle --project $project >/dev/null 2>&1 && /usr/bin/logger -t kaori-registration '$project cycle completed' || /usr/bin/logger -t kaori-registration '$project cycle blocked; inspect registration-status' $marker"
     read_crontab() {
       local output
       if output=$(LC_ALL=C crontab -l 2>&1); then
@@ -692,7 +699,7 @@ except Exception:
         abort 'actual completed registration replacement and healthy native lifetime required'
       confirm 'Confirm accepted isolated registration continuity, retirement and scheduler UAT; enable the host schedule'
       [[ -z "$managed" ]] || { echo 'REGISTRATION_SCHEDULE=CONFIGURED'; exit 0; }
-      updated=$(printf '%s\n%s\n' "$table" "$entry")
+      if [[ -n "$table" ]]; then updated=$(printf '%s\n%s\n' "$table" "$entry"); else updated="$entry"; fi
     else
       confirm 'Disable only this isolated target registration schedule'
       [[ -n "$managed" ]] || { echo 'REGISTRATION_SCHEDULE=DISABLED'; exit 0; }
