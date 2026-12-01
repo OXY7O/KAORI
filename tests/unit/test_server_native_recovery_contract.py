@@ -8,7 +8,7 @@ SERVER = ROOT / 'deploy/server'
 def test_checkpoint_excludes_raw_material_and_stops_source():
     source = (SERVER / 'native-recovery.sh').read_text()
     capture = source.split('capture_native_checkpoint() {', 1)[1].split('validate_native_checkpoint() {', 1)[0]
-    assert capture.index('--server-compare') < capture.index('drain')
+    assert capture.index('compare_startup_material') < capture.index('drain')
     assert capture.index('stop secret-store') < capture.index('pg_dump')
     assert 'app-config.sha256' in capture
     assert 'sha256sum -c --status' in capture

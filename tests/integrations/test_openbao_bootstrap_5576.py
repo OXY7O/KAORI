@@ -57,7 +57,7 @@ def test_existing_registration_missing_objects_fails_closed(monkeypatch):
 def test_registration_rotation_commits_before_old_native_retirement(monkeypatch):
     from app.integrations.secrets_management.secrets_pki.providers.openbao.service import OpenBaoConnectionInput
 
-    row = Mock(integration_instance_id=12)
+    row = Mock(integration_instance_id=12, auth_mount=bootstrap.REGISTRATION_MOUNT)
     previous = OpenBaoConnectionInput(
         'Internal', 'internal', bootstrap.ENDPOINT, 'fixture',
         bootstrap.REGISTRATION_MOUNT, 'fixture-role', 'old-secret',

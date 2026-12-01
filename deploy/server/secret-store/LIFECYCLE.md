@@ -57,9 +57,7 @@ For a stopped target at its recorded source:
     # Native status and unseal with retained original shares if sealed.
     bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-01
 
-No native init or fresh role/schema provisioning occurs. Expired or changed
-registration credentials block resume. After native unseal, an explicitly
-approved operator can replace only the existing registration SecretID:
+No native init or fresh role/schema provisioning occurs. Fresh JWT registration authenticates anew with the enrolled encrypted identity; an expired prior token is not a reason to rotate or prompt. An invalid or changed identity blocks resume. For legacy AppRole targets only, after native unseal, an explicitly approved operator can replace the existing registration SecretID:
 
     bash scripts/devcontainer/lifecycle.sh rotate-registration kaori-dev-fresh-01
 
@@ -225,7 +223,7 @@ local instance archive, exact source/project/provider/cluster receipts, the
 four startup version references and validated loopback port. It does not copy
 arbitrary application ENV, raw startup envelopes, infrastructure role passwords,
 root tokens or Shamir shares. Retired application secret assignments are rejected.
-The local delivery versions are not proof of live native KV readback. Additional
+For fresh JWT registrations, the existing checkpoint compare job reads every pinned startup KV version via the independent operator-only JWT identity before capture; it requires no root or issuer token. Its protected signing envelope is excluded from the local archive and its exact native KV version is recovered only through the independent disaster-recovery procedure. Legacy AppRole comparison remains a separately selected diagnostic path, not a fallback. The local delivery versions alone are not proof of live native KV readback. Additional
 non-secret configuration, original Shamir custody, independent audit evidence,
 infrastructure roots and external artifacts must be preserved separately.
 No Redis/broker replay. The checkpoint contains sensitive data, is owner-only
