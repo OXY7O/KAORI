@@ -267,7 +267,7 @@ def get_archive_download_path(
     *,
     kind: str = 'data',
 ) -> tuple[ArchiveArtifact, Path]:
-    artifact = db.session.get(ArchiveArtifact, archive_id)
+    artifact = db.session.get(ArchiveArtifact, archive_id, populate_existing=True)
     if artifact is None:
         raise LookupError('Archive record was not found.')
     if artifact.domain == 'audit_event':

@@ -84,3 +84,13 @@ def test_archive_reader_rejects_inconsistent_bound_reference(monkeypatch, field,
         with archive_storage._open_archive_reader(artifact):
             pytest.fail('Invalid reader opened')
     factory.assert_not_called()
+
+
+def test_bound_report_noncanonical_uri_is_rejected_before_open(monkeypatch):
+    report = SimpleNamespace(file_path='s3:/reports/example.pdf', storage_binding={'revision': 'x'})
+    factory = Mock()
+    monkeypatch.setattr(report_storage, 'open_bound_reader', factory)
+    monkeypatch.setattr(report_storage, 'storage_runtime_lock', lambda *_: nullcontext())
+    with pytest.raises(ValueError, match='not canonical'):
+        report_storage.build_report_record_download_path(report)
+    factory.assert_not_called()

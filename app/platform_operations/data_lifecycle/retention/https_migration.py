@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from flask import current_app
 from sqlalchemy import select, text
 
+from app.artifact_storage.runtime_lock import storage_operation
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.artifact_storage.service import build_artifact_storage_for_backend, build_storage_locator
 from app.extensions.db import db
@@ -125,6 +126,7 @@ def _object_evidence(row: ArchiveArtifact, prefix: str) -> list[tuple[str, int, 
     return result
 
 
+@storage_operation('archive')
 def migrate_archive_https(
     *,
     old_endpoint: str,

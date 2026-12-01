@@ -163,16 +163,15 @@ def generate_report_artifact(
 def get_download_file_path(
     report_id: int,
 ) -> tuple[bool, str, Path | None]:
-    report = db.session.get(Report, report_id)
-    if report is None:
-        return False, 'Report not found.', None
-    if report.status not in ['ready', 'archived']:
-        return False, 'Report is not ready or archived for download.', None
-    if not report.file_path:
-        return False, 'Report file path is not available.', None
-
     try:
         with storage_runtime_lock('report'):
+            report = db.session.get(Report, report_id, populate_existing=True)
+            if report is None:
+                return False, 'Report not found.', None
+            if report.status not in ['ready', 'archived']:
+                return False, 'Report is not ready or archived for download.', None
+            if not report.file_path:
+                return False, 'Report file path is not available.', None
             if report.storage_binding is None:
                 if not report_file_exists(report.file_path):
                     return False, 'Report file does not exist in configured storage.', None

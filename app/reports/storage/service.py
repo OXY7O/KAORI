@@ -673,6 +673,8 @@ def probe_report_record(report: Report) -> dict[str, Any]:
     backend_name = 'invalid'
     try:
         backend_name, key = parse_report_storage_uri(report.file_path or '')
+        if report.file_path != f'{backend_name}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
         with storage_runtime_lock('report'), open_bound_reader(
             'report', backend_name, report.storage_binding, object_keys=[key],
             cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
@@ -698,6 +700,8 @@ def build_report_record_download_path(report: Report) -> Path:
         if report.storage_binding is None:
             return build_report_download_path(report.file_path or '')
         backend_name, key = parse_report_storage_uri(report.file_path or '')
+        if report.file_path != f'{backend_name}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
         with open_bound_reader(
             'report', backend_name, report.storage_binding, object_keys=[key],
             cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
