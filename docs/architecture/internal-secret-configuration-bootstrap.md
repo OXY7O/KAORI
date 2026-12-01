@@ -184,6 +184,33 @@ startup protected files are sufficient until Agent delivery proves
 equivalent exact-version, permissions and recovery semantics. Kubernetes
 deployment is separate future qualification.
 
+### Disposable native Proxy qualification (#5756)
+
+From a trusted Linux/WSL Docker host, with the existing exact OpenBao 2.7.3
+image already available locally and host Python 3/OpenSSL installed, run:
+
+```bash
+python3 -m scripts.devcontainer.qualify_native_proxy
+```
+
+This operator-only fixture creates its own non-root, network-none,
+read-only-rootfs container; no host bind mounts, exposed ports, existing
+provider or deployment credentials. Its independent synthetic CA signs
+server, approved reader and negative-control certificates. OpenBao native
+certificate authentication and private loopback Proxy use the forced
+Auto-Auth token with no cache or token sink. The fixture requires exact
+scoped read, wrong-certificate and cross-scope/admin denial, renewal beyond
+initial TTL and a new accessor after revocation, and removes only its own
+container. Only sanitized stage results are printed. The final marker is
+`DISPOSABLE_PROXY_QUALIFICATION=PASS`; any failed stage blocks progression.
+
+This is a qualification candidate, not deployment configuration or actual
+renewable workload identity acceptance. Synthetic certificate generation
+and isolation checks do not prove the pinned binary behavior. Native
+execution, independently governed production-equivalent certificate
+replacement/revocation and protected-file recovery equivalence remain
+required before introducing a Proxy or Agent into KAORI runtime.
+
 Upstream:
 [Auto-Auth](https://openbao.org/docs/agent-and-proxy/autoauth/),
 [Proxy](https://openbao.org/docs/agent-and-proxy/proxy/),
