@@ -208,3 +208,36 @@ def test_template_action_groups_use_shared_semantic_button_variants() -> None:
     assert '<i data-lucide="arrow-up-right" class="h-4 w-4" aria-hidden="true"></i>' in template
     assert 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-kaori-primary' not in template
     assert 'bg-status-critical-soft px-4 text-xs font-semibold text-status-critical-text' not in template
+
+
+def test_template_governance_uses_compact_metrics_and_source_owned_status() -> None:
+    from jinja2 import Environment
+
+    template = read(TEMPLATE)
+    Environment().parse(template)
+    assert "table_label.count_text(governance_indicators|length, 'Indicator')" in template
+    assert 'for icon, label, value, helper in governance_indicators' in template
+    metrics = template.split('{% for icon, label, value, helper in governance_indicators %}', 1)[1]
+    metrics = metrics.split('{% endfor %}', 1)[0]
+    assert metrics.index('</div>') < metrics.index('{{ value }}') < metrics.index('{{ helper }}')
+    assert 'System templates are read-only; custom templates inherit canonical contracts.' in template
+    assert 'Customizations follow allowed formats and sections.' in template
+    assert 'Generate, Templates, and Schedules share one catalog.' in template
+    assert 'table_label.status_indicator_label(payload.posture.status_label, payload.posture.status_tone)' in template
+    assert 'payload.posture.protected_coverage_percent' in template
+
+
+def test_template_registry_external_intro_and_contextual_guide() -> None:
+    template = read(TEMPLATE)
+    intro = template.index("section_intro.render('Template Management'")
+    registry = template.index('id="templates-registry"')
+    assert intro < registry
+    assert 'components/section_intro.html' in template
+    assert 'components/info_tip.html' in template
+    assert template.count("info_tip.render('template-registry-guide'") == 1
+    assert template.index('table_label.result_count(payload.pagination.total_items)', registry) < template.index(
+        "info_tip.render('template-registry-guide'"
+    )
+    assert "variant='guide'" in template
+    assert 'registry_ui.filter_form(' in template
+    assert 'registry_ui.footer(' in template

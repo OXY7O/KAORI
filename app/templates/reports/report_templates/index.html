@@ -8,6 +8,8 @@
 {% import "reports/components/_record_detail_modal.html" as record_modal %}
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/action_button.html" as action_button %}
+{% import "components/section_intro.html" as section_intro %}
+{% import "components/info_tip.html" as info_tip %}
 {% block title %}Report Templates{% endblock title %}
 {% block dashboard_content %}
     {% set template_form = payload.edit_template or payload.create_form %}
@@ -52,6 +54,12 @@
                 </aside>
             </div>
         </section>
+        {% set governance_indicators = [
+                            ('layers-3', 'Catalog Contracts', payload.posture.catalog_count, 'Canonical report types'),
+                            ('shield-check', 'Protected System', payload.posture.system_count, 'Read-only baseline'),
+                            ('circle-check-big', 'Active Custom', payload.posture.active_custom_count, 'Reusable definitions'),
+                            ('file-pen-line', 'Draft Custom', payload.posture.draft_count, 'Awaiting activation')
+                            ] %}
         <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-template-posture="governance-v2">
             <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
@@ -59,8 +67,11 @@
                     <div class="flex min-w-0 items-start gap-3">
                         <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="shield-check" class="h-5 w-5"></i></span>
                         <div class="min-w-0">
-                            <h2 class="{{ table_ui.block_title_classes() }}">Template Governance Posture</h2>
-                            <p class="{{ table_ui.block_description_classes() }}">Protected system contracts define the reporting baseline; custom templates extend that baseline without creating a second report contract.</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="{{ table_ui.block_title_classes() }}">Template Governance Posture</h2>
+                                {{ table_label.metadata_label(table_label.count_text(governance_indicators|length, 'Indicator'), icon='layout-grid') }}
+                            </div>
+                            <p class="{{ table_ui.block_description_classes() }}">Review protected report contracts and governed custom template definitions.</p>
                         </div>
                     </div>
                     {{ table_label.status_indicator_label(payload.posture.status_label, payload.posture.status_tone) }}
@@ -72,12 +83,12 @@
                     <p class="text-xs font-semibold text-kaori-primary">Governance Contract</p>
                     <h3 id="template-governance-contract-title"
                         class="mt-1 text-lg font-semibold leading-7 text-content-primary">Protected Base. Governed Customization.</h3>
-                    <p class="mt-2 max-w-2xl text-sm leading-6 text-content-secondary">System templates remain read-only, while custom templates inherit canonical report types, supported formats, and section boundaries used by Generate Report and scheduling workflows.</p>
-                    <div class="mt-5 space-y-4" data-template-governance-guardrails="true">
+                    <p class="mt-2 max-w-2xl text-sm leading-6 text-content-secondary">System templates are read-only; custom templates inherit canonical contracts.</p>
+                    <div class="mt-4 space-y-3" data-template-governance-guardrails="true">
                         {% for icon, title, detail in [
                             ('lock-keyhole', 'System Templates Protected', 'Canonical templates cannot be edited or deleted.'),
-                            ('git-branch', 'Custom Templates Inherit Contracts', 'Customization stays inside the selected report type contract.'),
-                            ('refresh-cw', 'One Reporting Catalog', 'Generate, Templates, and Schedules consume the same report definitions.')
+                            ('git-branch', 'Custom Templates Inherit Contracts', 'Customizations follow allowed formats and sections.'),
+                            ('refresh-cw', 'One Reporting Catalog', 'Generate, Templates, and Schedules share one catalog.')
                             ] %}
                             <div class="flex items-start gap-3">
                                 <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
@@ -92,23 +103,16 @@
                 </section>
                 <section class="min-w-0 lg:col-span-7"
                          aria-label="Template Governance Metrics">
-                    <div class="grid grid-cols-2 gap-px bg-outline-subtle sm:grid-cols-4">
-                        {% for icon, label, value, helper in [
-                            ('layers-3', 'Catalog Contracts', payload.posture.catalog_count, 'Canonical report types'),
-                            ('shield-check', 'Protected System', payload.posture.system_count, 'Read-only baseline'),
-                            ('circle-check-big', 'Active Custom', payload.posture.active_custom_count, 'Reusable definitions'),
-                            ('file-pen-line', 'Draft Custom', payload.posture.draft_count, 'Awaiting activation')
-                            ] %}
-                            <article class="min-w-0 bg-surface-card px-4 py-5 sm:px-5">
-                                <div class="flex items-start justify-between gap-3">
-                                    <div class="min-w-0">
-                                        <p class="text-xs font-semibold text-content-muted">{{ label }}</p>
-                                        <p class="mt-2 text-xl font-semibold text-content-primary">{{ value }}</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ helper }}</p>
-                                    </div>
+                    <div class="grid grid-cols-2 gap-px bg-outline-subtle 2xl:grid-cols-4">
+                        {% for icon, label, value, helper in governance_indicators %}
+                            <article class="flex min-w-0 flex-col bg-surface-card px-4 py-4">
+                                <div class="flex min-w-0 flex-1 items-start justify-between gap-2">
+                                    <p class="min-w-0 text-xs font-semibold leading-5 text-content-muted">{{ label }}</p>
                                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                                           aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
                                 </div>
+                                <p class="mt-1 break-words text-xl font-semibold text-content-primary">{{ value }}</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">{{ helper }}</p>
                             </article>
                         {% endfor %}
                     </div>
@@ -124,7 +128,7 @@
                                 </div>
                                 {{ table_label.metadata_label(payload.posture.protected_coverage_percent ~ '%', 'shield-check') }}
                             </div>
-                            <p class="mt-2 text-xs leading-5 text-content-muted">Every canonical report type should have a protected system template before operators create reusable custom definitions.</p>
+                            <p class="mt-2 text-xs leading-5 text-content-muted">Each canonical report type requires a protected system template.</p>
                             {{ progress_bar.bar(payload.posture.protected_coverage_percent,
                                                         'mt-4 h-1.5 overflow-hidden rounded-full bg-surface-disabled',
                                                         'h-full rounded-full bg-kaori-primary',
@@ -146,10 +150,10 @@
                                 </div>
                                 {{ table_label.status_indicator_label(payload.posture.customization_label, payload.posture.customization_tone) }}
                             </div>
-                            <div class="mt-4 divide-y divide-outline-subtle border-y border-outline-subtle">
-                                <div class="flex items-center justify-between gap-4 py-3"><span class="text-xs font-semibold text-content-muted">Custom Templates</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.custom_count }}</span></div>
-                                <div class="flex items-center justify-between gap-4 py-3"><span class="text-xs font-semibold text-content-muted">Active</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.active_custom_count }}</span></div>
-                                <div class="flex items-center justify-between gap-4 py-3"><span class="text-xs font-semibold text-content-muted">Draft</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.draft_count }}</span></div>
+                            <div class="mt-3 divide-y divide-outline-subtle border-y border-outline-subtle">
+                                <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Custom Templates</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.custom_count }}</span></div>
+                                <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Active</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.active_custom_count }}</span></div>
+                                <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Draft</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.draft_count }}</span></div>
                             </div>
                             <p class="mt-3 text-xs leading-5 text-content-muted">Tip: Use custom templates only for reusable reporting defaults.</p>
                         </section>
@@ -157,6 +161,9 @@
                 </section>
             </div>
         </section>
+        {{ section_intro.render('Template Management',
+                                'Review canonical contracts and maintain reusable custom report definitions.',
+                                id='template-management-heading') }}
         <section id="templates-registry"
                  class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-template-registry="true">
@@ -168,6 +175,12 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="{{ table_ui.block_title_classes() }}">Template Registry</h2>
                                 {{ table_label.result_count(payload.pagination.total_items) }}
+                                {{ info_tip.render('template-registry-guide',
+                                                   'Template Registry',
+                                                   'Review protected system templates and reusable custom definitions. The result count follows the current filters across all pages.',
+                                                   items=['System templates are catalog-owned and cannot be edited or deleted.', 'Custom templates inherit their report type, supported formats and section boundaries.', 'Generate and Schedules use the same canonical report catalog; active custom definitions remain subject to existing permissions.'],
+                                                   placement='right',
+                                                   variant='guide') }}
                             </div>
                             <p class="{{ table_ui.block_description_classes() }}">Review protected system definitions and reusable custom report contracts.</p>
                         </div>
