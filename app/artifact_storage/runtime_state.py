@@ -4,6 +4,8 @@ The current consumers are still legacy adapters. No code may select a
 committed backend until a coordinated runtime adapter is admitted.
 """
 
+from dataclasses import dataclass
+
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
@@ -12,7 +14,15 @@ class StorageRuntimeFenced(RuntimeError):
     """Persistent authority does not permit the current runtime operation."""
 
 
-def require_legacy_runtime_open(connection: Connection, domain: str) -> None:
+@dataclass(frozen=True)
+class RuntimeSelection:
+    source: str
+    backend: str | None
+    revision: str | None
+    epoch: int
+
+
+def require_legacy_runtime_open(connection: Connection, domain: str) -> RuntimeSelection:
     """Check committed state on the lock-owning PostgreSQL session.
 
     The caller holds the shared advisory lock. A coordinator must obtain
@@ -23,10 +33,12 @@ def require_legacy_runtime_open(connection: Connection, domain: str) -> None:
     if domain not in {'report', 'archive'}:
         raise ValueError('Unsupported storage domain.')
     row = connection.execute(text(
-        'SELECT active_source, active_backend, active_revision, phase '
+        'SELECT active_source, active_backend, active_revision, phase, epoch '
         'FROM storage_runtime_authority WHERE domain = :domain',
     ), {'domain': domain}).mappings().one_or_none()
     if row is None or (
         row['active_source'], row['active_backend'], row['active_revision'], row['phase'],
     ) != ('legacy', None, None, 'idle'):
         raise StorageRuntimeFenced('Storage runtime authority requires coordinated recovery.')
+
+    return RuntimeSelection('legacy', None, None, row['epoch'])

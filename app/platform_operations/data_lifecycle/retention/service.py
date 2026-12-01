@@ -4,7 +4,7 @@ import json
 import logging
 import shutil
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import mkdtemp
@@ -21,7 +21,8 @@ from app.artifact_storage.service import (
     build_storage_locator,
     resolve_app_path,
 )
-from app.artifact_storage.runtime_lock import storage_operation, storage_runtime_lock
+from app.artifact_storage.runtime_lock import runtime_selection, storage_operation, storage_runtime_lock
+from app.artifact_storage.runtime_writer import CommittedWriter, open_committed_writer
 from app.extensions.db import db
 from app.models.archive import (
     ARCHIVE_STATUS_ARCHIVING,
@@ -503,6 +504,7 @@ def _execute_archive(
     work_dir = Path(mkdtemp(prefix=f'{domain.name}-', dir=staging_root))
     cleanup_started = False
     deleted_count = 0
+    stack = ExitStack()
 
     try:
         artifact = _require_archive(artifact_id)
@@ -523,8 +525,14 @@ def _execute_archive(
             )
 
         checksum = _sha256_file(data_path)
-        storage_locator = build_storage_locator('archive')
-        backend = build_artifact_storage('archive')
+        writer = None
+        if runtime_selection('archive').source == 'legacy':
+            storage_locator = build_storage_locator('archive')
+            backend = build_artifact_storage('archive')
+        else:
+            writer = stack.enter_context(open_committed_writer('archive'))
+            storage_locator = writer.locator
+            backend = writer
         object_prefix = _build_archive_object_prefix(artifact)
         data_object_key = f'{object_prefix}/{data_path.name}'
         manifest_object_key = f'{object_prefix}/{manifest_path.name}'
@@ -543,6 +551,7 @@ def _execute_archive(
         artifact.storage_backend = stored_data.backend
         artifact.data_object_key = stored_data.object_key
         artifact.data_uri = stored_data.uri
+        artifact.storage_binding = writer.binding() if writer is not None else None
         artifact.size_bytes = stored_data.size_bytes
         artifact.checksum_sha256 = checksum
         artifact.metadata_json = {
@@ -592,6 +601,8 @@ def _execute_archive(
         )
         artifact.manifest_object_key = stored_manifest.object_key
         artifact.manifest_uri = stored_manifest.uri
+        if writer is not None:
+            artifact.storage_binding = writer.binding()
         artifact.manifest_size_bytes = stored_manifest.size_bytes
         artifact.manifest_checksum_sha256 = manifest_checksum
         db.session.commit()
@@ -651,7 +662,10 @@ def _execute_archive(
             db.session.commit()
         raise
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        try:
+            stack.close()
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def _complete_archive_cleanup(
@@ -784,6 +798,8 @@ def _archive_supplements_for_artifact(
         'supplemental_artifacts': supplemental_artifacts,
         'supplemental_size_bytes': sum(int(item.get('size_bytes') or 0) for item in supplemental_artifacts),
     }
+    if isinstance(backend, CommittedWriter):
+        artifact.storage_binding = backend.binding()
     db.session.commit()
 
 
