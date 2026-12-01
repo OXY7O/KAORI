@@ -8,6 +8,8 @@
 {% import "reports/components/_record_detail_modal.html" as record_modal %}
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/action_button.html" as action_button %}
+{% import "components/section_intro.html" as section_intro %}
+{% import "components/info_tip.html" as info_tip %}
 {% block title %}Report Schedules{% endblock title %}
 {% macro schedule_form(form_state, form_action, submit_label, loading_label, return_url) -%}
     <form method="POST"
@@ -446,7 +448,10 @@
                 <div class="flex min-w-0 items-start gap-3">
                     <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="route" class="h-5 w-5"></i></span>
                     <div class="min-w-0">
-                        <h2 class="{{ table_ui.block_title_classes() }}">Schedule Automation Posture</h2>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h2 class="{{ table_ui.block_title_classes() }}">Schedule Automation Posture</h2>
+                            {{ table_label.metadata_label(table_label.count_text(payload.summary_cards|length, 'Indicator'), icon='layout-grid') }}
+                        </div>
                         <p class="{{ table_ui.block_description_classes() }}">Execution readiness, recurring definition volume, and the dependencies that govern unattended reporting.</p>
                     </div>
                 </div>
@@ -515,18 +520,16 @@
                 </section>
                 <section class="min-w-0 lg:col-span-7"
                          aria-label="Schedule Automation Metrics and Dependencies">
-                    <div class="grid grid-cols-2 gap-px bg-outline-subtle sm:grid-cols-4">
+                    <div class="grid grid-cols-2 gap-px bg-outline-subtle 2xl:grid-cols-4">
                         {% for card in payload.summary_cards %}
-                            <article class="min-w-0 bg-surface-card px-4 py-5 sm:px-5">
-                                <div class="flex items-start justify-between gap-3">
-                                    <div class="min-w-0">
-                                        <p class="text-xs font-semibold text-content-muted">{{ card.label }}</p>
-                                        <p class="mt-2 text-xl font-semibold text-content-primary">{{ card.value }}</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ card.caption }}</p>
-                                    </div>
+                            <article class="flex min-w-0 flex-col bg-surface-card px-4 py-4">
+                                <div class="flex min-w-0 flex-1 items-start justify-between gap-2">
+                                    <p class="min-w-0 text-xs font-semibold leading-5 text-content-muted">{{ card.label }}</p>
                                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                                           aria-hidden="true"><i data-lucide="{{ card.icon }}" class="h-4 w-4"></i></span>
                                 </div>
+                                <p class="mt-1 break-words text-xl font-semibold text-content-primary">{{ card.value }}</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">{{ card.caption }}</p>
                             </article>
                         {% endfor %}
                     </div>
@@ -537,7 +540,7 @@
                                 <p class="text-xs font-semibold text-kaori-primary">Dependency Readiness</p>
                                 <h3 class="mt-1 text-sm font-semibold leading-5 text-content-primary">Automation Runtime Dependencies</h3>
                             </div>
-                            <span class="text-xs font-semibold text-content-muted">{{ payload.scheduler_context|length }} Checks</span>
+                            {{ table_label.metadata_label(table_label.count_text(payload.scheduler_context|length, 'Check'), icon='list-checks') }}
                         </div>
                         <div class="mt-4 grid gap-x-6 gap-y-4 sm:grid-cols-2">
                             {% for item in payload.scheduler_context %}
@@ -562,6 +565,9 @@
         {% set _ = registry_tab_query.update({'page': payload.pagination.page, 'per_page': payload.pagination.per_page, 'workspace': 'registry'}) %}
         {% set runs_tab_query = payload.run_registry_query_params.copy() %}
         {% set _ = runs_tab_query.update({'run_page': payload.run_pagination.page, 'run_per_page': payload.run_pagination.per_page, 'workspace': 'runs'}) %}
+        {{ section_intro.render('Reporting Automation',
+                                'Manage recurring report definitions and review retained schedule execution evidence.',
+                                id='reporting-automation-heading') }}
         <section id="schedule-operations-workspace"
                  class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-schedule-operations-workspace="framed-v3">
@@ -574,12 +580,11 @@
                             <p class="{{ table_ui.block_description_classes() }}">Manage recurring definitions and retained execution evidence without stacking multiple lifecycle tables on one page.</p>
                         </div>
                     </div>
-                    {{ table_label.metadata_label('Lifecycle Workspace', 'database') }}
                 </div>
             </header>
             {{ framed_workspace_tabs.render_navigation([
-                        ('registry', 'Schedule Registry', 'calendar-range', url_for('reports.schedules', **registry_tab_query) , payload.pagination.total_items),
-            ('runs', 'Recent Schedule Runs', 'history', url_for('reports.schedules', **runs_tab_query), payload.run_pagination.total_items)
+                        ('registry', 'Schedule Registry', 'calendar-range', url_for('reports.schedules', **registry_tab_query)),
+            ('runs', 'Recent Schedule Runs', 'history', url_for('reports.schedules', **runs_tab_query))
             ], payload.active_workspace, prefix='schedule-operations', aria_label='Schedule Operations Views', hx_target='#schedule-operations-workspace', hx_select='#schedule-operations-workspace') }}
             {% if payload.active_workspace == 'registry' %}
                 <section id="schedule-registry"
@@ -595,6 +600,12 @@
                                     <div class="flex flex-wrap items-center gap-2">
                                         <h3 class="text-base font-semibold leading-6 text-content-primary">Schedule Registry</h3>
                                         {{ table_label.result_count(payload.pagination.total_items) }}
+                                        {{ info_tip.render('schedule-registry-guide',
+                                                           'Schedule Registry',
+                                                           'Review saved recurring report definitions. The result count follows the current filters across all pages.',
+                                                           items=['Definitions govern report scope, cadence, and delivery channels.', 'Run Now and unattended artifact execution depend on writable artifact storage and eligible execution controls.'],
+                                                           placement='right',
+                                                           variant='guide') }}
                                     </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Filter and manage recurring report definitions, scope, timing, delivery, and execution state.</p>
                                 </div>
@@ -929,6 +940,12 @@
                                     <div class="flex flex-wrap items-center gap-2">
                                         <h3 class="text-base font-semibold leading-6 text-content-primary">Recent Schedule Runs</h3>
                                         {{ table_label.result_count(payload.run_pagination.total_items) }}
+                                        {{ info_tip.render('schedule-runs-registry-guide',
+                                                           'Recent Schedule Runs',
+                                                           'Review retained Run Now and dispatcher lifecycle evidence. The result count follows the current run filters and period.',
+                                                           items=['Artifact generation and delivery outcomes are distinct evidence.', 'Retained run contract snapshots remain available after schedule deletion.'],
+                                                           placement='right',
+                                                           variant='guide') }}
                                     </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Search retained Run Now and dispatcher lifecycle evidence with server-backed filtering and pagination.</p>
                                 </div>
