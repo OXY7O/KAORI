@@ -329,9 +329,9 @@ def test_every_wizard_section_explains_its_operational_contract() -> None:
         assert guidance in source
 
     assert 'The report type is the authoritative contract.' in source
-    assert 'Asset identity is retained.' in source
+    assert 'Retained Asset Identity' in source
     assert 'Queueing creates a governed report request first.' in source
-    assert 'Only sections published for the selected report type can be submitted.' in source
+    assert 'Only published sections are accepted; revalidated before queueing.' in source
     assert 'Ready artifacts follow the Generated Report Data Lifecycle retention policy.' in source
     assert 'description.textContent = section.description' in runtime
 
@@ -518,7 +518,7 @@ def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_al
     assert 'flex h-full min-h-14 w-full items-center' in source
     assert 'flex h-full min-h-14 w-full items-center' in runtime
     assert 'grid items-start gap-5 lg:grid-cols-3' not in source
-    assert 'self-start overflow-hidden rounded-xl border outline-subtle' not in source
+    assert 'self-start overflow-hidden rounded-xl border border-outline-subtle' not in source
     assert source.count('min-w-0 bg-surface-card p-4 lg:col-span-4') == 3
     assert 'Format reference only; the selected contract determines which formats are available.' in source
     assert 'sm:grid-cols-2 xl:grid-cols-3' in runtime

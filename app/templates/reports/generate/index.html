@@ -310,7 +310,7 @@
                                      class="grid min-w-0 gap-4 sm:grid-cols-2 lg:col-span-2 {% if payload.selected_report_type.scope_asset_type != 'kubernetes_cluster' %}hidden{% endif %}"
                                      data-report-scope-panel="kubernetes_cluster">
                                     <label class="block min-w-0">
-                                        <span class="text-sm font-semibold text-content-primary">Cluster <span class="text-status-critical-text">*</span></span>
+                                        <span class="flex min-h-5 items-center gap-1 text-sm font-semibold text-content-primary">Cluster <span class="text-status-critical-text">*</span></span>
                                         <select name="cluster_id"
                                                 id="cluster-select"
                                                 class="{{ form_field.select_classes() }}">
@@ -349,7 +349,7 @@
                                      class="min-w-0 lg:col-span-2 {% if payload.selected_report_type.scope_asset_type != 'object_storage_system' %}hidden{% endif %}"
                                      data-report-scope-panel="object_storage_system">
                                     <label class="block">
-                                        <span class="text-sm font-semibold text-content-primary">Object Storage System <span class="text-status-critical-text">*</span></span>
+                                        <span class="flex min-h-5 items-center gap-1 text-sm font-semibold text-content-primary">Object Storage System <span class="text-status-critical-text">*</span></span>
                                         <select name="object_storage_system_id"
                                                 id="object-storage-system-select"
                                                 class="{{ form_field.select_classes() }}">
@@ -367,7 +367,7 @@
                                      class="min-w-0 lg:col-span-2 {% if payload.selected_report_type.scope_asset_type != 'registry_integration' %}hidden{% endif %}"
                                      data-report-scope-panel="registry_integration">
                                     <label class="block">
-                                        <span class="text-sm font-semibold text-content-primary">Artifact Registry <span class="text-status-critical-text">*</span></span>
+                                        <span class="flex min-h-5 items-center gap-1 text-sm font-semibold text-content-primary">Artifact Registry <span class="text-status-critical-text">*</span></span>
                                         <select name="registry_integration_id"
                                                 id="artifact-registry-select"
                                                 class="{{ form_field.select_classes() }}">
@@ -845,7 +845,7 @@
                                         {{ workflow_number("04", compact=true) }}
                                         <div class="min-w-0">
                                             <p class="text-xs font-semibold leading-5 text-content-primary">Govern Retention</p>
-                                            <p class="mt-0.5 text-xs leading-5 text-content-muted">Ready artifacts follow the Generated Report Data Lifecycle policy.</p>
+                                            <p class="mt-0.5 text-xs leading-5 text-content-muted">Ready artifacts follow the Generated Report Data Lifecycle retention policy.</p>
                                         </div>
                                     </li>
                                 </ol>
