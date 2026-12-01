@@ -101,3 +101,5 @@ Opening a detail pushes browser history. Back closes it. Forward reopens it. A d
 ## Technical text wrapping
 
 Resource names, related-resource identities, host declarations, labels, annotations, selectors, and multi-line technical values must remain visible. Do not use `truncate` in modal evidence. Shared detail rows and metadata collections use responsive key/value grids, `min-w-0`, `break-words`, and `overflow-wrap:anywhere`. Large metadata collections use the modal body scrollbar rather than nested vertical scrolling.
+
+An opt-in balanced summary preview is permitted only for a redundant value whose complete escaped text is also presented as a normal, untruncated detail row in the same modal. Activity Audit uses `summary_strip(layout='balanced', pinned=false, preview_index=1)` as its first scroll-body band and repeats Target Name in Audit Context. The preview does not change the source value, does not require hover to read full evidence, and does not change legacy summary variants. No truncation of authoritative evidence rows is permitted.

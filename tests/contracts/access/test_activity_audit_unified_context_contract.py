@@ -10,18 +10,20 @@ def read(relative: str) -> str:
 def test_unified_summary_renders_one_surface_and_preserves_all_four_facts() -> None:
     detail = read('app/templates/access/activity_audit/partials/_activity_detail.html')
     shared = read('app/templates/components/details/_detail_content.html')
-    assert "layout='target-wide', pinned=false" in detail
+    assert "layout='balanced', pinned=false, preview_index=1" in detail
     assert "('Actor', item.user_label, item.user_role)" in detail
     assert "('Target', item.target_name, item.target_type)" in detail
     assert "('Recorded', item.created_at|user_datetime, item.created_label)" in detail
     assert "('Evidence', 'Activity Register', 'Notification-backed')" in detail
+    assert 'data-kaori-summary-layout="balanced"' in shared
     assert 'data-kaori-summary-layout="target-wide"' in shared
+    assert 'sm:grid-cols-2 xl:grid-cols-4' in shared
     assert 'grid min-w-0 gap-px overflow-hidden rounded-lg border border-outline-subtle' in shared
     assert 'min-w-0 bg-surface-card px-4 py-3 sm:px-5 sm:py-3.5' in shared
     assert "'xl:col-span-2' if target_wide and loop.index0 == 1" in shared
     assert '[overflow-wrap:anywhere]' in shared
     assert 'target_wide = layout == ' in shared
-    assert "layout='default', pinned=true" in shared
+    assert "layout='default', pinned=true, preview_index=none" in shared
 
 
 def test_audit_context_uses_full_width_values_in_two_responsive_groups() -> None:
@@ -34,12 +36,13 @@ def test_audit_context_uses_full_width_values_in_two_responsive_groups() -> None
     assert context.count('<dl class="divide-y divide-outline-subtle">') == 2
     assert 'aria-labelledby="activity-actor-context-heading"' in context
     assert 'aria-labelledby="activity-target-context-heading"' in context
-    for term in ('Email', 'Role', 'Authentication', 'Target Type', 'Module'):
+    for term in ('Email', 'Role', 'Authentication', 'Target Name', 'Target Type', 'Module'):
         assert f'>{term}</dt>' in context
     for value in (
         "{{ item.user_email or 'Not recorded' }}",
         '{{ item.user_role }}',
         '{{ item.user_auth_source }}',
+        '{{ item.target_name }}',
         '{{ item.target_type }}',
         '{{ item.module_label }}',
     ):

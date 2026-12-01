@@ -21,15 +21,15 @@
                     </div>
                 </div>
             </div>
-            {# Keep identity, provenance and time in the extracted header using the shared bounded summary strip. #}
+        </header>
+        <div class="space-y-4 p-5">
+            {# Keep the summary aligned with the scroll-body cards, outside the close-button lane. #}
             {{ detail_ui.summary_strip([
-                        ('Actor', item.user_label, item.user_role),
+            ('Actor', item.user_label, item.user_role),
             ('Target', item.target_name, item.target_type),
             ('Recorded', item.created_at|user_datetime, item.created_label),
             ('Evidence', 'Activity Register', 'Notification-backed')
-            ], compact=true, layout='target-wide', pinned=false) }}
-        </header>
-        <div class="space-y-4 p-5">
+            ], compact=true, layout='balanced', pinned=false, preview_index=1) }}
             {% if item.failure_summary %}
                 {% set failure_icon_classes = 'bg-status-critical-soft text-status-critical-text' if item.status == 'error' else 'bg-status-warning-soft text-status-warning-text' %}
                 <section data-activity-outcome="recorded"
@@ -263,6 +263,11 @@
                         <h5 id="activity-target-context-heading"
                             class="border-b border-outline-subtle bg-surface-elevated/35 px-4 py-3 text-xs font-semibold leading-5 text-content-secondary">Target Context</h5>
                         <dl class="divide-y divide-outline-subtle">
+                            <div class="min-w-0 px-4 py-3">
+                                <dt class="text-xs font-medium text-content-muted">Target Name</dt>
+                                <dd data-activity-full-target-name
+                                    class="mt-1 break-words text-sm font-semibold text-content-primary [overflow-wrap:anywhere]">{{ item.target_name }}</dd>
+                            </div>
                             <div class="min-w-0 px-4 py-3">
                                 <dt class="text-xs font-medium text-content-muted">Target Type</dt>
                                 <dd class="mt-1 break-words text-sm font-semibold text-content-primary [overflow-wrap:anywhere]">
