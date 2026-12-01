@@ -132,6 +132,7 @@ def plan_development_rotation(
     cluster_id: str,
     expected: Mapping[str, str],
     now: datetime,
+    execution_budget: timedelta,
 ) -> RotationPlan:
     """Plan only; never infer rollback validity from runtime readiness.
 
@@ -145,6 +146,7 @@ def plan_development_rotation(
         consumers is None
         or str(UUID(cluster_id)) != cluster_id
         or now.utcoffset() != timedelta(0)
+        or not timedelta(0) < execution_budget < timedelta(hours=18)
         or set(expected) != set(consumers)
         or any(not _REF.fullmatch(ref) for ref in expected.values())
         or len(rows) != len(consumers)
@@ -166,7 +168,7 @@ def plan_development_rotation(
         ):
             return RotationPlan(scope, consumers, 'operator_recovery')
         states.append(observation.expires_at - now)
-    # At the exact proposed overlap boundary, start replacement only under
-    # separate approval. Scheduling and measured safety margin are pending.
-    mode = 'overlap_candidate' if min(states) == _OVERLAP else 'not_due'
+    # Trigger before the minimum overlap by the independently measured
+    # execution/notification budget; planning is not execution authority.
+    mode = 'overlap_candidate' if min(states) <= _OVERLAP + execution_budget else 'not_due'
     return RotationPlan(scope, consumers, mode)

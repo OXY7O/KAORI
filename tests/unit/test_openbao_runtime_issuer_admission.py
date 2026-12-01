@@ -58,7 +58,9 @@ def test_root_rejected_before_role_read(monkeypatch):
 
 
 @pytest.mark.parametrize('remaining,mode', [
-    (21601, 'not_due'),
+    (25201, 'not_due'),
+    (25200, 'overlap_candidate'),
+    (21601, 'overlap_candidate'),
     (21600, 'overlap_candidate'),
     (21599, 'operator_recovery'),
     (0, 'operator_recovery'),
@@ -69,6 +71,7 @@ def test_rotation_boundary(remaining, mode):
     row = ConsumerExpiry('registration', 'registration', CLUSTER, REF, observation)
     plan = issuer.plan_development_rotation(
         (row,), scope='registration', cluster_id=CLUSTER, expected={'registration': REF}, now=now,
+        execution_budget=timedelta(hours=1),
     )
     assert plan.mode == mode
 
@@ -77,4 +80,5 @@ def test_incomplete_roster_denied():
     with pytest.raises(SecretProviderError):
         issuer.plan_development_rotation(
             (), scope='report', cluster_id=CLUSTER, expected={}, now=datetime.now(UTC),
+            execution_budget=timedelta(hours=1),
         )

@@ -322,9 +322,9 @@ The read-only inspection candidate compares exact cluster/role and finite
 non-root token posture. It issues nothing. The Development planning
 candidate distinguishes not due, overlap candidate and operator recovery;
 the six-hour existing proposed minimum is not yet a qualified schedule.
-A periodic collector must trigger sufficiently before that minimum using
-a measured execution/notification budget, not wait until the margin has
-already elapsed. Missing, expired or insufficient overlap is never a
+The planner takes an independently measured positive execution/notification
+budget and marks overlap candidacy before the six-hour minimum. No budget
+has been admitted for scheduling yet; the test budget is synthetic. Missing, expired or insufficient overlap is never a
 rollback permit.
 
 Remaining executable implementation boundary: independently admitted
