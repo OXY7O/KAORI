@@ -209,20 +209,37 @@ stage (process exit, token lookup/contract, scoped read or forced-token denial).
 Raw provider logs, response bodies and tokens are never printed.
 The token contract distinguishes the exact initial 30-second creation TTL
 from remaining lease duration after native Auto-Auth renewal. Both paths
-require a renewable service token, exact fixture-only policy, a nonempty
-accessor and the exact 90-second explicit maximum lifetime; the direct
-unrenewed control must remain within 30 seconds, whereas the Proxy may have
-already renewed up to that absolute cap. Renewal must still preserve the
-same accessor past the original lease, and revocation must produce a new one.
-`TOKEN_CONTRACT_DIAGNOSTIC` reports only fixed failing field names, never
-the returned values. See [token renew](https://openbao.org/docs/commands/token/renew/).
+require a renewable service token, exact fixture-only policy and the exact
+90-second explicit maximum lifetime; the direct unrenewed control must
+remain within 30 seconds, whereas the Proxy may have already renewed up
+to that absolute cap.
+
+Do not require the workload-facing lookup to expose the token accessor.
+After revoking the direct certificate-login control, the isolated operator
+must observe exactly one baseline accessor, then exactly one additional
+accessor for native Auto-Auth. The existing synthetic bootstrap root
+queries the provider directly, never through the Proxy for positive
+operator evidence. The direct lookup must satisfy the complete token
+contract including its nonempty accessor; any visible Proxy accessor
+must match. Ambiguous accessors or changed baseline fail closed. The
+forced-token denial also checks that the workload cannot list accessors
+even with a supplied synthetic root token. Renewal must preserve the
+operator-observed accessor past the initial lease; revocation must
+invalidate that accessor and a new accessor must be observed alongside
+successful scoped read. No token sink, added workload permissions or
+production operator integration is introduced.
+`TOKEN_CONTRACT_DIAGNOSTIC` reports fixed failing field names only.
+See [token renew](https://openbao.org/docs/commands/token/renew/) and
+[operator accessors](https://openbao.org/docs/concepts/policies/#root-protected-api-endpoints).
 
 The original 2026-12-01 operator run failed `NATIVE_PROXY`; the follow-up
-at `74db6b35a` passed the pinned TLS provider, wrong-certificate denial and
-direct certificate login but failed `PROXY_TOKEN_LOOKUP_TOKEN_CONTRACT`.
-The earlier check conflated creation and remaining TTL; native renewal is
-a plausible explanation, not a confirmed diagnosis of that run. The
-refined fixture must be executed again before acceptance.
+at `74db6b35a` failed `PROXY_TOKEN_LOOKUP_TOKEN_CONTRACT`. At
+`92e349cd6`, pinned TLS, wrong-certificate denial and direct login passed,
+and `TOKEN_CONTRACT_DIAGNOSTIC=ACCESSOR` isolated the remaining Proxy lookup
+failure. The precise upstream reason for the unavailable accessor is not
+established. Independent direct operator evidence replaces reliance on
+workload-visible token identity, without weakening lifecycle acceptance.
+Native execution remains required before acceptance.
 
 This is a qualification candidate, not deployment configuration or actual
 renewable workload identity acceptance. Synthetic certificate generation
