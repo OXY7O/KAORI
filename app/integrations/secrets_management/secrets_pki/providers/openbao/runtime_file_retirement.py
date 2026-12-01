@@ -10,8 +10,8 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
-from dataclasses import replace
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any

@@ -1,4 +1,4 @@
-"""Independent canonical registration handover (#5605 / #5690).
+"""Independent canonical registration enrollment, handover and cycle (#5605 / #5690).
 
 Review candidate only. Caller is the isolated lifecycle operator, with
 admitted workload keys, private receipt root, exact provider enrollment,
@@ -27,6 +27,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
     _write,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
+    ExpiryState,
     _POLICY,
     _ROLE_PATHS,
     _printable,
@@ -375,6 +376,7 @@ def enroll_registration(*, root: Path, cluster_id: str, token: str) -> int:
             if fd is not None:
                 os.close(fd)
 
+
 def registration_cycle(*, root: Path, cluster_id: str, provider_id: int, execution_budget: timedelta) -> CycleResult:
     """Connect canonical handover and finalization without issuing twice.
 
@@ -407,3 +409,39 @@ def registration_cycle(*, root: Path, cluster_id: str, provider_id: int, executi
 
 def _cycle_denied() -> ValueError:
     return ValueError('Credential lifecycle cycle blocked; reconcile admitted custody before continuing.')
+
+
+def registration_lifetime_status(*, root: Path, cluster_id: str, provider_id: int) -> ExpiryState:
+    """Observe the exact committed registration without issuance or receipt writes.
+
+    A pending transaction is not healthy admission even if current login works.
+    Only an independently enrolled inspection identity is used.
+    """
+    fd = None
+    try:
+        fd = _open_root(root, cluster_id)
+        if _exists(fd, 'registration.pending'):
+            return 'unknown'
+        active = read_active_registration(fd, cluster_id=cluster_id, provider_id=provider_id)
+        current = read_registration_delivery(
+            cluster_id=cluster_id, provider_id=provider_id,
+            expected_ref=active['delivery_ref'], receipt_ref=active['delivery_ref'],
+            accessor=active['accessor'],
+        )
+        observation = observe_runtime_expiry(
+            scope='registration', cluster_id=cluster_id, delivery_ref=current.delivery_ref,
+            secret_id=current.secret_id, expected_accessor=current.accessor,
+            token=acquire_operator_token(authority='inspection', cluster_id=cluster_id),
+        )
+        return expiry_state(
+            observation, scope='registration', cluster_id=cluster_id,
+            delivery_ref=current.delivery_ref, now=datetime.now(UTC),
+        )
+    except Exception:
+        return 'unknown'
+    finally:
+        try:
+            db.session.rollback()
+        finally:
+            if fd is not None:
+                os.close(fd)

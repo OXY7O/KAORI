@@ -4,7 +4,7 @@ set +x
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
 fresh_context "$2"
 shift 2
@@ -79,9 +79,9 @@ command -v flock >/dev/null || abort 'flock required for exclusive lifecycle com
 exec 8>"$HOME/.kaori-dev/fresh/lifecycle.lock"
 flock -n 8 || abort 'another local lifecycle action is active'
 exec 9>"$state/lifecycle.lock"
-if [[ "$action" = registration-workload-cycle ]]; then
+if [[ "$action" = registration-workload-cycle || "$action" = registration-workload-status ]]; then
   # The global exclusive lock still serializes every cycle and peer check.
-  # Only this bounded action may coexist with an enrolled foreground web.
+  # Only bounded registration observation/cycle may coexist with enrolled web.
   flock -sn 9 || abort 'exclusive target lifecycle action is active'
 else
   flock -n 9 || abort 'another lifecycle command is active'
@@ -549,7 +549,7 @@ except Exception:
       printf '%s\n' "$cluster_id" > "$state/cluster-id"
     fi
     ;;
-  registration-workload-enroll|registration-workload-cycle)
+  registration-workload-enroll|registration-workload-cycle|registration-workload-status)
     [[ $# -eq 0 ]] || abort 'registration workload action takes no additional arguments'
     require_same_source
     verify_peer_inactive
@@ -600,6 +600,9 @@ except Exception:
     if [[ "$action" = registration-workload-enroll ]]; then
       "${compose[@]}" run --rm --no-deps --no-build --pull never native-registration-workload \
         --cluster-id "$cluster_id" --enroll
+    elif [[ "$action" = registration-workload-status ]]; then
+      "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
+        --cluster-id "$cluster_id" --status
     else
       "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
         --cluster-id "$cluster_id"

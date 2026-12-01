@@ -218,8 +218,9 @@ def rotate_internal_openbao_registration(cluster_id: str, server_recovery: bool)
 @click.command('registration-workload-candidate', short_help='Run one isolated registration workload qualification phase.')
 @click.option('--cluster-id', required=True)
 @click.option('--enroll', is_flag=True, help='One-time explicit enrollment and initial receipt adoption.')
+@click.option('--status', is_flag=True, help='Observe lifetime without issuance or receipt mutation.')
 @with_appcontext
-def registration_workload_candidate(cluster_id: str, enroll: bool) -> None:
+def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool) -> None:
     import re
     from datetime import timedelta
     from pathlib import Path
@@ -228,6 +229,7 @@ def registration_workload_candidate(cluster_id: str, enroll: bool) -> None:
     from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_handover import (
         enroll_registration,
         registration_cycle,
+        registration_lifetime_status,
     )
 
     target = os.getenv('KAORI_DEV_SESSION_NAMESPACE', '')
@@ -240,6 +242,8 @@ def registration_workload_candidate(cluster_id: str, enroll: bool) -> None:
         raise click.ClickException('Explicit isolated registration workload candidate required.')
     _internal_endpoint()
     root = Path('/run/kaori/registration-state')
+    if enroll and status:
+        raise click.ClickException('Choose enrollment or observation, not both.')
     try:
         if enroll:
             if click.prompt(f'Confirm isolated target {target}') != target:
@@ -254,6 +258,12 @@ def registration_workload_candidate(cluster_id: str, enroll: bool) -> None:
         row = _registered(cluster_id)
         if row is None:
             raise ValueError
+        if status:
+            lifetime = registration_lifetime_status(
+                root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
+            )
+            click.echo(f'REGISTRATION_LIFETIME={lifetime.upper()}')
+            return
         state = registration_cycle(
             root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
             execution_budget=timedelta(hours=1),

@@ -111,3 +111,28 @@ def test_native_verification_failure_preserves_issued_receipt(candidate):
     assert row.secret_id == 'old-private'
     session.commit.assert_not_called()
     assert (args['root'] / 'registration.pending' / 'issued.json').exists()
+
+
+def test_lifetime_status_is_observation_only(candidate):
+    args, issuer, session, _ = candidate
+    now = datetime.now(UTC)
+    handover.observe_runtime_expiry.return_value = RuntimeExpiryObservation(
+        'registration', CLUSTER, REF, now, now + timedelta(hours=12),
+    )
+    assert handover.registration_lifetime_status(
+        root=args['root'], cluster_id=CLUSTER, provider_id=12,
+    ) == 'healthy'
+    assert handover.acquire_operator_token.call_args.kwargs['authority'] == 'inspection'
+    issuer.issue.assert_not_called()
+    session.commit.assert_not_called()
+    assert not (args['root'] / 'registration.pending').exists()
+
+
+def test_lifetime_status_fences_pending(candidate):
+    args, issuer, session, _ = candidate
+    (args['root'] / 'registration.pending').mkdir(mode=0o700)
+    assert handover.registration_lifetime_status(
+        root=args['root'], cluster_id=CLUSTER, provider_id=12,
+    ) == 'unknown'
+    issuer.issue.assert_not_called()
+    session.commit.assert_not_called()

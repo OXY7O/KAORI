@@ -23,6 +23,9 @@ Usage: ./kaori COMMAND [OPTIONS]
   status     Display target container state without secret values
   doctor     Verify worker replies, Beat, registration and local HTTP readiness
   registration-recover  Explicitly recover existing internal registration (private operator custody)
+  registration-enroll   One-time isolated registration workload enrollment (qualification)
+  registration-cycle    Execute one noninteractive isolated registration lifecycle phase
+  registration-status   Observe current isolated registration lifetime (read-only)
   logs       Inspect recent logs for one named local service (private terminal)
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
   restore    Recover into a separate virgin target (local candidate)
@@ -155,7 +158,7 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade|registration-recover) ;;
+  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade|registration-recover|registration-enroll|registration-cycle|registration-status) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
@@ -210,6 +213,15 @@ if [[ "$command_name" = status ]]; then
   inspect_target
   exit 0
 fi
+if [[ "$command_name" = registration-cycle || "$command_name" = registration-status ]]; then
+  [[ "$project_explicit" = true ]] || abort 'explicit isolated project required'
+  if [[ "$command_name" = registration-status ]]; then
+    life registration-workload-status
+  else
+    life registration-workload-cycle
+  fi
+  exit 0
+fi
 if [[ "$command_name" = doctor ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
      "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" &&
@@ -230,7 +242,12 @@ if [[ "$command_name" = doctor ]]; then
   verify_workers
   curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
   printf 'HTTP_READINESS=PASS\n'
-  printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; core readiness is not lifetime evidence\n'
+  if [[ -e "$state/runtime-registration-state" || -L "$state/runtime-registration-state" ]]; then
+    life registration-workload-status
+  else
+    printf 'REGISTRATION_LIFETIME=NOT_ENROLLED\n'
+  fi
+  printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; registration observation is not integrated lifetime admission\n'
   exit 0
 fi
 [[ -t 0 && -t 1 && -t 2 ]] || abort 'installation and lifecycle require a private interactive terminal; never redirect or record secret prompts'
@@ -240,6 +257,12 @@ mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
 exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
+if [[ "$command_name" = registration-enroll ]]; then
+  [[ "$project_explicit" = true ]] || abort 'explicit isolated project required'
+  stage="Independent registration workload enrollment"
+  life registration-workload-enroll
+  exit 0
+fi
 if [[ "$command_name" = registration-recover ]]; then
   [[ "$project_explicit" = true && -f "$state/cluster-id" && -f "$state/installed-source" &&
      "$(cat "$state/install-mode")" = native ]] || abort 'recovery requires an explicitly selected completed native target'
