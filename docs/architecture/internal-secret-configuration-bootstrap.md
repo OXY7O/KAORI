@@ -394,6 +394,46 @@ credential replacement or destination migration needs its own bounded
 admission and historical evidence, following the exact-locator precedent
 in #5688 where applicable.
 
+### Report database consumer qualification (#5781)
+
+The existing Flask `report-credentials-store` command supports two
+read-only database actions. Use the exact revision from Storage Overview
+after successful worker candidate verification; never pass credentials.
+
+```bash
+flask --app run:app report-credentials-store --action verify-database-initial --revision "$REVISION"
+flask --app run:app report-credentials-store --action verify-database-runtime --revision "$REVISION"
+```
+
+Run the first action in the current Local profile. It requires the latest
+verified generation, unchanged exact target/trust proof, Local-only
+retained-reference metadata, no native storage overlays and no observed
+active canonical jobs or generating Report rows. This deliberately broad
+job check is conservative. It is an observation, not a writer fence or
+activation receipt. Stop admission and drain through the existing lifecycle
+procedure before relying on any subsequent recheck.
+
+Run the second action only in a separately prepared isolated qualification
+profile, with the same explicit database source/revision in application
+configuration and environment, S3 backend selected, approved destination
+and no raw Report S3 credential assignments or incompatible peer source.
+Run inside each of web, reports-worker and maintenance-worker. The command
+uses the existing database pair resolver to validate decryption, the exact
+revision, peer independence and committed proof, then rechecks the digest
+and qualified selection. It prints only the revision and non-secret
+target/proof digest. Require identical markers across consumers. Matching
+markers do not establish common database custody, worker quiescence or
+actual provider permissions; verify those independently. Neither action
+touches S3, changes application config or publishes active readiness.
+
+The existing governed server `native-preflight.sh` explicitly rejects
+database storage selectors. Do not bypass or remove this fence for the
+CLI check. Governed activation still requires a staged shared profile,
+writer drain/recheck, actual consumer S3 verification, retained Local
+access and rollback/recovery including S3 reads for artifacts created
+after activation. No server profile mutation or browser activation is
+authorized by these qualification actions.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
