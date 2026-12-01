@@ -83,6 +83,11 @@ def main() -> None:
         require(set(inputs) == {'db_password', 'access_key', 'secret_key'})
         require(all(isinstance(v, str) and v.isalnum() and 16 <= len(v) <= 64 for v in inputs.values()))
         inputs['encryption_key'] = Fernet.generate_key().decode('ascii')
+        for key in tuple(os.environ):
+            if key.startswith('AWS_') or key.lower() in {
+                'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'boto_config',
+            }:
+                os.environ.pop(key, None)
         require((ROOT / 'ca.crt').is_file())
         stage = 'REAL_PROVIDER_SETUP'
         client = boto3.client(
@@ -94,9 +99,11 @@ def main() -> None:
         )
         client.create_bucket(Bucket=BUCKET)
         app = make_app(inputs, 'local')
-        payload = b'KAORI synthetic report artifact ' + uuid4().hex.encode()
+        local_payload = b'KAORI Local before ' + uuid4().hex.encode()
+        s3_payload = b'KAORI S3 active ' + uuid4().hex.encode()
+        rollback_payload = b'KAORI Local after ' + uuid4().hex.encode()
         source = ROOT / 'source.txt'
-        source.write_bytes(payload)
+        source.write_bytes(local_payload)
         stage = 'ENCRYPTED_POSTGRESQL'
         with app.app_context():
             # Only this fresh fixture table; never migrate an existing database.
@@ -116,7 +123,7 @@ def main() -> None:
             stage = 'LOCAL_ARTIFACT'
             local_uri = save_report_file(source, 'local-first.txt', content_type='text/plain').uri
             require(local_uri.startswith('local:'))
-            require(build_report_download_path(local_uri).read_bytes() == payload)
+            require(build_report_download_path(local_uri).read_bytes() == local_payload)
             mark(stage)
             stage = 'REAL_S3_CANDIDATE_READBACK'
             backend = build_candidate_backend(revision)
@@ -133,18 +140,21 @@ def main() -> None:
         stage = 'S3_WRITE_AND_LOCAL_READ'
         with make_app(inputs, 's3', revision).app_context():
             require(verify_database_runtime(revision) == proof)
+            source.write_bytes(s3_payload)
             s3_uri = save_report_file(source, 's3-first.txt', content_type='text/plain').uri
             require(s3_uri.startswith('s3:'))
-            require(build_report_download_path(local_uri).read_bytes() == payload)
-            require(build_report_download_path(s3_uri).read_bytes() == payload)
+            require(build_report_download_path(local_uri).read_bytes() == local_payload)
+            require(build_report_download_path(s3_uri).read_bytes() == s3_payload)
             mark(stage)
         stage = 'LOCAL_WRITE_RETAINED_S3_READ'
         with make_app(inputs, 'local', revision).app_context():
             require(verify_database_runtime(revision, retained_reader=True) == proof)
+            source.write_bytes(rollback_payload)
             rollback_uri = save_report_file(source, 'local-after.txt', content_type='text/plain').uri
             require(rollback_uri.startswith('local:'))
-            for uri in (local_uri, s3_uri, rollback_uri):
-                require(build_report_download_path(uri).read_bytes() == payload)
+            for uri, expected in ((local_uri, local_payload), (s3_uri, s3_payload),
+                                  (rollback_uri, rollback_payload)):
+                require(build_report_download_path(uri).read_bytes() == expected)
             mark(stage)
         stage = 'WRONG_REVISION_DENIED'
         wrong = uuid4().hex
@@ -155,6 +165,17 @@ def main() -> None:
                 require(str(exc) == 'Database storage credential source is unavailable or unqualified.')
             else:
                 raise ValueError('Wrong revision unexpectedly resolved')
+            mark(stage)
+        stage = 'WRONG_KEYRING_DENIED'
+        wrong_inputs = {**inputs, 'encryption_key': Fernet.generate_key().decode('ascii')}
+        with make_app(wrong_inputs, 'local', revision).app_context():
+            try:
+                get_report_storage_backend_for_uri(s3_uri)
+            except RuntimeError as exc:
+                require(str(exc) == 'Database storage credential source is unavailable or unqualified.')
+            else:
+                raise ValueError('Wrong keyring unexpectedly resolved')
+            require(build_report_download_path(local_uri).read_bytes() == local_payload)
             mark(stage)
         stage = 'ARTIFACT_CLEANUP'
         with make_app(inputs, 'local', revision).app_context():
