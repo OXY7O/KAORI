@@ -124,6 +124,39 @@ def candidate_presentation() -> dict[str, object]:
     }
 
 
+def initial_activation_posture(active_backend: object, artifact_summary: object) -> dict[str, object]:
+    """Classify retained references without inferring their S3 destination.
+
+    This is a necessary metadata preflight, never activation authorization.
+    Missing, inconsistent or non-Local state must remain unqualified.
+    """
+    if not isinstance(artifact_summary, Mapping):
+        return {'state': 'unknown'}
+    total = artifact_summary.get('reports_with_files')
+    local = artifact_summary.get('local_reports')
+    s3 = artifact_summary.get('s3_reports')
+    if (
+        not isinstance(total, int) or isinstance(total, bool)
+        or not isinstance(local, int) or isinstance(local, bool)
+        or not isinstance(s3, int) or isinstance(s3, bool)
+        or min(total, local, s3) < 0 or local + s3 > total
+    ):
+        return {'state': 'unknown'}
+    unknown = total - local - s3
+    if s3 or unknown:
+        state = 'historical_review_required'
+    elif active_backend != 'local':
+        state = 'transition_review_required'
+    else:
+        state = 'local_estate_only'
+    return {
+        'state': state,
+        'local_reports': local,
+        's3_reports': s3,
+        'unclassified_reports': unknown,
+    }
+
+
 def build_candidate_backend(revision: str) -> S3ReportStorage:
     """Read one exact row including both encrypted columns in one statement."""
     require_candidate_target(revision)
