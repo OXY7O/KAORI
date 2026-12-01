@@ -128,6 +128,8 @@ def verify_database_transition_write(revision: str) -> str:
         or result.get('readback_verified') is not True
         or job is None or job.status != 'succeeded' or job.celery_task_id != task_id
         or job.job_type != 'report_storage' or job.operation != 'verify_backend'
+        or job.scope_type != 'report_storage_backend' or job.scope_key != backend
+        or job.completed_at is None or job.active_deduplication_key is not None
         or (job.payload_json or {}).get('config_fingerprint') != fingerprint
         or (job.result_summary_json or {}).get('readback_verified') is not True
         or verify_database_runtime(revision, retained_reader=retained) != proof
