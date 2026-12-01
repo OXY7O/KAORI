@@ -335,3 +335,30 @@ and admission, independent retirement after rollback/acceptance and residual
 token TTL. Do not store root, grant runtime self-issuance or auto-retire the
 prior generation. No live provider change or executable validation in this
 review increment; consolidated staging admission remains deferred.
+
+### Create-only successor custody candidate (#5605)
+
+The candidate file-generation helper owns a fixed private pending slot per
+scope, creates and fsyncs a generation intent before any issuance adapter
+call, and records a per-consumer request before calling that adapter. A
+complete file is published without overwrite; private accessor receipt
+and 0600 SecretID file are retained before native verification. Only a
+complete independently verified roster receives the staged marker. It is
+not an activation or retirement receipt.
+
+A failed/ambiguous request or interrupted batch leaves the pending slot
+in place. Do not retry or remove it automatically. Reconcile native audit
+and exact generation custody first, including potentially issued but
+unreceived responses. No token is stored. No live selector, database
+registration, Compose service or previous generation is changed.
+
+The helper is a review-only disposable-boundary candidate with injected
+issuance and native verification adapters; those adapters and independent
+issuer identity are not admitted or wired. The private root and lifecycle
+writer exclusion are operator-owned. The 23h minimum observed successor
+lifetime is a proposed candidate check against the existing 24h native
+TTL, not a policy change. Registration is excluded from this file path:
+it requires the existing encrypted canonical row replacement boundary.
+Actual cutover, rollback, retirement and residual-token expiry must
+reuse the accepted operator rotation contract. No executable validation
+or native operations in this increment.
