@@ -265,3 +265,5 @@ executable report requires committed data, resource-scoped #724 authorization
 enforced before counts and rows, report-specific collection/retention, Full
 Admission, security checks and actual DevContainer/Vault UAT. Never treat
 a planned candidate or a healthy Vault connection as a published report.
+
+Schedule dependency descriptions (#5768) use compact display copy for Database Schedule, ready Artifact Storage and Notification Channels. Full source evidence remains in the native title and accessible text. Degraded storage and worker descriptions remain visible without truncation; narrow viewports may wrap. No readiness evaluation changes.

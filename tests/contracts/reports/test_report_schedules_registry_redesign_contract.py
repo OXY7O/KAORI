@@ -410,3 +410,21 @@ def test_schedule_operations_intro_and_registry_guides_keep_filtered_counts_loca
         assert template.count(marker) == 1
         assert template.index(f'table_label.result_count({count})') < template.index(marker)
     assert template.count("variant='guide'") == 2
+
+
+def test_schedule_dependency_copy_preserves_full_readiness_evidence() -> None:
+    template = read(TEMPLATE)
+    delivery = read(ROOT / 'app/reports/schedules/delivery.py')
+
+    for caption in (
+        'Schedule contract and timing stored.',
+        'Report artifact storage is writable.',
+        'Managed in Integrations.',
+    ):
+        assert caption in delivery
+    assert "if storage_context.get('ready') else ''" in delivery
+    assert "'description': str(storage_context['description'])" in delivery
+    assert "'description': str(worker_context['description'])" in delivery
+    assert '{% if item.compact_description %}' in template
+    assert 'title="{{ item.description }}">{{ item.compact_description }}</span>' in template
+    assert '<span class="sr-only">{{ item.description }}</span>' in template
