@@ -235,6 +235,11 @@ def verify_report_storage_task(
         result = verify_active_report_storage()
         if not bool(result.get('verified')):
             raise ReportStorageVerificationIncomplete('Strong verification could not confirm the temporary object.')
+        if result.get('readback_verified') is True and (
+            (result.get('readiness') or {}).get('config_fingerprint') != config_fingerprint
+            or get_storage_config_fingerprint(backend_name) != config_fingerprint
+        ):
+            raise ReportStorageConfigurationChanged('Database storage verification no longer matches queued profile.')
     except Exception as exc:
         logger.exception('Report storage verification worker failed.')
         evidence = _failure_evidence(exc)
