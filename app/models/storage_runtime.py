@@ -1,6 +1,7 @@
 """Independent persistent storage runtime authority and transition fence."""
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -38,6 +39,7 @@ class StorageRuntimeAuthority(db.Model):
     active_revision: Mapped[str | None] = mapped_column(db.String(32), nullable=True)
     epoch: Mapped[int] = mapped_column(db.BigInteger, nullable=False)
     phase: Mapped[str] = mapped_column(db.String(16), nullable=False)
+    target_readiness: Mapped[dict[str, Any] | None] = mapped_column(db.JSON(none_as_null=True), nullable=True)
     transition_id: Mapped[str | None] = mapped_column(db.String(32), nullable=True)
     requested_backend: Mapped[str | None] = mapped_column(db.String(16), nullable=True)
     requested_revision: Mapped[str | None] = mapped_column(db.String(32), nullable=True)
