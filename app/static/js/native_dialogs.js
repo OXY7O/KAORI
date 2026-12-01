@@ -89,6 +89,16 @@
         if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close()
     }
 
+    // Opt-in for credential forms: discard unsaved inputs on Close or Escape.
+    document.addEventListener('close', (event) => {
+        const dialog = event.target
+        if (!(dialog instanceof HTMLDialogElement) || !dialog.matches('[data-kaori-dialog-reset-forms]')) return
+        dialog.querySelectorAll('form').forEach((form) => form.reset())
+        dialog.querySelectorAll('input[type="password"]').forEach((input) => {
+            input.value = ''
+        })
+    }, true)
+
     document.addEventListener('click', (event) => {
         const target = event.target instanceof Element ? event.target : null
         if (!target) return

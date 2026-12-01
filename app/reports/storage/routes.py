@@ -13,6 +13,7 @@ from app.access.authentication.session import parse_authenticated_user_identifie
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.user import User
+from app.platform_operations.notifications.feedback import queue_operational_feedback
 from app.platform_operations.notifications.service import stage_operational_activity
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA, qualify_report_s3_credential_payload
 from app.reports.storage import publication_handoff as handoff
@@ -260,17 +261,25 @@ def save_database_storage_candidate() -> ResponseReturnValue:
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid candidate input')
         revision = save_candidate(request.form)
-        stage_operational_activity(
+        feedback = stage_operational_activity(
             user_id=actor.id, event_type='report_storage_database_candidate',
             status='info', title='Report S3 candidate saved',
             message='Encrypted candidate saved. Active storage remains unchanged.',
-            metadata={'revision': revision, 'outcome': 'saved'},
+            metadata={'revision': revision, 'outcome': 'saved', 'feedback_delivery': 'toast'},
         )
         db.session.commit()
     except Exception:
         db.session.rollback()
-        return make_response('Candidate configuration or authorization rejected.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'))
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='report_storage_database_candidate', status='error',
+            title='Report Storage Configuration Rejected',
+            message='Configuration or authorization was rejected. No new revision was saved.',
+            metadata={'outcome': 'save_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        queue_operational_feedback(feedback)
+    return make_response(redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
 
 
 @permission_required('reports.manage_storage')
@@ -293,8 +302,24 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
             metadata={'revision': revision, 'outcome': 'verification_requested'},
         )
         db.session.commit()
-        enqueue_report_storage_candidate_verification(revision=revision, requested_by_user_id=actor_id)
+        outcome = enqueue_report_storage_candidate_verification(revision=revision, requested_by_user_id=actor_id)
+        job, created = outcome.job, outcome.created
     except Exception:
         db.session.rollback()
-        return make_response('Candidate verification could not be queued.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'))
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='report_storage_database_candidate', status='error',
+            title='Report Storage Verification Rejected',
+            message='Verification could not be requested. Review configuration and authorization before retrying.',
+            metadata={'outcome': 'verification_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        record_operational_activity(
+            user_id=actor_id, event_type='report_storage_database_candidate', status='info',
+            title='Report Storage Verification Queued' if created else 'Report Storage Verification Already Active',
+            message='The worker owns verification of the saved revision. Active storage is unchanged.',
+            metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
+                      'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
+            queue_feedback=True,
+        )
+    return make_response(redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
