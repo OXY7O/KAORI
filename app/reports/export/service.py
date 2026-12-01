@@ -6,7 +6,7 @@ from pathlib import Path
 from flask import current_app
 from sqlalchemy import select
 
-from app.artifact_storage.runtime_lock import storage_operation
+from app.artifact_storage.runtime_lock import storage_operation, storage_runtime_lock
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.catalog import ReportContractError, validate_report_instance
@@ -16,8 +16,10 @@ from app.reports.reference import report_reference_filename
 from app.reports.storage.naming import build_report_object_key
 from app.reports.storage.service import (
     build_report_download_path,
+    build_report_record_download_path,
     get_report_storage_backend_status,
     probe_report_artifact,
+    probe_report_record,
     report_file_exists,
     save_report_file,
 )
@@ -45,7 +47,10 @@ def generate_report_artifact(
     previous_status = report.status
     previous_file_path = report.file_path
     previous_file_size_bytes = report.file_size_bytes
-    previous_artifact_probe = probe_report_artifact(previous_file_path)
+    previous_binding = report.storage_binding
+    previous_artifact_probe = (
+        probe_report_artifact(previous_file_path) if previous_binding is None else probe_report_record(report)
+    )
     previous_artifact_available = bool(
         previous_file_path
         and previous_artifact_probe.get('reachable', True)
@@ -84,6 +89,8 @@ def generate_report_artifact(
         )
 
         report.file_path = stored_file.uri
+        # This writer is still legacy. Do not retain the previous artifact's pin.
+        report.storage_binding = None
         report.file_size_bytes = stored_file.size_bytes
         report.status = 'ready'
         report.error_message = None
@@ -134,6 +141,7 @@ def generate_report_artifact(
             if retained_artifact:
                 failed_report.status = 'ready'
                 failed_report.file_path = previous_file_path
+                failed_report.storage_binding = previous_binding
                 failed_report.file_size_bytes = previous_file_size_bytes
                 failed_report.error_message = (
                     f'Regeneration failed. The existing ready artifact was retained. {failure_detail}'
@@ -155,18 +163,21 @@ def generate_report_artifact(
 def get_download_file_path(
     report_id: int,
 ) -> tuple[bool, str, Path | None]:
-    report = db.session.get(Report, report_id)
-    if report is None:
-        return False, 'Report not found.', None
-    if report.status not in ['ready', 'archived']:
-        return False, 'Report is not ready or archived for download.', None
-    if not report.file_path:
-        return False, 'Report file path is not available.', None
-
     try:
-        if not report_file_exists(report.file_path):
-            return False, 'Report file does not exist in configured storage.', None
-        file_path = build_report_download_path(report.file_path)
+        with storage_runtime_lock('report'):
+            report = db.session.get(Report, report_id, populate_existing=True)
+            if report is None:
+                return False, 'Report not found.', None
+            if report.status not in ['ready', 'archived']:
+                return False, 'Report is not ready or archived for download.', None
+            if not report.file_path:
+                return False, 'Report file path is not available.', None
+            if report.storage_binding is None:
+                if not report_file_exists(report.file_path):
+                    return False, 'Report file does not exist in configured storage.', None
+                file_path = build_report_download_path(report.file_path)
+            else:
+                file_path = build_report_record_download_path(report)
     except Exception:
         current_app.logger.warning('Unable to access report artifact for download.', exc_info=True)
         return (

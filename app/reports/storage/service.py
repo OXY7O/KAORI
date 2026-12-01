@@ -10,8 +10,9 @@ from uuid import uuid4
 from flask import current_app, g
 from sqlalchemy import func, select
 
+from app.artifact_storage.artifact_binding import open_bound_reader
 from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
-from app.artifact_storage.runtime_lock import storage_operation
+from app.artifact_storage.runtime_lock import storage_operation, storage_runtime_lock
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.storage import verification as storage_check
@@ -665,6 +666,54 @@ def probe_report_artifact(stored_path: str | None) -> dict[str, Any]:
     }
 
 
+def probe_report_record(report: Report) -> dict[str, Any]:
+    """A bound record must never be probed against the legacy active target."""
+    if report.storage_binding is None:
+        return probe_report_artifact(report.file_path)
+    backend_name = 'invalid'
+    try:
+        backend_name, key = parse_report_storage_uri(report.file_path or '')
+        if report.file_path != f'{backend_name}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
+        with storage_runtime_lock('report'), open_bound_reader(
+            'report', backend_name, report.storage_binding, object_keys=[key],
+            cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
+        ) as reader:
+            exists = reader.exists(key)
+        return {
+            'exists': exists, 'reachable': True, 'backend': backend_name,
+            'backend_label': _format_storage_backend_label(backend_name),
+            'state': 'available' if exists else 'missing',
+        }
+    except Exception:
+        # A historical revision failure must not invalidate active readiness.
+        return {
+            'exists': False, 'reachable': False, 'backend': backend_name,
+            'backend_label': _format_storage_backend_label(backend_name),
+            'state': 'unavailable',
+        }
+
+
+def build_report_record_download_path(report: Report) -> Path:
+    """Resolve a bound report by record identity, not merely its storage URI."""
+    with storage_runtime_lock('report'):
+        if report.storage_binding is None:
+            return build_report_download_path(report.file_path or '')
+        backend_name, key = parse_report_storage_uri(report.file_path or '')
+        if report.file_path != f'{backend_name}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
+        with open_bound_reader(
+            'report', backend_name, report.storage_binding, object_keys=[key],
+            cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
+        ) as reader:
+            if report.file_size_bytes is None or reader.stat(key).size_bytes != report.file_size_bytes:
+                raise ReportStorageUnavailable('Historical report size differs from registry evidence.')
+            path = reader.build_download_path(key)
+            if not path.is_file() or path.stat().st_size != report.file_size_bytes:
+                raise ReportStorageUnavailable('Historical report download differs from registry evidence.')
+            return path
+
+
 def get_configured_storage_backend_name() -> str:
     backend_name = (
         str(
@@ -1051,9 +1100,13 @@ def scan_report_storage_integrity(
         )
 
         try:
-            exists = report_file_exists(
-                stored_path,
-            )
+            if report.storage_binding is None:
+                exists = report_file_exists(stored_path)
+            else:
+                probe = probe_report_record(report)
+                if not probe['reachable']:
+                    raise ReportStorageUnavailable('Historical report storage is unavailable.')
+                exists = bool(probe['exists'])
         except Exception:
             error_count += 1
 

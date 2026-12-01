@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from flask import current_app
 from sqlalchemy import select, text
 
+from app.artifact_storage.runtime_lock import storage_operation
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.artifact_storage.service import build_artifact_storage_for_backend, build_storage_locator
 from app.extensions.db import db
@@ -125,6 +126,7 @@ def _object_evidence(row: ArchiveArtifact, prefix: str) -> list[tuple[str, int, 
     return result
 
 
+@storage_operation('archive')
 def migrate_archive_https(
     *,
     old_endpoint: str,
@@ -164,7 +166,7 @@ def migrate_archive_https(
             locator = metadata.get('storage_locator')
             if not isinstance(locator, dict) or locator.get('s3_endpoint_url') != old_endpoint:
                 continue
-            if 'https_locator_migration' in metadata:
+            if row.storage_binding is not None or 'https_locator_migration' in metadata:
                 raise _deny()
             updated = _candidate_locator(locator, target, old_endpoint)
             objects = _object_evidence(row, prefix)
