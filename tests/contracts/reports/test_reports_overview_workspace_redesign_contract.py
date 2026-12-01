@@ -297,6 +297,7 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
     template = env.from_string(
         '{% import "components/framed_workspace_tabs.html" as framed_workspace_tabs %}'
         '{% import "components/table.html" as table_ui %}'
+        '{% import "components/table_label.html" as table_label %}'
         '{% set reporting_tabs =' + tab_setup + workspace
     )
     for selected, block in (
@@ -308,11 +309,11 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
             selected_tab=selected,
             payload={
                 'report_type_coverage': {'domains': []},
-                'summary_cards': [{'value': 0}],
+                'summary_cards': [{'value': 1}],
                 'artifact_statistics': [{}, {}, {'label': 'Artifact Footprint', 'value': '0 B', 'caption': ''}],
                 'artifact_portfolio': {'families': [], 'formats': []},
                 'automation_summary': {
-                    'available_contracts': 0,
+                    'available_contracts': 23,
                     'active_schedules': 0,
                     'total_schedules': 0,
                     'custom_templates': 0,
@@ -330,3 +331,21 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
         assert 'hx-push-url="true"' in rendered
         assert 'hx-target="#reports-overview-workspace"' in rendered
         assert 'hx-select="#reports-overview-workspace"' in rendered
+        for key, badge in (
+            ('coverage', '0 Domains'),
+            ('estate', '1 Retained'),
+            ('automation', '23 Published'),
+        ):
+            assert re.search(
+                rf'id="reports-overview-{key}-nav-badge"[^>]*>\s*{badge}\s*</span>',
+                rendered,
+            )
+        if selected == 'estate':
+            assert '1 Retained Artifact' in rendered
+
+    assert 'components/section_intro.html' in source
+    assert source.index("section_intro.render('Reporting Workspace'") < source.index(
+        'id="reports-overview-workspace"'
+    )
+    assert 'aria-labelledby="reporting-workspace-heading"' in source
+

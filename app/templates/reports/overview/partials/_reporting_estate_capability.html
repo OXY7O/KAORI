@@ -84,8 +84,11 @@
                     <i data-lucide="database" class="h-5 w-5"></i>
                 </span>
                 <div class="min-w-0">
-                    <h2 id="artifact-estate-title"
-                        class="text-base font-semibold leading-6 text-content-primary">Artifact Estate</h2>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h2 id="artifact-estate-title"
+                            class="text-base font-semibold leading-6 text-content-primary">Artifact Estate</h2>
+                        {{ table_label.metadata_label(table_label.count_text(payload.summary_cards[0].value, 'Retained Artifact'), icon='files') }}
+                    </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Review retained artifact volume, storage footprint, and output contracts.</p>
                 </div>
             </div>
