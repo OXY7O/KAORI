@@ -127,6 +127,10 @@ Schedule Registry applies search, status, cadence, published report type, infras
 
 The Schedule form initially loads only the selected Kubernetes cluster's current committed namespaces; switching clusters uses the permission-scoped `/reports/schedules/namespaces` endpoint and verifies the returned cluster identity before exposing choices. A failed namespace request does not claim that an empty inventory is authoritative. These bounded read paths do not query external providers or change the Generate contract.
 
+### Schedules presentation (#5764)
+
+Schedule Automation Posture uses ordinary dynamic indicator and dependency counts, compact source-owned metric labels and full-width captions. Successful Runs represents the existing bounded recent-run sample (up to eight records), not an all-history or period-filtered count. The existing storage, worker and execution status indicators retain their independent semantic authority. Reporting Automation uses the shared external section introduction above the Schedule Operations framed workspace, outside its HTMX swap boundary. Tab labels do not duplicate filtered totals; Schedule Registry and Recent Schedule Runs retain their own filtered Results metadata and one contextual Guide each. No query, execution, permission, storage or delivery changes; browser and executable QA remain required.
+
 ## Notification delivery
 
 Scheduled Reports use Integrations → Notification Channels. Schedules store selected channel IDs only; provider credentials and transport behavior remain owned by the shared notification integration. Legacy report-specific Telegram environment credentials are not supported.
