@@ -269,78 +269,53 @@ def test_reporting_landscape_has_independent_scalable_domain_and_artifact_cards(
 
 
 def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
-    from jinja2 import DictLoader, Environment
+    from jinja2 import Environment, FileSystemLoader
 
     source = read(OVERVIEW / 'index.html')
+    tab_setup = source.split('{% set reporting_tabs =', 1)[1].split('    <div class="space-y-6"', 1)[0]
     workspace = source.split('        <section id="reports-overview-workspace"', 1)[1]
     workspace = '<section id="reports-overview-workspace"' + workspace.split(
         '    </div>\n{% endblock dashboard_content %}', 1
     )[0]
-    estate = read(OVERVIEW / 'partials' / '_reporting_estate_capability.html')
-    estate = estate[estate.index("{% if selected_tab|default('coverage')"):]
 
     def url_for(endpoint: str, **values: str) -> str:
         return f'/reports/?tab={values["tab"]}' if endpoint == 'reports.overview' else '/reports/destination'
-
-    env = Environment(loader=DictLoader({
-        'reports/overview/partials/_reporting_estate_capability.html': estate,
-        'reports/overview/partials/_reporting_contracts_automation.html': (
-            '<section data-reports-overview-block="contracts-automation"></section>'
-        ),
-    }), autoescape=True)
-
-    class TableUI:
-        def block_classes(self) -> str:
-            return ''
-
-        def block_icon_classes(self) -> str:
-            return ''
-
-        def action_classes(self) -> str:
-            return ''
-
-    class TableLabel:
-        def count_text(self, count: int, singular: str) -> str:
-            return f'{count} {singular}'
-
-        def metadata_label(self, *args, **kwargs) -> str:
-            return ''
-
-    class InfoTip:
-        def render(self, *args, **kwargs) -> str:
-            return ''
 
     class User:
         def has_permission(self, _permission: str) -> bool:
             return False
 
-    # Keep the selected-panel test independent of database and provider access.
-    # The real shared navigation macro is exercised using its native links.
-    framed = env.from_string(read(ROOT / 'app/templates/components/framed_workspace_tabs.html')).module
-    tabs = [
-        ('coverage', 'Domain Coverage', 'layers-3', url_for('reports.overview', tab='coverage')),
-        ('estate', 'Artifact Estate', 'database', url_for('reports.overview', tab='estate')),
-        ('automation', 'Contracts & Automation', 'workflow', url_for('reports.overview', tab='automation')),
-    ]
+    # Render the actual tab setup, shared navigation and all selected partials.
+    # Use a deterministic payload with no database or provider dependency.
+    env = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    env.globals.update(url_for=url_for, current_user=User())
+    template = env.from_string(
+        '{% import "components/framed_workspace_tabs.html" as framed_workspace_tabs %}'
+        '{% import "components/table.html" as table_ui %}'
+        '{% set reporting_tabs =' + tab_setup + workspace
+    )
     for selected, block in (
         ('coverage', 'domain-coverage'),
         ('estate', 'estate-capability'),
         ('automation', 'contracts-automation'),
     ):
-        rendered = env.from_string(workspace).render(
+        rendered = template.render(
             selected_tab=selected,
-            reporting_tabs=tabs,
-            framed_workspace_tabs=framed,
-            table_ui=TableUI(),
-            table_label=TableLabel(),
-            info_tip=InfoTip(),
-            current_user=User(),
-            url_for=url_for,
             payload={
                 'report_type_coverage': {'domains': []},
                 'summary_cards': [{'value': 0}],
                 'artifact_statistics': [{}, {}, {'label': 'Artifact Footprint', 'value': '0 B', 'caption': ''}],
                 'artifact_portfolio': {'families': [], 'formats': []},
+                'automation_summary': {
+                    'available_contracts': 0,
+                    'active_schedules': 0,
+                    'total_schedules': 0,
+                    'custom_templates': 0,
+                },
+                'reporting_coverage': [],
             },
         )
         assert rendered.count('data-reports-overview-workspace=') == 1
@@ -352,3 +327,4 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
             assert f'href="/reports/?tab={key}"' in rendered
         assert 'hx-push-url="true"' in rendered
         assert 'hx-target="#reports-overview-workspace"' in rendered
+        assert 'hx-select="#reports-overview-workspace"' in rendered
