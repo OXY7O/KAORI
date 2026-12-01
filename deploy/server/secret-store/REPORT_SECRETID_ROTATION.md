@@ -285,3 +285,23 @@ boundary, including actual generation replacement, failure/recovery and
 optional activation. Do not repeat unrelated MinIO or Archive migration
 operations. Kubespray design/review can proceed separately without
 asserting Setup lifetime admission or promoting an unqualified release.
+
+### Committed lifetime evidence and warnings (review candidate)
+
+Stage metadata-only complete Development roster observations through the
+existing Activity Audit service in the independently admitted operator
+transaction. Use a separate post-commit read transaction for the latest
+cluster observation and freshly qualified deployment selectors. Stale,
+missing, malformed and changed-generation evidence is unknown. Do not
+fall back to older healthy evidence. The outbound event candidate uses
+the existing notification delivery journal's per-channel stable key,
+scoped to cluster, consumer, generation and state. A later expiration
+is distinct from rotation due. No new scheduler or evidence table.
+
+The outbound catalog explicitly supports the new event for Secrets & PKI;
+a channel must independently opt in and pass existing channel admission.
+No dispatch is wired or enabled by this increment. Operator orchestration,
+actual ACL/custody admission, collection cadence, audit retention and
+authorized destination UAT remain required. A warning is not rotation
+authority or a setup activation permit. Consolidate executable validation
+at staging per maintainer.
