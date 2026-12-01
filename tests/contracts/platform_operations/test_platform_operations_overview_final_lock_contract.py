@@ -92,6 +92,7 @@ def test_platform_operations_overview_uses_kaori_page_components() -> None:
         'components/table_label.html',
         'components/operational_section_card.html',
         'components/section_link_button.html',
+        'components/section_intro.html',
         'Operations Center',
         'Platform Posture',
         'Workspace Posture',
@@ -177,31 +178,45 @@ def test_platform_operations_workspace_description_is_compact_and_accessible() -
     template = read('app/templates/platform_operations/overview/index.html')
     presentation = read('app/platform_operations/overview/presentation.py')
 
-    assert 'class="min-w-0 truncate px-5 text-sm leading-6 text-content-secondary"' in template
+    assert 'class="min-w-0 px-4 pt-2 text-xs leading-5 text-content-secondary"' in template
     assert 'title="{{ workspace.description }}">{{ workspace.description }}</p>' in template
     assert "'description': 'Readiness and protected access controls.'" in presentation
     assert "'description': 'Protected Kubernetes controls with readiness and authorization gates.'" not in presentation
-    assert 'lg:grid-cols-3' in template
+    assert 'xl:grid-cols-3' in template
     assert 'for workspace in platform_overview.workspaces' not in presentation
 
 
-def test_workspace_posture_has_one_shared_guide_after_authoritative_status() -> None:
+def test_workspace_posture_and_boundaries_have_distinct_shared_metadata_and_guide() -> None:
     template = read('app/templates/platform_operations/overview/index.html')
     Environment().parse(template)
 
     assert '{% import "components/info_tip.html" as info_tip %}' in template
-    assert template.count("info_tip.render('operations-overview-workspace-posture-guide'") == 1
+    assert template.count("info_tip.render('operations-overview-operating-boundaries-guide'") == 1
     assert template.count("variant='guide'") == 1
-    assert 'header_badge=workspace_posture_context' in template
-
-    posture = template.index('table_label.status_indicator_label(platform_overview.overall_status_label')
-    guide = template.index("info_tip.render('operations-overview-workspace-posture-guide'")
-    assert posture < guide < template.index('{% endset %}', guide)
+    assert 'header_badge=table_label.status_indicator_label(platform_overview.overall_status_label' in template
+    assert 'header_badge=operating_boundary_context' in template
+    assert "table_label.count_text(platform_overview.workspace_count, 'Boundary', 'Boundaries')" in template
+    assert "section_intro.render('Operational Governance'" in template
+    assert template.index("section_intro.render('Operational Governance'") < template.index("'Operating Boundaries',", template.index("section_intro.render('Operational Governance'"))
+    assert "boundary_guide_items|reject('none')|list" in template
+    for key in ('jobs', 'infrastructure-automation', 'data-lifecycle', 'kubernetes'):
+        assert f"if '{key}' in workspace_keys else none" in template
     assert 'permission-scoped, committed operational signals' in template
     assert 'the Overview does not execute jobs' in template
     assert 'archive-first cleanup' in template
     assert 'Secret values stay in Secret Management' in template
     assert 'live access is verified at execution' in template
+
+
+def test_workspace_cards_use_compact_balanced_responsive_geometry() -> None:
+    template = read('app/templates/platform_operations/overview/index.html')
+    assert 'min-h-[21rem]' not in template
+    assert "Control {{ '%02d'" not in template
+    assert 'md:row-span-4 md:grid md:grid-rows-subgrid' in template
+    assert 'platform_overview.workspace_count > 1 %}md:grid-cols-2' in template
+    assert 'platform_overview.workspace_count == 3 %}xl:grid-cols-3' in template
+    assert 'platform_overview.workspace_count == 4 %}2xl:grid-cols-4' in template
+    assert 'flex flex-wrap items-center justify-between gap-2 px-4 pb-4 pt-3' in template
 
 
 def test_operating_boundary_copy_is_compact_without_dropping_authority() -> None:
@@ -218,10 +233,10 @@ def test_operating_boundary_copy_is_compact_without_dropping_authority() -> None
         assert len(copy) <= 55
 
     assert 'title="{{ workspace.boundary_description }}"' in template
-    assert 'text-content-muted lg:truncate' in template
+    assert 'text-content-muted lg:truncate' not in template
     assert '{{ workspace.boundary_description }}' in template
     assert '{% for workspace in platform_overview.workspaces %}' in template
-    assert 'lg:grid-cols-3' in template
+    assert 'xl:grid-cols-3' in template
     assert 'hx-post=' not in template
 
 
@@ -242,9 +257,9 @@ def test_workspace_posture_metric_labels_are_compact_and_accessible() -> None:
 
     assert 'for icon, label, value, full_label in workspace.metrics' in template
     assert 'title="{{ full_label }}"' in template
-    assert '<span class="min-w-0 truncate" aria-hidden="true">{{ label }}</span>' in template
+    assert '<span class="min-w-0 break-words" aria-hidden="true">{{ label }}</span>' in template
     assert '<span class="sr-only">{{ full_label }}</span>' in template
-    assert 'grid grid-cols-3 divide-x divide-outline-subtle' in template
+    assert 'sm:grid-cols-3 sm:divide-x sm:divide-y-0' in template
     assert 'for workspace in platform_overview.workspaces' in template
 
     # Preserve separate source-owned counts; never combine archive and job
