@@ -113,6 +113,8 @@ def _require_no_other_references(
         if row.status == ARCHIVE_STATUS_EXPIRED and row.purged_at is not None:
             continue
         metadata = row.metadata_json or {}
+        if not isinstance(metadata, dict):
+            raise _deny()
         supplements = metadata.get('supplemental_artifacts', [])
         if not isinstance(supplements, list) or any(not isinstance(item, dict) for item in supplements):
             raise _deny()
