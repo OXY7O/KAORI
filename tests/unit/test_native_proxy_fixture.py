@@ -44,11 +44,59 @@ def test_sanitized_diagnostic(raw, expected):
     assert fixture.diagnostic_codes(raw) == expected
 
 
-@pytest.mark.parametrize('change', [
-    {'ttl': 0}, {'ttl': 31}, {'ttl': True}, {'renewable': False},
-    {'policies': ['root']}, {'accessor': ''},
+def valid_token():
+    return {'ttl': 29, 'renewable': True, 'policies': ['fixture-reader'],
+            'accessor': 'synthetic', 'type': 'service',
+            'creation_ttl': fixture.TTL, 'explicit_max_ttl': fixture.MAX_TTL}
+
+
+@pytest.mark.parametrize('change,expected', [
+    ({'ttl': 0}, 'REMAINING_TTL'),
+    ({'ttl': 31}, 'REMAINING_TTL'),
+    ({'ttl': True}, 'REMAINING_TTL'),
+    ({'renewable': False}, 'RENEWABLE'),
+    ({'policies': ['root']}, 'POLICIES'),
+    ({'policies': ['default', 'fixture-reader']}, 'POLICIES'),
+    ({'accessor': ''}, 'ACCESSOR'),
+    ({'type': 'batch'}, 'TOKEN_TYPE'),
+    ({'creation_ttl': 90}, 'CREATION_TTL'),
+    ({'explicit_max_ttl': 0}, 'EXPLICIT_MAX_TTL'),
+    ({'explicit_max_ttl': 91}, 'EXPLICIT_MAX_TTL'),
 ])
-def test_token_contract(change):
-    valid = {'ttl': 29, 'renewable': True, 'policies': ['fixture-reader'], 'accessor': 'synthetic'}
+def test_token_contract(change, expected):
+    valid = valid_token()
     assert fixture.token_contract(valid)
-    assert not fixture.token_contract({**valid, **change})
+    invalid = {**valid, **change}
+    assert not fixture.token_contract(invalid)
+    assert fixture.token_contract_failures(invalid) == (expected,)
+
+
+@pytest.mark.parametrize('ttl', [1, 30, 31, 90])
+def test_auto_auth_remaining_ttl_within_explicit_maximum(ttl):
+    assert fixture.token_contract({**valid_token(), 'ttl': ttl}, auto_auth=True)
+
+
+@pytest.mark.parametrize('change,expected', [
+    ({'ttl': 91}, 'REMAINING_TTL'),
+    ({'ttl': 0}, 'REMAINING_TTL'),
+    ({'ttl': True}, 'REMAINING_TTL'),
+    ({'creation_ttl': 90}, 'CREATION_TTL'),
+    ({'explicit_max_ttl': 0}, 'EXPLICIT_MAX_TTL'),
+    ({'explicit_max_ttl': 91}, 'EXPLICIT_MAX_TTL'),
+    ({'policies': ['root']}, 'POLICIES'),
+    ({'renewable': False}, 'RENEWABLE'),
+    ({'type': 'batch'}, 'TOKEN_TYPE'),
+    ({'accessor': ''}, 'ACCESSOR'),
+])
+def test_auto_auth_cannot_bypass_token_contract(change, expected):
+    invalid = {**valid_token(), **change}
+    assert not fixture.token_contract(invalid, auto_auth=True)
+    assert fixture.token_contract_failures(invalid, auto_auth=True) == (expected,)
+
+
+def test_token_contract_diagnostic_never_emits_values(capsys):
+    invalid = {**valid_token(), 'ttl': 91, 'policies': ['private-policy'],
+               'id': 'private-token', 'accessor': 'private-accessor'}
+    with pytest.raises(ValueError, match='PROXY_TOKEN_LOOKUP_TOKEN_CONTRACT'):
+        fixture.require_token_contract(invalid, 'PROXY_TOKEN_LOOKUP_TOKEN_CONTRACT', auto_auth=True)
+    assert capsys.readouterr().out == 'TOKEN_CONTRACT_DIAGNOSTIC=POLICIES,REMAINING_TTL\n'

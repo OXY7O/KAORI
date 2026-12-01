@@ -206,10 +206,23 @@ container. Only sanitized stage results are printed. The final marker is
 A direct positive certificate-login control precedes Proxy startup. On failure,
 `PROXY_DIAGNOSTIC` reports fixed categories only, followed by the exact failed
 stage (process exit, token lookup/contract, scoped read or forced-token denial).
-Raw provider logs, response bodies and tokens are never printed. The original
-2026-12-01 operator run passed pinned TLS provider and wrong-certificate denial
-but failed the combined `NATIVE_PROXY` stage; native qualification is not yet
-accepted. The refined diagnostic fixture must be executed again.
+Raw provider logs, response bodies and tokens are never printed.
+The token contract distinguishes the exact initial 30-second creation TTL
+from remaining lease duration after native Auto-Auth renewal. Both paths
+require a renewable service token, exact fixture-only policy, a nonempty
+accessor and the exact 90-second explicit maximum lifetime; the direct
+unrenewed control must remain within 30 seconds, whereas the Proxy may have
+already renewed up to that absolute cap. Renewal must still preserve the
+same accessor past the original lease, and revocation must produce a new one.
+`TOKEN_CONTRACT_DIAGNOSTIC` reports only fixed failing field names, never
+the returned values. See [token renew](https://openbao.org/docs/commands/token/renew/).
+
+The original 2026-12-01 operator run failed `NATIVE_PROXY`; the follow-up
+at `74db6b35a` passed the pinned TLS provider, wrong-certificate denial and
+direct certificate login but failed `PROXY_TOKEN_LOOKUP_TOKEN_CONTRACT`.
+The earlier check conflated creation and remaining TTL; native renewal is
+a plausible explanation, not a confirmed diagnosis of that run. The
+refined fixture must be executed again before acceptance.
 
 This is a qualification candidate, not deployment configuration or actual
 renewable workload identity acceptance. Synthetic certificate generation
