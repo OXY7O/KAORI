@@ -50,3 +50,10 @@ def test_fixture_requires_fresh_and_recurrent_profile_readiness():
         'S3_STRICT_READINESS', 'RETAINED_READER_STRICT_READINESS',
         'S3_RECURRENT_PROFILE_READINESS',
     } <= set(fixture.MARKERS)
+
+
+def test_fixture_requires_independent_report_recovery():
+    assert {
+        'RECOVERY_LOCAL_CHECKPOINT', 'RECOVERY_POSTGRES_RESTORE',
+        'RECOVERY_RETAINED_READER', 'RECOVERY_WRONG_KEYRING_DENIED',
+    } <= set(fixture.MARKERS)
