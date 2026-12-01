@@ -76,6 +76,23 @@ def verify_database_runtime(revision: str, *, retained_reader: bool = False) -> 
     return after
 
 
+def require_database_transition_quiescence() -> None:
+    from sqlalchemy import select
+
+    from app.extensions.db import db
+    from app.models.job import JobExecution
+    from app.models.report import Report
+    from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
+
+    if (
+        db.session.scalar(select(JobExecution.id).where(
+            JobExecution.status.in_(ACTIVE_JOB_STATUSES),
+        ).limit(1)) is not None
+        or db.session.scalar(select(Report.id).where(Report.status == 'generating').limit(1)) is not None
+    ):
+        raise ValueError('Operation estate is not quiescent.')
+
+
 def verify_database_transition_write(revision: str) -> str:
     """Fenced candidate only: fresh canonical worker verification and shared evidence."""
     from datetime import UTC, datetime
@@ -92,6 +109,7 @@ def verify_database_transition_write(revision: str) -> str:
     retained = backend == 'local'
     proof = verify_database_runtime(revision, retained_reader=retained)
     fingerprint = get_storage_config_fingerprint(backend)
+    require_database_transition_quiescence()
     if any(get_shared_report_storage_status(name, allow_stale=True) is not None
            for name in ('local', 's3')):
         raise ValueError('Selected profile readiness must first be invalidated.')
@@ -119,10 +137,11 @@ def verify_database_transition_write(revision: str) -> str:
     if status is None or datetime.fromisoformat(status['checked_at']) < started:
         raise ValueError('Fresh shared readiness required.')
     require_published_report_storage_status(status, expected_fingerprint=fingerprint)
+    require_database_transition_quiescence()
     return proof
 
 
-def verify_database_retained_estate(revision: str) -> str:
+def verify_database_retained_estate(revision: str, *, require_s3: bool = False) -> str:
     """Bounded candidate estate: verify actual downloads, never rewrite references."""
     from sqlalchemy import select
 
@@ -132,6 +151,7 @@ def verify_database_retained_estate(revision: str) -> str:
 
     retained = current_app.config.get('REPORT_STORAGE_BACKEND') == 'local'
     proof = verify_database_runtime(revision, retained_reader=retained)
+    require_database_transition_quiescence()
     rows = db.session.execute(select(Report.file_path, Report.file_size_bytes).where(
         Report.file_path.is_not(None), Report.file_path != '',
     ).order_by(Report.id).limit(501)).all()
@@ -150,10 +170,11 @@ def verify_database_retained_estate(revision: str) -> str:
         with path.open('rb') as stream:
             while stream.read(1024 * 1024):
                 pass
-    if retained and not saw_s3:
+    if (retained or require_s3) and not saw_s3:
         raise ValueError('Retained-reader rollback requires an actual historical S3 report.')
     if verify_database_runtime(revision, retained_reader=retained) != proof:
         raise ValueError('Retained artifact profile changed.')
+    require_database_transition_quiescence()
     return proof
 
 
@@ -162,13 +183,14 @@ def verify_database_retained_estate(revision: str) -> str:
     'verify-runtime', 'verify-candidate', 'verify-active',
     'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader',
     'invalidate-database-readiness', 'verify-database-transition-write', 'verify-database-retained-estate',
+    'verify-database-rollback-estate',
 ]), default='verify-runtime')
 @click.option('--revision', default=None, help='Exact database candidate revision; database actions only.')
 @with_appcontext
 def report_credentials_store(action: str, revision: str | None = None) -> None:
     if action in {'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader',
                   'invalidate-database-readiness', 'verify-database-transition-write',
-                  'verify-database-retained-estate'}:
+                  'verify-database-retained-estate', 'verify-database-rollback-estate'}:
         if not revision or not re.fullmatch(r'[a-f0-9]{32}', revision):
             raise click.ClickException('An exact database revision is required.')
         try:
@@ -178,8 +200,8 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
                 digest = verify_database_runtime(revision, retained_reader=True)
             elif action == 'verify-database-transition-write':
                 digest = verify_database_transition_write(revision)
-            elif action == 'verify-database-retained-estate':
-                digest = verify_database_retained_estate(revision)
+            elif action in {'verify-database-retained-estate', 'verify-database-rollback-estate'}:
+                digest = verify_database_retained_estate(revision, require_s3=action == 'verify-database-rollback-estate')
             elif action == 'invalidate-database-readiness':
                 from app.reports.storage.service import clear_report_storage_status_cache
                 from app.reports.storage.state import invalidate_database_profile_readiness
@@ -204,6 +226,7 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
             'invalidate-database-readiness': 'READINESS_INVALIDATED',
             'verify-database-transition-write': 'TRANSITION_WRITE',
             'verify-database-retained-estate': 'RETAINED_ESTATE',
+            'verify-database-rollback-estate': 'ROLLBACK_ESTATE',
         }[action]
         click.echo(f'REPORT_DATABASE_{marker}=PASS revision={revision} proof={digest}')
         return
