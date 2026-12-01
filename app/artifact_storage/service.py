@@ -10,6 +10,7 @@ from flask import current_app
 from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.local import LocalArtifactStorage
 from app.artifact_storage.s3 import S3ArtifactStorage
+from app.config.storage_helpers import select_storage_credential_source
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,10 @@ def resolve_app_path(value: str | Path | None, default: Path) -> Path:
     return path.resolve()
 
 
+def storage_credential_source(profile_name: str) -> str:
+    return select_storage_credential_source(profile_name, current_app.config, os.environ)
+
+
 def build_storage_profile(profile_name: str) -> StorageProfile:
     prefix = profile_name.strip().upper()
     if not prefix:
@@ -49,7 +54,7 @@ def build_storage_profile(profile_name: str) -> StorageProfile:
     if backend not in {'local', 's3'}:
         raise RuntimeError(f'Unsupported {profile_name} storage backend: {backend}.')
 
-    provider_owned = prefix == 'ARCHIVE' and os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env') != 'env'
+    provider_owned = prefix in {'ARCHIVE', 'REPORT'} and storage_credential_source(prefix) != 'env'
     return StorageProfile(
         name=prefix.lower(),
         backend=backend,
@@ -111,7 +116,7 @@ def build_artifact_storage_for_backend(
 
     access_key_id, secret_access_key = profile.s3_access_key_id, profile.s3_secret_access_key
     if profile.name == 'archive':
-        source = os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
+        source = storage_credential_source('archive')
         if source == 'database':
             from app.artifact_storage.database_cutover import resolve_database_pair
 
@@ -142,6 +147,11 @@ def build_artifact_storage_for_backend(
             access_key_id, secret_access_key = pair.access_key_id, pair.secret_access_key
         elif source != 'env':
             raise RuntimeError('Unsupported Archive S3 credential source.')
+
+    if profile.name == 'report' and storage_credential_source('report') != 'env':
+        # Report's canonical adapter owns non-ENV resolution; this generic
+        # builder must not allow a missing pair to become ambient SDK auth.
+        raise RuntimeError('Use the qualified Report S3 storage adapter.')
 
     return S3ArtifactStorage(
         bucket=str(bucket or ''),

@@ -13,6 +13,7 @@ from flask import current_app
 from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
+from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     SCHEMA as ARCHIVE_SCHEMA,
@@ -149,19 +150,20 @@ def commit_verified_generation(
 def _selected_row(domain: str, *, secrets: bool = False) -> Any:
     prefix = domain.upper()
     config = current_app.config
-    if config.get(f'{prefix}_S3_CREDENTIAL_SOURCE') != 'database':
-        raise ValueError('Database storage source not selected.')
-    if domain == 'archive' and os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE') != 'database':
-        raise ValueError('Archive source declaration differs.')
+    if select_storage_credential_source(domain, config, os.environ) != 'database':
+        raise ValueError('Database storage source or revision is unqualified.')
     # Existing active native contracts require coupled admission. No mixed
     # native/database deployment or implicit bypass of native authority.
     if any(os.getenv(f'KAORI_{name}_NATIVE_{mode}') == 'true'
            for name in ('REPORT', 'ARCHIVE') for mode in ('ACTIVE', 'CANDIDATE')):
         raise ValueError('Native storage cutover requires coordinated qualification.')
     other = 'ARCHIVE' if domain == 'report' else 'REPORT'
-    other_source = config.get(f'{other}_S3_CREDENTIAL_SOURCE', 'env')
-    if other_source == 'openbao' or os.getenv(f'{other}_S3_CREDENTIAL_SOURCE') == 'openbao':
-        raise ValueError('Mixed native/database storage source is not qualified.')
+    other_source = select_storage_credential_source(other, config, os.environ)
+    if other_source not in {'env', 'database'} or (
+        config.get(f'{other}_S3_CREDENTIAL_SOURCE') == 'openbao'
+        or os.getenv(f'{other}_S3_CREDENTIAL_SOURCE') == 'openbao'
+    ):
+        raise ValueError('Mixed or inconsistent peer storage source is not qualified.')
     # A legacy peer with an S3 target must have its own explicit pair.
     # Do not let Archive inherit Report material or SDK ambient identity.
     if other_source == 'env' and (

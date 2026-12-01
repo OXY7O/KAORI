@@ -158,3 +158,10 @@ Candidate verification publishes the exact-revision proof and terminal job
 success in one canonical database transaction. A canceled, terminal, mismatched
 or superseded candidate job cannot publish new proof. A failed worker attempt
 must not overwrite evidence from a separately committed successful attempt.
+
+Database cutover qualification requires the process and loaded application
+configuration to agree on the explicit `database` source and exact 32-character
+revision for each selected domain. A dangling revision pin, selector mismatch
+or inconsistent peer declaration fails closed before credential or SDK access;
+legacy ENV and native source selection remains unchanged outside database mode.
+The production cutover fence remains in force.

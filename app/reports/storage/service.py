@@ -339,16 +339,20 @@ def get_report_storage_backend_status(
             source=source,
         )
 
-    if normalized_backend == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
+    if normalized_backend == 's3':
         from app.artifact_storage.database_cutover import database_configuration_ready
+        from app.artifact_storage.service import storage_credential_source
 
-        # Cached success cannot override a missing revision or changed trust.
-        if not database_configuration_ready('report'):
+        selected_source = storage_credential_source('report')
+        # Cached success cannot override mismatched source, revision or trust.
+        if selected_source == 'unsupported' or (
+            selected_source == 'database' and not database_configuration_ready('report')
+        ):
             return _cache_storage_status(normalized_backend, {
                 'backend': 's3', 'label': 'S3-compatible storage', 'configured': False,
                 'reachable': False, 'available': False, 'read_available': False, 'write_available': False,
                 'state': 'misconfigured', 'status': 'Needs Review', 'tone': 'amber', 'icon': 'cloud-off',
-                'title': 'Database Storage Revision Is Unqualified',
+                'title': 'Storage Credential Source Is Unqualified',
                 'description': 'Review the selected revision and approved storage destination.',
                 'action_label': 'Review Storage',
             }, source=source)

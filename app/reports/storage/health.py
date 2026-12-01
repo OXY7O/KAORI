@@ -180,7 +180,9 @@ def build_s3_storage_health() -> dict[str, Any]:
         access_key and secret_key,
     )
 
-    source = str(current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE', 'env'))
+    from app.artifact_storage.service import storage_credential_source
+
+    source = storage_credential_source('report')
     if source != 'env':
         access_key = secret_key = ''
         explicit_credentials_configured = False
