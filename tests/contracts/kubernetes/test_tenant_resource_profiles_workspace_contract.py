@@ -1005,7 +1005,8 @@ def test_capacity_governance_uses_canonical_cluster_budget_table() -> None:
     assert 'kubernetes/tenant/partials/_allocation_budget_registry.html' in parent
     assert "('policy', 'Capacity Policy'" in parent
     assert "('budget', 'Allocation Budget'" in parent
-    assert parent.index('data-tenant-capacity-policy-form') < parent.index('workspace_tabs.render_query_tabs')
+    assert parent.index('_tenant_allocation_overview.html') < parent.index('workspace_tabs.render_query_tabs')
+    assert parent.index('workspace_tabs.render_query_tabs') < parent.index('data-tenant-capacity-policy-form')
     assert 'name="allocation_view" value="{{ active_allocation_view }}"' in overview
 
     assert 'components/table_registry.html' in budget
