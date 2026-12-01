@@ -77,13 +77,29 @@
                     {{ table_label.status_indicator_label(payload.posture.status_label, payload.posture.status_tone) }}
                 </div>
             </header>
-            <div class="grid lg:grid-cols-12">
-                <section class="border-b border-outline-subtle p-5 sm:p-6 lg:col-span-5 lg:border-b-0 lg:border-r lg:border-outline-subtle"
+            <div class="grid grid-cols-1 gap-px bg-outline-subtle sm:grid-cols-2 lg:grid-cols-4"
+                 aria-label="Template Governance Metrics"
+                 data-template-governance-indicators="full-width">
+                {% for icon, label, value, helper in governance_indicators %}
+                    <article class="flex min-w-0 flex-col bg-surface-card px-4 py-4">
+                        <div class="flex min-w-0 flex-1 items-start justify-between gap-2">
+                            <p class="min-w-0 text-xs font-semibold leading-5 text-content-muted">{{ label }}</p>
+                            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
+                        </div>
+                        <p class="mt-1 break-words text-xl font-semibold text-content-primary">{{ value }}</p>
+                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ helper }}</p>
+                    </article>
+                {% endfor %}
+            </div>
+            <div class="grid grid-cols-1 gap-px border-t border-outline-subtle bg-outline-subtle xl:grid-cols-3"
+                 data-template-governance-coverage="true">
+                <section class="min-w-0 bg-surface-card p-5"
                          aria-labelledby="template-governance-contract-title">
                     <p class="text-xs font-semibold text-kaori-primary">Governance Contract</p>
                     <h3 id="template-governance-contract-title"
-                        class="mt-1 text-lg font-semibold leading-7 text-content-primary">Protected Base. Governed Customization.</h3>
-                    <p class="mt-2 max-w-2xl text-sm leading-6 text-content-secondary">System templates are read-only; custom templates inherit canonical contracts.</p>
+                        class="mt-1 text-sm font-semibold leading-5 text-content-primary">Protected Base. Governed Customization.</h3>
+                    <p class="mt-2 text-xs leading-5 text-content-secondary">System templates are read-only; custom templates inherit canonical contracts.</p>
                     <div class="mt-4 space-y-3" data-template-governance-guardrails="true">
                         {% for icon, title, detail in [
                             ('lock-keyhole', 'System Templates Protected', 'Canonical templates cannot be edited or deleted.'),
@@ -101,63 +117,44 @@
                         {% endfor %}
                     </div>
                 </section>
-                <section class="min-w-0 lg:col-span-7"
-                         aria-label="Template Governance Metrics">
-                    <div class="grid grid-cols-2 gap-px bg-outline-subtle 2xl:grid-cols-4">
-                        {% for icon, label, value, helper in governance_indicators %}
-                            <article class="flex min-w-0 flex-col bg-surface-card px-4 py-4">
-                                <div class="flex min-w-0 flex-1 items-start justify-between gap-2">
-                                    <p class="min-w-0 text-xs font-semibold leading-5 text-content-muted">{{ label }}</p>
-                                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                                          aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
-                                </div>
-                                <p class="mt-1 break-words text-xl font-semibold text-content-primary">{{ value }}</p>
-                                <p class="mt-1 text-xs leading-5 text-content-muted">{{ helper }}</p>
-                            </article>
-                        {% endfor %}
+                <section class="min-w-0 bg-surface-card p-5"
+                         aria-labelledby="template-catalog-coverage-title">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                            <p class="text-xs font-semibold text-kaori-primary">Catalog Coverage</p>
+                            <h3 id="template-catalog-coverage-title"
+                                class="mt-1 text-sm font-semibold leading-5 text-content-primary">Protected Contract Coverage</h3>
+                        </div>
+                        {{ table_label.metadata_label(payload.posture.protected_coverage_percent ~ '%', 'shield-check') }}
                     </div>
-                    <div class="grid border-t border-outline-subtle lg:grid-cols-2"
-                         data-template-governance-coverage="true">
-                        <section class="p-5 sm:p-6 lg:border-r lg:border-outline-subtle"
-                                 aria-labelledby="template-catalog-coverage-title">
-                            <div class="flex items-start justify-between gap-3">
-                                <div>
-                                    <p class="text-xs font-semibold text-kaori-primary">Catalog Coverage</p>
-                                    <h3 id="template-catalog-coverage-title"
-                                        class="mt-1 text-sm font-semibold leading-5 text-content-primary">Protected Contract Coverage</h3>
-                                </div>
-                                {{ table_label.metadata_label(payload.posture.protected_coverage_percent ~ '%', 'shield-check') }}
-                            </div>
-                            <p class="mt-2 text-xs leading-5 text-content-muted">Each canonical report type requires a protected system template.</p>
-                            {{ progress_bar.bar(payload.posture.protected_coverage_percent,
-                                                        'mt-4 h-1.5 overflow-hidden rounded-full bg-surface-disabled',
-                                                        'h-full rounded-full bg-kaori-primary',
-                                                        'Protected report contract coverage') }}
-                            <div class="mt-4 flex flex-wrap gap-2">
-                                {{ table_label.metadata_label(payload.posture.catalog_analytics_count ~ ' Analytics', 'chart-no-axes-combined') }}
-                                {{ table_label.metadata_label(payload.posture.catalog_inventory_count ~ ' Inventory', 'boxes') }}
-                                {{ table_label.metadata_label(payload.posture.format_count ~ ' Formats', 'file-type-2') }}
-                            </div>
-                            <p class="mt-3 text-xs leading-5 text-content-muted">Supported Formats: <span class="font-semibold text-content-secondary">{{ payload.posture.supported_formats_label }}</span></p>
-                        </section>
-                        <section class="border-t border-outline-subtle p-5 sm:p-6 lg:border-t-0"
-                                 aria-labelledby="template-customization-state-title">
-                            <div class="flex items-start justify-between gap-3">
-                                <div>
-                                    <p class="text-xs font-semibold text-kaori-primary">Customization State</p>
-                                    <h3 id="template-customization-state-title"
-                                        class="mt-1 text-sm font-semibold leading-5 text-content-primary">Reusable Custom Definitions</h3>
-                                </div>
-                                {{ table_label.status_indicator_label(payload.posture.customization_label, payload.posture.customization_tone) }}
-                            </div>
-                            <div class="mt-3 divide-y divide-outline-subtle border-y border-outline-subtle">
-                                <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Custom Templates</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.custom_count }}</span></div>
-                                <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Active</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.active_custom_count }}</span></div>
-                                <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Draft</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.draft_count }}</span></div>
-                            </div>
-                            <p class="mt-3 text-xs leading-5 text-content-muted">Tip: Use custom templates only for reusable reporting defaults.</p>
-                        </section>
+                    <p class="mt-2 text-xs leading-5 text-content-muted">Each canonical report type requires a protected system template.</p>
+                    {{ progress_bar.bar(payload.posture.protected_coverage_percent,
+                                                'mt-4 h-1.5 overflow-hidden rounded-full bg-surface-disabled',
+                                                'h-full rounded-full bg-kaori-primary',
+                                                'Protected report contract coverage') }}
+                    <div class="mt-4 flex flex-wrap gap-2">
+                        {{ table_label.metadata_label(payload.posture.catalog_analytics_count ~ ' Analytics', 'chart-no-axes-combined') }}
+                        {{ table_label.metadata_label(payload.posture.catalog_inventory_count ~ ' Inventory', 'boxes') }}
+                        {{ table_label.metadata_label(payload.posture.format_count ~ ' Formats', 'file-type-2') }}
                     </div>
+                    <p class="mt-3 text-xs leading-5 text-content-muted">Supported Formats: <span class="font-semibold text-content-secondary">{{ payload.posture.supported_formats_label }}</span></p>
+                </section>
+                <section class="min-w-0 bg-surface-card p-5"
+                         aria-labelledby="template-customization-state-title">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                            <p class="text-xs font-semibold text-kaori-primary">Customization State</p>
+                            <h3 id="template-customization-state-title"
+                                class="mt-1 text-sm font-semibold leading-5 text-content-primary">Reusable Custom Definitions</h3>
+                        </div>
+                        {{ table_label.status_indicator_label(payload.posture.customization_label, payload.posture.customization_tone) }}
+                    </div>
+                    <div class="mt-3 divide-y divide-outline-subtle border-y border-outline-subtle">
+                        <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Custom Templates</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.custom_count }}</span></div>
+                        <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Active</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.active_custom_count }}</span></div>
+                        <div class="flex items-center justify-between gap-4 py-2.5"><span class="text-xs font-semibold text-content-muted">Draft</span><span class="text-sm font-semibold text-content-primary">{{ payload.posture.draft_count }}</span></div>
+                    </div>
+                    <p class="mt-3 text-xs leading-5 text-content-muted">Tip: Use custom templates only for reusable reporting defaults.</p>
                 </section>
             </div>
         </section>
