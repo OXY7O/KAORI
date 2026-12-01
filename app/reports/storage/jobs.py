@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.extensions.db import db
 from app.platform_operations.jobs.definitions.base import RegisteredJobDispatchResult
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
+from app.reports.storage.database_candidate import require_candidate_revision
 from app.reports.storage.service import get_configured_storage_backend_name
 from app.reports.storage.state import get_storage_config_fingerprint
 from app.reports.storage.tasks import scan_report_storage_integrity_task, verify_report_storage_task
@@ -114,6 +115,50 @@ def enqueue_report_storage_integrity_scan(*, requested_by_user_id: int | None) -
     return RegisteredJobDispatchResult(
         status='queued' if created else 'reused',
         message='Artifact integrity scan queued.' if created else 'Artifact integrity scan already active.',
+        job=job,
+        created=created,
+    )
+
+
+def enqueue_report_storage_candidate_verification(
+    *, revision: str, requested_by_user_id: int
+) -> RegisteredJobDispatchResult:
+    require_candidate_revision(revision)
+    payload = {
+        'backend': 's3-candidate',
+        'config_fingerprint': revision,
+        'verification_mode': 'write_confirm_delete',
+        'trigger_type': 'manual',
+    }
+    try:
+        job, created = enqueue_canonical_job(
+            task=verify_report_storage_task,
+            task_kwargs={
+                'backend_name': 's3-candidate',
+                'config_fingerprint': revision,
+                'requested_by_user_id': requested_by_user_id,
+            },
+            job_type='report_storage',
+            operation='verify_backend',
+            queue_name=get_report_storage_verification_queue_name(),
+            workload_class='standard',
+            requested_by_user_id=requested_by_user_id,
+            scope_type='report_storage_backend',
+            scope_key='s3-candidate',
+            resource_group='report-storage:s3-candidate',
+            parameters=payload,
+            payload=payload,
+            max_attempts=1,
+            dispatch_options=JobDispatchOptions(
+                soft_time_limit_seconds=90, hard_time_limit_seconds=120, require_registered_worker=True,
+            ),
+        )
+    except (CeleryError, KombuOperationalError, OSError, RuntimeError, SQLAlchemyError) as exc:
+        db.session.rollback()
+        raise ReportStorageVerificationEnqueueError('Could not queue candidate storage verification.') from exc
+    return RegisteredJobDispatchResult(
+        status='queued' if created else 'reused',
+        message='Candidate storage verification requested.',
         job=job,
         created=created,
     )

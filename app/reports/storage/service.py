@@ -819,6 +819,13 @@ def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str,
     """Worker-owned write, confirm and delete probe with a unique object key."""
     backend = get_active_report_storage_backend()
     backend_name = get_configured_storage_backend_name()
+    return verify_report_storage_backend(backend, backend_name, publish_readiness=publish_readiness)
+
+
+def verify_report_storage_backend(
+    backend: ArtifactStorageBackend, backend_name: str, *, publish_readiness: bool = False
+) -> dict[str, Any]:
+    """Reuse strong verification for isolated candidates without publishing active readiness."""
     test_key = f'reports/storage-verification/{uuid4().hex}.txt'
 
     with NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.txt', delete=False) as temp_file:

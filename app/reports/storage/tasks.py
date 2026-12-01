@@ -10,12 +10,14 @@ from app.models.job import JobExecution
 from app.platform_operations.jobs.execution import JobExecutionContext
 from app.platform_operations.jobs.service import subscriber_user_ids
 from app.platform_operations.notifications.service import record_operational_activity
+from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_revision
 from app.reports.storage.service import (
     clear_report_storage_status_cache,
     get_configured_storage_backend_name,
     refresh_report_storage_readiness,
     scan_report_storage_integrity,
     verify_active_report_storage,
+    verify_report_storage_backend,
 )
 from app.reports.storage.state import get_storage_config_fingerprint
 
@@ -173,6 +175,11 @@ def verify_report_storage_task(
         stage='Preparing Storage Verification',
         target=backend_name.upper(),
     )
+
+    if backend_name == 's3-candidate':
+        return _verify_database_candidate(
+            lifecycle=lifecycle, revision=config_fingerprint, job_execution_id=job_execution_id,
+        )
 
     current_backend = get_configured_storage_backend_name()
     current_fingerprint = get_storage_config_fingerprint(current_backend)
@@ -343,3 +350,39 @@ def scan_report_storage_integrity_task(
                 queue_feedback=False,
             )
         raise
+
+
+def _verify_database_candidate(
+    *, lifecycle: JobExecutionContext, revision: str, job_execution_id: int | None
+) -> dict[str, Any]:
+    """Bind candidate work to canonical job and exact revision, never active readiness."""
+    try:
+        job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
+        if (
+            job is None or job.job_type != 'report_storage' or job.operation != 'verify_backend'
+            or job.scope_type != 'report_storage_backend' or job.scope_key != 's3-candidate'
+            or (job.payload_json or {}).get('config_fingerprint') != revision
+        ):
+            raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
+        backend = build_candidate_backend(revision)
+        result = verify_report_storage_backend(backend, 's3', publish_readiness=False)
+        if not result.get('verified'):
+            raise ReportStorageVerificationIncomplete('Candidate storage verification incomplete.')
+        require_candidate_revision(revision)
+        _store_verification_evidence(
+            job_execution_id=job_execution_id,
+            evidence={'verified': True, 'candidate_revision': revision},
+        )
+        summary = {'backend': 's3-candidate', 'verified': True, 'candidate_revision': revision}
+        lifecycle.succeed(result_type='report_storage_verification', result_reference=revision, result_summary=summary)
+        return {'status': 'healthy', **summary}
+    except Exception:
+        db.session.rollback()
+        logger.warning('Report S3 candidate verification failed.')
+        _store_verification_evidence(
+            job_execution_id=job_execution_id,
+            evidence={'verified': False, 'candidate_revision': revision, 'failure_class': 'candidate_unqualified'},
+        )
+        lifecycle.fail('Candidate verification failed or configuration changed.',
+                       error_code='report_storage_candidate_verification_failed')
+        raise ReportStorageVerificationIncomplete('Candidate storage verification failed.') from None
