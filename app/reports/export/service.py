@@ -6,6 +6,7 @@ from pathlib import Path
 from flask import current_app
 from sqlalchemy import select
 
+from app.artifact_storage.runtime_lock import storage_operation
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.catalog import ReportContractError, validate_report_instance
@@ -22,6 +23,7 @@ from app.reports.storage.service import (
 )
 
 
+@storage_operation('report')
 def generate_report_artifact(
     report_id: int,
 ) -> tuple[bool, str]:

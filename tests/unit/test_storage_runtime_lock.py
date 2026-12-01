@@ -1,0 +1,100 @@
+"""Storage operation ownership survives ORM commits and fails closed on contention."""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.artifact_storage import runtime_lock
+
+
+@pytest.fixture
+def postgres(monkeypatch):
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.execute.return_value.scalar.return_value = True
+    engine = MagicMock()
+    engine.dialect.name = 'postgresql'
+    engine.connect.return_value = connection
+    monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(engine=engine))
+    return engine, connection
+
+
+def test_shared_lock_uses_dedicated_session_and_reuses_nested_calls(postgres):
+    engine, connection = postgres
+    with runtime_lock.storage_runtime_lock('report'):
+        with runtime_lock.storage_runtime_lock('report'):
+            assert connection.execute.call_count == 1
+        assert connection.execute.call_count == 1
+    engine.connect.assert_called_once()
+    calls = connection.execute.call_args_list
+    assert len(calls) == 2
+    assert 'pg_try_advisory_lock_shared' in str(calls[0].args[0])
+    assert 'pg_advisory_unlock_shared' in str(calls[1].args[0])
+    assert calls[0].args[1] == calls[1].args[1] == {'key': 'kaori:storage-runtime:report'}
+    assert connection.commit.call_count == 2
+
+
+def test_exclusive_lock_is_not_shared_and_cannot_nest(postgres):
+    _, connection = postgres
+    with runtime_lock.storage_runtime_lock('archive', exclusive=True):
+        with pytest.raises(runtime_lock.StorageRuntimeBusy):
+            with runtime_lock.storage_runtime_lock('archive'):
+                pytest.fail('Nested operation entered')
+    assert 'pg_try_advisory_lock(' in str(connection.execute.call_args_list[0].args[0])
+    assert 'pg_advisory_unlock(' in str(connection.execute.call_args_list[1].args[0])
+
+
+def test_contention_does_not_run_operation_or_unlock_foreign_owner(postgres):
+    _, connection = postgres
+    connection.execute.return_value.scalar.return_value = False
+    with pytest.raises(runtime_lock.StorageRuntimeBusy):
+        with runtime_lock.storage_runtime_lock('report'):
+            pytest.fail('Contended operation entered')
+    assert connection.execute.call_count == 1
+
+
+def test_failure_releases_and_clears_context(postgres):
+    _, connection = postgres
+    with pytest.raises(ValueError, match='operation failed'):
+        with runtime_lock.storage_runtime_lock('report'):
+            raise ValueError('operation failed')
+    with runtime_lock.storage_runtime_lock('report'):
+        pass
+    assert connection.execute.call_count == 4
+
+
+def test_uncertain_unlock_invalidates_connection(postgres):
+    _, connection = postgres
+    connection.execute.return_value.scalar.side_effect = [True, False]
+    with pytest.raises(runtime_lock.StorageRuntimeBusy, match='ownership was lost'):
+        with runtime_lock.storage_runtime_lock('report'):
+            pass
+    connection.invalidate.assert_called_once()
+
+
+def test_sqlite_rejects_transition_and_reuses_nested_operation(monkeypatch):
+    monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(
+        engine=SimpleNamespace(dialect=SimpleNamespace(name='sqlite')),
+    ))
+    with runtime_lock.storage_runtime_lock('report'):
+        with runtime_lock.storage_runtime_lock('report'):
+            with pytest.raises(runtime_lock.StorageRuntimeBusy):
+                with runtime_lock.storage_runtime_lock('archive', exclusive=True):
+                    pytest.fail('SQLite transition entered')
+    with pytest.raises(runtime_lock.StorageRuntimeBusy, match='requires PostgreSQL'):
+        with runtime_lock.storage_runtime_lock('archive', exclusive=True):
+            pytest.fail('SQLite transition entered')
+
+
+def test_decorator_preserves_result_and_operation_ownership(postgres):
+    _, connection = postgres
+
+    @runtime_lock.storage_operation('report')
+    def operation(value: int) -> int:
+        assert connection.execute.call_count == 1
+        return value + 1
+
+    assert operation(3) == 4
+    assert connection.execute.call_count == 2
+    assert operation.__name__ == 'operation'

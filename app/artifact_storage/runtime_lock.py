@@ -1,0 +1,115 @@
+"""Domain-scoped storage operation fencing for coordinated runtime transitions.
+
+Reuse PostgreSQL advisory locking, with shared operation ownership and an
+exclusive future coordinator. A dedicated connection keeps the lock across
+ORM commits. This is a cooperative fence, not durable activation authority.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
+from threading import Lock
+from typing import ParamSpec, TypeVar
+
+from sqlalchemy import text
+
+from app.extensions.db import db
+
+_P = ParamSpec('_P')
+_R = TypeVar('_R')
+_DOMAINS = frozenset({'report', 'archive'})
+_HELD: ContextVar[frozenset[str]] = ContextVar('storage_runtime_held', default=frozenset())
+_EXCLUSIVE: ContextVar[bool] = ContextVar('storage_runtime_exclusive', default=False)
+_LOCAL_LOCKS = {domain: Lock() for domain in _DOMAINS}
+
+
+class StorageRuntimeBusy(RuntimeError):
+    """The requested operation cannot safely enter the storage runtime."""
+
+
+@contextmanager
+def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[None]:
+    """Hold a shared operation lock or an exclusive transition lock.
+
+    No upgrades or nested exclusive transactions. Nested shared calls in
+    the same synchronous Flask/Celery execution reuse the outer ownership.
+    PostgreSQL is required for cross-process guarantees.
+    """
+    if domain not in _DOMAINS:
+        raise ValueError('Unsupported storage domain.')
+    held = _HELD.get()
+    if _EXCLUSIVE.get() or (exclusive and held):
+        raise StorageRuntimeBusy('Nested storage transition ownership is not permitted.')
+    if domain in held:
+        yield
+        return
+
+    engine = db.engine
+    key = f'kaori:storage-runtime:{domain}'
+    if engine.dialect.name == 'postgresql':
+        acquire = 'pg_try_advisory_lock' if exclusive else 'pg_try_advisory_lock_shared'
+        release = 'pg_advisory_unlock' if exclusive else 'pg_advisory_unlock_shared'
+        # Only constant SQL function names are selected above. The key is bound.
+        with engine.connect() as connection:
+            acquired = False
+            try:
+                acquired = bool(connection.execute(
+                    text(f'SELECT {acquire}(hashtext(:key))'), {'key': key},
+                ).scalar())
+                connection.commit()
+                if not acquired:
+                    raise StorageRuntimeBusy('Storage runtime is busy; retry the operation after the transition.')
+                token = _HELD.set(held | {domain})
+                exclusive_token = _EXCLUSIVE.set(exclusive)
+                try:
+                    yield
+                finally:
+                    _EXCLUSIVE.reset(exclusive_token)
+                    _HELD.reset(token)
+            finally:
+                if acquired:
+                    try:
+                        released = bool(connection.execute(
+                            text(f'SELECT {release}(hashtext(:key))'), {'key': key},
+                        ).scalar())
+                        connection.commit()
+                        if not released:
+                            raise StorageRuntimeBusy('Storage runtime lock ownership was lost.')
+                    except BaseException:
+                        # Never return a connection with uncertain session-level
+                        # advisory ownership to the pool.
+                        connection.invalidate()
+                        raise
+        return
+
+    if engine.dialect.name != 'sqlite':
+        raise StorageRuntimeBusy('Storage runtime fencing requires PostgreSQL.')
+    if exclusive:
+        raise StorageRuntimeBusy('Storage transition requires PostgreSQL.')
+    # SQLite is used by isolated development and unit tests. No transition
+    # admission or cross-process coordination is supported here.
+    local = _LOCAL_LOCKS[domain]
+    if not local.acquire(blocking=False):
+        raise StorageRuntimeBusy('Storage runtime is busy.')
+    token = _HELD.set(held | {domain})
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+        local.release()
+
+
+def storage_operation(domain: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Keep a canonical synchronous operation fenced through its return/commit."""
+    def decorate(function: Callable[_P, _R]) -> Callable[_P, _R]:
+        @wraps(function)
+        def guarded(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            with storage_runtime_lock(domain):
+                return function(*args, **kwargs)
+
+        return guarded
+
+    return decorate

@@ -11,6 +11,7 @@ from flask import current_app, g
 from sqlalchemy import func, select
 
 from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
+from app.artifact_storage.runtime_lock import storage_operation
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.storage import verification as storage_check
@@ -722,6 +723,7 @@ def build_report_storage_backend(
     )
 
 
+@storage_operation('report')
 def save_report_file(
     source_path: Path,
     object_key: str,
@@ -870,6 +872,7 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
     }
 
 
+@storage_operation('report')
 def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str, Any]:
     """Worker-owned write, confirm and delete probe with a unique object key."""
     from app.artifact_storage.service import storage_credential_source
@@ -881,6 +884,7 @@ def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str,
     return verify_report_storage_backend(backend, backend_name, publish_readiness=publish_readiness)
 
 
+@storage_operation('report')
 def verify_database_active_readiness() -> dict[str, Any]:
     """Strong active-write verification, including actual shared readiness readback."""
     from app.artifact_storage.database_cutover import database_configuration_ready
@@ -992,6 +996,7 @@ def verify_report_storage_backend(
         temp_path.unlink(missing_ok=True)
 
 
+@storage_operation('report')
 def scan_report_storage_integrity(
     max_items: int = 500,
 ) -> dict[str, Any]:
