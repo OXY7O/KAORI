@@ -376,13 +376,42 @@ def resolve_database_pair(domain: str) -> tuple[str, str]:
     """Read one qualified encrypted pair; never fall back to ENV or SDK auth."""
     try:
         row = _selected_row(domain, secrets=True)
-        schema, qualify = (
-            (REPORT_SCHEMA, qualify_report_s3_credential_payload) if domain == 'report'
-            else (ARCHIVE_SCHEMA, qualify_archive_s3_credential_payload)
-        )
-        pair = qualify({'schema': schema, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key})
-        if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
-            raise ValueError('Invalid storage material.')
-        return pair.access_key_id, pair.secret_access_key
+        return _qualified_pair(domain, row)
     except Exception:
         raise RuntimeError('Database storage credential source is unavailable or unqualified.') from None
+
+
+def _qualified_pair(domain: str, row: Any) -> tuple[str, str]:
+    if domain not in _MODELS:
+        raise ValueError('Unsupported storage domain.')
+    schema, qualify = (
+        (REPORT_SCHEMA, qualify_report_s3_credential_payload) if domain == 'report'
+        else (ARCHIVE_SCHEMA, qualify_archive_s3_credential_payload)
+    )
+    pair = qualify({'schema': schema, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key})
+    if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
+        raise ValueError('Invalid storage material.')
+    return pair.access_key_id, pair.secret_access_key
+
+
+def require_verified_committed_generation(domain: str, revision: str, *, secrets: bool = False) -> Any:
+    """Exact immutable candidate proof for retained-reader qualification only.
+
+    Never select latest, grant runtime authority, or load credentials before
+    checking both committed target approval and worker verification.
+    """
+    if domain not in _MODELS:
+        raise ValueError('Unsupported storage domain.')
+    row = _row(domain, revision)
+    digest = candidate_qualification_digest(domain, row)
+    if row.approved_target_digest != digest or row.verified_target_digest != digest:
+        raise ValueError('Committed storage generation is not verified.')
+    if secrets:
+        row = _row(domain, revision, secrets=True)
+        if (
+            row.approved_target_digest != digest
+            or row.verified_target_digest != digest
+            or candidate_qualification_digest(domain, row) != digest
+        ):
+            raise ValueError('Committed storage generation changed.')
+    return row
