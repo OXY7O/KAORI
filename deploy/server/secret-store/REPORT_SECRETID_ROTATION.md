@@ -362,3 +362,18 @@ it requires the existing encrypted canonical row replacement boundary.
 Actual cutover, rollback, retirement and residual-token expiry must
 reuse the accepted operator rotation contract. No executable validation
 or native operations in this increment.
+
+### Native successor adapter (disposable review candidate)
+
+The exact native file successor adapter now binds the create-only staging
+helper to one scoped OpenBao SecretID request per recorded consumer. It
+includes non-secret generation correlation metadata in the native request,
+compares the accessor lookup metadata, then uses a separate inspection
+token for exact SecretID expiry observation. It performs no retry, policy
+installation, token creation, active selector change or retirement.
+
+Do not invoke against the accepted primary deployment. Independent workload
+identity, effective ACL comparison, isolated target authority and actual
+delivery custody must be qualified first. This adapter is not wired to
+automatic scheduling or the runtime application. Existing operator
+rotation/cutover and rollback evidence requirements still apply.

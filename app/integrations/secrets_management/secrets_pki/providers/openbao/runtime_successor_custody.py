@@ -20,7 +20,6 @@ from pathlib import Path
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     RuntimeExpiryObservation,
-    _REF,
     _printable,
     expiry_state,
 )
