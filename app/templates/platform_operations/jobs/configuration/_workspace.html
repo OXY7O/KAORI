@@ -1,5 +1,4 @@
 {% import "components/table_label.html" as table_label %}
-{% import "components/info_tip.html" as info_tip %}
 <div class="grid gap-6 xl:grid-cols-12 xl:items-stretch"
      x-data="{ activeJob: '{{ (selected_job_key or '')|replace('.', '-') |replace('/', '-') }}', visibleJobCount: {{ job_catalog|length }}, ensureActiveVisible() { this.$nextTick(() => { const list = this.$refs.jobList; if (!list || list.scrollHeight <= list.clientHeight) return; const active = Array.from(list.querySelectorAll('[data-job-catalog-row]')) .find(item => item.dataset.jobKey === this.activeJob); if (!active) return; const viewport = list.getBoundingClientRect(); const item = active.getBoundingClientRect(); if (item.top < viewport.top) list.scrollTop += item.top - viewport.top; else if (item.bottom > viewport.bottom) list.scrollTop += item.bottom - viewport.bottom; }); } }"
      x-init="ensureActiveVisible()"
@@ -87,16 +86,13 @@
                        aria-hidden="true"></i>
                     <span class="min-w-0 truncate text-xs font-semibold text-content-secondary"
                           title="Execution Boundary">Execution Boundary</span>
-                    {{ info_tip.render('jobs-configuration-catalog-guide',
-                                        'Execution Boundary',
-                                        'Jobs configuration controls saved policy and manual dispatch. Worker runtime, retries and cancellation remain authoritative in Jobs & Executions; lifecycle archive and retention belong to Data Lifecycle.',
-                                        placement='top',
-                                        variant='guide') }}
+                    <span id="jobs-configuration-execution-boundary-description" class="sr-only">Jobs configuration controls saved policy and manual dispatch. Worker runtime, retries and cancellation remain authoritative in Jobs &amp; Executions; lifecycle archive and retention belong to Data Lifecycle.</span>
                 </div>
                 {% if current_user.has_permission('jobs.view') %}
                     <a href="{{ url_for('jobs.executions') }}"
                        class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-kaori-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus dark:text-kaori-accent"
-                       aria-label="Open Jobs & Executions">
+                       aria-label="Open Jobs & Executions"
+                       aria-describedby="jobs-configuration-execution-boundary-description">
                         <i data-lucide="external-link" class="h-3.5 w-3.5" aria-hidden="true"></i>
                         Jobs &amp; Executions
                     </a>

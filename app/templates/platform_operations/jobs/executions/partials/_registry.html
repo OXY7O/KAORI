@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/progress_bar.html" as progress_bar %}
 {% import "components/pagination.html" as pagination_ui %}
 {% import "components/table.html" as table_ui %}
@@ -28,6 +29,11 @@
                         <h3 id="job-execution-registry-title"
                             class="text-base font-semibold text-content-primary">Execution Registry</h3>
                         {{ table_label.result_count(job_pagination.total_items) }}
+                        {{ info_tip.render('jobs-execution-registry-guide',
+                                           'Execution Registry',
+                                           'Review committed execution ownership, progress and terminal outcomes with canonical JobExecution details. The result count follows the current filters across all pages.',
+                                           placement='right',
+                                           variant='guide') }}
                     </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Search execution ownership, progress, timing, and terminal outcomes.</p>
                 </div>
