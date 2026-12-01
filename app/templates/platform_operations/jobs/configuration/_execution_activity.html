@@ -24,6 +24,7 @@
                 <div class="min-w-0 flex-1">
                     <div class="flex min-w-0 flex-wrap items-center gap-2">
                         <h3 class="min-w-0 text-base font-semibold text-content-primary">Execution &amp; Recent Activity</h3>
+                        {{ table_label.metadata_label(definition.queue_name, icon='network') }}
                         {{ info_tip.render('jobs-execution-activity-guide-' ~ (definition.key|replace('.', '-') ),
                         'Execution & Recent Activity',
                         'Read current job state and canonical execution evidence.',
@@ -43,7 +44,6 @@
                 {{ table_label.status_indicator_label(selected_job.execution_state.label,
                                 selected_job.execution_state.tone,
                                 selected_job.execution_state.icon) }}
-                {{ table_label.metadata_label(definition.queue_name) }}
             </div>
         </div>
     </header>
@@ -159,10 +159,12 @@
     <div class="border-t border-outline-subtle">
         <div class="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <div>
-                <h4 class="text-sm font-semibold text-content-primary">Recent Executions</h4>
+                <div class="flex flex-wrap items-center gap-2">
+                    <h4 class="text-sm font-semibold text-content-primary">Recent Executions</h4>
+                    {{ table_label.metadata_label('Latest ' ~ table_label.count_text(selected_job.recent_jobs|length, 'Record'), icon='history') }}
+                </div>
                 <p class="mt-1 text-xs leading-5 text-content-muted">{{ definition.recent_execution_summary }}</p>
             </div>
-            <span class="text-xs font-semibold text-content-muted">Latest {{ selected_job.recent_jobs|length }} Records</span>
         </div>
         <div class="divide-y divide-outline-subtle border-t border-outline-subtle">
             {% for job in selected_job.recent_jobs %}

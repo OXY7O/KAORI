@@ -1,4 +1,5 @@
 {% import "components/operational_section_card.html" as operational_section %}
+{% import "components/table_label.html" as table_label %}
 {% import "components/info_tip.html" as info_tip %}
 {% set definition = selected_job.definition %}
 <section class="{{ operational_section.shell_classes() }}">
@@ -12,6 +13,7 @@
                     <p class="text-xs font-semibold text-kaori-primary">{{ definition.domain }}</p>
                     <div class="mt-1 flex min-w-0 flex-wrap items-center gap-2">
                         <h2 class="min-w-0 text-base font-semibold text-content-primary">{{ definition.name }}</h2>
+                        {{ table_label.metadata_label(table_label.count_text(overview_metrics|length, 'Indicator'), icon='layout-grid') }}
                         {{ info_tip.render('jobs-selected-safety-' ~ (definition.key|replace('.', '-') ),
                         'Job Safety Evidence',
                         overview_notice|default(''),
