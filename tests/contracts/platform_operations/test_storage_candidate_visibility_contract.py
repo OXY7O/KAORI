@@ -196,3 +196,19 @@ def test_modal_feedback_preserves_atomic_save_and_sanitized_rejection():
         assert "'outcome': 'verification_rejected'" in source
         assert "'feedback_delivery': 'toast'" in source
         assert 'code=303' in source
+
+
+def test_legacy_adoption_is_explicit_and_uses_existing_atomic_save():
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured', 'legacy_adoption_available': True},
+        candidate_editable=True, candidate_title_id='candidate',
+        candidate_active_backend='s3', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert 'Adopt Existing Configuration' in html
+    assert 'name="adopt_existing" value="true"' in html
+    for route in ('app/reports/storage/routes.py', 'app/platform_operations/data_lifecycle/routes.py'):
+        source = (ROOT / route).read_text()
+        assert "revision = save_candidate(legacy_adoption_values(" in source
+        assert "'legacy_adopted' if adopting else 'saved'" in source

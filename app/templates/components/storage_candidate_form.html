@@ -132,6 +132,27 @@
                                     {% if not candidate_editable %}
                                         {{ operational_callout.render("Authentication Required", "Configuration is read-only. Sign out from the account menu and sign in again with a fresh local account to save or verify.", icon="lock-keyhole", tone="warning") }}
                                     {% endif %}
+                                    {% if candidate_editable and database_candidate.legacy_adoption_available and not database_candidate.revision %}
+                                        <section class="space-y-3 rounded-lg border border-outline-subtle bg-surface-elevated p-4" aria-label="Adopt Existing S3 Configuration">
+                                            <div>
+                                                <h5 class="text-sm font-semibold text-content-primary">Adopt Existing S3 Configuration</h5>
+                                                <p class="mt-1 text-xs leading-5 text-content-muted">Copy the existing approved destination and independent credential pair into an encrypted configuration revision. Active storage remains unchanged. Verification and activation are separate.</p>
+                                            </div>
+                                            <form method="post" action="{{ candidate_save_url }}" autocomplete="off" class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                <input type="hidden" name="revision" value="">
+                                                <input type="hidden" name="adopt_existing" value="true">
+                                                <label class="block min-w-0">
+                                                    {{ form_field.label_row("Current KAORI Password") }}
+                                                    <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                                </label>
+                                                <button type="submit" class="{{ action_button.classes('secondary') }}">
+                                                    <i data-lucide="database" class="h-4 w-4" aria-hidden="true"></i>
+                                                    Adopt Existing Configuration
+                                                </button>
+                                            </form>
+                                        </section>
+                                    {% endif %}
                                     {% if candidate_editable %}
                                         <form method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-4">
                                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
