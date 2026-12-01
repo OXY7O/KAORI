@@ -218,7 +218,7 @@ Tabs are optional. A page should use no tabs when sections, routes, cards, or a 
 | Peer server-rendered **routes that define the current capability workspace** | **Integrated Workspace Tabs** | `integrated-workspace` | `components/workspace_tabs.html` | Kubernetes Inventory level-3 routes; Kubernetes Operations Dashboard |
 | Several closely related **content states/sections inside one established route/page** | **Content Tabs** | `content-tabs` | `components/content_tabs.html` | Kubernetes Analytics Overview; Alert Intelligence |
 | Peer operational domains where an **explicit framed parent workspace** is part of the information architecture | **Framed Workspace Tabs** | `framed-workspace-v2` | `components/framed_workspace_tabs.html` | Kubernetes Integration detail and Integration Overview |
-| Peer sections that **define the workspace itself** and should attach through a full-width integrated rail without a parent card | **Integrated Workspace Tabs** | `integrated-workspace` | `components/workspace_tabs.html` | Kubernetes Operations Dashboard |
+| Peer sections that **define the workspace itself** and should attach through a flat integrated navigation row without a parent card | **Integrated Workspace Tabs** | `integrated-workspace` | `components/workspace_tabs.html` | Kubernetes Operations Dashboard |
 | No tab relationship is required | **No Tabs** | n/a | sections/routes/cards/detail navigation | Welcome, ordinary Inventory resource pages, Reports Generate |
 
 ### Deterministic Selection
@@ -240,7 +240,7 @@ else
   → No Tabs
 ```
 
-**Content Tabs vs Integrated Workspace Tabs:** Content Tabs switch subordinate content inside one route/page. Integrated Workspace Tabs define peer routes/sections of the current capability workspace and visually align through a full-width neutral rail without a floating shell.
+**Content Tabs vs Integrated Workspace Tabs:** Content Tabs switch subordinate content inside one route/page. Integrated Workspace Tabs define peer routes/sections of the current capability workspace and visually align through a header-aligned flat row without a floating shell.
 
 **Framed vs Integrated Workspace Tabs:** use Framed Workspace Tabs only when the parent frame is semantically meaningful. Visual preference for a card is not sufficient.
 
