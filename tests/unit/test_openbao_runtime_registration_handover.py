@@ -19,6 +19,9 @@ REF = 'a' * 64
 @pytest.fixture
 def candidate(tmp_path, monkeypatch):
     tmp_path.chmod(0o700)
+    active = tmp_path / 'registration.active.json'
+    active.write_text(json.dumps({'cluster_id': CLUSTER, 'provider_id': 12, 'delivery_ref': REF, 'accessor': 'old-accessor'}, sort_keys=True, separators=(',', ':')) + '\n')
+    active.chmod(0o600)
     now = datetime.now(UTC)
     row = Mock(integration_instance_id=12, secret_id='old-private')
     session = Mock()

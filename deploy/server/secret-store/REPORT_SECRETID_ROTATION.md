@@ -449,3 +449,27 @@ must be verified. The helper is not wired into a scheduler, setup CLI,
 server image or active deployment. Workload enrollment and effective ACL
 qualification, native failure/restart/expiry UAT and official admission
 remain pending. No root or runtime issuance authority is added.
+
+### Registration active publication and retirement (review candidate)
+
+The committed registration finalizer requires the original independent
+active receipt and the pending issuance/commit intent. It re-proves the
+actual committed row and successor native metadata, verifies canonical
+connection authentication, atomically publishes the new active private
+receipt, and uses a separate registration-retirement JWT authority.
+That authority can read the exact role, list its SecretID accessors and
+look up/destroy an accessor, but cannot issue SecretIDs or modify roles.
+No absence is inferred from arbitrary 404/403 responses: a successful
+exact role list must contain the verified successor and exclude the old
+accessor. A durable retirement-request marker precedes destruction.
+If acknowledgement is ambiguous and the old accessor is still present,
+do not replay; reconcile independently. Once absence is proved, wait the
+existing registration token maximum lifetime (15 minutes), re-prove
+current custody and archive the pending receipt without deleting history.
+The next registration cycle can then use the new active receipt.
+
+Initial receipt adoption, native LIST/destroy semantics, exact retirement
+key/ACL enrollment, lifecycle lock orchestration and actual consumer
+continuity must be independently admitted on the disposable target.
+The helper is not scheduled or activated. Source tests only in this
+increment; no live revocation, policy installation or provider mutation.

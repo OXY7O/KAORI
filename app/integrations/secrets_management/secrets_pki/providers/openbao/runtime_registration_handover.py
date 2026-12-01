@@ -91,6 +91,13 @@ def rotate_workload_registration(
         else:
             raise _deny()
 
+        from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import (
+            read_active_registration,
+        )
+
+        active = read_active_registration(root_fd, cluster_id=cluster_id, provider_id=provider_id)
+        if active['delivery_ref'] != prior_ref or active['accessor'] != prior_accessor:
+            raise _deny()
         inspection_token = acquire_operator_token(authority='inspection', cluster_id=cluster_id)
         prior = read_registration_delivery(
             cluster_id=cluster_id, provider_id=provider_id, expected_ref=prior_ref,
