@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-from collections.abc import Callable, Iterable
-from contextlib import nullcontext
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import mkdtemp
@@ -13,6 +13,8 @@ from typing import Any, cast
 from flask import current_app
 from sqlalchemy import or_
 
+from app.artifact_storage.artifact_binding import open_bound_reader
+from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.service import (
     build_artifact_storage,
     build_artifact_storage_for_backend,
@@ -205,26 +207,22 @@ def verify_archive_artifact(archive_id: str) -> dict[str, Any]:
         if not artifact.checksum_sha256 or artifact.size_bytes is None:
             raise ArchiveVerificationError('Archive checksum metadata is incomplete.')
 
-        backend = build_artifact_storage_for_backend(
-            'archive',
-            artifact.storage_backend,
-            locator=archive_support.artifact_storage_locator(artifact),
-        )
-        _verify_stored_file(
-            backend=backend,
-            object_key=artifact.data_object_key,
-            expected_size=artifact.size_bytes,
-            expected_checksum=artifact.checksum_sha256,
-        )
-        if artifact.manifest_size_bytes is None or not artifact.manifest_checksum_sha256:
-            raise ArchiveVerificationError('Archive manifest checksum metadata is incomplete.')
-        _verify_stored_file(
-            backend=backend,
-            object_key=artifact.manifest_object_key,
-            expected_size=artifact.manifest_size_bytes,
-            expected_checksum=artifact.manifest_checksum_sha256,
-        )
-        _verify_supplemental_artifacts(backend=backend, artifact=artifact)
+        with _open_archive_reader(artifact) as backend:
+            _verify_stored_file(
+                backend=backend,
+                object_key=artifact.data_object_key,
+                expected_size=artifact.size_bytes,
+                expected_checksum=artifact.checksum_sha256,
+            )
+            if artifact.manifest_size_bytes is None or not artifact.manifest_checksum_sha256:
+                raise ArchiveVerificationError('Archive manifest checksum metadata is incomplete.')
+            _verify_stored_file(
+                backend=backend,
+                object_key=artifact.manifest_object_key,
+                expected_size=artifact.manifest_size_bytes,
+                expected_checksum=artifact.manifest_checksum_sha256,
+            )
+            _verify_supplemental_artifacts(backend=backend, artifact=artifact)
     except Exception:
         # A previously downloadable archive must no longer appear verified if
         # its current stored evidence cannot be read and checksum-validated.
@@ -263,6 +261,7 @@ def verify_archive_artifact(archive_id: str) -> dict[str, Any]:
     }
 
 
+@storage_operation('archive')
 def get_archive_download_path(
     archive_id: str,
     *,
@@ -288,12 +287,49 @@ def get_archive_download_path(
     if not object_key:
         raise RuntimeError(f'Archive {normalized_kind} object key is missing.')
 
-    backend = build_artifact_storage_for_backend(
-        'archive',
-        artifact.storage_backend,
-        locator=archive_support.artifact_storage_locator(artifact),
-    )
-    return artifact, backend.build_download_path(object_key)
+    with _open_archive_reader(artifact) as backend:
+        if artifact.storage_binding is None:
+            return artifact, backend.build_download_path(object_key)
+        size, checksum = (
+            (artifact.manifest_size_bytes, artifact.manifest_checksum_sha256)
+            if normalized_kind == 'manifest' else (artifact.size_bytes, artifact.checksum_sha256)
+        )
+        if size is None or not checksum:
+            raise ArchiveVerificationError('Archive checksum metadata is incomplete.')
+        return artifact, _verify_stored_file(
+            backend=backend, object_key=object_key, expected_size=size, expected_checksum=checksum,
+        )
+
+
+@contextmanager
+def _open_archive_reader(artifact: ArchiveArtifact) -> Iterator[ArtifactStorageBackend]:
+    if not artifact.storage_backend:
+        raise ArchiveVerificationError('Archive storage backend is missing.')
+    if artifact.storage_binding is None:
+        yield build_artifact_storage_for_backend(
+            'archive', artifact.storage_backend, locator=archive_support.artifact_storage_locator(artifact),
+        )
+        return
+    metadata = artifact.metadata_json or {}
+    supplements = metadata.get('supplemental_artifacts', [])
+    if not isinstance(supplements, list) or any(not isinstance(item, dict) for item in supplements):
+        raise ArchiveVerificationError('Archive supplemental metadata is incomplete.')
+    keys = [artifact.data_object_key, artifact.manifest_object_key, *(item.get('object_key') for item in supplements)]
+    if any(not isinstance(key, str) or not key for key in keys):
+        raise ArchiveVerificationError('Archive bound object metadata is incomplete.')
+    backend_name = artifact.storage_backend
+    if (
+        artifact.data_uri != f'{backend_name}:{artifact.data_object_key}'
+        or artifact.manifest_uri != f'{backend_name}:{artifact.manifest_object_key}'
+        or any(item.get('storage_backend') != backend_name or item.get('uri') != f"{backend_name}:{item.get('object_key')}"
+               for item in supplements)
+    ):
+        raise ArchiveVerificationError('Archive bound URI metadata differs.')
+    with open_bound_reader(
+        'archive', backend_name, artifact.storage_binding, object_keys=cast(list[str], keys),
+        cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
+    ) as reader:
+        yield reader
 
 
 def list_archives(
@@ -411,6 +447,8 @@ def purge_expired_archives(
     with retention_lock(f'{domain_name}:archive-purge'):
         for artifact in candidates:
             try:
+                if artifact.storage_binding is not None:
+                    raise ArchiveVerificationError('Bound archive purge requires retained-object mutation admission.')
                 if artifact.storage_backend:
                     backend = build_artifact_storage_for_backend(
                         'archive',

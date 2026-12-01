@@ -164,7 +164,7 @@ def migrate_archive_https(
             locator = metadata.get('storage_locator')
             if not isinstance(locator, dict) or locator.get('s3_endpoint_url') != old_endpoint:
                 continue
-            if 'https_locator_migration' in metadata:
+            if row.storage_binding is not None or 'https_locator_migration' in metadata:
                 raise _deny()
             updated = _candidate_locator(locator, target, old_endpoint)
             objects = _object_evidence(row, prefix)

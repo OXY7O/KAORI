@@ -48,6 +48,7 @@ from app.reports.storage.service import (
     get_configured_storage_backend_name,
     get_report_storage_backend_status,
     probe_report_artifact,
+    probe_report_record,
 )
 
 REPORT_TYPE_LABELS = {spec.value: spec.label for spec in REPORT_TYPE_SPECS}
@@ -711,7 +712,7 @@ def _serialize_report(
     )
 
     artifact_access = (
-        _probe_report_file(report.file_path)
+        (_probe_report_file(report.file_path) if report.storage_binding is None else probe_report_record(report))
         if verify_artifact
         else _summarize_report_file_reference(
             report.file_path,
@@ -1005,7 +1006,9 @@ def restore_archived_report_record(
             'Archived report has no storage metadata. Recover the retained storage reference before restoring this historical record.',
         )
 
-    artifact_access = _probe_report_file(report.file_path)
+    artifact_access = (
+        _probe_report_file(report.file_path) if report.storage_binding is None else probe_report_record(report)
+    )
     if not bool(artifact_access.get('reachable', True)):
         return False, 'Archived report storage is temporarily unavailable. Restore connectivity and retry.'
 

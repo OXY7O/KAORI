@@ -24,6 +24,7 @@ from app.platform_operations.data_lifecycle.retention.types import (
 from app.reports.catalog import OUTPUT_FORMAT_SPECS
 from app.reports.storage.service import (
     build_report_download_path,
+    build_report_record_download_path,
     build_report_storage_backend,
     parse_report_storage_uri,
 )
@@ -157,7 +158,10 @@ class GeneratedReportArchiveDomain:
                     raise RuntimeError(f'Report {report.id} has no retained artifact reference.')
 
                 backend_name, object_key = parse_report_storage_uri(stored_path)
-                source_path = build_report_download_path(stored_path)
+                source_path = (
+                    build_report_download_path(stored_path) if report.storage_binding is None
+                    else build_report_record_download_path(report)
+                )
                 if not source_path.is_file():
                     raise RuntimeError(f'Report {report.id} artifact is not available from {backend_name} storage.')
 
@@ -208,6 +212,8 @@ class GeneratedReportArchiveDomain:
                 if report is None:
                     continue
 
+                if report.storage_binding is not None:
+                    raise RuntimeError('Bound report cleanup requires retained-object mutation admission.')
                 if report.status in _ARTIFACT_REPORT_STATUSES and report.file_path:
                     backend_name, object_key = parse_report_storage_uri(report.file_path)
                     build_report_storage_backend(backend_name).delete(object_key)
