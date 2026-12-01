@@ -453,6 +453,8 @@ def get_report_storage_backend_status(
         )
 
     if fallback := storage_check.request_readiness_fallback(normalized_backend, previous_shared_status, force=force):
+        if get_storage_config_fingerprint(normalized_backend) != fingerprint:
+            return cache_status(normalized_backend, fallback, source=source)
         return fallback
     try:
         backend = build_report_storage_backend('s3')
