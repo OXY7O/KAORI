@@ -79,7 +79,7 @@ def test_generate_report_uses_five_step_guided_wizard_with_final_review() -> Non
     assert 'aria-label="Request readiness"' in source
     assert source.index('data-report-request-summary="true"') < source.index('preview-eligibility-status')
     assert 'Create &amp; Queue Report' in source
-    assert 'grid gap-5 lg:grid-cols-3' in source
+    assert 'grid items-start gap-5 lg:grid-cols-3' in source
     assert 'What This Step Controls' in source
     assert 'Publication Readiness' in source
     assert 'Content Contract' in source
@@ -235,7 +235,7 @@ def test_generate_report_typography_and_summary_are_visually_hierarchical() -> N
     assert 'id="preview-report-type"' in source
     assert 'id="preview-cluster"' in source
     assert 'id="preview-output-format"' in source
-    assert 'grid gap-5 lg:grid-cols-3' in source
+    assert 'grid items-start gap-5 lg:grid-cols-3' in source
     assert 'Select a specific cluster to load namespace options.' not in source + runtime
     assert 'Cluster selection loads namespace options.' not in source + runtime
     assert 'id="namespace-select-help"' not in source
@@ -500,3 +500,38 @@ def test_wizard_footer_actions_compose_shared_button_variants_and_keep_js_visibi
     ):
         assert token in runtime
     assert 'min-h-9 items-center justify-center' not in footer
+
+
+def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_aligned() -> None:
+    from jinja2 import Environment
+
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    Environment().parse(source)
+
+    assert "table_label.count_text(wizard_steps|length, 'Step')" in source
+    assert source.count("info_tip.render('generate-report-wizard-guide'") == 1
+    assert 'sm:grid-cols-2 lg:grid-cols-5' in source
+    assert 'flex h-full min-h-14 w-full items-center' in source
+    assert 'flex h-full min-h-14 w-full items-center' in runtime
+    assert source.count('grid items-start gap-5 lg:grid-cols-3') == 3
+    assert source.count('self-start rounded-xl border border-outline-subtle bg-surface-subtle p-4') == 3
+    assert source.count('min-w-0 bg-surface-card p-4 lg:col-span-4') == 3
+    assert 'Format reference only; the selected contract determines which formats are available.' in source
+    assert 'sm:grid-cols-2 xl:grid-cols-3' in runtime
+    assert "payload.selected_report_type.family == 'inventory' %}xl:grid-cols-3" in source
+    for classes in (
+        'flex min-w-0 items-start gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-4',
+        'focus-within:ring-1 focus-within:ring-kaori-primary/30',
+        'border-t border-outline-subtle pt-3 text-xs leading-5',
+    ):
+        assert classes in source
+        assert classes in runtime
+    summary = source.split('data-report-request-summary="true"', 1)[1].split(
+        'aria-label="Request readiness"', 1
+    )[0]
+    assert 'truncate' not in summary
+    for icon in ('file-text', 'crosshair', 'file-check-2', 'list-checks'):
+        assert f'context_icon_marker("{icon}")' in summary
+    assert '<span aria-hidden="true"> · </span>' in summary
+    assert 'role="status"' in source.split('id="readiness-summary"', 1)[1].split('</div>', 1)[0]

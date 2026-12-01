@@ -4,6 +4,7 @@
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/form_field.html" as form_field %}
 {% import "components/action_button.html" as action_button %}
+{% import "components/info_tip.html" as info_tip %}
 {% macro workflow_number(number, compact=false) -%}
     <span class="inline-flex shrink-0 items-center justify-center rounded-lg border border-kaori-primary/20 bg-kaori-soft font-semibold tracking-wide text-kaori-primary {% if compact %}h-7 min-w-7 px-1.5 text-xs{% else %}h-8 min-w-8 px-2 text-xs{% endif %}"
           data-generate-section-number="{{ number }}"
@@ -118,6 +119,7 @@
                 </div>
             </section>
         {% endif %}
+        {% set wizard_steps = [('1', 'Report Contract', 'Choose report'), ('2', 'Infrastructure Scope', 'Bind target'), ('3', 'Artifact Contract', 'Choose output'), ('4', 'Report Content', 'Select sections'), ('5', 'Review & Queue', 'Validate request')] %}
         <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-generate-report-workspace="wizard">
             <form method="POST"
@@ -134,7 +136,16 @@
                             <i data-lucide="file-cog" class="h-5 w-5" aria-hidden="true"></i>
                         </span>
                         <div class="min-w-0">
-                            <h2 class="text-base font-semibold leading-6 text-content-primary">Build Governed Report</h2>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="text-base font-semibold leading-6 text-content-primary">Build Governed Report</h2>
+                                {{ table_label.metadata_label(table_label.count_text(wizard_steps|length, 'Step'), icon='list-checks') }}
+                                {{ info_tip.render('generate-report-wizard-guide',
+                                                   'Build Governed Report',
+                                                   'Build a draft in five steps using the current published report contract.',
+                                                   items=['Choose the contract before binding infrastructure scope, output format, and sections.', 'Previous steps remain editable before the final review.', 'Only Create & Queue Report submits the request; the server validates the complete contract before persistence.'],
+                                                   placement='right',
+                                                   variant='guide') }}
+                            </div>
                             <p class="mt-1 text-sm leading-6 text-content-secondary">Complete five guided steps. Nothing is saved or queued until the final Review &amp; Queue step.</p>
                         </div>
                     </div>
@@ -143,20 +154,19 @@
                 <nav class="border-b border-outline-default bg-surface-subtle px-4 py-3 sm:px-6"
                      aria-label="Generate report steps"
                      data-generate-wizard-navigation="true">
-                    <ol class="grid gap-2 md:grid-cols-5">
-                        {% set wizard_steps = [('1', 'Report Contract', 'Choose report'), ('2', 'Infrastructure Scope', 'Bind target'), ('3', 'Artifact Contract', 'Choose output'), ('4', 'Report Content', 'Select sections'), ('5', 'Review & Queue', 'Validate request')] %}
+                    <ol class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
                         {% for step_number, step_label, step_hint in wizard_steps %}
                             <li class="min-w-0">
                                 <button type="button"
-                                        class="flex w-full items-center gap-2 rounded-lg border border-outline-subtle bg-surface-card px-3 py-2.5 text-left transition hover:border-kaori-primary/40 disabled:cursor-not-allowed disabled:opacity-60"
+                                        class="flex h-full min-h-14 w-full items-center gap-2 rounded-lg border border-outline-subtle bg-surface-card px-3 py-2.5 text-left transition hover:border-kaori-primary/40 disabled:cursor-not-allowed disabled:opacity-60"
                                         data-wizard-step-button="{{ step_number }}"
                                         aria-controls="generate-wizard-step-{{ step_number }}"
                                         {% if step_number != '1' and not payload.errors %}disabled{% endif %}>
                                     <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-outline-default bg-surface-hover text-xs font-semibold text-content-secondary"
                                           data-wizard-step-marker="{{ step_number }}">0{{ step_number }}</span>
                                     <span class="min-w-0">
-                                        <span class="block truncate text-xs font-semibold text-content-primary">{{ step_label }}</span>
-                                        <span class="mt-0.5 block truncate text-xs text-content-muted"
+                                        <span class="block break-words text-xs font-semibold leading-5 text-content-primary">{{ step_label }}</span>
+                                        <span class="mt-0.5 block break-words text-xs leading-4 text-content-muted"
                                               data-wizard-step-state="{{ step_number }}">{{ 'Current' if step_number == '1' and not payload.errors else ('Review errors' if step_number == '5' and payload.errors else step_hint) }}</span>
                                     </span>
                                 </button>
@@ -173,10 +183,10 @@
                             {{ workflow_number("01") }}
                             <div class="min-w-0">
                                 <h3 class="text-base font-semibold leading-6 text-content-primary">Report Contract</h3>
-                                <p class="mt-1 text-sm leading-6 text-content-secondary">Choose the published report contract first. KAORI derives the domain, required infrastructure scope, allowed artifact formats, period behavior, and section contract from this selection.</p>
+                                <p class="mt-1 text-sm leading-6 text-content-secondary">Choose a published report contract to define infrastructure scope, allowed formats, period, and content.</p>
                             </div>
                         </div>
-                        <div class="mt-5 grid gap-5 lg:grid-cols-3">
+                        <div class="mt-5 grid items-start gap-5 lg:grid-cols-3">
                             <div class="space-y-4 lg:col-span-2">
                                 <label class="block">
                                     <span class="text-sm font-semibold text-content-primary">Report Type <span class="text-status-critical-text">*</span></span>
@@ -194,7 +204,7 @@
                                             </optgroup>
                                         {% endfor %}
                                     </select>
-                                    <p class="mt-1.5 text-xs leading-5 text-content-muted">The report type is the authoritative contract. Changing it recalculates compatible periods, formats, scope requirements, and sections.</p>
+                                    <p class="mt-1.5 text-xs leading-5 text-content-muted">The report type is the authoritative contract. Scope, periods, formats, and sections update with your selection.</p>
                                 </label>
                                 <label class="block">
                                     <span class="flex items-center gap-2 text-sm font-semibold text-content-primary"><span>Report Name</span><span class="text-xs font-normal text-content-muted">Optional</span></span>
@@ -205,7 +215,7 @@
                                            value="{{ payload.form_state.name }}"
                                            placeholder="Auto-generated from report type and period"
                                            class="{{ form_field.input_classes() }}">
-                                    <p class="mt-1.5 text-xs leading-5 text-content-muted">Leave blank to let KAORI generate a consistent name from the selected report type and period.</p>
+                                    <p class="mt-1.5 text-xs leading-5 text-content-muted">Leave blank to generate a name from the report type and period.</p>
                                 </label>
                                 <div id="selected-template-summary"
                                      class="flex items-start gap-3 rounded-xl border border-outline-subtle bg-surface-subtle p-4"
@@ -226,7 +236,7 @@
                                     </div>
                                 </div>
                             </div>
-                            <aside class="rounded-xl border border-kaori-primary/20 bg-kaori-soft/45 p-4"
+                            <aside class="min-w-0 self-start rounded-xl border border-outline-subtle bg-surface-subtle p-4"
                                    aria-label="Report contract guidance">
                                 <div class="flex items-center gap-2">
                                     <i data-lucide="book-open-check"
@@ -264,7 +274,7 @@
                                         </dd>
                                     </div>
                                 </dl>
-                                <p class="mt-3 text-xs leading-5 text-content-muted">Use Templates when you want a reusable starting structure. This wizard always validates the final request against the current catalog contract before queueing.</p>
+                                <p class="mt-3 text-xs leading-5 text-content-muted">Use Templates for reusable defaults. The final request is validated against the current catalog before queueing.</p>
                             </aside>
                         </div>
                     </section>
@@ -282,7 +292,7 @@
                                    class="mt-1 text-sm leading-6 text-content-secondary">Bind the report to the exact infrastructure asset required by its contract, then define the applicable namespace and period boundary.</p>
                             </div>
                         </div>
-                        <div class="mt-5 grid gap-5 lg:grid-cols-3">
+                        <div class="mt-5 grid items-start gap-5 lg:grid-cols-3">
                             <div class="space-y-4 lg:col-span-2">
                                 <div id="kubernetes-scope-fields"
                                      class="grid gap-4 sm:grid-cols-2 {% if payload.selected_report_type.scope_asset_type != 'kubernetes_cluster' %}hidden{% endif %}"
@@ -320,7 +330,7 @@
                                                         {% if payload.form_state.namespace == namespace %}selected{% endif %}>{{ namespace }}</option>
                                             {% endfor %}
                                         </select>
-                                        <p class="mt-1.5 text-xs leading-5 text-content-muted">Leave as All Namespaces for cluster-wide evidence. Namespace choices come from the latest committed inventory generation.</p>
+                                        <p class="mt-1.5 text-xs leading-5 text-content-muted">All Namespaces includes cluster-wide evidence. Options come from the latest committed inventory.</p>
                                     </div>
                                 </div>
                                 <div id="object-storage-scope-fields"
@@ -381,13 +391,13 @@
                                                     {% if not period_allowed %}hidden{% endif %}>{{ option.label }}</option>
                                         {% endfor %}
                                     </select>
-                                    <p class="mt-1.5 text-xs leading-5 text-content-muted">Inventory reports capture a committed snapshot. Analytical reports evaluate the selected historical time range.</p>
+                                    <p class="mt-1.5 text-xs leading-5 text-content-muted">Inventory uses a committed snapshot; Analytics uses a historical time range.</p>
                                 </div>
                                 <div id="wizard-scope-validation"
                                      class="hidden rounded-lg border border-outline-default bg-status-warning-soft px-3 py-2.5 text-xs font-semibold text-status-warning-text"
                                      role="status">Select the required infrastructure asset before continuing.</div>
                             </div>
-                            <aside class="rounded-xl border border-kaori-primary/20 bg-kaori-soft/45 p-4"
+                            <aside class="min-w-0 self-start rounded-xl border border-outline-subtle bg-surface-subtle p-4"
                                    aria-label="Infrastructure scope guidance"
                                    data-generate-scope-tip="true">
                                 <div class="flex items-center gap-2">
@@ -429,10 +439,10 @@
                         <div class="mt-5 space-y-4" data-artifact-contract-layout="full-width">
                             <div class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-subtle"
                                  data-report-output-contract="true">
-                                <div class="grid lg:grid-cols-12">
-                                    <div class="p-4 lg:col-span-4 lg:border-r lg:border-outline-subtle">
+                                <div class="grid grid-cols-1 gap-px bg-outline-subtle lg:grid-cols-12">
+                                    <div class="min-w-0 bg-surface-card p-4 lg:col-span-4">
                                         <label class="block">
-                                            <span class="text-xs font-semibold uppercase tracking-wide text-content-muted">Output Format</span>
+                                            <span class="text-sm font-semibold text-content-primary">Output Format</span>
                                             <select name="output_format"
                                                     id="output-format-select"
                                                     class="{{ form_field.select_classes() }}">
@@ -445,14 +455,14 @@
                                             </select>
                                         </label>
                                     </div>
-                                    <div class="border-t border-outline-subtle p-4 lg:col-span-5 lg:border-r lg:border-t-0 lg:border-outline-subtle">
+                                    <div class="min-w-0 bg-surface-card p-4 lg:col-span-4">
                                         <div class="flex items-start gap-3">
                                             <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                                                   aria-hidden="true">
                                                 <i data-lucide="file-check-2" class="h-4 w-4"></i>
                                             </span>
                                             <div class="min-w-0">
-                                                <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">Selected Artifact</p>
+                                                <p class="text-xs font-semibold text-content-muted">Selected Artifact</p>
                                                 <p id="output-format-selected"
                                                    class="mt-1 text-sm font-semibold text-content-primary">
                                                     {% if payload.form_state.output_format == 'csv' %}
@@ -480,12 +490,12 @@
                                             </div>
                                         </div>
                                     </div>
-                                    <div class="border-t border-outline-subtle p-4 lg:col-span-3 lg:border-t-0">
+                                    <div class="min-w-0 bg-surface-card p-4 lg:col-span-4">
                                         <div class="flex items-center gap-2">
                                             <i data-lucide="shield-check"
                                                class="h-4 w-4 shrink-0 text-kaori-primary"
                                                aria-hidden="true"></i>
-                                            <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">Publication Contract</p>
+                                            <p class="text-sm font-semibold text-content-primary">Publication Contract</p>
                                         </div>
                                         <div class="mt-3 divide-y divide-outline-subtle border-y border-outline-subtle">
                                             <div class="flex items-center justify-between gap-3 py-2">
@@ -502,7 +512,7 @@
                                     </div>
                                 </div>
                             </div>
-                            <div class="rounded-xl border border-kaori-primary/20 bg-kaori-soft/45 p-4"
+                            <div class="rounded-xl border border-outline-subtle bg-surface-subtle p-4"
                                  data-artifact-format-guide="true">
                                 <div class="flex items-start gap-3">
                                     <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-card text-kaori-primary"
@@ -511,6 +521,7 @@
                                     </span>
                                     <div class="min-w-0 flex-1">
                                         <p class="text-sm font-semibold text-content-primary">Choose the artifact for the review workflow.</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-muted">Format reference only; the selected contract determines which formats are available.</p>
                                         <div class="mt-3 grid gap-3 md:grid-cols-3">
                                             <p class="text-xs leading-5 text-content-secondary"><span class="font-semibold text-content-primary">PDF</span> for governed publication and operational sharing.</p>
                                             <p class="text-xs leading-5 text-content-secondary"><span class="font-semibold text-content-primary">XLSX</span> for drill-down and evidence review.</p>
@@ -521,7 +532,7 @@
                             </div>
                             <div class="rounded-xl border border-outline-subtle bg-surface-card p-4"
                                  data-artifact-publication-readiness="true">
-                                <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                                <div class="grid gap-4">
                                     <div class="flex items-start gap-3">
                                         <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                                               aria-hidden="true">
@@ -532,20 +543,20 @@
                                             <p class="mt-1 text-xs leading-5 text-content-muted">Queueing creates a governed report request first. The Reports worker renders and publishes asynchronously.</p>
                                         </div>
                                     </div>
-                                    <dl class="grid shrink-0 gap-3 sm:grid-cols-3 sm:divide-x sm:divide-outline-subtle">
-                                        <div class="min-w-32 sm:px-4 sm:first:pl-0">
+                                    <dl class="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-outline-subtle bg-outline-subtle sm:grid-cols-3">
+                                        <div class="min-w-0 bg-surface-card px-4 py-3">
                                             <dt class="text-xs text-content-muted">Backend</dt>
                                             <dd class="mt-1 text-xs font-semibold text-content-primary">
                                                 {{ payload.storage_context.label }}
                                             </dd>
                                         </div>
-                                        <div class="min-w-32 sm:px-4">
+                                        <div class="min-w-0 bg-surface-card px-4 py-3">
                                             <dt class="text-xs text-content-muted">Write State</dt>
                                             <dd class="mt-1">
                                                 {{ table_label.status_indicator_label(payload.storage_context.status, 'normal' if payload.generation_allowed else 'warning') }}
                                             </dd>
                                         </div>
-                                        <div class="min-w-28 sm:px-4 sm:last:pr-0">
+                                        <div class="min-w-0 bg-surface-card px-4 py-3">
                                             <dt class="text-xs text-content-muted">Worker Queue</dt>
                                             <dd class="mt-1 text-xs font-semibold text-content-primary">
                                                 reports
@@ -597,19 +608,20 @@
                                  class="flex shrink-0 items-center gap-2 {% if payload.selected_report_type.family == 'inventory' %}hidden{% endif %}">
                                 <button type="button"
                                         id="select-all-sections"
-                                        class="inline-flex min-h-8 items-center rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-kaori-primary/40 hover:text-kaori-primary">Select All</button>
+                                        class="{{ action_button.classes('secondary') }}">Select All</button>
                                 <button type="button"
                                         id="reset-default-sections"
-                                        class="inline-flex min-h-8 items-center rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-kaori-primary/40 hover:text-kaori-primary">Defaults</button>
+                                        class="{{ action_button.classes('secondary') }}">Defaults</button>
                             </div>
                         </div>
                         <div class="mt-5 space-y-4" data-report-content-layout="full-width">
                             <div id="selected-section-validation"
                                  class="hidden rounded-lg border border-outline-default bg-status-critical-soft px-3 py-2.5 text-xs font-semibold text-status-critical-text">Select at least one section before continuing.</div>
-                            <div id="selected-section-list" class="grid gap-2 sm:grid-cols-2">
+                            <div id="selected-section-list"
+                                 class="grid gap-3 sm:grid-cols-2 {% if payload.selected_report_type.family == 'inventory' %}xl:grid-cols-3{% endif %}">
                                 {% for section in payload.section_options_by_report_type[payload.form_state.report_type] %}
                                     {% if payload.selected_report_type.family == 'inventory' %}
-                                        <div class="flex min-w-0 items-start gap-2.5 rounded-lg border border-outline-subtle bg-surface-hover px-3 py-3">
+                                        <div class="flex min-w-0 items-start gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-4">
                                             <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary">
                                                 <i data-lucide="file-spreadsheet" class="h-3.5 w-3.5" aria-hidden="true"></i>
                                             </span>
@@ -620,7 +632,7 @@
                                             </span>
                                         </div>
                                     {% else %}
-                                        <label class="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border border-outline-subtle bg-surface-card px-3 py-3 transition hover:border-kaori-primary/40 hover:bg-kaori-soft/30">
+                                        <label class="flex min-w-0 cursor-pointer items-start gap-3 rounded-lg border border-outline-subtle bg-surface-card p-4 transition hover:border-kaori-primary/40 hover:bg-kaori-soft/30 focus-within:ring-1 focus-within:ring-kaori-primary/30">
                                             <input type="checkbox"
                                                    name="sections"
                                                    value="{{ section.value }}"
@@ -634,7 +646,7 @@
                                     {% endif %}
                                 {% endfor %}
                             </div>
-                            <div class="rounded-xl border border-kaori-primary/20 bg-kaori-soft/45 p-4"
+                            <div class="rounded-xl border border-outline-subtle bg-surface-subtle p-4"
                                  data-content-contract="full-width">
                                 <div class="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] md:items-start">
                                     <div class="flex items-start gap-3">
@@ -677,81 +689,97 @@
                                 <p class="mt-1 text-sm leading-6 text-content-secondary">Confirm the complete request contract. This is the only step that persists the report request and dispatches generation.</p>
                             </div>
                         </div>
-                        <div class="mt-5 grid gap-5 lg:grid-cols-3">
+                        <div class="mt-5 grid items-start gap-5 lg:grid-cols-3">
                             <div class="space-y-4 lg:col-span-2">
-                                <div class="grid gap-3 rounded-xl border border-outline-subtle bg-surface-subtle p-4 sm:grid-cols-2"
+                                <div class="grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-outline-subtle bg-outline-subtle sm:grid-cols-2"
                                      data-report-request-summary="true">
-                                    <div class="min-w-0 border-l-2 border-kaori-primary/30 pl-3">
-                                        <p class="text-xs font-semibold text-content-muted">Report</p>
+                                    <div class="min-w-0 bg-surface-card p-4">
+                                        <div class="mb-2 flex items-center gap-2">
+                                            {{ context_icon_marker("file-text") }}
+                                            <p class="text-xs font-semibold text-content-muted">Report</p>
+                                        </div>
                                         <p id="preview-report-type"
-                                           class="mt-1 truncate text-sm font-semibold text-content-primary">{{ payload.selected_report_type.label }}</p>
+                                           class="mt-1 break-words text-sm font-semibold text-content-primary">{{ payload.selected_report_type.label }}</p>
                                         <p id="preview-report-name"
-                                           class="mt-0.5 truncate text-xs text-content-muted">{{ payload.preview_report_name }}</p>
+                                           class="mt-0.5 break-words text-xs leading-5 text-content-muted">{{ payload.preview_report_name }}</p>
                                     </div>
-                                    <div class="min-w-0 border-l-2 border-outline-default pl-3">
-                                        <p class="text-xs font-semibold text-content-muted">Scope</p>
+                                    <div class="min-w-0 bg-surface-card p-4">
+                                        <div class="mb-2 flex items-center gap-2">
+                                            {{ context_icon_marker("crosshair") }}
+                                            <p class="text-xs font-semibold text-content-muted">Scope</p>
+                                        </div>
                                         <p id="preview-cluster"
-                                           class="mt-1 truncate text-sm font-semibold text-content-primary">
+                                           class="mt-1 break-words text-sm font-semibold text-content-primary">
                                             {% if payload.selected_report_type.scope_asset_type == 'object_storage_system' %}
                                                 {{ payload.form_state.object_storage_system_id or 'Select Object Storage System' }}
                                             {% else %}
                                                 {{ payload.form_state.cluster_id or 'Select Cluster' }}
                                             {% endif %}
                                         </p>
-                                        <p class="mt-0.5 truncate text-xs text-content-muted"><span id="preview-namespace">{{ 'System Scope' if payload.selected_report_type.scope_asset_type == 'object_storage_system' else (payload.form_state.namespace or 'All Namespaces') }}</span><span aria-hidden="true">·</span><span id="preview-period">{{ payload.form_state.period }}</span></p>
+                                        <p class="mt-0.5 break-words text-xs leading-5 text-content-muted"><span id="preview-namespace">{{ 'System Scope' if payload.selected_report_type.scope_asset_type == 'object_storage_system' else (payload.form_state.namespace or 'All Namespaces') }}</span><span aria-hidden="true"> · </span><span id="preview-period">{{ payload.form_state.period }}</span></p>
                                     </div>
-                                    <div class="min-w-0 border-l-2 border-outline-default pl-3">
-                                        <p class="text-xs font-semibold text-content-muted">Output</p>
+                                    <div class="min-w-0 bg-surface-card p-4">
+                                        <div class="mb-2 flex items-center gap-2">
+                                            {{ context_icon_marker("file-check-2") }}
+                                            <p class="text-xs font-semibold text-content-muted">Output</p>
+                                        </div>
                                         <p id="preview-output-format"
                                            class="mt-1 text-sm font-semibold text-content-primary">{{ payload.form_state.output_format|upper }}</p>
                                         <p class="mt-0.5 text-xs text-content-muted">Governed artifact format</p>
                                     </div>
-                                    <div class="min-w-0 border-l-2 border-outline-default pl-3">
-                                        <p class="text-xs font-semibold text-content-muted">Content</p>
+                                    <div class="min-w-0 bg-surface-card p-4">
+                                        <div class="mb-2 flex items-center gap-2">
+                                            {{ context_icon_marker("list-checks") }}
+                                            <p class="text-xs font-semibold text-content-muted">Content</p>
+                                        </div>
                                         <p id="preview-sections"
                                            class="mt-1 text-sm font-semibold text-content-primary">{{ payload.form_state.sections|length }} {{ 'Locked' if payload.selected_report_type.family == 'inventory' else 'Selected' }}</p>
                                         <p id="preview-included-sections"
-                                           class="mt-0.5 text-xs leading-5 text-content-muted">{{ payload.selected_section_options|map(attribute='label') |join(', ') }}</p>
+                                           class="mt-0.5 break-words text-xs leading-5 text-content-muted">{{ payload.selected_section_options|map(attribute='label') |join(', ') }}</p>
                                     </div>
                                 </div>
-                                <div class="flex flex-wrap items-center gap-2 rounded-xl border border-outline-subtle bg-surface-card p-4"
-                                     aria-label="Request readiness">
-                                    <span id="preview-eligibility-status"
-                                          class="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-4 {% if initial_request_ready %}{{ operational_callout.semantic_border_classes('normal') }} bg-status-normal-soft text-status-normal-text{% else %}{{ operational_callout.semantic_border_classes('warning') }} bg-status-warning-soft text-status-warning-text{% endif %}">
-                                        <i id="preview-eligibility-icon"
-                                           data-lucide="{{ 'circle-check' if initial_request_ready else 'triangle-alert' }}"
-                                           class="h-3 w-3 shrink-0 {% if initial_request_ready %}text-status-normal{% else %}text-status-warning{% endif %}"
+                                <div class="rounded-xl border border-outline-subtle bg-surface-card p-4">
+                                    <p class="text-sm font-semibold leading-5 text-content-primary">Request Readiness</p>
+                                    <div class="mt-3 flex flex-wrap items-center gap-2"
+                                         aria-label="Request readiness">
+                                        <span id="preview-eligibility-status"
+                                              class="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-4 {% if initial_request_ready %}{{ operational_callout.semantic_border_classes('normal') }} bg-status-normal-soft text-status-normal-text{% else %}{{ operational_callout.semantic_border_classes('warning') }} bg-status-warning-soft text-status-warning-text{% endif %}">
+                                            <i id="preview-eligibility-icon"
+                                               data-lucide="{{ 'circle-check' if initial_request_ready else 'triangle-alert' }}"
+                                               class="h-3 w-3 shrink-0 {% if initial_request_ready %}text-status-normal{% else %}text-status-warning{% endif %}"
+                                               aria-hidden="true"></i>
+                                            <span id="preview-eligibility-label">{{ 'Ready to Queue' if initial_request_ready else 'Action Required' }}</span>
+                                        </span>
+                                        <span id="readiness-scope-status"
+                                              class="inline-flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-4 {% if initial_scope_ready %}{{ operational_callout.semantic_border_classes('normal') }} bg-status-normal-soft text-status-normal-text{% else %}{{ operational_callout.semantic_border_classes('warning') }} bg-status-warning-soft text-status-warning-text{% endif %}">
+                                            <i data-readiness-status-icon
+                                               data-lucide="{{ 'check' if initial_scope_ready else 'triangle-alert' }}"
+                                               class="h-3 w-3 shrink-0"
+                                               aria-hidden="true"></i>
+                                            <span data-readiness-status-label>{{ 'Scope Ready' if initial_scope_ready else ('Select Object Storage System' if payload.selected_report_type.scope_asset_type == 'object_storage_system' else 'Select Cluster') }}</span>
+                                        </span>
+                                        <span id="readiness-sections-status"
+                                              class="inline-flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-4 {% if initial_sections_ready %}{{ operational_callout.semantic_border_classes('normal') }} bg-status-normal-soft text-status-normal-text{% else %}{{ operational_callout.semantic_border_classes('warning') }} bg-status-warning-soft text-status-warning-text{% endif %}">
+                                            <i data-readiness-status-icon
+                                               data-lucide="{{ 'check' if initial_sections_ready else 'triangle-alert' }}"
+                                               class="h-3 w-3 shrink-0"
+                                               aria-hidden="true"></i>
+                                            <span data-readiness-status-label>{{ 'Content Ready' if initial_sections_ready else 'Selection Required' }}</span>
+                                        </span>
+                                        {{ table_label.status_indicator_label(payload.storage_context.status, 'normal' if payload.generation_allowed else 'warning') }}
+                                    </div>
+                                    <div id="readiness-summary"
+                                         role="status"
+                                         class="mt-3 flex min-w-0 items-start gap-2 border-t border-outline-subtle pt-3 text-xs leading-5 {% if initial_request_ready %}text-status-normal-text{% else %}text-status-warning-text{% endif %}">
+                                        <i id="readiness-summary-icon"
+                                           data-lucide="{{ 'circle-check' if initial_request_ready else 'circle-alert' }}"
+                                           class="mt-0.5 h-4 w-4 shrink-0"
                                            aria-hidden="true"></i>
-                                        <span id="preview-eligibility-label">{{ 'Ready to Queue' if initial_request_ready else 'Action Required' }}</span>
-                                    </span>
-                                    <span id="readiness-scope-status"
-                                          class="inline-flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-4 {% if initial_scope_ready %}{{ operational_callout.semantic_border_classes('normal') }} bg-status-normal-soft text-status-normal-text{% else %}{{ operational_callout.semantic_border_classes('warning') }} bg-status-warning-soft text-status-warning-text{% endif %}">
-                                        <i data-readiness-status-icon
-                                           data-lucide="{{ 'check' if initial_scope_ready else 'triangle-alert' }}"
-                                           class="h-3 w-3 shrink-0"
-                                           aria-hidden="true"></i>
-                                        <span data-readiness-status-label>{{ 'Scope Ready' if initial_scope_ready else ('Select Object Storage System' if payload.selected_report_type.scope_asset_type == 'object_storage_system' else 'Select Cluster') }}</span>
-                                    </span>
-                                    <span id="readiness-sections-status"
-                                          class="inline-flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-4 {% if initial_sections_ready %}{{ operational_callout.semantic_border_classes('normal') }} bg-status-normal-soft text-status-normal-text{% else %}{{ operational_callout.semantic_border_classes('warning') }} bg-status-warning-soft text-status-warning-text{% endif %}">
-                                        <i data-readiness-status-icon
-                                           data-lucide="{{ 'check' if initial_sections_ready else 'triangle-alert' }}"
-                                           class="h-3 w-3 shrink-0"
-                                           aria-hidden="true"></i>
-                                        <span data-readiness-status-label>{{ 'Content Ready' if initial_sections_ready else 'Selection Required' }}</span>
-                                    </span>
-                                    {{ table_label.status_indicator_label(payload.storage_context.status, 'normal' if payload.generation_allowed else 'warning') }}
-                                </div>
-                                <div id="readiness-summary"
-                                     class="flex min-w-0 items-start gap-2 rounded-xl border border-outline-subtle bg-surface-subtle p-4 text-xs leading-5 {% if initial_request_ready %}text-status-normal-text{% else %}text-status-warning-text{% endif %}">
-                                    <i id="readiness-summary-icon"
-                                       data-lucide="{{ 'circle-check' if initial_request_ready else 'circle-alert' }}"
-                                       class="mt-0.5 h-4 w-4 shrink-0"
-                                       aria-hidden="true"></i>
-                                    <p id="readiness-summary-text">{{ 'Scope and artifact requirements are valid. The request is ready to queue.' if initial_request_ready else ('Artifact storage is unavailable. Restore storage connectivity before creating a report.' if not payload.generation_allowed else 'Complete the required infrastructure scope or section selection before queueing.') }}</p>
+                                        <p id="readiness-summary-text">{{ 'Scope and artifact requirements are valid. The request is ready to queue.' if initial_request_ready else ('Artifact storage is unavailable. Restore storage connectivity before creating a report.' if not payload.generation_allowed else 'Complete the required infrastructure scope or section selection before queueing.') }}</p>
+                                    </div>
                                 </div>
                             </div>
-                            <aside class="rounded-xl border border-kaori-primary/20 bg-kaori-soft/45 p-4"
+                            <aside class="min-w-0 self-start rounded-xl border border-outline-subtle bg-surface-subtle p-4"
                                    aria-label="Queue lifecycle guidance">
                                 <div class="flex items-center gap-2">
                                     <i data-lucide="workflow"
@@ -772,7 +800,7 @@
                 </div>
                 <footer class="flex flex-col gap-3 border-t border-outline-default bg-surface-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                     <div class="min-w-0">
-                        <p class="text-xs font-semibold text-content-primary"
+                        <p class="text-sm font-semibold leading-5 text-content-primary"
                            id="wizard-footer-title">Step 1 of 5 · Report Contract</p>
                         <p class="mt-0.5 text-xs leading-5 text-content-muted"
                            id="wizard-footer-description">Choose a report contract. You can go back and change previous steps before queueing.</p>

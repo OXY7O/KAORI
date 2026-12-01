@@ -36,6 +36,8 @@ Generated Reports archive/export return navigation accepts only the existing `sa
 
 All report workspaces use the KAORI Violet Infrastructure design system: solid violet hero surfaces, tokenized card/background/border/text colors, compact rectangular status and metadata labels, violet focus/action states, and semantic colors only for operational state. This applies to Overview, Generate, Generated Reports and detail, Templates, Schedules, and Storage.
 
+Reports Generate wizard presentation (#5801) uses the existing five-step state machine and shared form, action, metadata and Guide components. The step rail wraps naturally; contract/scope/review guidance panels follow content height. Artifact Contract uses balanced output/selection/publication panels and a responsive readiness strip; format reference does not grant output eligibility. Inventory section cards use a three-column wide layout and analytics retains selectable two-column cards; initial and runtime layouts stay aligned. Final review exposes full wrapping request values and consolidated readiness feedback. All form IDs, submitted fields, contract validation, draft-only steps, and final queue semantics remain unchanged. Executable and browser QA remain required.
+
 Artifact presentation is also standardized:
 
 - Analytics PDF uses the shared Analytics publication component/style system with domain-specific publication templates where required.
