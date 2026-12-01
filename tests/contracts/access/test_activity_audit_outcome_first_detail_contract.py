@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pytest
+from jinja2 import Environment, FileSystemLoader
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -26,7 +29,10 @@ def test_warning_or_error_outcome_precedes_secondary_activity_and_metadata() -> 
 def test_absent_or_present_failure_context_does_not_invent_blockers() -> None:
     detail = read('app/templates/access/activity_audit/partials/_activity_detail.html')
     assert '{% if item.failure_context %}' in detail
-    assert 'detail_ui.evidence_grid(item.failure_context, columns=3, compact=true)' in detail
+    assert 'data-activity-recorded-context-row' in detail
+    assert '{% for evidence in item.failure_context %}' in detail
+    assert 'detail_ui.stacked_detail_row(evidence.label, evidence.value)' in detail
+    assert 'detail_ui.evidence_grid(item.failure_context' not in detail
     assert 'No separate failure-context fields are available in this Activity Register entry.' in detail
     assert 'Next Review Step' in detail
     assert 'Recorded Impact' in detail
@@ -94,3 +100,59 @@ def test_warning_preserves_recorded_evidence_and_error_review_guidance() -> None
     assert 'item.related_sources' in detail
     assert 'No separate failure-context fields are available in this Activity Register entry.' in detail
     assert 'data-activity-outcome="recorded"' in detail
+
+
+@pytest.mark.parametrize('status', ['success', 'info', 'warning', 'error'])
+@pytest.mark.parametrize('context_count', [0, 1, 3])
+def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(status: str, context_count: int) -> None:
+    environment = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    environment.filters['user_datetime'] = str
+    template = environment.get_template('access/activity_audit/partials/_activity_detail.html')
+    attention = status in {'warning', 'error'}
+    context = [
+        {'label': f'Reason {index}', 'value': f'<raw_{index}>', 'supporting': f'Support {index}'}
+        for index in range(context_count)
+    ]
+    html = template.render(
+        item={
+            'title': 'Example activity',
+            'status': status,
+            'status_label': status.title(),
+            'event_icon': 'shield-check',
+            'category_label': 'Access',
+            'category_icon': 'shield-check',
+            'message': 'Recorded impact',
+            'failure_summary': 'Long <outcome>\nSecond line' if attention else None,
+            'failure_type': 'Idle Timeout' if attention else None,
+            'failure_context': context if attention else [],
+            'user_label': 'KAORI System',
+            'user_role': 'System Runtime',
+            'target_name': 'Session Security',
+            'target_type': 'Security Control',
+            'created_at': '2026-12-01',
+            'created_label': 'Recorded',
+            'module_label': 'Access',
+            'user_auth_source': 'System',
+            'trace_references': [{'label': 'Source', 'value': 'Authentication security'}],
+        }
+    )
+    assert 'data-resource-detail-header' in html
+    assert 'data-activity-audit-context' in html
+    assert 'Trace References' in html
+    assert ('data-activity-outcome="recorded"' in html) is attention
+    assert html.count('data-activity-recorded-context-row') == (context_count if attention else 0)
+    assert ('Failure Summary' in html) is (status == 'error')
+    assert ('Attention Summary' in html) is (status == 'warning')
+    assert ('No separate failure-context fields are available' in html) is (status == 'error' and not context)
+    if attention:
+        assert 'Long &lt;outcome&gt;\nSecond line' in html
+        assert 'Recorded Impact' in html
+        assert ('Next Review Step' in html) is (status == 'error')
+        assert ('Review Guidance' in html) is (status == 'warning')
+        for index in range(context_count):
+            assert f'&lt;raw_{index}&gt;' in html
+            assert f'Support {index}' in html
+            assert f'<raw_{index}>' not in html
