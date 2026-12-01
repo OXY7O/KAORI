@@ -342,7 +342,7 @@
                                                         {% if payload.form_state.namespace == namespace %}selected{% endif %}>{{ namespace }}</option>
                                             {% endfor %}
                                         </select>
-                                        <p class="mt-1.5 text-xs leading-5 text-content-muted">All Namespaces uses cluster-wide committed inventory.</p>
+                                        <p class="mt-1.5 text-xs leading-5 text-content-muted">All Namespaces covers the cluster; options use committed inventory.</p>
                                     </div>
                                 </div>
                                 <div id="object-storage-scope-fields"
@@ -772,7 +772,9 @@
                                                     <span class="min-w-0 break-words">{{ section.label }}</span>
                                                 </li>
                                             {% else %}
-                                                <li class="flex min-w-0 max-w-full items-start gap-1.5 text-xs leading-5 text-content-secondary">No sections selected.</li>
+                                                <li class="flex min-w-0 max-w-full items-start gap-1.5 text-xs leading-5 text-content-secondary">
+                                                    <span class="min-w-0 break-words">No sections selected.</span>
+                                                </li>
                                             {% endfor %}
                                         </ul>
                                     </div>

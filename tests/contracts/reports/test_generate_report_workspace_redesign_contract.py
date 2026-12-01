@@ -602,7 +602,7 @@ def test_generate_aligns_contract_inputs_and_wraps_read_only_section_checklist()
     step = source.split('data-wizard-panel="1">', 1)[1].split('</section>', 1)[0]
     label_row = 'flex min-h-6 items-center gap-2 text-sm font-semibold text-content-primary'
     assert step.count(label_row) == 2
-    assert 'All Namespaces uses cluster-wide committed inventory.' in source
+    assert 'All Namespaces covers the cluster; options use committed inventory.' in source
     checklist = source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
     assert 'role="list"' in checklist
     assert 'flex flex-wrap items-start gap-x-6 gap-y-2' in checklist
