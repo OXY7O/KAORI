@@ -228,6 +228,7 @@ def test_overview_compact_metadata_and_automation_values_have_one_owner() -> Non
 
     for source, guide in (
         (estate, 'reporting-estate-capability-guide'),
+        (estate, 'reporting-artifact-estate-guide'),
         (contracts, 'reporting-contracts-automation-guide'),
     ):
         Environment().parse(source)
@@ -342,6 +343,11 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
             )
         if selected == 'estate':
             assert '1 Retained Artifact' in rendered
+            assert 'Open guide: Artifact Estate' in rendered
+            assert 'Open guide: Reporting Domain Coverage' not in rendered
+        elif selected == 'coverage':
+            assert 'Open guide: Reporting Domain Coverage' in rendered
+            assert 'Open guide: Artifact Estate' not in rendered
 
     assert 'components/section_intro.html' in source
     assert source.index("section_intro.render('Reporting Workspace'") < source.index(
@@ -349,3 +355,27 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
     )
     assert 'aria-labelledby="reporting-workspace-heading"' in source
 
+
+
+def test_artifact_estate_refinement_uses_compact_kpis_and_balanced_distribution() -> None:
+    from jinja2 import Environment
+
+    source = read(OVERVIEW / 'partials' / '_reporting_estate_capability.html')
+    Environment().parse(source)
+    estate = source.split('aria-labelledby="artifact-estate-title"', 1)[1]
+    snapshot = estate.split('data-artifact-estate-snapshot="true"', 1)[1].split(
+        'data-artifact-estate-distribution="true"', 1
+    )[0]
+    assert 'for icon, label, value, caption in estate_indicators' in snapshot
+    assert 'rounded-lg bg-kaori-soft text-kaori-primary' in snapshot
+    assert snapshot.index('</div>') < snapshot.index('{{ value }}') < snapshot.index('{{ caption }}')
+    assert 'xl:grid-cols-5' in estate
+    assert 'xl:col-span-2" aria-labelledby="retained-artifact-mix-title"' in estate
+    assert 'xl:col-span-3" aria-labelledby="artifact-output-formats-title"' in estate
+    assert 'Retained artifacts by report family.' in estate
+    assert 'Retained artifacts by file format.' in estate
+    assert 'A retained record does not independently verify object existence' in estate
+    assert 'data-output-contract="true"' in estate
+    catalog = read(ROOT / 'app/definitions/catalogs/reports/coverage.yaml')
+    assert 'Published object storage contracts; evidence-ready analytics candidates.' in catalog
+    assert 'Two canonical Object Storage report contracts are published' not in catalog
