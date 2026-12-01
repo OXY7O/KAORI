@@ -47,14 +47,12 @@ class ConsumerExpiry:
     observation: RuntimeExpiryObservation | None
 
 
-def _valid_delivery(delivery: CurrentDelivery, *, scope: str, ref: str) -> bool:
+def _valid_delivery(delivery: CurrentDelivery, *, ref: str) -> bool:
     return (
         delivery.delivery_ref == ref
         and _printable(delivery.secret_id)
-        and (
-            (scope == 'registration' and delivery.accessor is None)
-            or (delivery.accessor is not None and _printable(delivery.accessor))
-        )
+        and delivery.accessor is not None
+        and _printable(delivery.accessor)
     )
 
 
@@ -103,7 +101,7 @@ def collect_development_runtime_expiry(
     for consumer, scope in roster.items():
         try:
             current = read_current(consumer)
-            if not _valid_delivery(current, scope=scope, ref=refs[consumer]):
+            if not _valid_delivery(current, ref=refs[consumer]):
                 continue
             private[consumer] = current
             observed[consumer] = observe_runtime_expiry(
@@ -137,7 +135,7 @@ def collect_development_runtime_expiry(
     for consumer in tuple(observed):
         try:
             latest = read_current(consumer)
-            if not _valid_delivery(latest, scope=roster[consumer], ref=refs[consumer]) or not _same_delivery(
+            if not _valid_delivery(latest, ref=refs[consumer]) or not _same_delivery(
                 private[consumer], latest
             ):
                 observed.pop(consumer)

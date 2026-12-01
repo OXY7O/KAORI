@@ -80,6 +80,7 @@ def read_file_delivery(
     project: str,
     expected_ref: str,
     expected_path: Path,
+    expected_docker_source: str,
     delivery: ProtectedDelivery,
 ) -> CurrentDelivery:
     """Compare actual mounted bytes with an exact independent protected delivery.
@@ -97,7 +98,8 @@ def read_file_delivery(
             or not _printable(delivery.accessor)
             or not expected_path.is_absolute()
             or delivery.path != expected_path
-            or not delivery.docker_source
+            or not expected_docker_source
+            or delivery.docker_source != expected_docker_source
             or type(delivery.uid) is not int
             or delivery.uid != os.geteuid()
         ):

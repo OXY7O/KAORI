@@ -17,7 +17,7 @@ def candidate(monkeypatch):
     refs = {consumer: f'{index + 1:064x}' for index, consumer in enumerate(ROSTER)}
     values = {
         consumer: collector.CurrentDelivery(
-            refs[consumer], f'synthetic-{consumer}', None if consumer == 'registration' else f'accessor-{consumer}'
+            refs[consumer], f'synthetic-{consumer}', f'accessor-{consumer}'
         )
         for consumer in ROSTER
     }

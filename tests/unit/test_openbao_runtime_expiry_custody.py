@@ -52,7 +52,8 @@ def delivery(tmp_path, monkeypatch):
 
 def read(delivery):
     return custody.read_file_delivery(
-        project='kaori-dev', expected_ref=REF, expected_path=delivery.path, delivery=delivery,
+        project='kaori-dev', expected_ref=REF, expected_path=delivery.path,
+        expected_docker_source='/daemon/exact/source', delivery=delivery,
     )
 
 
