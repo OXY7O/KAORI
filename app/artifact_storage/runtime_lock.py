@@ -56,10 +56,17 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
         with engine.connect() as connection:
             acquired = False
             try:
-                acquired = bool(connection.execute(
-                    text(f'SELECT {acquire}(hashtext(:key))'), {'key': key},
-                ).scalar())
-                connection.commit()
+                try:
+                    acquired = bool(connection.execute(
+                        text(f'SELECT {acquire}(hashtext(:key))'), {'key': key},
+                    ).scalar())
+                    connection.commit()
+                except BaseException:
+                    # A transport error may occur after PostgreSQL granted
+                    # the session lock but before we received the result.
+                    acquired = False
+                    connection.invalidate()
+                    raise
                 if not acquired:
                     raise StorageRuntimeBusy('Storage runtime is busy; retry the operation after the transition.')
                 token = _HELD.set(held | {domain})

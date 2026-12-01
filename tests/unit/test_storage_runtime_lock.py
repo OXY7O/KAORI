@@ -98,3 +98,23 @@ def test_decorator_preserves_result_and_operation_ownership(postgres):
     assert operation(3) == 4
     assert connection.execute.call_count == 2
     assert operation.__name__ == 'operation'
+
+
+def test_uncertain_acquisition_invalidates_connection(postgres):
+    _, connection = postgres
+    connection.execute.side_effect = OSError('connection lost')
+    with pytest.raises(OSError, match='connection lost'):
+        with runtime_lock.storage_runtime_lock('archive'):
+            pytest.fail('Uncertain operation entered')
+    connection.invalidate.assert_called_once()
+    assert connection.execute.call_count == 1
+
+
+def test_uncertain_acquisition_commit_invalidates_connection(postgres):
+    _, connection = postgres
+    connection.commit.side_effect = OSError('commit lost')
+    with pytest.raises(OSError, match='commit lost'):
+        with runtime_lock.storage_runtime_lock('archive'):
+            pytest.fail('Uncertain operation entered')
+    connection.invalidate.assert_called_once()
+    assert connection.execute.call_count == 1
