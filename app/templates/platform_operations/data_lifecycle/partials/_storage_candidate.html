@@ -1,0 +1,11 @@
+{% set database_candidate = lifecycle.database_candidate %}
+{% set candidate_editable = lifecycle.candidate_editable %}
+{% set candidate_title_id = 'archive-database-candidate-title' %}
+{% set candidate_title = 'Archive S3 Configuration Candidate' %}
+{% set candidate_description = 'Save an independent encrypted pair and verify synthetic data and manifest from the maintenance worker. Active storage and historical artifacts remain unchanged.' %}
+{% set candidate_save_url = url_for('platform_operations.data_lifecycle.save_storage_candidate') %}
+{% set candidate_verify_url = url_for('platform_operations.data_lifecycle.verify_storage_candidate') %}
+{% set candidate_bucket_placeholder = 'kaori-archives' %}
+{% set candidate_prefix_placeholder = 'archives' %}
+{% set candidate_approval_message = 'Verification requires the independently deployment-approved Archive endpoint and bucket.' %}
+{% include 'components/storage_candidate_form.html' %}

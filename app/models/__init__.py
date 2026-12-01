@@ -12,7 +12,7 @@ from app.models.alert_ops import (
 from app.models.alert_signal import AlertSignalSnapshot
 from app.models.alertmanager import AlertmanagerInstance
 from app.models.analytics import AnalyticsSnapshot
-from app.models.archive import ArchiveArtifact
+from app.models.archive import ArchiveArtifact, ArchiveStorageCandidate
 from app.models.audit import AuditEvent
 from app.models.authentication_security import (
     AuthenticationAccountLockout,
@@ -184,6 +184,7 @@ __all__ = [
     'AlertSignalSnapshot',
     'AnalyticsSnapshot',
     'ArchiveArtifact',
+    'ArchiveStorageCandidate',
     'AuthenticationAccountLockout',
     'AuthenticationMfaFactor',
     'AuthenticationSecurityPolicy',
