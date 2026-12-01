@@ -15,13 +15,16 @@ class IdentityCredentialUnavailable(RuntimeError):
 
 def credential_source(provider: IdentityProvider) -> str:
     # Committed database ownership never falls back to a deployment selector.
-    configured = (getattr(provider, 'configuration_json', None) or {}).get('credential_source')
-    if configured is not None:
-        return 'database' if configured == 'database' else 'unsupported'
+    config = getattr(provider, 'configuration_json', None) or {}
+    if 'credential_source' in config:
+        return 'database' if config['credential_source'] == 'database' else 'unsupported'
     provider_id = getattr(provider, 'id', None)
     if type(provider_id) is not int or provider_id <= 0:
         return 'env'
-    return os.getenv(f'KAORI_IDP_{provider_id}_CREDENTIAL_SOURCE', 'env')
+    # Deployment selectors retain legacy ownership only; database ownership
+    # requires the explicit committed provider declaration.
+    selected = os.getenv(f'KAORI_IDP_{provider_id}_CREDENTIAL_SOURCE', 'env')
+    return selected if selected in {'env', 'openbao'} else 'unsupported'
 
 
 def database_service_secret(provider: IdentityProvider) -> str:

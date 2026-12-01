@@ -22,7 +22,11 @@ Core code depends on `provider_key`, `adapter_key`, provider family/flow, and ad
 ## Static service credentials (#5611)
 
 Use the existing EncryptedText keyring for ordinary service credentials.
-The selected database source never falls back to ENV/OpenBao. Retain legacy
+The selected database source never falls back to ENV/OpenBao.
+Database ownership requires an explicit `credential_source: database` on the
+committed provider configuration. A missing declaration preserves only legacy
+ENV/OpenBao selection; a malformed declaration or deployment-only database
+selector fails closed. Retain legacy
 sources only until explicit migration acceptance. LDAP end-user bind,
 provider OAuth exchange and MFA remain unchanged. Never include credentials
 in configuration JSON, registration proof, logs or audit.
