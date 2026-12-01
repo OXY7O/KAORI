@@ -146,3 +146,10 @@ non-secret deployment authority for this transition, not the final normal UI
 rotation workflow. Coordinated drain/restart, effective provider identity,
 actual historical object and recovery proof, and deployment-validator updates
 remain required. Do not retire prior encrypted generations or native custody.
+
+Server setup consolidation (#5683) keeps the database revision selectors
+commented in examples and explicitly denies their use in production validation
+and native preflight. Fresh server installation does not create optional static
+credential signers. Existing native profiles retain their independent recovery
+and lifecycle contracts. UI activation, deployment admission and migration proof
+remain separate; no credential or selector is automatically migrated.

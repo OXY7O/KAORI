@@ -288,6 +288,14 @@ def main() -> int:
     if resolver_actions and not _is_true('RESOLVER_MAINTENANCE_ENABLED', True):
         errors.append('RESOLVER_MAINTENANCE_ENABLED must remain enabled when resolver actions are enabled.')
 
+    # Source-level database readers are not a supported production cutover yet.
+    # Keep this fence until deployment, worker and paired recovery are admitted.
+    for domain in ('REPORT', 'ARCHIVE'):
+        if _value(f'{domain}_S3_CREDENTIAL_SOURCE').lower() == 'database' or _value(
+            f'{domain}_S3_DATABASE_REVISION'
+        ):
+            errors.append(f'{domain} database S3 cutover is not admitted.')
+
     storage_backend = _value('REPORT_STORAGE_BACKEND').lower() or 'local'
     if storage_backend not in {'local', 's3'}:
         errors.append('REPORT_STORAGE_BACKEND must be local or s3.')

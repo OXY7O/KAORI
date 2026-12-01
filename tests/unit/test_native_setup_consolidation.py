@@ -96,11 +96,21 @@ def test_native_checkpoint_does_not_use_legacy_authority_after_jwt_failure():
     assert 'compare_startup_material' in (SERVER / 'native-recovery.sh').read_text()
 
 
-def test_ldap_candidate_uses_exact_planned_scopes_and_no_runtime_mounts():
+def test_fresh_server_skips_static_credential_enrollment():
     server = (SERVER / 'native-lifecycle.sh').read_text()
+    install = server.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    assert 'plan_native_ldap_identities' not in install
+    assert 'prepare_native_ldap_identities' not in install
+    assert 'prepare_native_storage_identities' not in install
+    assert 'reader_manifest' not in install
+    assert 'bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin' in install
+    assert 'unset bootstrap_root' in install
+    assert 'compare_startup_material' in install
+    assert 'verify_registration' in install
+
+
+def test_legacy_ldap_candidate_uses_exact_planned_scopes_and_no_runtime_mounts():
     candidate = (SERVER / 'native-ldap-candidate.sh').read_text()
-    assert server.index('plan_native_ldap_identities') < server.index('initialize_native_provider ||')
-    assert server.index('prepare_native_ldap_identities)') < server.index('--installer-stdin', server.index('prepare_native_ldap_identities)'))
     assert 'prepare_native_storage_identities "ldap-$id"' in candidate
     assert 'ldap-1' not in (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     assert 'compose.ldap-candidate.yml' not in (SERVER / 'native-preflight.sh').read_text()

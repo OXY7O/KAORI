@@ -25,3 +25,12 @@ def test_native_preflight_renders_only_and_requires_distinct_target():
     deploy = (ROOT / 'deploy/server/deploy.sh').read_text()
     assert '--native-preflight' in deploy
     assert 'native-preflight.sh' in deploy
+
+
+def test_database_storage_cutover_stays_fenced_before_native_overlay_selection():
+    script = (ROOT / 'deploy/server/native-preflight.sh').read_text()
+    assert script.index('database S3 cutover not admitted') < script.index('report_active=false')
+    assert 'DATABASE_REVISION' in script
+    validator = (ROOT / 'scripts/validate_production_env.py').read_text()
+    assert "for domain in ('REPORT', 'ARCHIVE'):" in validator
+    assert 'database S3 cutover is not admitted' in validator
