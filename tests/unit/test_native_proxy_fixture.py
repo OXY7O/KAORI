@@ -100,3 +100,55 @@ def test_token_contract_diagnostic_never_emits_values(capsys):
     with pytest.raises(ValueError, match='PROXY_TOKEN_LOOKUP_TOKEN_CONTRACT'):
         fixture.require_token_contract(invalid, 'PROXY_TOKEN_LOOKUP_TOKEN_CONTRACT', auto_auth=True)
     assert capsys.readouterr().out == 'TOKEN_CONTRACT_DIAGNOSTIC=POLICIES,REMAINING_TTL\n'
+
+
+@pytest.mark.parametrize('hidden', [None, ''])
+def test_proxy_view_requires_operator_evidence_for_hidden_accessor(hidden):
+    data = {**valid_token(), 'accessor': hidden}
+    assert fixture.token_contract(data, auto_auth=True, proxy_view=True)
+    assert not fixture.token_contract(data, auto_auth=True)
+    assert fixture.proxy_accessor_matches(data, 'operator-accessor')
+
+
+def test_proxy_visible_accessor_must_match_operator():
+    assert fixture.proxy_accessor_matches({'accessor': 'a'}, 'a')
+    assert not fixture.proxy_accessor_matches({'accessor': 'b'}, 'a')
+    assert not fixture.proxy_accessor_matches({'accessor': False}, 'a')
+
+
+@pytest.mark.parametrize('change,expected', [
+    ({'policies': ['root']}, 'POLICIES'),
+    ({'renewable': False}, 'RENEWABLE'),
+    ({'type': 'batch'}, 'TOKEN_TYPE'),
+    ({'creation_ttl': 90}, 'CREATION_TTL'),
+    ({'explicit_max_ttl': 0}, 'EXPLICIT_MAX_TTL'),
+    ({'ttl': 91}, 'REMAINING_TTL'),
+])
+def test_proxy_view_does_not_relax_other_contract_fields(change, expected):
+    data = {**valid_token(), 'accessor': '', **change}
+    assert fixture.token_contract_failures(data, auto_auth=True, proxy_view=True) == (expected,)
+
+
+def test_operator_accessor_list_shapes():
+    assert fixture.accessor_set(['root', 'reader']) == {'root', 'reader'}
+    assert fixture.accessor_set({'data': {'keys': ['root', 'reader']}}) == {'root', 'reader'}
+
+
+@pytest.mark.parametrize('response', [None, {}, [], [''], ['a', 'a'], [123]])
+def test_invalid_operator_accessor_list(response):
+    if response == []:
+        assert fixture.accessor_set(response) == set()
+    else:
+        with pytest.raises(ValueError, match='OPERATOR_ACCESSOR_LIST'):
+            fixture.accessor_set(response)
+
+
+def test_operator_accessor_is_unique_and_preserves_baseline():
+    baseline = {'root'}
+    assert fixture.observed_accessor(baseline, {'root'}) is None
+    assert fixture.observed_accessor(baseline, {'root', 'first'}) == 'first'
+    assert fixture.observed_accessor(baseline, {'root', 'second'}) == 'second'
+    with pytest.raises(ValueError, match='OPERATOR_ACCESSOR_BASELINE'):
+        fixture.observed_accessor(baseline, {'first'})
+    with pytest.raises(ValueError, match='OPERATOR_ACCESSOR_AMBIGUOUS'):
+        fixture.observed_accessor(baseline, {'root', 'first', 'second'})

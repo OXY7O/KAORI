@@ -99,7 +99,7 @@ def qualified_container(row: dict) -> bool:
             and all(mount['Type'] != 'bind' for mount in row['Mounts']))
 
 
-def token_contract_failures(data: dict, *, auto_auth: bool = False) -> tuple[str, ...]:
+def token_contract_failures(data: dict, *, auto_auth: bool = False, proxy_view: bool = False) -> tuple[str, ...]:
     """Check exact issuance and absolute lifetime separately from remaining TTL."""
     ttl = data.get('ttl')
     # Native Auto-Auth may already have renewed before the first proxy lookup.
@@ -113,21 +113,47 @@ def token_contract_failures(data: dict, *, auto_auth: bool = False) -> tuple[str
         ('EXPLICIT_MAX_TTL', type(data.get('explicit_max_ttl')) is int
          and data['explicit_max_ttl'] == MAX_TTL),
         ('REMAINING_TTL', type(ttl) is int and 0 < ttl <= limit),
-        ('ACCESSOR', isinstance(data.get('accessor'), str) and bool(data['accessor'])),
+        ('ACCESSOR', proxy_view or (isinstance(data.get('accessor'), str) and bool(data['accessor']))),
     )
     return tuple(name for name, passed in checks if not passed)
 
 
-def token_contract(data: dict, *, auto_auth: bool = False) -> bool:
-    return not token_contract_failures(data, auto_auth=auto_auth)
+def token_contract(data: dict, *, auto_auth: bool = False, proxy_view: bool = False) -> bool:
+    return not token_contract_failures(data, auto_auth=auto_auth, proxy_view=proxy_view)
 
 
-def require_token_contract(data: dict, stage: str, *, auto_auth: bool = False) -> None:
-    failures = token_contract_failures(data, auto_auth=auto_auth)
+def require_token_contract(data: dict, stage: str, *, auto_auth: bool = False,
+                           proxy_view: bool = False) -> None:
+    failures = token_contract_failures(data, auto_auth=auto_auth, proxy_view=proxy_view)
     if failures:
         # Fixed field names only; no policy values, accessors, token IDs or response bodies.
         print('TOKEN_CONTRACT_DIAGNOSTIC=' + ','.join(failures), flush=True)
     require(not failures, stage)
+
+
+def accessor_set(response) -> set[str]:
+    """Accept CLI list JSON or the equivalent API envelope; never print identifiers."""
+    if isinstance(response, dict):
+        response = response.get('data', {}).get('keys')
+    require(isinstance(response, list), 'OPERATOR_ACCESSOR_LIST')
+    require(all(isinstance(value, str) and bool(value) for value in response),
+            'OPERATOR_ACCESSOR_LIST')
+    require(len(response) == len(set(response)), 'OPERATOR_ACCESSOR_LIST')
+    return set(response)
+
+
+def observed_accessor(baseline: set[str], current: set[str]) -> str | None:
+    """Only a unique new token on the otherwise isolated fixture is admissible."""
+    require(baseline <= current, 'OPERATOR_ACCESSOR_BASELINE')
+    new = current - baseline
+    require(len(new) <= 1, 'OPERATOR_ACCESSOR_AMBIGUOUS')
+    return next(iter(new), None)
+
+
+def proxy_accessor_matches(data: dict, accessor: str) -> bool:
+    """A hidden accessor is allowed only with independent operator evidence."""
+    visible = data.get('accessor')
+    return visible is None or visible == '' or visible == accessor
 
 
 def diagnostic_codes(raw: bytes) -> tuple[str, ...]:
@@ -253,9 +279,20 @@ def main() -> int:
         direct = command(['read', '-format=json', 'auth/token/lookup-self'],
                          auth['client_token'], expect_json=True)['data']
         require_token_contract(direct, stage)
-        write('auth/token/revoke-accessor', {'accessor': direct['accessor']}, root)
+        control_accessor = direct['accessor']
+        write('auth/token/revoke-accessor', {'accessor': control_accessor}, root)
         del login, auth, direct
         print('DIRECT_CERTIFICATE_LOGIN=PASS', flush=True)
+
+        def operator_accessors():
+            # Existing synthetic bootstrap root is used only against DIRECT.
+            return accessor_set(command(['list', '-format=json', 'auth/token/accessors'],
+                                        root, expect_json=True))
+
+        stage = 'OPERATOR_ACCESSOR_BASELINE'
+        baseline = operator_accessors()
+        require(len(baseline) == 1 and control_accessor not in baseline, stage)
+        print('OPERATOR_ACCESSOR_BASELINE=PASS', flush=True)
         stage = 'PROXY_STARTUP'
         checked(['docker', 'exec', '-d', cid, '/bin/sh', '-ec',
                  f'umask 077; set +e; env -i PATH="$PATH" HOME={PRIVATE} '
@@ -271,9 +308,18 @@ def main() -> int:
                 last_error = result.stderr
                 if result.returncode == 0:
                     data = json.loads(result.stdout)['data']
-                    if previous is None or data.get('accessor') != previous:
-                        require_token_contract(data, stage + '_TOKEN_CONTRACT', auto_auth=True)
-                        return data['accessor']
+                    require_token_contract(data, stage + '_TOKEN_CONTRACT',
+                                           auto_auth=True, proxy_view=True)
+                    candidate_accessor = observed_accessor(baseline, operator_accessors())
+                    if candidate_accessor is not None and candidate_accessor != previous:
+                        evidence = write('auth/token/lookup-accessor', {'accessor': candidate_accessor},
+                                         root, expect_json=True)['data']
+                        require_token_contract(evidence, stage + '_OPERATOR_TOKEN_CONTRACT',
+                                               auto_auth=True)
+                        require(evidence['accessor'] == candidate_accessor
+                                and proxy_accessor_matches(data, candidate_accessor),
+                                'OPERATOR_ACCESSOR_MISMATCH')
+                        return candidate_accessor
                 exited = run(['docker', 'exec', cid, 'test', '-f', f'{PRIVATE}/proxy.exit'])
                 require(exited.returncode != 0, 'PROXY_PROCESS_EXITED')
                 require(time.monotonic() < deadline, stage)
@@ -282,6 +328,7 @@ def main() -> int:
         stage = 'PROXY_TOKEN_LOOKUP'
         accessor = lookup()
         print('PROXY_TOKEN_LOOKUP=PASS', flush=True)
+        print('OPERATOR_ACCESSOR_CORRELATION=PASS', flush=True)
         stage = 'PROXY_SCOPED_READ'
         data = command(['read', '-format=json', 'fixture/data/allowed'], proxy=True, expect_json=True)
         require(data['data']['data'] == {'value': 'synthetic-allowed'}, stage)
@@ -289,6 +336,7 @@ def main() -> int:
         # Even supplying the synthetic root token cannot override the proxy's role.
         denied(bao(['read', '-format=json', 'fixture/data/denied'], root, proxy=True))
         denied(bao(['read', '-format=json', 'sys/auth'], root, proxy=True))
+        denied(bao(['list', '-format=json', 'auth/token/accessors'], root, proxy=True))
         print('SCOPED_FORCED_AUTO_AUTH=PASS', flush=True)
         stage = 'NATIVE_RENEWAL'
         time.sleep(TTL + 5)
@@ -315,7 +363,10 @@ def main() -> int:
             except Exception:
                 pass
         detail = str(exc) if isinstance(exc, ValueError) else ''
-        if detail in {'PROXY_PROCESS_EXITED', stage + '_TOKEN_CONTRACT'}:
+        if detail in {'PROXY_PROCESS_EXITED', stage + '_TOKEN_CONTRACT',
+                      stage + '_OPERATOR_TOKEN_CONTRACT', 'OPERATOR_ACCESSOR_LIST',
+                      'OPERATOR_ACCESSOR_BASELINE', 'OPERATOR_ACCESSOR_AMBIGUOUS',
+                      'OPERATOR_ACCESSOR_MISMATCH'}:
             stage = detail
         print('PROXY_DIAGNOSTIC=' + ','.join(diagnostic_codes(last_error)), flush=True)
         print(f'DISPOSABLE_PROXY_QUALIFICATION=FAIL stage={stage}', flush=True)
