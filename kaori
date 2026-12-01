@@ -48,7 +48,7 @@ Environment selection (first option after COMMAND):
 Options for local lifecycle:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (install default: 5500; explicit for restore)
-  --prepare-optional-readers  Enroll isolated Report/Archive/LDAP-1 reader identities during initial install
+  --prepare-optional-readers  Enroll isolated Report/Archive reader identities during initial install
   --checkpoint PATH  Canonical absolute native checkpoint directory (restore only)
   --to SHA        Exact reviewed descendant source SHA (upgrade only)
   --service NAME   Required for logs (one runtime service)

@@ -2,10 +2,11 @@
 # All private identities stay on the host outside the checkout, never stdin.
 prepare_native_storage_identities() {
   local scope="$1" owner name
-  [[ "$scope" = report || "$scope" = archive ]] || fail 'unsupported storage identity scope'
+  [[ "$scope" = report || "$scope" = archive || "$scope" =~ ^ldap-[1-9][0-9]{0,9}$ ]] || fail 'unsupported identity scope'
   local directory="/etc/kaori/targets/$project/$scope-candidate"
   local -a names=(secret-id web.secret-id maintenance-worker.secret-id publisher.pem)
   if [[ "$scope" = report ]]; then names+=(reports-worker.secret-id); fi
+  if [[ "$scope" = ldap-* ]]; then names=(secret-id web.secret-id publisher.pem); fi
   [[ ! -e "$directory" && ! -L "$directory" ]] || fail 'Report candidate identity custody already exists'
   owner="$(stat -c '%u:%g' "$KAORI_NATIVE_STARTUP_DIR")"
   [[ "$owner" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || fail 'measured runtime UID/GID required'

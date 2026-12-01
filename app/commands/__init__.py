@@ -9,6 +9,7 @@ from app.commands.authentication import (
 )
 from app.commands.automation_inventory import automation_inventory_store
 from app.commands.automation_remote_review import automation_remote_review_check
+from app.commands.identity_credentials import ldap_credentials_store
 from app.commands.integrations import refresh_integration_runtime_command
 from app.commands.internal_pki import import_internal_pki, prepare_internal_pki
 from app.commands.openbao import collect_openbao_inventory, register_internal_openbao
@@ -38,6 +39,7 @@ def register_commands(app: Flask) -> None:
     app.cli.add_command(run_report_schedules)
     app.cli.add_command(report_credentials_store)
     app.cli.add_command(archive_credentials_store)
+    app.cli.add_command(ldap_credentials_store)
     app.cli.add_command(archive_retention)
     app.cli.add_command(refresh_integration_runtime_command)
     app.cli.add_command(import_internal_pki)

@@ -80,3 +80,20 @@ def test_failed_readback_never_activates_or_retries(transport):
         publish(transport)
     assert 'synthetic' not in str(error.value)
     assert transport._request.call_count == 2
+
+
+def test_ldap_publication_reuses_cas_boundary_with_exact_identity_scope(transport, monkeypatch):
+    from dataclasses import asdict
+    from app.access.authentication.identity_provider.credential_material import (
+        IdentityCredentialScope, qualify_identity_service_credential,
+    )
+    scope = IdentityCredentialScope(17, 'synthetic', 'ldap', 3, 'ldaps:ldaps://ldap.invalid', 'cn=bind')
+    payload = {**asdict(scope), 'schema': scope.schema, 'secret': 'synthetic'}
+    monkeypatch.setattr(publication, 'publisher_token', Mock())
+    publication.read_exact_material.return_value = qualify_identity_service_credential(payload, scope=scope)
+    result = publication.publish_first_report_material(transport, token='synthetic', cluster_id=CLUSTER,
+        payload=payload, scope='ldap-17', identity_scope=scope, policy='kaori-identity-ldap-17-publish-jwt')
+    assert result.version == 1
+    assert transport._request.call_args.args == ('/v1/' + scope.data_path,)
+    assert transport._request.call_args.kwargs['payload']['options'] == {'cas': 0}
+    assert publication.publisher_token.call_count == 3

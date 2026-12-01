@@ -623,7 +623,7 @@ except Exception:
           reader_dir="$state/runtime-readers"
           [[ ! -e "$reader_dir" && ! -L "$reader_dir" ]] || abort 'optional reader custody already exists'
           mkdir -m 0700 "$reader_dir"
-          for reader in report-workspace report-worker report-maintenance archive-workspace archive-maintenance ldap-workspace; do
+          for reader in report-workspace report-worker report-maintenance archive-workspace archive-maintenance; do
             openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$reader_dir/$reader.pem" 2>/dev/null
             chmod 0600 "$reader_dir/$reader.pem"
           done
@@ -631,7 +631,7 @@ except Exception:
 from pathlib import Path
 root=Path(sys.argv[1])
 items=[]
-for name,scope in (("report-workspace","report"),("report-worker","report"),("report-maintenance","report"),("archive-workspace","archive"),("archive-maintenance","archive"),("ldap-workspace","ldap-1")):
+for name,scope in (("report-workspace","report"),("report-worker","report"),("report-maintenance","report"),("archive-workspace","archive"),("archive-maintenance","archive")):
     public=subprocess.check_output(["openssl","pkey","-in",str(root/(name+".pem")),"-pubout"],stderr=subprocess.DEVNULL,text=True)
     items.append({"scope":scope,"public_key":public})
 print(json.dumps(items))' "$reader_dir") || abort 'optional public reader enrollment preparation failed'

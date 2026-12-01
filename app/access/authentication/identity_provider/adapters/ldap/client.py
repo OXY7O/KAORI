@@ -187,6 +187,13 @@ class LdapDirectoryClient:
             raise ExternalProviderError(f'LDAP bind secret environment variable {secret_name or "<unset>"} is missing.')
         return self._bound_connection(user=bind_dn, password=password)
 
+    def validate_supplied_service_secret(self, secret: str) -> None:
+        """Isolated publication preflight; never follow service-bind referrals."""
+        if self.allow_plaintext or not self._text('bind_dn') or not secret:
+            raise ExternalProviderError('Secured LDAP service principal required.')
+        connection = self._bound_connection(user=self._text('bind_dn'), password=secret, allow_referrals=False)
+        connection.unbind()
+
     def validate(self) -> None:
         connection = self._service_connection()
         connection.unbind()

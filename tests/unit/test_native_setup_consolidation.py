@@ -94,3 +94,13 @@ def test_native_checkpoint_does_not_use_legacy_authority_after_jwt_failure():
         assert '--server-legacy-compare' in server
     assert 'native-startup-compare --server-compare' in server
     assert 'compare_startup_material' in (SERVER / 'native-recovery.sh').read_text()
+
+
+def test_ldap_candidate_uses_exact_planned_scopes_and_no_runtime_mounts():
+    server = (SERVER / 'native-lifecycle.sh').read_text()
+    candidate = (SERVER / 'native-ldap-candidate.sh').read_text()
+    assert server.index('plan_native_ldap_identities') < server.index('initialize_native_provider ||')
+    assert server.index('prepare_native_ldap_identities)') < server.index('--installer-stdin', server.index('prepare_native_ldap_identities)'))
+    assert 'prepare_native_storage_identities "ldap-$id"' in candidate
+    assert 'ldap-1' not in (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'compose.ldap-candidate.yml' not in (SERVER / 'native-preflight.sh').read_text()
