@@ -106,6 +106,7 @@ def main():
         checked(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--',
                  'scripts/devcontainer/qualify_report_database_storage.py',
                  'scripts/devcontainer/report_database_fixture.py'])
+        print('FIXTURE_RUN_ID=' + suffix, flush=True)
         print('FIXTURE_SOURCE_SHA=' + revision, flush=True)
         print('FIXTURE_APP_IMAGE_ID=' + app_image, flush=True)
         print('FIXTURE_POSTGRES_IMAGE_ID=' + postgres_image, flush=True)
@@ -132,7 +133,7 @@ def main():
             host = row['HostConfig']
             require(not host['Privileged'] and not host.get('PortBindings')
                     and not host.get('PublishAllPorts')
-                    and host['NetworkMode'] == name
+                    and host['NetworkMode'] in {name, network}
                     and all(m['Type'] == 'tmpfs' for m in row['Mounts']))
             return cid
 
