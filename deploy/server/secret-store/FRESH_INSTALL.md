@@ -1,6 +1,6 @@
 # Fresh DevContainer installation with bundled OpenBao (#5574)
 
-> **Target direction (#5723):** see the [consolidated architecture](../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture). Native Auto-Auth/Proxy and UI-managed optional integration credentials are the successor design. Continue using the existing qualified/candidate procedures only within their current admission boundaries; no new identity, Proxy configuration, migration or active deployment is introduced by this documentation update.
+> **Refined target direction (#5723):** see the [canonical configuration ownership architecture](../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture). Retain existing protected startup delivery and native independent recovery; UI-owned static application credentials default to PostgreSQL encryption. OpenBao remains the authority for governed Secrets & PKI and automation. Current candidate procedures remain unchanged until successor qualification.
 
 Local review/UAT only. This is an explicit isolated fresh target, not a
 migration, upgrade, production installer, or authority to remove existing data.

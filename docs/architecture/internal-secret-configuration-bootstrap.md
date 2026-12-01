@@ -1,378 +1,255 @@
 # KAORI internal configuration and secret bootstrap model (#5206)
 
-Status: maintainer-selected target design, consolidated by #5723 on
-2026-12-01 WIB. Source baseline `3ae7d2e17c1711707debe19e90408a63e4a00d63`
-on `kaori/review/staging-uat`. Implementation and executable admission
-remain open under #5632, #5683, #5690 and #5611. This change authorizes
-design only, not changes to deployed secrets, policy, data or service
-availability. Existing source/runtime and recovery behavior remains
-authoritative for operating current targets until the corresponding
-successor is admitted.
+Status: maintainer-selected target design (#5723), refined 2026-12-01
+WIB after PR #5725. Source baseline `4841f281ded1b2d92577fc280fae1f61041a9f49` on
+`kaori/review/staging-uat`. This design supersedes the earlier proposal
+to put all static application and identity-provider credentials in
+OpenBao. It does not migrate any deployed data, grant privileges or
+authorize deletion of existing material. Current source and admitted
+operating/recovery contracts remain in force until qualified successors
+are accepted.
 
-See the [names-only inventory](internal-secret-configuration-inventory.md),
+See [names-only inventory](internal-secret-configuration-inventory.md),
 [server profile](../../deploy/server/secret-store/README.md),
-[native runtime history](../../deploy/server/secret-store/REPORT_RUNTIME.md)
+[storage runtime history](../../deploy/server/secret-store/REPORT_RUNTIME.md)
 and [fresh installation](../../deploy/server/secret-store/FRESH_INSTALL.md).
-The target contract in this section supersedes conflicting earlier
-proposals for per-instance role enrollment, manual optional-domain
-publication and custom token renewal. The remaining historical increments
-below record existing behavior, not additional target requirements.
+Original authority: #5200/#5204 for provider-backed governed credentials
+and automation (including the Kubespray pilot); #5202 for independent
+deployment/recovery; #5206/#5632 for platform startup material.
 
 ## Native-first target architecture
 
-**OpenBao manages secrets; PostgreSQL manages configuration and state;
-KAORI manages integrations, operations and governance.**
+**PostgreSQL manages KAORI configuration, state and encrypted static
+application credentials. OpenBao manages platform cryptographic material,
+governed Secrets & PKI credentials and native secret lifecycle. KAORI
+manages operations, authorization, orchestration and audit.**
 
-Native provider capability first; existing shared implementation second;
-declarative configuration before custom code. Keep one application
-image and one existing Secrets & PKI provider adapter. No generic secret
-reveal UI, parallel secret store, custom token manager, custom PKI issuer,
-Kubernetes secret operator or provider administration clone.
+A value being secret does not by itself require OpenBao. Prefer the
+existing credential boundary for ordinary registered application
+connections. Use OpenBao when native secret authority, cryptographic
+custody, independent scoped access, short-lived issuance, version proof
+or worker-only delivery is actually required. Do not build another
+secret engine, generic secret-reveal interface, token daemon or PKI issuer.
 
 ```mermaid
 flowchart TD
-    UI["KAORI UI / API"] --> App["Existing domain services"]
-    App --> DB["PostgreSQL: configuration, references, state, audit"]
-    App --> Adapter["Existing OpenBao / KV v2 adapter"]
-    Adapter --> Proxy["Private OpenBao Proxy: native Auto-Auth"]
-    Proxy --> Bao["OpenBao Server: auth, ACL, KV v2, audit"]
-    Bao --> Agent["OpenBao Agent: startup delivery when qualified"]
-    Agent --> Files["Protected, exact-version startup files"]
+    UI["KAORI UI / API"] --> App["Existing domain services + RBAC"]
+    App --> DB["PostgreSQL: state + encrypted static credentials"]
+    Bao["OpenBao: governed KV, Auth, SSH / PKI, audit"] --> Files["Protected startup keyring and runtime material"]
     Files --> App
-    Setup["Setup CLI / deployment operator"] -. "one-time bootstrap" .-> Bao
-    Trust["Independent PKI / platform identity / recovery custody"] --> Proxy
-    Trust --> Bao
+    App --> Ref["Governed credential references and execution grants"]
+    Ref --> Worker["Authorized execution worker"]
+    Worker --> Adapter["Existing Secrets & PKI adapter; private Auto-Auth if needed"]
+    Adapter --> Bao
+    Worker --> Target["Approved external targets / Ansible / Kubespray"]
+    Setup["Setup CLI and independent recovery"] -.-> Bao
 ```
 
-Proxy represents an independent trust boundary per workload authority,
-not a public/shared proxy for the entire application. Agent is a delivery
-option for startup files; do not run Agent and Proxy merely to duplicate
-the same functionality. Keep the already implemented protected startup
-files until native templating has demonstrated equal recovery semantics.
+### Configuration ownership and default storage
 
-### Configuration ownership
-
-| Class | Authority | Examples and boundaries |
+| Class | Authority | Examples |
 | --- | --- | --- |
-| Deployment | Git, reviewed HCL/YAML/Compose/Helm values, non-secret target ENV | Image digest, hostname, ports, endpoints, TLS trust references, resources, service topology and ACL declarations. No credentials in Git or ordinary environment. |
-| Application | PostgreSQL through existing domain service | LDAP URI, bind DN, TLS mode, identity mapping, S3 endpoint/bucket, provider instance state, preferences, schedules, committed store/cluster/path/version references and audit. Non-secret deployment defaults may remain declarative. |
-| Secret material | OpenBao KV v2 | Startup signing/encryption/DB/client keys, LDAP service bind, OAuth client secrets, S3 pairs and other admitted integration credentials. Atomic typed documents, not a universal ENV dump. |
-| Independent bootstrap and recovery | Target-owned restricted custody, external PKI/KMS/HSM where available | OpenBao storage authentication, server/client TLS trust, independent workload identities, DB administrator/migrator and Redis server bootstrap material, seal/unseal authority, original recovery backups. Never put the only copy inside the dependent OpenBao. |
+| Deployment (non-secret) | Git / HCL / YAML / reviewed ENV / Compose / Helm | Image digest, port, host, resource limit, trust references, endpoints, deployment defaults |
+| Application configuration and state | PostgreSQL, existing domain models | Integration and identity-provider configuration, S3 backend profile/endpoint/bucket/region, user settings, enabled state, revision, bindings, evidence, audit, governed credential references |
+| Static application credential | PostgreSQL, existing `EncryptedText` / canonical Fernet keyring | Harbor password, MinIO access/secret pair, GitHub App PEM/webhook secret, external Vault/OpenBao connection SecretID, LDAP service bind, Google/GitHub SSO client secret, Report/Archive S3 access/secret pairs |
+| Local account authentication | PostgreSQL using existing password-hash contract | Local KAORI account password; never reversibly encrypted as an integration credential |
+| Platform startup cryptographic material | Existing protected startup delivery backed by OpenBao | Flask signing, integration keyring (including previous keys), resolver signing, runtime PostgreSQL and Redis client material |
+| Governed secret and cryptographic authority | OpenBao native engines and existing Secrets & PKI contracts | SSH CA signing authority, short-lived SSH certificates, governed automation credentials, PKI/Transit where qualified, explicit provider-managed KV version |
+| Independent bootstrap/recovery | Protected target/operator custody or independent KMS/PKI | OpenBao storage DSN, seal/unseal, TLS/bootstrap trust, DB admin/migrator, Redis server bootstrap, disaster-recovery access and backups |
 
-Retain dedicated OpenBao PostgreSQL storage database and role; never read
-its internal tables from the app. Existing signing/encryption history,
-runtime DB identity and independent Redis bootstrap must survive restart,
-upgrade and recovery. Do not regenerate stable keys or silently move
-operational configuration from PostgreSQL to KV.
+The existing native startup design is retained. Do not relocate working
+startup material back into the app DB or create a circular dependency:
+the keyring is needed to decrypt app credential ciphertext, and OpenBao
+storage credentials must remain accessible before OpenBao starts.
+PostgreSQL's separate OpenBao storage database is provider-owned encrypted
+storage, never an application API or direct SQL integration.
 
-### Deployment and workload authentication
+Static application credentials default to the existing encryption boundary,
+even for Report and Archive S3. Do not introduce a blanket migration or
+an optional source toggle merely because both mechanisms exist. Explicit
+provider-managed references remain valid when a governed use case needs
+them; never silently fall back between native, encrypted DB or ENV.
+Existing native/ENV deployments retain their current source until an
+explicit, independently verified migration is accepted. The keyring
+protects a database-only compromise, not a compromised authorized runtime
+that can decrypt the same credentials. Native provider access controls and
+audit offer different isolation; require them where the threat model
+demands it, not for every static connection.
+
+### Existing encryption and UI contract
+
+Reuse `app/security/credentials.py` (`EncryptedText`, Fernet,
+`enc:v1:`, current/previous keyring, protected-file delivery). Existing
+MinIO stores its access identifier in a normal column and its secret in
+`EncryptedText`; existing Harbor, GitHub App, Vault/OpenBao and other
+models use encrypted credential fields. This is source evidence, not a
+claim that every sensitive field is already encrypted. Review actual
+fields and legacy serialization; do not place raw secrets into
+`configuration_json`, ordinary JSON, logs, audit or evidence. For new
+S3 pairs protect both fields, validate/replace as one atomic pair, and
+never mix generations or inherit credentials from another profile.
+
+Use existing Violet forms/workspaces and domain service ownership.
+CLI is for install/start/stop/doctor/upgrade/backup/restore/bootstrap and
+exceptional independent recovery. UI is the normal configure/test/save/
+replace/disable interface. Normal users do not run `bao kv put`, enter
+OpenBao tokens or RoleIDs, plan LDAP IDs or run publication CLI commands.
+
+- Authorize configuration mutations with existing RBAC/resource scope,
+  CSRF and applicable fresh/step-up authentication. TLS and write-only
+  password inputs are required; a password field alone is not encryption.
+  Do not return stored values, serialize them to connection proof, retain
+  them in browser storage, task payloads, logs or audit.
+- Test actual provider credentials via the existing adapter. Preserve
+  actor-bound, short-lived proof and canonical configuration binding; at
+  save, revalidate the supplied secret rather than trusting an earlier
+  proof for a different secret. For edit, unchanged means retain the
+  existing encrypted value; replace is explicit. Reject ambiguous/partial
+  pairs and invalid input; no silent defaults.
+- Encrypt static material on the existing persistence boundary and commit
+  the credential plus non-secret configuration/revision in one DB
+  transaction. Keep last accepted configuration active when a replacement
+  cannot be validated. Apply existing session invalidation, authorization
+  and cache/readiness generation rules. For Identity Providers preserve
+  local break-glass, LDAP TLS/service bind separation and unchanged
+  end-user authentication/MFA. Do not require native publication.
+- Report and Archive use independent profiles and least-privilege S3
+  service credentials; do not use MinIO monitoring/admin credentials by
+  default. Qualify actual write/read/delete as applicable, historical
+  artifact read/restore, readiness invalidation and Local-only operation.
+  Store backend/endpoint/bucket/region and encrypted pair in existing
+  domain-owned persistence; the exact schema is a bounded implementation
+  decision after checking existing settings ownership. No new generic
+  credential database or redundant writer service.
+- A DB restore that needs Archive access before the app DB exists must
+  have a separately recoverable, narrowly scoped restore identity or
+  independently protected recovery envelope. Prove actual paired restore
+  before retiring native or legacy Archive delivery. This is exceptional
+  recovery custody, not duplicate normal runtime authority.
+
+### OpenBao role in automation and Secrets & PKI
+
+Preserve #5200/#5204, #724 and existing canonical SecretIdentity,
+Representation, Version, execution grant and provider-qualified scope.
+OpenBao remains the bundled default provider for governed credentials;
+external OpenBao and Vault reuse the same provider family and existing
+explicit identities without automatic fallback.
+
+For the Kubespray pilot, use reviewed Git source and pinned execution
+environment; KAORI authorizes the Plan/run and exact host/SSH principal
+scope. The existing Secrets & PKI adapter requests approved material or
+short-lived SSH certificate signing from the native provider when
+qualified. Signing authority stays at the provider; the worker receives
+only the required short-lived material in its isolated execution
+boundary, with independent host-key trust and sanitized evidence. Ansible
+executes; KAORI orchestrates; Git defines; Evidence proves. Native SSH
+secrets engine/certificate roles are a qualification target, not proof
+of current live CA issuance or actual Kubespray success. No arbitrary
+host access, unconstrained signer or public administrative endpoint.
+
+Use native KV v2 CAS/exact version, ACL, audit and native expiry/revocation
+for explicitly governed credential documents. Retain exact provider,
+cluster, namespace, mount, version and grant validation; no domain-wide
+shortcut for tenant/host/execution boundaries. Use typed material schemas
+and independent issuer/target proof where required. DB stores references
+and committed sanitized evidence, not duplicate governed secret values.
+If cross-store publication is necessary for a governed credential, keep
+pending state until native CAS/readback and consumer qualification; do
+not imply a distributed atomic transaction.
+
+### Deployment and native workload authentication
+
+One KAORI image and provider adapter, deployment-specific identity.
+Use native Auto-Auth/Proxy or Agent only for consumers that actually
+need direct OpenBao access or startup delivery. A private proxy is
+workload authority; do not deploy a proxy for every registered integration
+or IDP. No blanket policy, runtime root, issuer/policy administration,
+token ENV or direct-token fallback. Preserve independent operator
+authority and read-only status/doctor.
 
 | Environment | Target |
 | --- | --- |
-| Development / DevContainer | Native Proxy with certificate Auto-Auth, independently issued scoped client identity; local delivery and network isolation equivalent to server. |
-| Staging / Production Docker / VM | Same image and adapter; native Proxy colocated with the consumer or on a dedicated restricted workload network. Certificate Auto-Auth with verified server TLS and an independent, existing renewable PKI source. |
-| Future Kubernetes | Same image/adapter and secret schema; Helm values/ConfigMap for non-secret deployment inputs; native Kubernetes auth with dedicated ServiceAccounts, projected short-lived audience-bound tokens, and private Pod-local Proxy/Agent where needed. |
+| DevContainer / Docker / VM | Retain protected startup delivery; qualify native certificate Auto-Auth/Proxy for remaining native consumers only when an independent renewable PKI identity exists. |
+| Kubernetes | Same application image and schemas; Helm/ConfigMap for non-secret inputs; scoped ServiceAccounts/projected audience-bound tokens and native Kubernetes auth for remaining native consumers, private Pod-local Proxy/Agent as required. |
 
-Certificate auth is the selected Docker/VM candidate, not yet an admitted
-runtime: use an existing independent CA/issuer, unique scoped client
-certificates/keys, explicit cert role binding, renewal and revocation.
-OpenBao Proxy reads replacement key pairs on reauthentication with
-`reload = true`; it does not issue or renew the client certificate.
-Qualify expiry, replacement, revocation and bounded recovery with actual
-issuer and trust chain. Do not confuse the OpenBao listener CA with the
-workload client-auth CA. If the target has no independently recoverable
-PKI renewal mechanism, admission stays HOLD; do not silently substitute
-static token, unlimited SecretID or a custom issuer. Kubernetes qualification
-must bind exact namespace, ServiceAccount and audience, and prove TokenReview
-and projected-token refresh, without broad cluster RBAC. Do not deploy
-Kubernetes-specific behavior in the application.
+Auto-Auth owns token login/renewal/reauthentication. It does not renew
+the underlying workload client certificate. Verify independent PKI,
+replacement/revocation and TLS; no custom certificate issuer merely to
+replace SecretID rotation. Qualify actual OpenBao 2.7.3 binary/config,
+finite token TTL, required self-renew permissions, forced token
+forwarding, private network isolation, no stale cache success, sealed/
+unavailable denial, wrong identity and exact scope. Use native
+configuration documented upstream, not new ad hoc auth code. Existing
+startup protected files are sufficient until Agent delivery proves
+equivalent exact-version, permissions and recovery semantics. Kubernetes
+deployment is separate future qualification.
 
-Native Auto-Auth owns login, renewal and reauthentication. Use finite
-service tokens with reviewed TTL and explicit maximum (qualification
-fixture: 5m initial TTL, 15m explicit maximum, no default policy).
-Permit only required self-renewal/lookup, and revocation when needed.
-Never grant runtime root, auth mount or policy administration, arbitrary
-token creation, issuer access, seal administration, or unlimited TTL.
-Current five-minute batch-token checks are specific to the previous
-protocol; qualify a separate native Proxy contract before replacing them.
-No manual token input, token sink, token ENV, persistent cache or secret
-cache in the initial Proxy profile.
-
-The private Proxy endpoint carries workload authority. Restrict access to
-its consumer; never expose through public ingress, host port or shared
-general application network. Pod-local loopback is suitable for a single
-trust boundary. In Compose, a dedicated isolated network with authenticated
-TLS or a shared network namespace must be qualified; loopback in a separate
-container is not reachable by the app by default. Forbid arbitrary caller
-endpoints, redirects, environment proxy and CA fallback. Force the native
-token and require the OpenBao request header on the listener; the header
-is not authentication. KAORI must use an explicitly selected internal
-transport, keep external registered OpenBao/Vault transport unchanged,
-pin the expected native cluster and exact versions, and fail closed.
-No direct-token fallback on Proxy outage. Readiness probes are read-only
-and metadata-only.
-
-Illustrative, not deployable until the isolated pinned-image qualification
-passes. Replace file locations and role with the approved target-specific
-values; do not commit private keys or client certificates.
-
-```hcl
-vault {
-  address = "https://secret-store:8200"
-  ca_cert = "/run/kaori/trust/openbao-ca.pem"
-}
-auto_auth {
-  method "cert" {
-    mount_path = "auth/kaori-workload-cert"
-    config = {
-      name        = "kaori-ldap-reader"
-      ca_cert     = "/run/kaori/trust/openbao-ca.pem"
-      client_cert = "/run/kaori/identity/client.pem"
-      client_key  = "/run/kaori/identity/client-key.pem"
-      reload      = true
-    }
-  }
-}
-api_proxy {
-  use_auto_auth_token = "force"
-}
-listener "tcp" {
-  address                = "127.0.0.1:8100"
-  tls_disable            = true
-  require_request_header = true
-}
-```
-
-Use `bao proxy -config=<approved-hcl>` in the pinned official distribution.
-The loopback example is only valid inside the same restricted namespace.
-Kubernetes substitutes the native `kubernetes` Auto-Auth method, exact
-role and projected token path; the application interface does not change.
-No cache block, no sink and no custom refresh daemon.
-
-### ACL and secret identity decision
-
-Keep current mounts (`kaori-config`, `kaori-automation`), canonical typed
-schemas, provider ownership and exact per-instance KV references.
-Do not rename existing paths or move automation credentials as part of
-this redesign.
-
-For ordinary integration management, select bounded domain/workload ACLs
-rather than creating auth roles for each dynamically registered provider.
-One responsibility can access the required instances in its own domain;
-read and publish/replace capabilities are distinct where workload
-boundaries permit. A single shared web process reaching several proxies
-can exercise their combined permissions if compromised; logical role
-separation is not process isolation. Measure and explicitly accept this
-blast radius before cutover. Existing per-instance native roles remain
-in effect until the domain successor is qualified. When a tenant or
-integration requires native per-instance isolation, that is a different
-security boundary requiring independent workload enrollment; do not
-claim domain ACLs offer that isolation.
-
-| Workload responsibility | Native KV scope | Capability |
-| --- | --- | --- |
-| Startup delivery | Existing exact startup document paths per consumer | Read only, no policy or key issuance |
-| LDAP runtime | `kaori-config/data/identity-providers/ldap/+` and matching metadata | Read exact version, no write/list/delete |
-| LDAP configuration authority | Same LDAP-only data path and metadata read | Create/update/read for CAS publication; no list/delete/destroy/admin |
-| Browser SSO | Separate existing `google_oidc` and `github_oauth2` instance paths | Reader and publisher as above only when admitted |
-| Report | Existing `kaori-config/data/report-storage/s3` and metadata | Separate runtime read and publication |
-| Archive | Existing independent archive storage data and metadata paths | Separate runtime read and publication; never inherit Report |
-| Integration / Automation | Existing provider-specific and `kaori-automation` boundaries | Preserve issuer, execution and tenant-specific grants; migration is separate |
-| Bootstrap / recovery | Independently controlled native authority | No routine app reachability |
-
-Here `+` matches one path segment, not only integers. KAORI derives
-the path from the committed positive provider ID; the request cannot
-supply a raw path, mount, endpoint or arbitrary version. RBAC, provider
-instance, authentication revision, store/cluster identity, TLS target
-and bind principal are checked by existing services. The native ACL
-still permits the domain's other instance paths; this tradeoff is
-deliberate and must be confirmed by negative tests across domains.
-
-Example native LDAP policy fragments (qualification only):
-
-```hcl
-# Reader policy
-path "kaori-config/data/identity-providers/ldap/+" {
-  capabilities = ["read"]
-}
-path "kaori-config/metadata/identity-providers/ldap/+" {
-  capabilities = ["read"]
-}
-path "auth/token/lookup-self" {
-  capabilities = ["read"]
-}
-path "auth/token/renew-self" {
-  capabilities = ["update"]
-}
-```
-
-```hcl
-# Publisher policy: use only instead of the reader data rule in this role.
-path "kaori-config/data/identity-providers/ldap/+" {
-  capabilities = ["create", "update", "read"]
-}
-path "kaori-config/metadata/identity-providers/ldap/+" {
-  capabilities = ["read"]
-}
-# Include only the required token self-management rules above.
-```
-
-No blanket `kaori-config/*`, no generic metadata listing or secret
-destroy. Configure KV v2 CAS-required through independently governed
-bootstrap after assessing existing writers; use CAS zero for initial
-publication and exact prior version for replacement. Backend retries
-must never blindly replay a write with uncertain outcome. Verify actual
-OpenBao policy enforcement, token reauthentication and CAS behavior on
-2.7.3; examples are not installed by this change.
-
-### UI-owned credential configuration lifecycle
-
-Normal user operation stays in existing provider, Report and Archive
-workspaces, with canonical KAORI RBAC, CSRF, activity audit and Violet UI.
-The user supplies the external credential through a write-only password
-field, not a token, RoleID, SecretID, ENV name or KV path. On edit, show
-configured state and a replace-credential action; never return stored
-material. Passwords stay in request/process memory only; disable body
-logging, password echo/redisplay, browser storage, broker arguments and
-audit values. Secret inputs must not be serialized into connection proof.
-
-1. Validate normalized non-secret configuration, TLS and actor permissions.
-   Test the actual external credential over secure transport using the
-   existing adapter. LDAP service bind is separate from user login and
-   MFA. Keep no plaintext transport or referral fallback.
-2. Keep the existing short-lived actor-bound registration proof for
-   non-secret configuration. Clear the password field in the response.
-   On Save, accept the password again through the write-only field and
-   revalidate the exact supplied credential; never infer that a previous
-   proof qualifies a newly supplied password. Missing/expired proof,
-   changed fields, actor mismatch or failed connection blocks publication.
-3. Commit the registry instance in a disabled/pending state using the
-   existing registry, actual allocated ID and intended credential
-   revision. No planned or guessed database ID, manual role creation,
-   native admin API, or ENV fallback.
-4. Through the scoped native Proxy and existing shared publication
-   engine, write the typed document with CAS zero, read back the exact
-   native version and qualify committed scope. Persist only the reference,
-   version and sanitized outcome. For replacement use the exact expected
-   version, new intended revision and the existing revision/session
-   invalidation semantics; do not change current material in place.
-5. Verify from the actual authorized consumer and commit enablement or
-   revised configuration under the existing registry authority. The
-   reference must bind the resulting committed authentication revision,
-   not a stale pre-enable revision. Existing proof and revision fences
-   must be adapted as one bounded change, not bypassed.
-6. On failure or uncertain KV write, keep the new provider disabled or
-   keep the previously admitted configuration active only if its exact
-   prior version/identity is still valid. Reconcile pending state and
-   readback against the intended revision before retry; do not overwrite,
-   delete or roll back blindly. No claim of distributed atomicity across
-   PostgreSQL and OpenBao. Revoke sessions on disable as existing
-   behavior requires; destructive native retirement is separately governed.
-
-Use existing committed configuration and exact version for normal
-operations. Metadata readiness and a live provider connection test are
-distinct. Missing or sealed OpenBao denies secret-dependent operations;
-Local Database break-glass and Local Report/Archive stay independent
-where their admitted dependencies allow. Never mask startup file,
-database, signing or encryption failure with a health-only success.
-
-### Setup, startup and recovery
-
-```text
-Independent target configuration / DB / PKI / recovery
-  -> PostgreSQL + Redis + OpenBao storage preparation
-  -> OpenBao initialize once / unseal / audit
-  -> bootstrap reviewed KV mounts, scoped ACL and workload auth
-  -> retire transient root; verify independent operator recovery
-  -> native Agent or retained protected startup file delivery
-  -> KAORI migration / admin bootstrap / web / workers / Beat admission
-  -> UI-managed optional integration onboarding
-```
-
-Setup CLI remains install/resume/start/stop/restart/status/doctor/
-backup/restore/upgrade orchestration. No normal `ldap-register`,
-`ldap-publish`, `ldap-verify`, `report-publish` or `archive-activate`
-user workflow after UI successor acceptance. Existing commands remain
-available only under their existing candidate/recovery contracts until
-replacement is proven. Status/doctor never implicitly issue, rotate,
-unseal, mutate configuration or activate.
-
-Retain current separate startup artifacts and exact versions until Agent
-template delivery is qualified. An Agent-rendered file is not authority
-to hot-reload signing keys or change live DB credentials. Restrict
-permissions to the actual consumer UID, independent read-only mounts,
-no symlink/world-writable access; gate process startup and coordinated
-replacement on full validation. Existing startup key continuity and
-independent checkpoint comparison remain mandatory. For cold start,
-use supported native auto-unseal with independently recoverable KMS/HSM
-if available and admitted; otherwise retain original Shamir shares and
-native unseal. Do not use OpenBao to unlock itself or save unseal shares
-in ENV, app DB or a custom auto-unseal script. Recovery shares alone do
-not replace unavailable auto-unseal KMS. Restore the paired OpenBao and
-KAORI database/reference state plus original trust/key custody before
-starting consumers. Preserve version history and explicit rollback
-boundary; never generate replacements for historical signing/encryption
-keys or use a retired credential version.
-
-### Existing implementation disposition (source-level)
-
-| Existing owner | Retain | Replace / retire only after qualification |
-| --- | --- | --- |
-| Secrets & PKI `providers/kv2_http.py`, `kv2_transport.py`, `kv2_metadata.py`, OpenBao adapter | Native HTTP/KV semantics, endpoint and TLS validation, existing external provider contracts | Add explicit internal Proxy transport without changing external login; remove redundant internal token management only after all consumers move |
-| `openbao/bootstrap.py`, native server/DevContainer lifecycle | Existing mounts, native audit, initialization, root retirement, DB/trust and recovery | Provision bounded native workload auth during setup; remove planned LDAP ID enrollment from supported successor |
-| `openbao/runtime_workload_identity.py`, `runtime_credentials.py`, expiry/issuer/handover modules | Exact scope/version/material validation, existing admitted legacy/recovery | Replace custom JWT assertion/login and SecretID cycle with native Auto-Auth for migrated internal consumers; retain necessary external or exceptional recovery uses |
-| `app/reports/storage/native_publication.py`, `scripts/report_native_publication.py` | Typed CAS and readback, uncertain-outcome handling | Replace manual isolated publisher-token issuance with scoped Proxy; share with Archive and identity providers, do not create parallel writer |
-| Identity Provider forms/routes/service and LDAP adapter | Existing actor proof, provider registry, TLS, identity projection, RBAC and revision/session protections | Replace ENV-reference input with write-only secret field; move normal registration/publication/activation into UI; do not promote CLI-only branch `633ef358d4ba63287c9124b98002eba085bbc578` |
-| Report/Archive candidate and active overlays / scripts | Preserve current Local and reviewed native lifecycle/recovery | Consolidate UI successor, then remove redundant per-domain command dispatch, generated signer custody and one-time migration scripts |
-| Existing release/backup/restore/doctor gates | Preserve exact immutable image/source, migration roles, paired restore and read-only evidence | Simplify only duplicate token-lifecycle mechanics; never remove functional admission |
-
-Do not equate a source audit with complete live inventory. The historical
-names-only inventory remains valuable; inspect exact current consumers
-before deleting files. No deletion by filename pattern and no automatic
-conversion of live legacy credentials.
-
-### Qualification and implementation order
-
-The next executable increment belongs to #5690 (runtime durability)
-under #5632 and #5683, not a new competing foundation. UI credential
-registration/revision work reuses #5611 and the existing Report/Archive
-authority. Review-only staging-UAT changes precede normal staging
-Developer Check and Full Admission; no production or main changes.
-
-| Gate | Required evidence |
-| --- | --- |
-| Q1 native authentication | Exact pinned 2.7.3 image/source on disposable DevContainer and server; native Proxy config loads; TLS and independent workload issuance/renewal; forced token forwarding without application token; short token expiry/renew/revoke and reauthentication; replacement/expired cert, wrong CA/role, sealed/unavailable server; no leaked tokens |
-| Q2 scope and transport | Read/write by allowed exact path and version, CAS conflict, denied cross-domain data/metadata, list/delete/destroy/policy/auth/admin denied, Proxy listener unreachable outside consumer trust boundary, no client-token override, no cached stale success; prove accepted domain blast radius |
-| Q3 shared adapter | Existing exact registered cluster/TLS/path/version checks and sanitized failure, external provider regression, startup file and Local readiness unaffected; one shared internal transport, no direct fallback |
-| Q4 UI lifecycle | Actual LDAP service bind and user auth/reauthentication, missing/expired proof, mismatched password/config, failed CAS, interrupted publication/reconciliation, credential replacement, disable/re-enable, session invalidation; Report write/read/delete and Archive creation/integrity/restore from real consumers |
-| Q5 deployment and recovery | Native fresh install, existing-state restart, token and workload credential-generation boundaries, upgrade, paired backup/independent restore, original keys, sealed cold start, explicit recovery; no real production mutation |
-| Q6 cleanup and promotion | Migrate each consumer before deleting its custom lifecycle, no ENV fallback, verify existing ruff/djlint/pytest/pyright/prettier/verify gates as applicable, Developer Check, Full Admission, visual/functional UAT and human acceptance |
-| Future Kubernetes | Separate Helm/ServiceAccount/TokenReview/sidecar and projected token rotation qualification; same image, domain contracts and version binding, no v0.3.0 Kubernetes deployment claim |
-
-Record metadata-only exact source/image, policy and scope, test result
-and sanitized error categories. Never record credential values, tokens,
-private keys or unseal shares. No actual qualification is performed by
-this documentation change.
-
-Upstream references (OpenBao 2.7.x documentation; actual selected release
-is 2.7.3):
+Upstream:
 [Auto-Auth](https://openbao.org/docs/agent-and-proxy/autoauth/),
 [Proxy](https://openbao.org/docs/agent-and-proxy/proxy/),
-[forced token forwarding](https://openbao.org/docs/agent-and-proxy/proxy/apiproxy/),
-[certificate Auto-Auth](https://openbao.org/docs/agent-and-proxy/autoauth/methods/cert/),
-[Kubernetes Auth](https://openbao.org/docs/auth/kubernetes/),
-[Agent templates](https://openbao.org/docs/agent-and-proxy/agent/template/),
-[policies](https://openbao.org/docs/concepts/policies/),
-[KV v2](https://openbao.org/docs/secrets/kv/kv-v2/),
-[seal/unseal](https://openbao.org/docs/concepts/seal/).
+[SSH](https://openbao.org/docs/secrets/ssh/),
+[Kubernetes auth](https://openbao.org/docs/auth/kubernetes/),
+[KV v2](https://openbao.org/docs/secrets/kv/kv-v2/).
+The pinned version remains unchanged.
+
+### Setup and recovery
+
+```text
+Independent bootstrap and recovery custody
+  -> PostgreSQL / Redis / OpenBao preparation
+  -> native initialize once, unseal, audit, scoped bootstrap and root retirement
+  -> retained exact-version protected startup delivery
+  -> KAORI migration, admin bootstrap, web/worker/Beat admission
+  -> UI-managed encrypted operational configuration
+  -> governed Secrets & PKI / automation operations when admitted
+```
+
+Keep native operator recovery available without Flask. Retain original
+Shamir shares unless an independent native auto-unseal KMS/HSM is
+qualified. Never save keys/shares in ordinary ENV or app DB. Coordinate
+PostgreSQL backups (including encrypted credential state), OpenBao
+storage backups, original keyring/current and previous key history,
+independent trust and restore credentials. No forced key regeneration,
+mixed-source rollback or automatic reset. Preserve exact current
+operating contracts until source migration, rollback and recovery pass.
+
+### Implementation disposition and work order
+
+| Workstream | Decision |
+| --- | --- |
+| #5632/#5683 | Keep existing native startup/bootstrap and recovery; qualify lifecycle end-to-end, simplify only after accepted successor. |
+| #5690 | Limit native Proxy/Auto-Auth and lifetime qualification to remaining real native consumers. Do not build IDP/Report/Archive-specific native publishers, reader roles or custom JWT/SecretID refresh. Existing active native paths remain operational until migration. |
+| #5611 | Existing encrypted credential persistence for LDAP/Google/GitHub service secrets, preserve provider identity, revision, actor proof, TLS, session/MFA and Local recovery. Supersede CLI-only LDAP branch `633ef358d4ba63287c9124b98002eba085bbc578`; no planned IDs or native ACL enrollment. |
+| #5532/#5609/#5675 | UI-owned independent Report/Archive configuration and encrypted pairs; explicit migration from ENV/native candidate, actual S3 and restore qualification. No new custom publication/rotation work for the DB successor. |
+| #5604/#5605 | Maintain only existing admitted legacy expiry/recovery boundary as needed during transition; do not extend new Report SecretID lifecycle code for successor. |
+| #5200/#5204/#4800/#4801 | Preserve OpenBao's primary governed credential, native SSH/PKI and Kubespray use case; qualify actual scoped material, host trust and worker-only delivery before Plan/execution. No live mutation authorized. |
+
+Review exact current consumers and data before deletion. No runtime
+change in this documentation increment. The existing per-instance KV
+schema, native publication/approval, startup keys and external provider
+contracts remain valid for their original candidates and recovery.
+Retire obsolete paths/scripts only after explicit migration acceptance;
+do not delete live KV secrets automatically.
+
+Qualification order: (1) existing setup/startup and encryption keyring
+continuity; (2) UI-owned encrypted persistence and exact credential
+replacement/negative tests for identity and storage; (3) separate
+native workload identity and governed Secrets & PKI qualification for
+actual remaining consumers; (4) fresh/upgrade/restart/paired restore and
+legacy retirement; (5) Developer Check, Full Admission, functional and
+visual UAT, human acceptance; (6) separately approved disposable
+Kubespray preflight/Plan/run. CI, protected promotion and real
+infrastructure mutation remain HOLD. No evidence of runtime success is
+claimed here.
 
 ## Historical architecture and implementation increments
 
-The original proposal and historical source increments follow. Read
-them as migration history and current-operation constraints, not as
-competing target architecture. In particular, references to exact
-per-instance native roles, manual operator tokens and planned IDs apply
-to their original candidate contracts only.
+The original #5206 proposal and subsequent candidate history follow.
+Their previous direct OpenBao ownership of static application secrets,
+manual publication and AppRole/SecretID steps are historical operating
+contracts only, not the refined target. See PR #5725 for the superseded
+intermediate design (all static credentials in OpenBao); the target
+above is authoritative.
 
 ## Ownership and dependency order
 
