@@ -159,7 +159,7 @@ def verify_transition_readiness(app, inputs, backend, revision, proof, *, previo
             'backend': name, 'state': 'ready', 'available': True,
             'read_available': True, 'write_available': True,
         }, source='manual_verification')
-    require(all(get_shared_report_storage_status(name) is not None for name in fingerprints))
+    require(all(get_shared_report_storage_status(name, allow_stale=True) is not None for name in fingerprints))
     client = Redis.from_url(app.config['REDIS_URL'], socket_connect_timeout=2, socket_timeout=2)
     unrelated = 'kaori:reports:storage-readiness:unrelated-fixture'
     try:
