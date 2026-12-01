@@ -1,0 +1,99 @@
+"""Primary DevContainer migration adapter boundaries (#5747)."""
+from unittest.mock import Mock
+
+import pytest
+
+from scripts.devcontainer import migrate
+
+
+@pytest.mark.parametrize('server', ['wsl.localhost', 'wsl$'])
+def test_current_distro_unc_path(tmp_path, server):
+    file = tmp_path / 'protected.json'
+    file.touch()
+    unc = '\\\\' + server + '\\Ubuntu' + str(file).replace('/', '\\')
+    assert migrate.normalize_bind(unc, 'ubuntu') == str(file)
+
+
+@pytest.mark.parametrize('value,distro', [
+    (r'\\wsl.localhost\Debian\home\secret', 'Ubuntu'),
+    (r'\\wsl.localhost\Ubuntu\home\..\secret', 'Ubuntu'),
+    (r'\\wsl.localhost\Ubuntu\home\secret', ''),
+    (r'\\server\share\secret', 'Ubuntu'),
+    (r'\\wsl.localhost\Ubuntu\not-present-kaori-test', 'Ubuntu'),
+])
+def test_invalid_unc_denied(value, distro):
+    with pytest.raises(migrate.MigrationError):
+        migrate.normalize_bind(value, distro)
+
+
+def test_environment_keeps_legacy_and_unrelated_values(tmp_path):
+    file = tmp_path / 'protected.json'
+    file.touch()
+    key = migrate.BIND_KEYS[0]
+    unc = r'\\wsl.localhost\Ubuntu' + str(file).replace('/', '\\')
+    env = {'WSL_DISTRO_NAME': 'Ubuntu', 'COMPOSE_REMOVE_ORPHANS': 'true'}
+    output = f'{key}={unc}\nUNRELATED=secret\n'
+    legacy = migrate.compose_environment(output, env)
+    assert key not in legacy
+    native = migrate.compose_environment('KAORI_DEV_RUNTIME_MODE=openbao\n' + output, env)
+    assert native[key] == str(file)
+    assert 'UNRELATED' not in native
+    assert native['COMPOSE_REMOVE_ORPHANS'] == 'false'
+    assert env['COMPOSE_REMOVE_ORPHANS'] == 'true'
+
+
+@pytest.fixture
+def local_target(tmp_path, monkeypatch):
+    for name in ('.env', *migrate.COMPOSE_FILES):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    monkeypatch.delenv('DOCKER_HOST', raising=False)
+    monkeypatch.delenv('DOCKER_TLS_VERIFY', raising=False)
+    capture = Mock(side_effect=['unix:///var/run/docker.sock', '', '', 'db\nredis\n'])
+    run = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(migrate, 'capture', capture)
+    monkeypatch.setattr(migrate.subprocess, 'run', run)
+    return tmp_path, capture, run
+
+
+@pytest.mark.parametrize('check', [True, False])
+def test_existing_target_only(local_target, check):
+    root, capture, run = local_target
+    migrate.migrate(root, check=check)
+    assert run.call_count == (1 if check else 2)
+    for call in run.call_args_list:
+        command = call.args[0]
+        assert command[command.index('--project-name') + 1] == 'kaori-dev'
+        assert all(str(root / name) in command for name in migrate.COMPOSE_FILES)
+        assert ['run', '--rm', '--no-deps'] == command[command.index('run'):command.index('run') + 3]
+        assert '--remove-orphans' not in command
+    assert '--entrypoint' in run.call_args_list[0].args[0]
+    if not check:
+        assert run.call_args.args[0][-4:] == [
+            'db-bootstrap', 'sh', 'scripts/devcontainer/bootstrap-db.sh', '--upgrade-only',
+        ]
+
+
+def test_missing_services_denies_migration(local_target):
+    root, capture, run = local_target
+    capture.side_effect = ['unix:///var/run/docker.sock', '', '', 'db\n']
+    with pytest.raises(migrate.MigrationError, match='Start the existing'):
+        migrate.migrate(root, check=False)
+    run.assert_not_called()
+
+
+def test_failed_preflight_denies_mutation(local_target):
+    root, _, run = local_target
+    run.return_value.returncode = 1
+    with pytest.raises(migrate.MigrationError, match='preflight failed'):
+        migrate.migrate(root, check=False)
+    assert run.call_count == 1
+
+
+def test_remote_context_denied(local_target):
+    root, capture, run = local_target
+    capture.side_effect = ['tcp://remote.invalid:2376']
+    with pytest.raises(migrate.MigrationError, match='local Unix'):
+        migrate.migrate(root, check=False)
+    run.assert_not_called()
