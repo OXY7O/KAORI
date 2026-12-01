@@ -464,8 +464,8 @@ def test_generate_report_runtime_updates_lucide_svg_classes_safely() -> None:
     assert 'readinessOverallIcon.className =' not in runtime
     assert 'readinessSummaryIcon.className =' not in runtime
     assert 'previewEligibilityIcon.className =' not in runtime
-    assert "statusIcon.setAttribute(\n                    'class'," in runtime
-    assert "readinessSummaryIcon.setAttribute(\n                    'class'," in runtime
+    assert 'syncReadinessGlyph(statusIcon, isReady)' in runtime
+    assert 'syncReadinessGlyph(readinessSummaryIcon, isReady)' in runtime
 
 
 def test_wizard_footer_actions_compose_shared_button_variants_and_keep_js_visibility() -> None:
@@ -515,7 +515,7 @@ def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_al
     assert 'flex h-full min-h-14 w-full items-center' in source
     assert 'flex h-full min-h-14 w-full items-center' in runtime
     assert source.count('grid items-start gap-5 lg:grid-cols-3') == 3
-    assert source.count('self-start rounded-xl border border-outline-subtle bg-surface-subtle p-4') == 3
+    assert source.count('self-start overflow-hidden rounded-xl border border-outline-subtle bg-surface-card') == 3
     assert source.count('min-w-0 bg-surface-card p-4 lg:col-span-4') == 3
     assert 'Format reference only; the selected contract determines which formats are available.' in source
     assert 'sm:grid-cols-2 xl:grid-cols-3' in runtime
@@ -535,3 +535,32 @@ def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_al
         assert f'context_icon_marker("{icon}")' in summary
     assert '<span aria-hidden="true"> · </span>' in summary
     assert 'role="status"' in source.split('id="readiness-summary"', 1)[1].split('</div>', 1)[0]
+
+
+def test_generate_review_guidance_and_readiness_glyphs_survive_runtime_updates() -> None:
+    from jinja2 import Environment
+
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    Environment().parse(source)
+
+    assert 'Derived from the selected report type.' in source
+    assert 'Asset and period boundaries.' in source
+    assert 'Asynchronous report lifecycle.' in source
+    for title in ('Save Request', 'Dispatch Generation', 'Track Lifecycle', 'Govern Retention'):
+        assert title in source
+    assert '<ul id="preview-included-sections"' in source
+    assert 'for section in payload.selected_section_options' in source
+    assert 'previewIncludedSections.replaceChildren(' in runtime
+    assert "document.createElement('li')" in runtime
+    assert 'item.textContent = label' in runtime
+    assert 'previewIncludedSections.textContent =' not in runtime
+    assert 'data-readiness-glyph="normal"' in source
+    assert 'data-readiness-glyph="warning"' in source
+    assert '<span id="preview-eligibility-icon"' in source
+    assert '<span id="readiness-summary-icon"' in source
+    assert source.count('<span data-readiness-status-icon') == 2
+    for marker in ('statusIcon', 'readinessSummaryIcon', 'previewEligibilityIcon'):
+        assert f'syncReadinessGlyph({marker}, isReady)' in runtime
+        assert f"{marker}.setAttribute('data-lucide'" not in runtime
+    assert "glyph.classList.toggle('hidden', glyph.dataset.readinessGlyph" in runtime
