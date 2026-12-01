@@ -622,6 +622,33 @@ The governed database-selector fence stays intact. The actual isolated
 server preparation, recovery of original/retained-reader state, and
 coordinated transition require separate qualification before admission.
 
+### Report database readiness identity (#5800)
+
+Database-backed Report storage now separates shared Redis, process and
+request readiness by the explicit database source/revision, configured
+write backend, Local root, exact S3 target and bounded CA content.
+System trust is an explicit identity. A changed CA at the same path,
+an unqualified CA or a mismatched process revision cannot reuse the
+previous qualified fingerprint. The existing database source guard
+still checks committed metadata before consulting S3 readiness; a
+fingerprint is not credential or provider-access proof.
+
+Both Local and S3 observations in an S3-write profile are distinct
+from those in a Local-write retained-reader profile. Legacy ENV and
+native OpenBao fingerprints are preserved. Cache reads must match
+the current fingerprint. Redis publication uses the same identity as
+the serialized snapshot, and a probe whose identity changed during
+observation fails closed rather than publishing new readiness.
+
+An identity change is not a recovery or activation receipt. A
+coordinated profile replacement still requires fenced writers, exact
+staged profile and checkpoint binding, explicit invalidation of the
+selected profile's readiness (including a previously used fingerprint),
+fresh strong worker verification, strict shared readiness convergence
+and independent recovery before admission. Do not purge Redis or
+treat a lightweight connection probe as proof of write admission.
+The governed deployment database-selector fence remains unchanged.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.

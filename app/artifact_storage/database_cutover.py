@@ -51,6 +51,20 @@ def _row(domain: str, revision: str, *, secrets: bool = False) -> Any:
     return row
 
 
+def storage_trust_identity(domain: str) -> str:
+    """Canonical bounded CA identity for qualification and readiness."""
+    if os.getenv('AWS_CA_BUNDLE'):
+        raise ValueError('Unexpected ambient AWS trust configuration.')
+    ca_path = current_app.config.get(f'{domain.upper()}_S3_CA_BUNDLE')
+    if not ca_path:
+        return 'system'
+    with Path(str(ca_path)).open('rb') as stream:
+        content = stream.read(1024 * 1024 + 1)
+    if not content or len(content) > 1024 * 1024:
+        raise ValueError('Storage CA bundle is unqualified.')
+    return hashlib.sha256(content).hexdigest()
+
+
 def qualification_digest(domain: str, row: Any) -> str:
     """Bind proof to the exact existing target and CA, without credential access."""
     prefix = domain.upper()
@@ -86,16 +100,7 @@ def qualification_digest(domain: str, row: Any) -> str:
         config.get(f'{peer}_S3_ENDPOINT_URL') or ''
     ).rstrip('/'):
         raise ValueError('Archive and Report targets must be independent.')
-    if os.getenv('AWS_CA_BUNDLE'):
-        raise ValueError('Unexpected ambient AWS trust configuration.')
-    ca_path = config.get(f'{prefix}_S3_CA_BUNDLE')
-    trust = 'system'
-    if ca_path:
-        with Path(str(ca_path)).open('rb') as stream:
-            content = stream.read(1024 * 1024 + 1)
-        if not content or len(content) > 1024 * 1024:
-            raise ValueError('Storage CA bundle is unqualified.')
-        trust = hashlib.sha256(content).hexdigest()
+    trust = storage_trust_identity(domain)
     return hashlib.sha256(json.dumps([
         domain, row.revision, endpoint, bucket, region, key_prefix, style, trust,
         *(['report-readback-v1'] if domain == 'report' else []),

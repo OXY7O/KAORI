@@ -249,6 +249,8 @@ def _get_process_cached_storage_status(backend_name: str) -> dict[str, Any] | No
         if expires_at <= monotonic():
             _PROCESS_STORAGE_STATUS_CACHE.pop(cache_key, None)
             return None
+        if status.get('config_fingerprint') != cache_key[-1]:
+            return None
         return dict(status)
 
 
@@ -257,6 +259,8 @@ def _set_process_cached_storage_status(backend_name: str, status: dict[str, Any]
     if ttl_seconds <= 0:
         return
     cache_key = _get_process_storage_status_cache_key(backend_name)
+    if status.get('config_fingerprint') != cache_key[-1]:
+        return
     with _PROCESS_STORAGE_STATUS_CACHE_LOCK:
         _PROCESS_STORAGE_STATUS_CACHE[cache_key] = (monotonic() + ttl_seconds, dict(status))
 
@@ -296,8 +300,16 @@ def _cache_storage_status(
     status: dict[str, Any],
     *,
     source: str = 'direct',
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    published = publish_shared_report_storage_status(status, source=source)
+    if expected_fingerprint is None:
+        published = publish_shared_report_storage_status(status, source=source)
+    else:
+        published = publish_shared_report_storage_status(
+            status, source=source, expected_fingerprint=expected_fingerprint,
+        )
+        if published.get('config_fingerprint') != expected_fingerprint:
+            return published
     _get_storage_status_cache()[backend_name] = published
     _set_process_cached_storage_status(backend_name, published)
     return published
@@ -317,8 +329,13 @@ def get_report_storage_backend_status(
     """
 
     normalized_backend = str(backend_name or get_configured_storage_backend_name()).lower().strip()
+    fingerprint = get_storage_config_fingerprint(normalized_backend)
+
+    def cache_status(backend: str, status: dict[str, Any], *, source: str) -> dict[str, Any]:
+        return _cache_storage_status(backend, status, source=source, expected_fingerprint=fingerprint)
+
     if normalized_backend not in SUPPORTED_REPORT_STORAGE_BACKENDS:
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': normalized_backend or 'unknown',
@@ -348,7 +365,7 @@ def get_report_storage_backend_status(
         if selected_source == 'unsupported' or (
             selected_source == 'database' and not database_configuration_ready('report')
         ):
-            return _cache_storage_status(normalized_backend, {
+            return cache_status(normalized_backend, {
                 'backend': 's3', 'label': 'S3-compatible storage', 'configured': False,
                 'reachable': False, 'available': False, 'read_available': False, 'write_available': False,
                 'state': 'misconfigured', 'status': 'Needs Review', 'tone': 'amber', 'icon': 'cloud-off',
@@ -358,16 +375,24 @@ def get_report_storage_backend_status(
             }, source=source)
 
     cache = _get_storage_status_cache()
-    if not force and normalized_backend in cache:
-        return cache[normalized_backend]
+
+    def matches_current(status: dict[str, Any] | None) -> bool:
+        return bool(
+            status is not None and status.get('config_fingerprint') == fingerprint
+            and get_storage_config_fingerprint(normalized_backend) == fingerprint
+        )
+
     if not force:
+        cached = cache.get(normalized_backend)
+        if cached is not None and matches_current(cached):
+            return cached
         shared_status = get_shared_report_storage_status(normalized_backend)
-        if shared_status is not None:
+        if shared_status is not None and matches_current(shared_status):
             cache[normalized_backend] = shared_status
             _set_process_cached_storage_status(normalized_backend, shared_status)
             return shared_status
         process_cached = _get_process_cached_storage_status(normalized_backend)
-        if process_cached is not None:
+        if process_cached is not None and matches_current(process_cached):
             cache[normalized_backend] = process_cached
             return process_cached
 
@@ -377,7 +402,7 @@ def get_report_storage_backend_status(
         readable = bool(health.get('root_exists', False))
         writable = bool(health.get('root_writable', False))
         available = readable and writable
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 'local',
@@ -405,7 +430,7 @@ def get_report_storage_backend_status(
     health = build_s3_storage_health()
     configured = bool(health.get('configuration_complete', False))
     if not configured:
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 's3',
@@ -429,6 +454,8 @@ def get_report_storage_backend_status(
         )
 
     if fallback := storage_check.request_readiness_fallback(normalized_backend, previous_shared_status, force=force):
+        if get_storage_config_fingerprint(normalized_backend) != fingerprint:
+            return cache_status(normalized_backend, fallback, source=source)
         return fallback
     try:
         backend = build_report_storage_backend('s3')
@@ -440,7 +467,7 @@ def get_report_storage_backend_status(
             'S3-compatible report storage is configured but unreachable.',
             exc_info=True,
         )
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 's3',
@@ -468,7 +495,7 @@ def get_report_storage_backend_status(
         and previous_shared_status is not None
         and bool(previous_shared_status.get('write_verification_required', False))
     ):
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 's3',
@@ -493,7 +520,7 @@ def get_report_storage_backend_status(
             source=source,
         )
 
-    return _cache_storage_status(
+    return cache_status(
         normalized_backend,
         {
             'backend': 's3',
