@@ -548,7 +548,11 @@ except Exception:
     require_same_source
     verify_peer_inactive
     verify_native_ready
-    confirm 'Confirm exclusive native recovery authority and exact registration replacement'
+    for worker in "${workers[@]}"; do
+      [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$worker")" ]] || abort 'workers must be drained and stopped before registration recovery'
+    done
+    confirm 'Confirm exclusive native recovery authority, stopped foreground web and fenced external writers'
     "${compose[@]}" exec -u vscode workspace flask --app run:app \
       rotate-internal-openbao-registration --cluster-id "$cluster_id"
     verify_registration

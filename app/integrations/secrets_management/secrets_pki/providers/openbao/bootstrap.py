@@ -274,15 +274,18 @@ def _retire_registration_secret(
         return False
 
 
-def rotate_registration(cluster_id: str, token: str) -> tuple[int, bool]:
+def rotate_registration(cluster_id: str, token: str, *, server_recovery: bool = False) -> tuple[int, bool]:
     """Replace the scoped registration SecretID without replacing canonical identity.
 
     This local operator recovery operation also works when the old SecretID has
     expired. The new credential is proved before its encrypted DB commit;
     retirement of the old native SecretID follows the commit.
     """
-    if not local_provider_enabled():
-        raise _deny()  # Server rotation requires separate explicit qualification.
+    if server_recovery:
+        if local_provider_enabled() or not internal_provider_enabled():
+            raise _deny()
+    elif not local_provider_enabled():
+        raise _deny()
     transport = _transport(cluster_id)
     authority = _data(transport, token, '/v1/auth/token/lookup-self')
     if authority is None or authority.get('policies') != ['root'] or _plan(transport, token):

@@ -21,7 +21,8 @@ Usage: ./kaori COMMAND [OPTIONS]
   stop       Stop a drained installed target, preserve all data
   restart    Stop then start an installed target
   status     Display target container state without secret values
-  doctor     Verify worker replies, Beat and local HTTP readiness
+  doctor     Verify worker replies, Beat, registration and local HTTP readiness
+  registration-recover  Explicitly recover existing internal registration (private operator custody)
   logs       Inspect recent logs for one named local service (private terminal)
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
   restore    Recover into a separate virgin target (local candidate)
@@ -154,7 +155,7 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade) ;;
+  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade|registration-recover) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
@@ -223,9 +224,13 @@ if [[ "$command_name" = doctor ]]; then
   [[ "$native_initialized" = true && "$native_sealed" = false &&
      "$cluster_id" = "$(cat "$state/cluster-id")" ]] || abort 'OpenBao identity or seal state failed'
   printf 'SECRET_STORE_STATUS=PASS\n'
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
+    flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id"
+  printf 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate\n'
   verify_workers
   curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
   printf 'HTTP_READINESS=PASS\n'
+  printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; core readiness is not lifetime evidence\n'
   exit 0
 fi
 [[ -t 0 && -t 1 && -t 2 ]] || abort 'installation and lifecycle require a private interactive terminal; never redirect or record secret prompts'
@@ -235,6 +240,15 @@ mkdir -p -m 0700 "$HOME/.kaori-dev/fresh"
 exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
+if [[ "$command_name" = registration-recover ]]; then
+  [[ "$project_explicit" = true && -f "$state/cluster-id" && -f "$state/installed-source" &&
+     "$(cat "$state/install-mode")" = native ]] || abort 'recovery requires an explicitly selected completed native target'
+  stage="Independent registration recovery"
+  cli_status ACTION 'Stop foreground web, fence external writers, drain and stop workers; provider must be unsealed.'
+  life rotate-registration
+  cli_status INFO 'Registration recovered; lifetime admission remains separate. Resume only the admitted target.'
+  exit 0
+fi
 if [[ "$command_name" = upgrade ]]; then
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
      "$(cat "$state/install-mode")" = native ]] || abort 'upgrade requires a completed native target'

@@ -301,6 +301,7 @@ case "$action" in
     "${compose[@]}" start beat
     verify_all
     echo 'NATIVE_SERVER_START=PASS; no release activation'
+    echo 'CREDENTIAL_DURABILITY=NOT_ADMITTED'
     ;;
   --native-stop)
     require_qualified
@@ -311,6 +312,26 @@ case "$action" in
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'target still has running containers'
     echo 'NATIVE_SERVER_STOP=PASS'
     ;;
+  --native-registration-recover)
+    require_qualified
+    verify_container_identity
+    for service in "${app[@]}"; do
+      [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")" ]] || fail 'application writers must be stopped before recovery'
+    done
+    confirm 'Recover existing registration; external writers fenced and independent native custody confirmed'
+    invalidate_latest_checkpoint
+    "${compose[@]}" start postgres redis secret-store
+    wait_infra
+    unseal
+    [[ "$observed_cluster" = "$cluster" ]] || fail 'provider identity mismatch'
+    "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+    "${compose[@]}" run --rm --no-deps --pull never native-registration \
+      flask --app run:app rotate-internal-openbao-registration --server-recovery --cluster-id "$cluster"
+    verify_registration
+    "${compose[@]}" stop secret-store postgres redis
+    [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'unexpected running target service'
+    echo 'NATIVE_REGISTRATION_RECOVERY=PASS; target stopped; explicit start required; lifetime admission separate'
+    ;;
   --native-doctor)
     require_qualified
     observe || fail 'provider status unavailable'
@@ -318,6 +339,7 @@ case "$action" in
     verify_container_identity
     verify_all
     echo 'NATIVE_SERVER_DOCTOR=PASS; actual scheduled execution is separate evidence'
+    echo 'CREDENTIAL_DURABILITY=NOT_ADMITTED; core readiness is not lifetime evidence'
     ;;
   *) fail 'unsupported lifecycle action' ;;
 esac

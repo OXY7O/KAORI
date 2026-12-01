@@ -364,3 +364,29 @@ uses target-scoped labels, preserves all receipts and data, and never
 replays a failed operation. A missing or ambiguous preparation receipt
 requires operator inspection. Normal resume refuses pending recovery or
 upgrade before provider interaction.
+
+## Explicit registration recovery (review candidate, #5690)
+
+If the existing canonical registration SecretID expires, normal setup must
+not initialize or re-register the provider. For an isolated Development
+target with native provider unsealed, stop foreground web, drain/stop workers,
+fence other writers, and use `./kaori registration-recover --project NAME`.
+This delegates to the existing guarded local lifecycle. It is not a command
+for the primary VS Code DevContainer.
+
+For the exact previously qualified isolated server target, use
+`./kaori registration-recover --environment staging --qualification --target NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION`.
+Application services must be stopped, external writers fenced, and original
+independent recovery custody available. The native lifecycle lock, source
+and container identity, provider UUID, role and policy comparisons and
+verified encrypted DB replacement remain in force. On successful recovery
+the target is stopped; use existing start explicitly. If any step fails,
+preserve state and reconcile before retry. Root is prompted transiently in
+the operator job, never stored or used for unattended rotation. No automatic
+retry, active release promotion, optional S3 activation or re-initialization.
+
+Doctor separates registration authentication and core service readiness
+from credential lifetime. NOT_ADMITTED is not a successful lifetime gate.
+Independent collector/issuer activation, optional file delivery cutover
+and targeted lifetime UAT remain mandatory before final setup acceptance.
+Executable validation remains deferred to staging.

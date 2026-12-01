@@ -186,17 +186,24 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')
 
 
-@click.command('rotate-internal-openbao-registration', short_help='Replace the exact local registration SecretID.')
+@click.command('rotate-internal-openbao-registration', short_help='Recover the exact internal registration SecretID.')
 @click.option('--cluster-id', required=True)
+@click.option('--server-recovery', is_flag=True, help='Explicit isolated native server recovery only.')
 @with_appcontext
-def rotate_internal_openbao_registration(cluster_id: str) -> None:
+def rotate_internal_openbao_registration(cluster_id: str, server_recovery: bool) -> None:
     _internal_endpoint()
-    if os.getenv('APP_ENV') != 'development' or current_app.config.get('APP_ENV') != 'development':
+    if server_recovery:
+        if os.getenv('APP_ENV') != 'production' or not internal_provider_enabled():
+            raise click.ClickException('Explicit isolated native server recovery is required.')
+        target = os.environ['KAORI_SERVER_NATIVE_TARGET']
+        if click.prompt(f'Confirm isolated server target {target}') != target:
+            raise click.ClickException('Target confirmation failed.')
+    elif os.getenv('APP_ENV') != 'development' or current_app.config.get('APP_ENV') != 'development':
         raise click.ClickException('Explicit local development is required.')
     click.confirm('Replace the existing scoped registration credential without replacing provider identity?', abort=True)
     token = click.prompt('Transient native recovery root token', hide_input=True)
     try:
-        identity, retired = rotate_registration(cluster_id, token)
+        identity, retired = rotate_registration(cluster_id, token, server_recovery=server_recovery)
     except Exception:
         raise click.ClickException('Registration rotation blocked; inspect native issuance and stored identity.') from None
     finally:

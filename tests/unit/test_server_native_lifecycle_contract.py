@@ -40,3 +40,14 @@ def test_beat_only_starts_after_worker_and_web_admission():
     verify = (SERVER / 'verify.sh').read_text()
     assert '--native-before-beat' in verify
     assert 'Beat must remain stopped before worker admission' in verify
+
+
+def test_registration_recovery_reuses_exact_isolated_operator_and_leaves_target_stopped():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    recovery = source.split('  --native-registration-recover)', 1)[1].split('  --native-doctor)', 1)[0]
+    assert recovery.index('require_qualified') < recovery.index('rotate-internal-openbao-registration')
+    assert 'application writers must be stopped' in recovery
+    assert '--server-recovery --cluster-id' in recovery
+    assert recovery.index('verify_registration') < recovery.index('stop secret-store postgres redis')
+    assert 'operator init' not in recovery and 'migrate' not in recovery
+    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in source

@@ -337,3 +337,11 @@ def test_recovery_resume_uses_only_completed_boundaries():
     for receipt in ('native-restore-data-ready', 'native-admission-attempted', 'prepared-source', 'upgrade-pending'):
         assert receipt in guard
     assert '"$project_explicit" = true' in guard
+
+
+def test_registration_recovery_requires_explicit_target_and_private_terminal():
+    assert cli('registration-recover').returncode != 0
+    assert cli('registration-recover', '--project', 'kaori-dev-fresh-example').returncode != 0
+    source = (ROOT / 'kaori').read_text()
+    assert 'life rotate-registration' in source
+    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in source

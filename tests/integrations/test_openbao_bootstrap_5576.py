@@ -84,3 +84,13 @@ def test_registration_rotation_commits_before_old_native_retirement(monkeypatch)
 
     monkeypatch.setattr(bootstrap, '_retire_registration_secret', retire)
     assert bootstrap.rotate_registration('fixture', 'root-fixture') == (12, True)
+
+
+def test_registration_recovery_requires_explicit_server_boundary(monkeypatch):
+    monkeypatch.setattr(bootstrap, 'local_provider_enabled', lambda: False)
+    monkeypatch.setattr(bootstrap, 'internal_provider_enabled', lambda: False)
+    transport = Mock()
+    monkeypatch.setattr(bootstrap, '_transport', transport)
+    with pytest.raises(SecretProviderError):
+        bootstrap.rotate_registration('fixture', 'root-fixture', server_recovery=True)
+    transport.assert_not_called()
