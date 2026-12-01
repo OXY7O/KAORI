@@ -400,3 +400,41 @@ def _domain_label(domain_name: str) -> str:
         'generated_report': 'Generated Reports',
         'alert_incident': 'Alert Incidents',
     }.get(domain_name, domain_name.replace('_', ' ').title())
+
+
+@shared_task(
+    bind=True,
+    name='app.platform_operations.data_lifecycle.retention.tasks.verify_archive_storage_candidate',
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_id: int) -> dict[str, Any]:
+    """Verify synthetic data and manifest only; never execute retention or restore."""
+    from app.models.job import JobExecution
+    from app.platform_operations.data_lifecycle.storage_candidate import verify_candidate
+
+    job = db.session.get(JobExecution, job_execution_id)
+    if (
+        job is None or job.celery_task_id != str(self.request.id)
+        or job.job_type != 'data_lifecycle' or job.operation != 'verify_storage_candidate'
+        or job.scope_type != 'archive_storage_candidate' or job.scope_key != 's3'
+        or (job.payload_json or {}).get('revision') != revision
+    ):
+        raise RuntimeError('Unqualified archive storage verification job.')
+    execution = JobExecutionContext(str(self.request.id), job_execution_id)
+    execution.start(message='Verifying independent Archive S3 candidate.', total=1, percent=10)
+    try:
+        verify_candidate(revision)
+        summary = {'verified': True, 'candidate_revision': revision, 'synthetic_only': True}
+        job = db.session.get(JobExecution, job_execution_id)
+        if job is None:
+            raise RuntimeError('Verification job missing.')
+        job.payload_json = {**(job.payload_json or {}), 'verification_evidence': summary}
+        db.session.commit()
+        execution.succeed(result_type='archive_storage_verification', result_reference=revision, result_summary=summary)
+        return summary
+    except Exception:
+        db.session.rollback()
+        logger.warning('Archive S3 candidate verification failed.')
+        execution.fail('Archive S3 candidate verification failed.', error_code='archive_storage_candidate_failed')
+        raise RuntimeError('Archive S3 candidate verification failed.') from None

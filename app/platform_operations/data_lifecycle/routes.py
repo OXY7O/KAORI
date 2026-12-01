@@ -1,8 +1,23 @@
 from __future__ import annotations
 
-from flask import Blueprint, abort, render_template, request, send_file
+from datetime import UTC, datetime
+
+from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file, session, url_for
 from flask.typing import ResponseReturnValue
-from flask_login import current_user
+from flask_login import current_user, login_fresh
+from flask_wtf.csrf import validate_csrf
+
+from app.access.authentication.mfa.service import require_personal_factor_assurance
+from app.access.authentication.session import parse_authenticated_user_identifier
+from app.extensions.db import db
+from app.extensions.limiter import limiter
+from app.models.user import User
+from app.platform_operations.data_lifecycle.storage_candidate import (
+    candidate_presentation, require_candidate_target, save_candidate,
+)
+from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
+from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
+from app.platform_operations.notifications.service import stage_operational_activity
 
 from app.access.rbac.decorators import permission_required
 from app.platform_operations.data_lifecycle.presentation import build_workspace_context
@@ -68,6 +83,15 @@ def index() -> ResponseReturnValue:
             return render_template(
                 'platform_operations/data_lifecycle/partials/_domain_workspace.html', lifecycle=context
             )
+    if context.get('active_tab') == 'storage' and current_user.has_permission('platform_operations.manage_data_lifecycle'):
+        try:
+            context['database_candidate'] = candidate_presentation()
+        except Exception:
+            db.session.rollback()
+            context['database_candidate'] = None
+        context['candidate_editable'] = login_fresh() and not current_user.is_external
+        return make_response(render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
+                             200, {'Cache-Control': 'no-store, max-age=0'})
     return render_template('platform_operations/data_lifecycle/index.html', lifecycle=context)
 
 
@@ -135,3 +159,82 @@ def download(archive_id: str) -> ResponseReturnValue:
     except PermissionError:
         abort(403, description='Source-specific archive export has not been admitted.')
     return send_file(path, as_attachment=True, download_name=path.name)
+
+
+def _storage_candidate_actor() -> User:
+    validate_csrf(request.form.get('csrf_token'))
+    presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+    actor = db.session.get(User, int(current_user.id), with_for_update=True, populate_existing=True)
+    if (
+        not login_fresh() or actor is None or not actor.is_active or actor.is_external
+        or actor.id != presented_id or actor.auth_session_version != generation
+        or not actor.has_permission('platform_operations.manage_data_lifecycle')
+    ):
+        raise ValueError('Unqualified actor.')
+    require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
+    return actor
+
+
+@bp.post('/storage/database-candidate')
+@permission_required('platform_operations.manage_data_lifecycle')
+@limiter.limit('5 per minute', methods=['POST'])
+def save_storage_candidate() -> ResponseReturnValue:
+    try:
+        actor = _storage_candidate_actor()
+        fields = {
+            'csrf_token', 'current_password', 'revision', 'endpoint_url', 'bucket', 'region',
+            'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
+        }
+        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid candidate input.')
+        revision = save_candidate(request.form)
+        stage_operational_activity(
+            user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
+            title='Archive S3 candidate saved',
+            message='Independent encrypted candidate saved; active Archive storage is unchanged.',
+            metadata={'revision': revision, 'outcome': 'saved'},
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return make_response('Candidate configuration or authorization rejected.', 400, {'Cache-Control': 'no-store'})
+    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage'))
+
+
+@bp.post('/storage/database-candidate/verify')
+@permission_required('platform_operations.manage_data_lifecycle')
+@limiter.limit('5 per minute', methods=['POST'])
+def verify_storage_candidate() -> ResponseReturnValue:
+    try:
+        actor = _storage_candidate_actor()
+        fields = {'csrf_token', 'current_password', 'revision'}
+        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid verification input.')
+        revision = request.form['revision']
+        require_candidate_target(revision)
+        actor_id = actor.id
+        stage_operational_activity(
+            user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
+            title='Archive S3 candidate verification requested',
+            message='Synthetic checksum verification requested; retention and historical artifacts are unchanged.',
+            metadata={'revision': revision, 'outcome': 'verification_requested'},
+        )
+        db.session.commit()
+        enqueue_canonical_job(
+            task=verify_archive_storage_candidate_task,
+            task_kwargs={'revision': revision},
+            job_type='data_lifecycle', operation='verify_storage_candidate',
+            queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
+            workload_class='maintenance', requested_by_user_id=actor_id,
+            resource_group='archive-storage:s3-candidate',
+            scope_type='archive_storage_candidate', scope_key='s3',
+            parameters={'revision': revision}, payload={'revision': revision},
+            max_attempts=1,
+            dispatch_options=JobDispatchOptions(
+                soft_time_limit_seconds=90, hard_time_limit_seconds=120, require_registered_worker=True,
+            ),
+        )
+    except Exception:
+        db.session.rollback()
+        return make_response('Candidate verification could not be queued.', 400, {'Cache-Control': 'no-store'})
+    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage'))

@@ -329,3 +329,17 @@ rows. Archive-object purge is prohibited pending legal hold/retention
 review. The fallback 365/3650-day proposal is **not** a legally approved
 retention obligation and cannot activate an unattended job. Verified hot
 cleanup and per-record archive lookup are separate #2892 workstreams.
+
+## Archive S3 database candidate (#5609)
+
+Archive owns its own encrypted S3 pair and pending configuration, separate from
+Report. The maintenance worker verifies synthetic data and manifest checksums
+using the existing S3 adapter and archive checksum helper; no hot records,
+historical objects, active selector, retention execution or cleanup are changed.
+Only explicit deployment-owned Archive endpoint/bucket (never Report defaults)
+are eligible for candidate verification. Success does not prove historical
+restore. Before activation, independently qualify each retained locator, separate
+service identity, rollback and an independently recoverable restore credential
+or envelope for recovery before PostgreSQL is available. Keep existing runtime
+and legacy custody until explicit acceptance. No OpenBao publication is required
+for the static candidate. Executable tests and UAT pending.

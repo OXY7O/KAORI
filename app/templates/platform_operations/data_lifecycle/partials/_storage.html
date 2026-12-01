@@ -15,6 +15,9 @@
         {{ table_label.status_label(lifecycle.storage.status_label, storage_tone, 'database') }}
     </div>
     <div class="space-y-4 p-5 lg:p-6">
+        {% if lifecycle.database_candidate is defined and lifecycle.database_candidate is not none %}
+            {% include 'platform_operations/data_lifecycle/partials/_storage_candidate.html' %}
+        {% endif %}
         <section class="border-b border-outline-subtle pb-4"
                  aria-label="Archive storage posture">
             <div class="grid gap-1 sm:grid-cols-2 xl:grid-cols-4 xl:divide-x xl:divide-outline-subtle">
