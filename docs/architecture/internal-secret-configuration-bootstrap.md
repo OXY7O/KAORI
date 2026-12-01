@@ -530,17 +530,12 @@ It persists synthetic Local and S3 Report references and calls the
 existing initial activation preflight: a quiescent Local estate must
 pass; active canonical jobs and retained S3 references must deny it.
 
-A PASS qualifies adapter continuity and synchronous canonical task
-completion in isolated Flask application contexts only. The fixture
-uses synthetic provider administration credentials and a fresh
-PostgreSQL bootstrap role. The queued record is seeded in the fixture,
-not produced by live canonical dispatch. Eager task execution does not
-qualify Celery broker delivery, actual worker processes, report
-rendering, production least privilege, UI verification, profile
-replacement, writer drain, readiness publication or independently
-recoverable checkpoints. Those remain distinct acceptance gates. No
-governed server fence is removed and no deployment configuration is
-changed.
+The #5792 eager fixture passed all 16 runtime markers at
+`bce6abdfed69a842126520b0bccfcc8fe33085a1`. That historical run qualified
+synchronous canonical task completion and the initial preflight, not
+broker delivery. The #5795 extension below supersedes its synthetic
+queued-record dispatch path. Synthetic provider administration
+credentials and a fresh PostgreSQL bootstrap role remain fixture-only.
 
 ### Disposable broker and consumer convergence (#5795)
 
