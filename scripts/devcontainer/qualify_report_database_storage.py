@@ -106,6 +106,10 @@ def main():
         checked(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--',
                  'scripts/devcontainer/qualify_report_database_storage.py',
                  'scripts/devcontainer/report_database_fixture.py'])
+        print('FIXTURE_SOURCE_SHA=' + revision, flush=True)
+        print('FIXTURE_APP_IMAGE_ID=' + app_image, flush=True)
+        print('FIXTURE_POSTGRES_IMAGE_ID=' + postgres_image, flush=True)
+        print('FIXTURE_S3_IMAGE_ID=' + s3_image, flush=True)
         inputs = {'db_password': secrets.token_hex(24), 'access_key': secrets.token_hex(16),
                   'secret_key': secrets.token_hex(24)}
         stage = 'INTERNAL_NETWORK'
@@ -146,7 +150,7 @@ def main():
             s3_env = {**os.environ, 'MINIO_ROOT_USER': inputs['access_key'],
                       'MINIO_ROOT_PASSWORD': inputs['secret_key']}
             s3 = create('fixture-s3', [
-                '--user', '0:0', '--tmpfs', '/data:rw,nosuid,size=128m',
+                '--user', '0:0', '--tmpfs', '/data:rw,nosuid,size=2g',
                 '-e', 'MINIO_ROOT_USER', '-e', 'MINIO_ROOT_PASSWORD',
                 '--entrypoint', 'minio',
             ], s3_image, ['server', '/data', '--certs-dir', '/certs',
@@ -179,6 +183,13 @@ def main():
             require(re.search(r'PostgreSQL\) 16\.', version) is not None)
             await_ready(['docker', 'exec', app, 'curl', '--noproxy', '*', '--fail', '--silent',
                          '--cacert', PRIVATE + '/ca.crt', 'https://fixture-s3:9000/minio/health/ready'])
+            inspected = json.loads(checked(['docker', 'network', 'inspect', network]))[0]
+            require(inspected['Internal'] is True and set(inspected['Containers']) == set(containers))
+            for cid in containers:
+                info = json.loads(checked(['docker', 'inspect', '--type', 'container', cid]))[0]
+                require(set(info['NetworkSettings']['Networks']) == {name}
+                        and all(m['Type'] == 'tmpfs' for m in info['Mounts'])
+                        and not any(info['NetworkSettings'].get('Ports', {}).values()))
             print('DISPOSABLE_PROVIDER_ISOLATION=PASS', flush=True)
             stage = 'ADAPTER_QUALIFICATION'
             result = run(['docker', 'exec', '-i', '-w', PRIVATE + '/source', app,
