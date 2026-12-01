@@ -22,7 +22,7 @@ PRIVATE = '/tmp/kaori-report-fixture'
 MARKERS = (
     'ENCRYPTED_POSTGRESQL', 'LOCAL_ARTIFACT', 'REAL_S3_CANDIDATE_READBACK',
     'S3_WRITE_AND_LOCAL_READ', 'LOCAL_WRITE_RETAINED_S3_READ', 'WRONG_REVISION_DENIED',
-    'ARTIFACT_CLEANUP', 'REPORT_DATABASE_ADAPTER_QUALIFICATION',
+    'WRONG_KEYRING_DENIED', 'ARTIFACT_CLEANUP', 'REPORT_DATABASE_ADAPTER_QUALIFICATION',
 )
 
 
@@ -189,7 +189,7 @@ def main():
                 info = json.loads(checked(['docker', 'inspect', '--type', 'container', cid]))[0]
                 require(set(info['NetworkSettings']['Networks']) == {name}
                         and all(m['Type'] == 'tmpfs' for m in info['Mounts'])
-                        and not any(info['NetworkSettings'].get('Ports', {}).values()))
+                        and not any((info['NetworkSettings'].get('Ports') or {}).values()))
             print('DISPOSABLE_PROVIDER_ISOLATION=PASS', flush=True)
             stage = 'ADAPTER_QUALIFICATION'
             result = run(['docker', 'exec', '-i', '-w', PRIVATE + '/source', app,
