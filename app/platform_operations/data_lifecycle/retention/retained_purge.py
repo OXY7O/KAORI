@@ -36,6 +36,7 @@ from app.models.archive import (
 )
 from app.models.lifecycle import DataLifecyclePolicy
 from app.models.storage_runtime import StorageLocalProfile
+from app.platform_operations.data_lifecycle.retention.lock import retention_lock
 
 _RECEIPT_KEY = 'retained_purge_v1'
 _MAX_OBJECTS = 1000
@@ -95,7 +96,9 @@ def _objects(artifact: ArchiveArtifact) -> list[tuple[str, int, str]]:
     return objects
 
 
-def _require_no_other_references(artifact: ArchiveArtifact, keys: set[str]) -> None:
+def _require_no_other_references(
+    artifact: ArchiveArtifact, keys: set[str], *, local_root: Path | None = None,
+) -> None:
     """Conservative full-registry check, including unbound historical references.
 
     Different targets with identical keys also deny purge. Never sample.
@@ -124,8 +127,20 @@ def _require_no_other_references(artifact: ArchiveArtifact, keys: set[str]) -> N
             if not isinstance(bound_keys, list):
                 raise _deny()
             other.extend(bound_keys)
-        if any(_key(key, '') in keys for key in other if key is not None):
+        other_keys = {_key(key, '') for key in other if key is not None}
+        if other_keys & keys:
             raise _deny()
+        if local_root is not None and row.storage_backend == 'local' and other_keys:
+            locator = metadata.get('storage_locator')
+            if not isinstance(locator, dict) or not isinstance(locator.get('local_root'), str):
+                raise _deny()
+            other_root = Path(locator['local_root'])
+            if not other_root.is_absolute() or other_root.resolve() != other_root:
+                raise _deny()
+            if other_root != local_root and (local_root in other_root.parents or other_root in local_root.parents):
+                raise _deny()
+            if any((other_root / key).resolve() != other_root / key for key in other_keys):
+                raise _deny()
 
 
 def _require_independent_local_root(root: Path) -> None:
@@ -210,12 +225,22 @@ def purge_bound_archive(archive_id: str, *, domain_name: str, retention_days: in
     or rolls back and records failure; this cannot guarantee physical S3
     erasure when provider versioning or object lock is enabled.
     """
+    if runtime_selection('archive').source != 'committed':
+        raise _deny()
+    with retention_lock('archive:bound-purge'):
+        return _purge_locked(archive_id, domain_name, retention_days)
+
+
+def _purge_locked(archive_id: str, domain_name: str, retention_days: int) -> ArchiveArtifact:
     artifact = _lock_eligible(archive_id, domain_name, retention_days)
     objects = _objects(artifact)
-    _require_no_other_references(artifact, {key for key, _, _ in objects})
     with TemporaryDirectory(prefix='kaori-retained-purge-') as directory:
         cache = Path(directory)
         with _open_target(artifact, objects, cache) as (backend, binding):
+            _require_no_other_references(
+                artifact, {key for key, _, _ in objects},
+                local_root=backend.root_dir if isinstance(backend, CommittedLocalStorage) else None,
+            )
             fingerprint = _identity(artifact, binding, objects)
             metadata = dict(artifact.metadata_json or {})
             receipt = metadata.get(_RECEIPT_KEY)
@@ -237,8 +262,11 @@ def purge_bound_archive(archive_id: str, *, domain_name: str, retention_days: in
         # Reacquire policy and registry row locks after intent commit.
         artifact = _lock_eligible(archive_id, domain_name, retention_days)
         objects = _objects(artifact)
-        _require_no_other_references(artifact, {key for key, _, _ in objects})
         with _open_target(artifact, objects, cache) as (backend, binding):
+            _require_no_other_references(
+                artifact, {key for key, _, _ in objects},
+                local_root=backend.root_dir if isinstance(backend, CommittedLocalStorage) else None,
+            )
             if artifact.status != ARCHIVE_STATUS_PURGE_FAILED:
                 raise _deny()
             receipt = (artifact.metadata_json or {}).get(_RECEIPT_KEY)

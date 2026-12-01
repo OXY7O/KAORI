@@ -452,6 +452,8 @@ def purge_expired_archives(
                     from app.platform_operations.data_lifecycle.retention.retained_purge import purge_bound_archive
 
                     artifact = purge_bound_archive(artifact.id, domain_name=domain_name, retention_days=retention_days)
+                elif runtime_selection('archive').source != 'legacy':
+                    raise ArchiveVerificationError('Unbound archive cannot use committed purge authority.')
                 elif artifact.storage_backend:
                     backend = build_artifact_storage_for_backend(
                         'archive',

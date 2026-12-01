@@ -1,5 +1,6 @@
 """Retained purge receipt and complete-object verification regressions."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -77,3 +78,53 @@ def test_legacy_selection_denied_before_registry_query(monkeypatch):
     with pytest.raises(ValueError):
         purge._lock_eligible('archive-1', 'generated_report', 365)
     assert not db.mock_calls
+
+
+def test_intent_committed_before_any_delete(monkeypatch):
+    row = _archive()
+    row.status = 'ready'
+    binding = {'revision': 'a' * 32}
+    keys = {key for key, _, _ in purge._objects(row)}
+    backend = Mock()
+    backend.exists.side_effect = lambda key: key in keys
+    db = Mock()
+    committed = []
+
+    def commit():
+        assert row.status == 'purge_failed'
+        assert row.metadata_json[purge._RECEIPT_KEY]['fingerprint'] == purge._identity(
+            row, binding, purge._objects(row),
+        )
+        committed.append(True)
+
+    def delete(key):
+        assert committed
+        keys.remove(key)
+
+    db.session.commit.side_effect = commit
+    backend.delete.side_effect = delete
+    monkeypatch.setattr(purge, 'db', db)
+    monkeypatch.setattr(purge, '_lock_eligible', Mock(return_value=row))
+    monkeypatch.setattr(purge, '_require_no_other_references', Mock())
+    monkeypatch.setattr(purge, '_open_target', lambda *_: nullcontext((backend, binding)))
+    monkeypatch.setattr(purge, '_verify_remaining', Mock())
+    assert purge._purge_locked(row.id, row.domain, 365) is row
+    assert not keys
+    assert len(committed) == 1
+    assert purge._lock_eligible.call_count == 2
+
+
+def test_intent_commit_failure_prevents_delete(monkeypatch):
+    row = _archive()
+    row.status = 'ready'
+    backend = Mock()
+    db = Mock()
+    db.session.commit.side_effect = RuntimeError('commit failed')
+    monkeypatch.setattr(purge, 'db', db)
+    monkeypatch.setattr(purge, '_lock_eligible', Mock(return_value=row))
+    monkeypatch.setattr(purge, '_require_no_other_references', Mock())
+    monkeypatch.setattr(purge, '_open_target', lambda *_: nullcontext((backend, {'revision': 'a' * 32})))
+    monkeypatch.setattr(purge, '_verify_remaining', Mock())
+    with pytest.raises(RuntimeError, match='commit failed'):
+        purge._purge_locked(row.id, row.domain, 365)
+    backend.delete.assert_not_called()
