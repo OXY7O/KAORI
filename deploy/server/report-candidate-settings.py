@@ -301,6 +301,71 @@ def _private_profile(path: Path) -> str:
         return stream.read(262145).decode('utf-8')
 
 
+def stage_database_profiles(raw: str, revision: str) -> tuple[str, str]:
+    """Build offline profiles without changing target, trust or Local root."""
+    values = app_assignments(raw)
+    if not re.fullmatch(r'[a-f0-9]{32}', revision):
+        raise ValueError('Exact database revision required')
+    if (values.get('REPORT_STORAGE_BACKEND') != 'local'
+            or values.get('ARCHIVE_STORAGE_BACKEND') != 'local'
+            or values.get('ARCHIVE_S3_BUCKET') != ''):
+        raise ValueError('Explicit independent Local Report and Archive profile required')
+    if any(key.startswith(('KAORI_REPORT_NATIVE_', 'KAORI_ARCHIVE_NATIVE_',
+                           'REPORT_OPENBAO_', 'ARCHIVE_OPENBAO_')) for key in values):
+        raise ValueError('Native storage profile is not eligible')
+    if any(key in values for key in (
+        'AWS_CA_BUNDLE', 'REPORT_S3_CA_BUNDLE', 'ARCHIVE_S3_CA_BUNDLE',
+        'REPORT_S3_CA_MODE', 'ARCHIVE_S3_CA_MODE',
+        'REPORT_S3_DATABASE_REVISION', 'ARCHIVE_S3_DATABASE_REVISION',
+        'ARCHIVE_S3_CREDENTIAL_SOURCE',
+        'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+        'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+    )) or values.get('REPORT_S3_CREDENTIAL_SOURCE', 'env') != 'env':
+        raise ValueError('Only system trust and an unselected Report database source are eligible')
+    target = ('REPORT_S3_ENDPOINT_URL', 'REPORT_S3_BUCKET', 'REPORT_S3_REGION',
+              'REPORT_S3_PREFIX', 'REPORT_S3_FORCE_PATH_STYLE')
+    if any(key not in values or not re.fullmatch(r'[A-Za-z0-9._:/-]*', values[key]) for key in target):
+        raise ValueError('Explicit literal destination required')
+    endpoint = urlsplit(values['REPORT_S3_ENDPOINT_URL'])
+    if (endpoint.scheme != 'https' or not endpoint.hostname or endpoint.username or endpoint.password
+            or endpoint.path not in ('', '/') or endpoint.query or endpoint.fragment
+            or (endpoint.port is not None and not 1 <= endpoint.port <= 65535)):
+        raise ValueError('Approved HTTPS destination required')
+    if (not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', values['REPORT_S3_BUCKET'])
+            or not re.fullmatch(r'[a-z0-9-]{1,64}', values['REPORT_S3_REGION'])
+            or values['REPORT_S3_FORCE_PATH_STYLE'] not in ('true', 'false')):
+        raise ValueError('Unqualified destination fields')
+    prefix = values['REPORT_S3_PREFIX']
+    if prefix and any(part in ('', '.', '..') for part in prefix.split('/')):
+        raise ValueError('Unqualified object prefix')
+    updates = {'REPORT_STORAGE_BACKEND', 'REPORT_S3_CREDENTIAL_SOURCE', 'REPORT_S3_DATABASE_REVISION'}
+    unchanged = '\n'.join(line for line in raw.splitlines() if line.partition('=')[0] not in updates)
+    shared = f'REPORT_S3_CREDENTIAL_SOURCE=database\nREPORT_S3_DATABASE_REVISION={revision}\n'
+    return (
+        unchanged + '\nREPORT_STORAGE_BACKEND=s3\n' + shared,
+        unchanged + '\nREPORT_STORAGE_BACKEND=local\n' + shared,
+    )
+
+
+def write_database_stage(source: Path, revision: str, destination: Path) -> None:
+    """Stage only in a new private directory; never replace the active profile."""
+    if not destination.is_absolute() or destination.resolve() != destination:
+        raise ValueError('Canonical stage destination required')
+    parent = destination.parent.stat()
+    if parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) != 0o700 or not stat.S_ISDIR(parent.st_mode):
+        raise ValueError('Root-owned private stage parent required')
+    forward, retained = stage_database_profiles(_private_profile(source), revision)
+    destination.mkdir(mode=0o700, exist_ok=False)
+    # If an interrupted write leaves an incomplete stage, preserve it for
+    # inspection. Do not retry over it or publish a completion marker.
+    for name, profile in (('s3-write.env', forward), ('local-write-retain-s3.env', retained)):
+        fd = os.open(destination / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(profile)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
 def _authority_json(authority: dict[str, object]) -> str:
     return json.dumps(authority, sort_keys=True, separators=(',', ':')) + '\n'
 
@@ -338,6 +403,10 @@ def active_main(args: list[str]) -> None:
 
 if __name__ == '__main__':
     try:
+        if len(sys.argv) == 5 and sys.argv[1] == 'database-stage':
+            write_database_stage(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+            print('REPORT_DATABASE_PROFILES_STAGED=PASS; offline only')
+            sys.exit(0)
         if len(sys.argv) > 1 and sys.argv[1].startswith(('active-', 'archive-active-')):
             active_main(sys.argv[1:])
             sys.exit(0)

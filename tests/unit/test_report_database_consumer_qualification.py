@@ -130,3 +130,37 @@ def test_cli_outputs_metadata_only_and_preserves_native_runtime(app, monkeypatch
     result = runner.invoke(args=['report-credentials-store'])
     assert result.exit_code == 0
     native.assert_called_once_with()
+
+
+@pytest.mark.parametrize('backend,revision,valid', [
+    ('local', REVISION, True),
+    ('s3', REVISION, False),
+    ('local', 'c' * 32, False),
+])
+def test_retained_reader_requires_local_and_exact_database_revision(app, monkeypatch, backend, revision, valid):
+    app.config.update(REPORT_STORAGE_BACKEND=backend, REPORT_S3_DATABASE_REVISION=revision)
+    monkeypatch.setattr(command, 'credential_source', lambda: 'database')
+    monkeypatch.setattr(cutover, 'candidate_digest', Mock(return_value=PROOF))
+    resolve = Mock(return_value=('synthetic-access', 'synthetic-secret'))
+    monkeypatch.setattr(cutover, 'resolve_database_pair', resolve)
+    monkeypatch.setattr(cutover, 'database_configuration_ready', lambda _: True)
+    with app.app_context():
+        if valid:
+            assert command.verify_database_runtime(REVISION, retained_reader=True) == PROOF
+            resolve.assert_called_once_with('report')
+        else:
+            with pytest.raises(ValueError):
+                command.verify_database_runtime(REVISION, retained_reader=True)
+            resolve.assert_not_called()
+
+
+def test_cli_retained_reader_marker(app, monkeypatch):
+    verify = Mock(return_value=PROOF)
+    monkeypatch.setattr(command, 'verify_database_runtime', verify)
+    result = app.test_cli_runner().invoke(args=[
+        'report-credentials-store', '--action', 'verify-database-retained-reader',
+        '--revision', REVISION,
+    ])
+    assert result.exit_code == 0
+    assert result.output.strip() == f'REPORT_DATABASE_RETAINED_READER=PASS revision={REVISION} proof={PROOF}'
+    verify.assert_called_once_with(REVISION, retained_reader=True)

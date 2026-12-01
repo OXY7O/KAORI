@@ -58,12 +58,12 @@ def verify_database_initial(revision: str) -> str:
     return digest
 
 
-def verify_database_runtime(revision: str) -> str:
-    """Qualify the explicitly pinned runtime pair without touching S3."""
+def verify_database_runtime(revision: str, *, retained_reader: bool = False) -> str:
+    """Qualify the pinned S3 pair in the selected write profile without provider I/O."""
     from app.artifact_storage.database_cutover import candidate_digest, database_configuration_ready, resolve_database_pair
 
     if (
-        current_app.config.get('REPORT_STORAGE_BACKEND') != 's3'
+        current_app.config.get('REPORT_STORAGE_BACKEND') != ('local' if retained_reader else 's3')
         or credential_source() != 'database'
         or current_app.config.get('REPORT_S3_DATABASE_REVISION') != revision
     ):
@@ -79,22 +79,30 @@ def verify_database_runtime(revision: str) -> str:
 @click.command('report-credentials-store')
 @click.option('--action', type=click.Choice([
     'verify-runtime', 'verify-candidate', 'verify-active',
-    'verify-database-initial', 'verify-database-runtime',
+    'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader',
 ]), default='verify-runtime')
 @click.option('--revision', default=None, help='Exact database candidate revision; database actions only.')
 @with_appcontext
 def report_credentials_store(action: str, revision: str | None = None) -> None:
-    if action in {'verify-database-initial', 'verify-database-runtime'}:
+    if action in {'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader'}:
         if not revision or not re.fullmatch(r'[a-f0-9]{32}', revision):
             raise click.ClickException('An exact database revision is required.')
         try:
-            verify = verify_database_initial if action == 'verify-database-initial' else verify_database_runtime
-            digest = verify(revision)
+            if action == 'verify-database-initial':
+                digest = verify_database_initial(revision)
+            elif action == 'verify-database-retained-reader':
+                digest = verify_database_runtime(revision, retained_reader=True)
+            else:
+                digest = verify_database_runtime(revision)
         except Exception:
             raise click.ClickException(
                 'Report database qualification failed; review exact proof, profile and operation estate.'
             ) from None
-        marker = 'INITIAL' if action == 'verify-database-initial' else 'RUNTIME'
+        marker = {
+            'verify-database-initial': 'INITIAL',
+            'verify-database-runtime': 'RUNTIME',
+            'verify-database-retained-reader': 'RETAINED_READER',
+        }[action]
         click.echo(f'REPORT_DATABASE_{marker}=PASS revision={revision} proof={digest}')
         return
     if revision is not None:

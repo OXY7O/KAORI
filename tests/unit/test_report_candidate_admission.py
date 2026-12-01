@@ -154,3 +154,105 @@ def test_archive_activation_keeps_existing_report_authority(tmp_path):
     (archive / 'web.secret-id').write_bytes((report / 'web.secret-id').read_bytes())
     with pytest.raises(ValueError):
         parser.archive_active_authority(active, archive, archive / 's3-ca.crt', os.geteuid())
+
+
+DATABASE_LOCAL = (
+    'REPORT_STORAGE_BACKEND=local\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
+    'REPORT_S3_BUCKET=test-reports\nREPORT_S3_REGION=us-east-1\n'
+    'REPORT_S3_ENDPOINT_URL=https://s3.internal\nREPORT_S3_PREFIX=kaori/reports\n'
+    'REPORT_S3_FORCE_PATH_STYLE=true\nREPORT_LOCAL_STORAGE_DIR=instance\n'
+    'REPORT_RETENTION_DAYS=90\n'
+)
+DATABASE_REVISION = 'a' * 32
+
+
+def test_database_stage_retains_exact_target_and_local_reader():
+    forward, retained = parser.stage_database_profiles(DATABASE_LOCAL, DATABASE_REVISION)
+    baseline = parser.app_assignments(DATABASE_LOCAL)
+    for raw, backend in ((forward, 's3'), (retained, 'local')):
+        assert parser.app_assignments(raw) == {
+            **baseline, 'REPORT_STORAGE_BACKEND': backend,
+            'REPORT_S3_CREDENTIAL_SOURCE': 'database',
+            'REPORT_S3_DATABASE_REVISION': DATABASE_REVISION,
+        }
+
+
+@pytest.mark.parametrize('raw', [
+    DATABASE_LOCAL.replace('ARCHIVE_S3_BUCKET=\n', ''),
+    DATABASE_LOCAL.replace('ARCHIVE_S3_BUCKET=', 'ARCHIVE_S3_BUCKET=archive'),
+    DATABASE_LOCAL.replace('ARCHIVE_STORAGE_BACKEND=local', 'ARCHIVE_STORAGE_BACKEND=s3'),
+    DATABASE_LOCAL.replace('REPORT_STORAGE_BACKEND=local', 'REPORT_STORAGE_BACKEND=s3'),
+    DATABASE_LOCAL + 'REPORT_S3_ACCESS_KEY_ID=synthetic\n',
+    DATABASE_LOCAL + 'ARCHIVE_S3_SECRET_ACCESS_KEY=synthetic\n',
+    DATABASE_LOCAL + 'REPORT_S3_CA_BUNDLE=/private/ca.crt\n',
+    DATABASE_LOCAL + 'AWS_CA_BUNDLE=/private/ca.crt\n',
+    DATABASE_LOCAL + 'KAORI_REPORT_NATIVE_ACTIVE=false\n',
+    DATABASE_LOCAL + 'ARCHIVE_OPENBAO_VERSION=1\n',
+    DATABASE_LOCAL + 'REPORT_S3_CREDENTIAL_SOURCE=openbao\n',
+    DATABASE_LOCAL + 'REPORT_S3_DATABASE_REVISION=' + DATABASE_REVISION + '\n',
+    DATABASE_LOCAL + 'ARCHIVE_S3_CREDENTIAL_SOURCE=database\n',
+    DATABASE_LOCAL.replace('https://', 'http://'),
+    DATABASE_LOCAL.replace('s3.internal', 's3.internal:99999'),
+    DATABASE_LOCAL.replace('kaori/reports', 'kaori/../reports'),
+    DATABASE_LOCAL.replace('REPORT_S3_FORCE_PATH_STYLE=true', 'REPORT_S3_FORCE_PATH_STYLE=yes'),
+    DATABASE_LOCAL.replace('test-reports', '${BUCKET}'),
+    DATABASE_LOCAL + 'REPORT_STORAGE_BACKEND=local\n',
+])
+def test_database_stage_rejects_unqualified_source(raw):
+    with pytest.raises(ValueError):
+        parser.stage_database_profiles(raw, DATABASE_REVISION)
+
+
+def test_database_stage_rejects_invalid_revision():
+    with pytest.raises(ValueError):
+        parser.stage_database_profiles(DATABASE_LOCAL, 'latest')
+
+
+def test_database_stage_never_overwrites_existing_destination(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    source = tmp_path / 'source.env'
+    source.write_text(DATABASE_LOCAL)
+    stage = tmp_path / 'stage'
+    stage.mkdir(mode=0o700)
+    (stage / 's3-write.env').write_text('existing')
+    monkeypatch.setattr(parser, '_private_profile', Mock(return_value=DATABASE_LOCAL))
+    original_stat = Path.stat
+
+    def stat_with_owner(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path == tmp_path:
+            return SimpleNamespace(st_uid=0, st_mode=result.st_mode)
+        return result
+
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(Path, 'stat', stat_with_owner)
+    with pytest.raises(FileExistsError):
+        parser.write_database_stage(source, DATABASE_REVISION, stage)
+    assert (stage / 's3-write.env').read_text() == 'existing'
+    assert source.read_text() == DATABASE_LOCAL
+
+
+def test_database_stage_private_file_custody(tmp_path):
+    import os
+    import stat
+
+    if os.geteuid() != 0:
+        pytest.skip('Actual root-owned host profile custody requires root')
+    tmp_path.chmod(0o700)
+    source = tmp_path / 'source.env'
+    source.write_text(DATABASE_LOCAL)
+    source.chmod(0o600)
+    stage = tmp_path / 'stage'
+    parser.write_database_stage(source, DATABASE_REVISION, stage)
+    assert stat.S_IMODE(stage.stat().st_mode) == 0o700
+    assert {path.name for path in stage.iterdir()} == {'s3-write.env', 'local-write-retain-s3.env'}
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in stage.iterdir())
+    assert source.read_text() == DATABASE_LOCAL
+    with pytest.raises(FileExistsError):
+        parser.write_database_stage(source, DATABASE_REVISION, stage)
+    tmp_path.chmod(0o755)
+    with pytest.raises(ValueError):
+        parser.write_database_stage(source, DATABASE_REVISION, tmp_path / 'unsafe')
+    assert not (tmp_path / 'unsafe').exists()
