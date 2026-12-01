@@ -503,3 +503,28 @@ No executable validation or deployment/provider change in this increment.
 Docker bind mount and Compose references:
 https://docs.docker.com/engine/storage/bind-mounts/
 https://docs.docker.com/reference/compose-file/merge/
+
+### File delivery active publication and retirement (review candidate)
+
+The same retirement policy generator and exact native role/accessor list
+checks now cover Report, Archive and LDAP-1. Each scope has an independently
+enrolled retirement JWT identity; no runtime or issuer receives destruction
+permission. The file finalizer requires complete cutover, independently
+admitted active receipt, exact current directory binding, fresh native
+successor evidence and actual consumer operations for the entire scope.
+It publishes the new private active receipt before any retirement. It
+re-proves each still-present predecessor using the protected old bytes
+and exact accessor, records durable request intent and checks native
+absence with all successors still present. A still-visible accessor after
+an ambiguous prior request is not blindly destroyed again.
+
+After verified absence and five minutes of residual batch-token lifetime,
+the finalizer re-proves current delivery, records a cleanup intent and
+removes only the exact protected staging SecretID copies before archiving
+metadata. This is unlink, not a guarantee of physical secure erasure.
+Incomplete cleanup can resume without issuing again; unclassified
+temporary files prevent archival. Active consumer files are never removed.
+Actual all-service isolation, admitted identity enrollment, lifecycle
+exclusion, native operation/expiry UAT and independent recovery remain
+mandatory. No live provider operation or executable validation was
+performed in this increment.

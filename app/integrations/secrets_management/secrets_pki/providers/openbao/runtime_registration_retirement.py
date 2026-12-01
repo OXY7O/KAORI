@@ -35,6 +35,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
     expiry_state,
     observe_runtime_expiry,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import _RUNTIME_POLICIES
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_registration import (
     read_registration_delivery,
 )
@@ -58,22 +59,27 @@ def _deny() -> ValueError:
     return ValueError('Registration retirement unqualified; preserve private receipts for reconciliation.')
 
 
-def candidate_retirement_policy() -> tuple[str, str]:
-    return _POLICY, _policy(
+def candidate_retirement_policy(scope: str = 'registration') -> tuple[str, str]:
+    if scope not in _ROLE_PATHS:
+        raise _deny()
+    role = 'auth/' + _ROLE_PATHS[scope]
+    return f'kaori-runtime-{scope}-retirement-candidate', _policy(
         ('auth/token/lookup-self', ('read',)),
-        (_ROLE, ('read',)),
-        (_ROLE + '/secret-id', ('list',)),
-        (_ROLE + '/secret-id-accessor/lookup', ('update',)),
-        (_ROLE + '/secret-id-accessor/destroy', ('update',)),
+        (role, ('read',)),
+        (role + '/secret-id', ('list',)),
+        (role + '/secret-id-accessor/lookup', ('update',)),
+        (role + '/secret-id-accessor/destroy', ('update',)),
     )
 
 
-def verify_retirement_token(transport: KV2HTTPTransport, token: str) -> None:
+def verify_retirement_token(transport: KV2HTTPTransport, token: str, *, scope: str = 'registration') -> None:
+    if scope not in _ROLE_PATHS:
+        raise _deny()
     code, response = transport._request('/v1/auth/token/lookup-self', token=token)
     data = response.get('data')
     if (
         code != 200 or not isinstance(data, dict)
-        or data.get('policies') != [_POLICY]
+        or data.get('policies') != [f'kaori-runtime-{scope}-retirement-candidate']
         or data.get('identity_policies') not in (None, [])
         or data.get('renewable') is not False
         or type(data.get('ttl')) is not int
@@ -130,19 +136,21 @@ def _publish(fd: int, receipt: dict[str, Any]) -> None:
     os.fsync(fd)
 
 
-def _native_role(transport: KV2HTTPTransport, *, cluster_id: str, token: str) -> None:
+def _native_role(
+    transport: KV2HTTPTransport, *, cluster_id: str, token: str, scope: str = 'registration',
+) -> None:
     _require_current_cluster(transport, cluster_id=cluster_id)
-    verify_retirement_token(transport, token)
-    code, response = transport._request('/v1/' + _ROLE, token=token)
+    verify_retirement_token(transport, token, scope=scope)
+    code, response = transport._request('/v1/auth/' + _ROLE_PATHS[scope], token=token)
     if (
         code != 200 or not isinstance(response.get('data'), dict)
-        or not _role_matches(response['data'], _role('kaori-registration', report=False))
+        or not _role_matches(response['data'], _role(_RUNTIME_POLICIES[scope], report=scope != 'registration'))
     ):
         raise _deny()
 
 
-def _accessors(transport: KV2HTTPTransport, token: str) -> set[str]:
-    code, response = transport._request('/v1/' + _ROLE + '/secret-id', method='LIST', token=token)
+def _accessors(transport: KV2HTTPTransport, token: str, *, scope: str = 'registration') -> set[str]:
+    code, response = transport._request('/v1/auth/' + _ROLE_PATHS[scope] + '/secret-id', method='LIST', token=token)
     data = response.get('data')
     keys = data.get('keys') if isinstance(data, dict) else None
     # Never infer absence from 404, denied lookup, malformed response or a

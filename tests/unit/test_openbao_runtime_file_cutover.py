@@ -124,3 +124,55 @@ def test_alternate_overlay_keeps_existing_resolver_and_independence():
     report_worker = source.split('  reports-worker:', 1)[1].split('  forecasting-worker:', 1)[0]
     assert 'ARCHIVE_OPENBAO' not in report_worker
     assert 'create_host_path: true' not in source
+
+
+def test_file_retirement_reuses_cutover_and_cleans_only_private_staging(candidate, monkeypatch):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_file_retirement as retire
+
+    args, directory, pending, _ = candidate
+    assert cutover.publish_directory_successors(**args) == GEN
+    active = args['root'] / 'ldap-1.active.json'
+    active.write_text(json.dumps(retire._receipt('ldap-1', CLUSTER, {
+        CONSUMER: {'delivery_ref': OLD, 'accessor': 'old-accessor'},
+    }), sort_keys=True, separators=(',', ':')) + '\n')
+    active.chmod(0o600)
+    monkeypatch.setattr(retire, 'acquire_operator_token', Mock(return_value='synthetic-token'))
+    monkeypatch.setattr(retire, '_native_role', Mock())
+    keys = {'old-accessor', 'new-accessor'}
+    transport = Mock()
+
+    def request(path, **kwargs):
+        if path.endswith('/lookup'):
+            return 200, {'data': {'secret_id_accessor': 'new-accessor',
+                                  'metadata': {'kaori_consumer': CONSUMER, 'kaori_delivery_ref': NEW}}}
+        if kwargs.get('method') == 'LIST':
+            return 200, {'data': {'keys': sorted(keys)}}
+        assert path.endswith('/destroy')
+        assert kwargs['payload'] == {'secret_id_accessor': 'old-accessor'}
+        assert json.loads(active.read_text())['consumers'][CONSUMER]['delivery_ref'] == NEW
+        keys.remove('old-accessor')
+        return 204, {}
+
+    transport._request.side_effect = request
+    monkeypatch.setattr(retire, 'KV2HTTPTransport', Mock(return_value=transport))
+    assert retire.finalize_file_rotation(**args) == 'residual_wait'
+    confirmed_path = pending / 'retirement-confirmed.json'
+    confirmed = json.loads(confirmed_path.read_text())
+    confirmed['confirmed_at'] = (datetime.now(UTC) - timedelta(minutes=6)).isoformat()
+    confirmed_path.write_text(json.dumps(confirmed, sort_keys=True, separators=(',', ':')) + '\n')
+    assert retire.finalize_file_rotation(**args) == 'completed'
+    archive = args['root'] / ('ldap-1.completed-' + GEN)
+    assert archive.is_dir()
+    assert not list(archive.glob('*secret-id'))
+    assert (directory / 'secret-id').read_text() == 'new-private\n'
+    assert sum(call.args[0].endswith('/destroy') for call in transport._request.call_args_list) == 1
+
+
+def test_file_retirement_denies_partial_cutover(candidate):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_file_retirement as retire
+
+    args, directory, pending, _ = candidate
+    with pytest.raises(ValueError, match='preserve private generation'):
+        retire.finalize_file_rotation(**args)
+    assert (directory / 'secret-id').read_text() == 'old-private\n'
+    assert not (pending / 'retirement-confirmed.json').exists()

@@ -39,7 +39,7 @@ _IDENTITY_DIR = Path('/run/kaori/runtime-issuer-identity')
 _POLICIES = {
     **_ISSUER_POLICIES,
     'inspection': _INSPECTION_POLICY,
-    'registration-retirement': 'kaori-runtime-registration-retirement-candidate',
+    **{f'{scope}-retirement': f'kaori-runtime-{scope}-retirement-candidate' for scope in _ISSUER_POLICIES},
 }
 _TOKEN_TTL = 300
 _ASSERTION_TTL = 60
@@ -206,12 +206,12 @@ def acquire_operator_token(*, authority: str, cluster_id: str) -> str:
         _require_current_cluster(transport, cluster_id=cluster_id)
         if authority == 'inspection':
             _inspect_token(transport, token)
-        elif authority == 'registration-retirement':
+        elif authority.endswith('-retirement'):
             from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import (
                 verify_retirement_token,
             )
 
-            verify_retirement_token(transport, token)
+            verify_retirement_token(transport, token, scope=authority.removesuffix('-retirement'))
         else:
             _inspect_issuer_token(transport, authority, token)
         return token
