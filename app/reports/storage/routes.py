@@ -270,7 +270,7 @@ def save_database_storage_candidate() -> ResponseReturnValue:
     except Exception:
         db.session.rollback()
         return make_response('Candidate configuration or authorization rejected.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('reports.storage', workspace='overview'))
+    return redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'))
 
 
 @permission_required('reports.manage_storage')
@@ -297,4 +297,4 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
     except Exception:
         db.session.rollback()
         return make_response('Candidate verification could not be queued.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('reports.storage', workspace='overview'))
+    return redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'))
