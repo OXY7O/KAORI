@@ -53,6 +53,18 @@ def build_artifact_binding(
     raise ValueError('Unsupported artifact binding.')
 
 
+def require_exact_binding(
+    domain: str, backend: str, binding: object, *, object_keys: Iterable[str],
+) -> dict[str, Any]:
+    require_runtime_lock(domain)
+    if not isinstance(binding, dict) or not isinstance(binding.get('revision'), str):
+        raise ValueError('Artifact reader binding is missing.')
+    expected = build_artifact_binding(domain, backend, revision=binding['revision'], object_keys=object_keys)
+    if binding != expected or any(type(binding[k]) is not type(v) for k, v in expected.items()):
+        raise ValueError('Artifact reader binding differs from committed authority.')
+    return expected
+
+
 @contextmanager
 def open_bound_reader(
     domain: str, backend: str, binding: object, *, object_keys: Iterable[str], cache_root: Path,
@@ -63,12 +75,7 @@ def open_bound_reader(
     set. The returned adapter is for read-only operations; purge admission
     requires its own lifecycle authorization.
     """
-    require_runtime_lock(domain)
-    if not isinstance(binding, dict) or not isinstance(binding.get('revision'), str):
-        raise ValueError('Artifact reader binding is missing.')
-    expected = build_artifact_binding(domain, backend, revision=binding['revision'], object_keys=object_keys)
-    if binding != expected or any(type(binding[k]) is not type(v) for k, v in expected.items()):
-        raise ValueError('Artifact reader binding differs from committed authority.')
+    expected = require_exact_binding(domain, backend, binding, object_keys=object_keys)
     if backend == 'local':
         row = require_local_profile(domain)
         if row.revision != expected['revision'] or row.verified_digest != expected['target_digest']:

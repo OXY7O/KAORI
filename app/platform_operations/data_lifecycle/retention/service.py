@@ -447,10 +447,20 @@ def purge_expired_archives(
     purged_count = 0
     with retention_lock(f'{domain_name}:archive-purge'):
         for artifact in candidates:
+            archive_id = artifact.id
             try:
+                artifact = db.session.get(ArchiveArtifact, archive_id, populate_existing=True)
+                if artifact is None or artifact.status not in {
+                    ARCHIVE_STATUS_READY, ARCHIVE_STATUS_CLEANUP_PARTIAL, ARCHIVE_STATUS_PURGE_FAILED,
+                } or artifact.purged_at is not None:
+                    continue
                 if artifact.storage_binding is not None:
-                    raise ArchiveVerificationError('Bound archive purge requires retained-object mutation admission.')
-                if artifact.storage_backend:
+                    from app.platform_operations.data_lifecycle.retention.retained_purge import purge_bound_archive
+
+                    artifact = purge_bound_archive(archive_id, domain_name=domain_name, retention_days=retention_days)
+                elif runtime_selection('archive').source != 'legacy':
+                    raise ArchiveVerificationError('Unbound archive cannot use committed purge authority.')
+                elif artifact.storage_backend:
                     backend = build_artifact_storage_for_backend(
                         'archive',
                         artifact.storage_backend,
@@ -472,9 +482,11 @@ def purge_expired_archives(
                 purged_count += 1
             except Exception as exc:
                 db.session.rollback()
-                logger.exception('Could not purge archive %s.', artifact.id)
-                failed_artifact = db.session.get(ArchiveArtifact, artifact.id)
-                if failed_artifact is not None:
+                logger.exception('Could not purge archive %s.', archive_id)
+                failed_artifact = db.session.get(ArchiveArtifact, archive_id, populate_existing=True)
+                if failed_artifact is not None and failed_artifact.status in {
+                    ARCHIVE_STATUS_READY, ARCHIVE_STATUS_CLEANUP_PARTIAL, ARCHIVE_STATUS_PURGE_FAILED,
+                } and failed_artifact.purged_at is None:
                     failed_artifact.status = ARCHIVE_STATUS_PURGE_FAILED
                     failed_artifact.error_message = archive_support.error_text(exc)
                     db.session.commit()
