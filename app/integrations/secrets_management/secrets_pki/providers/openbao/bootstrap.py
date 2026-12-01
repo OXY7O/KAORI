@@ -269,7 +269,19 @@ def _retire_registration_secret(
             role_path + '/secret-id/destroy', method='POST', token=token,
             payload={'secret_id': secret_id},
         )
-        return code in (200, 204)
+        # An already-expired SecretID may be absent. Only a successful exact
+        # destroy or authoritative exact absence is retirement evidence. Do not
+        # interpret arbitrary error text or a failed lookup as expiry.
+        if code in (200, 204):
+            return True
+        if code != 404:
+            return False
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        lookup_code, _ = transport._request(
+            role_path + '/secret-id/lookup', method='POST', token=token,
+            payload={'secret_id': secret_id},
+        )
+        return lookup_code == 404
     except Exception:
         return False
 
@@ -277,7 +289,7 @@ def _retire_registration_secret(
 def rotate_registration(cluster_id: str, token: str, *, server_recovery: bool = False) -> tuple[int, bool]:
     """Replace the scoped registration SecretID without replacing canonical identity.
 
-    This local operator recovery operation also works when the old SecretID has
+    This explicit operator recovery operation also works when the old SecretID has
     expired. The new credential is proved before its encrypted DB commit;
     retirement of the old native SecretID follows the commit.
     """

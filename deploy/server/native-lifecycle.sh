@@ -316,7 +316,8 @@ case "$action" in
     require_qualified
     verify_container_identity
     for service in "${app[@]}"; do
-      [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")" ]] || fail 'application writers must be stopped before recovery'
+      running=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service") || fail 'cannot inspect recovery writer state'
+      [[ -z "$running" ]] || fail 'application writers must be stopped before recovery'
     done
     confirm 'Recover existing registration; external writers fenced and independent native custody confirmed'
     invalidate_latest_checkpoint
@@ -329,7 +330,8 @@ case "$action" in
       flask --app run:app rotate-internal-openbao-registration --server-recovery --cluster-id "$cluster"
     verify_registration
     "${compose[@]}" stop secret-store postgres redis
-    [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'unexpected running target service'
+    running=$(docker ps -q --filter "label=com.docker.compose.project=$project") || fail 'cannot inspect recovered target state'
+    [[ -z "$running" ]] || fail 'unexpected running target service'
     echo 'NATIVE_REGISTRATION_RECOVERY=PASS; target stopped; explicit start required; lifetime admission separate'
     ;;
   --native-doctor)

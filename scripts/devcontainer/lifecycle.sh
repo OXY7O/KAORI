@@ -549,8 +549,9 @@ except Exception:
     verify_peer_inactive
     verify_native_ready
     for worker in "${workers[@]}"; do
-      [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
-        --filter "label=com.docker.compose.service=$worker")" ]] || abort 'workers must be drained and stopped before registration recovery'
+      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$worker") || abort 'cannot inspect recovery writer state'
+      [[ -z "$running" ]] || abort 'workers must be drained and stopped before registration recovery'
     done
     confirm 'Confirm exclusive native recovery authority, stopped foreground web and fenced external writers'
     "${compose[@]}" exec -u vscode workspace flask --app run:app \

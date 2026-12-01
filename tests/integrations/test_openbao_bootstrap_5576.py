@@ -94,3 +94,12 @@ def test_registration_recovery_requires_explicit_server_boundary(monkeypatch):
     with pytest.raises(SecretProviderError):
         bootstrap.rotate_registration('fixture', 'root-fixture', server_recovery=True)
     transport.assert_not_called()
+
+
+@pytest.mark.parametrize(('destroy_code', 'lookup_code', 'retired'), [(204, 0, True), (404, 404, True), (404, 403, False), (403, 0, False)])
+def test_registration_retirement_requires_native_destroy_or_exact_absence(monkeypatch, destroy_code, lookup_code, retired):
+    transport = Mock()
+    transport._request.side_effect = [(destroy_code, {}), (lookup_code, {})]
+    monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
+    assert bootstrap._retire_registration_secret(transport, 'root-fixture', '/v1/auth/fixture/role/fixture', 'old-secret', cluster_id='fixture') is retired
+    assert transport._request.call_count == (2 if destroy_code == 404 else 1)
