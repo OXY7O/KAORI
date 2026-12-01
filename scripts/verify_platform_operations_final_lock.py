@@ -554,15 +554,18 @@ def main() -> int:
         "info_tip.render('kubernetes-administration-controls-guide'" not in admin_overview_guides
         or "info_tip.render('kubernetes-secret-reveal-readiness-guide'" not in admin_readiness_guides
         or "info_tip.render('kubernetes-secret-reveal-namespace-policies-guide'" not in admin_namespace_guides
-        or "table_label.metadata_label('Committed State', icon='clipboard-check')" not in admin_overview_guides
-        or "table_label.metadata_label('Committed State', icon='clipboard-check')" not in secret_workspace
+        or "table_label.metadata_label('Committed State'" in admin_overview_guides
+        or "table_label.metadata_label('Committed State'" in secret_workspace
         or 'info_tip.render(' in secret_workspace
         or "table_label.metadata_label('Kubernetes API', icon='server')" not in admin_namespace_guides
-        or "table_label.metadata_label(namespace_summary.enabled ~ ' Enabled'" not in admin_namespace_guides
-        or "table_label.metadata_label(table_label.count_text(administration_control_count, 'Managed Control')"
-        not in admin_summary_oob
+        or "table_label.metadata_label(namespace_summary.enabled ~ ' Enabled'" in admin_namespace_guides
+        or "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace')"
+        not in admin_namespace_guides
+        or 'kubernetes-admin-control-count' in admin_overview_guides + admin_summary_oob
+        or 'id="kubernetes-admin-overview-metric-1"' not in admin_summary_oob
+        or 'id="kubernetes-admin-controls-list" hx-swap-oob="innerHTML"' not in admin_summary_oob
     ):
-        errors.append('Kubernetes Administration must preserve ordinary metadata and scoped operational Guides')
+        errors.append('Kubernetes Administration must preserve nonredundant labels and scoped operational Guides')
     if (
         'Global Reveal Remains Disabled' not in secret_workspace
         or 'KUBERNETES_SECRET_REVEAL_ENABLED=true' not in secret_workspace

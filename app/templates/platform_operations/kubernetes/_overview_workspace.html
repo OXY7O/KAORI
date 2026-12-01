@@ -9,7 +9,6 @@
              aria-label="Kubernetes Administration Coverage Summary">
         {% set overview_posture %}
             <span id="kubernetes-admin-overview-status">{{ table_label.status_indicator_label(administration_status_label, administration_status_tone) }}</span>
-            {{ table_label.metadata_label('Committed State', icon='clipboard-check') }}
         {% endset %}
         {% call operational_section.render(
             'Administration Coverage',
@@ -57,7 +56,6 @@
                 'Configure protected access controls and review their execution requirements.',
                 'kubernetes-admin-controls-heading') }}
         {% set controls_badge %}
-            <span id="kubernetes-admin-control-count">{{ table_label.metadata_label(table_label.count_text(administration_control_count, 'Managed Control'), icon='blocks') }}</span>
             {{ info_tip.render('kubernetes-administration-controls-guide',
                         'Managed Administration Controls',
                         'Read committed Kubernetes Administration configuration without implying live access.',
