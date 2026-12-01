@@ -843,9 +843,12 @@ def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str,
 
 
 def verify_report_storage_backend(
-    backend: ArtifactStorageBackend, backend_name: str, *, publish_readiness: bool = False
+    backend: ArtifactStorageBackend, backend_name: str, *, publish_readiness: bool = False,
+    require_readback: bool = False,
 ) -> dict[str, Any]:
     """Reuse strong verification for isolated candidates without publishing active readiness."""
+    if require_readback and (backend_name != 's3' or publish_readiness):
+        raise ValueError('Readback qualification requires an inactive S3 candidate.')
     test_key = f'reports/storage-verification/{uuid4().hex}.txt'
 
     with NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.txt', delete=False) as temp_file:
@@ -854,6 +857,7 @@ def verify_report_storage_backend(
 
     stored_file: StoredArtifact | None = None
     cleanup_confirmed = False
+    readback_verified = False
     try:
         if backend_name == 's3' and hasattr(backend, 'test_connection'):
             backend.test_connection()  # type: ignore[attr-defined]
@@ -861,12 +865,21 @@ def verify_report_storage_backend(
         stored_file = backend.save_file(source_path=temp_path, object_key=test_key)
         try:
             exists = bool(backend.exists(stored_file.object_key))
+            if exists and require_readback:
+                downloaded_path = backend.build_download_path(stored_file.object_key)
+                try:
+                    expected = temp_path.read_bytes()
+                    with downloaded_path.open('rb') as downloaded:
+                        readback_verified = downloaded.read(len(expected) + 1) == expected
+                finally:
+                    # Candidate uses the S3 download cache, not a retained report.
+                    downloaded_path.unlink(missing_ok=True)
         finally:
             # Cleanup must run even when the existence probe fails.
             backend.delete(stored_file.object_key)
             cleanup_confirmed = not bool(backend.exists(stored_file.object_key))
 
-        verified = exists and cleanup_confirmed
+        verified = exists and cleanup_confirmed and (not require_readback or readback_verified)
         readiness = None
         if publish_readiness:
             readiness = (
@@ -882,6 +895,7 @@ def verify_report_storage_backend(
             'exists_after_upload': exists,
             'cleanup_confirmed': cleanup_confirmed,
             'verified': verified,
+            **({'readback_verified': readback_verified} if require_readback else {}),
             'readiness': readiness,
         }
     except Exception:
