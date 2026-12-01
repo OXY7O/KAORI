@@ -28,8 +28,8 @@ def _deny() -> SecretProviderError:
     return SecretProviderError('Exact internal OpenBao credential scope is unqualified.')
 
 
-def registered_target(provider_id: int, *, archive_server: bool = False) -> OpenBaoInstance:
-    if not local_provider_enabled() and not (archive_server and internal_provider_enabled()):
+def registered_target(provider_id: int, *, archive_server: bool = False, ldap_server: bool = False) -> OpenBaoInstance:
+    if not local_provider_enabled() and not ((archive_server or ldap_server) and internal_provider_enabled()):
         raise _deny()
     row = db.session.execute(
         select(OpenBaoInstance)
@@ -125,4 +125,21 @@ def runtime_token(client: KV2HTTPTransport, token: str, *, policy: str) -> None:
         or data.get('identity_policies') not in (None, [])
         or data.get('renewable') is not False
     ):
+        raise _deny()
+
+
+def publisher_token(client: KV2HTTPTransport, token: str, *, policy: str) -> None:
+    """A bounded revocable service token; no renewal permission is enrolled.
+
+    Native service tokens can advertise renewable even with a fixed maximum
+    lifetime. Admit the actual explicit maximum and exact policy instead of
+    treating that flag as a batch-token invariant.
+    """
+    _verify_inspection_authority(client, token, max_ttl=300)
+    status, response = client._request('/v1/auth/token/lookup-self', token=token)
+    data = response.get('data')
+    if (status != 200 or not isinstance(data, dict) or data.get('policies') != [policy]
+            or data.get('identity_policies') not in (None, []) or data.get('type') != 'service'
+            or type(data.get('explicit_max_ttl')) is not int or not 0 < data['explicit_max_ttl'] <= 300
+            or type(data.get('renewable')) is not bool):
         raise _deny()

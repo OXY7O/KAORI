@@ -122,3 +122,20 @@ def test_native_failure_redacted_without_env_fallback(monkeypatch: pytest.Monkey
         credentials.resolve_service_credential(scope)
 
     assert 'synthetic-sensitive-detail' not in str(error.value)
+
+
+def test_server_ldap_candidate_is_explicit_and_instance_bound(monkeypatch, native):
+    scope = _scope()
+    _selection(monkeypatch)
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_IDP_17_OPENBAO_ROLE_ID', 'kaori-ldap-17-reader-jwt')
+    monkeypatch.setattr(credentials, '_current_scope', Mock(return_value=scope))
+    monkeypatch.delenv('KAORI_LDAP_NATIVE_CANDIDATE', raising=False)
+    with pytest.raises(SecretProviderError):
+        credentials.resolve_service_credential(scope)
+    native.registered_target.assert_not_called()
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_CANDIDATE', 'true')
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_PROVIDER_ID', '18')
+    with pytest.raises(SecretProviderError):
+        credentials.resolve_service_credential(scope)
+    native.registered_target.assert_not_called()

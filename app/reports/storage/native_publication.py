@@ -12,6 +12,7 @@ from uuid import UUID
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
+    publisher_token,
     read_exact_material,
     runtime_token,
 )
@@ -19,10 +20,13 @@ from app.integrations.secrets_management.secrets_pki.providers.report_s3_credent
     qualify_report_s3_credential_payload,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, reader_contract,
+    ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, publisher_policy, reader_contract,
 )
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     qualify_archive_s3_credential_payload,
+)
+from app.access.authentication.identity_provider.credential_material import (
+    IdentityCredentialScope, qualify_identity_service_credential,
 )
 from app.reports.storage.openbao_credentials import DATA_PATH as DATA_PATH, METADATA_PATH as METADATA_PATH
 
@@ -51,6 +55,7 @@ def publish_first_report_material(
     payload: object,
     policy: str = PUBLISH_POLICY,
     scope: str = 'report',
+    identity_scope: IdentityCredentialScope | None = None,
 ) -> ReportPublicationEvidence:
     """CAS-zero create and exact readback; never overwrite an existing path.
 
@@ -61,21 +66,29 @@ def publish_first_report_material(
     invitation to retry, delete a native version, or activate S3.
     """
     try:
-        if scope not in ('report', 'archive'):
+        if scope == 'report' and identity_scope is None:
+            allowed = (PUBLISH_POLICY, REPORT_PUBLISHER_POLICY)
+            qualify = qualify_report_s3_credential_payload
+        elif scope == 'archive' and identity_scope is None:
+            allowed = (ARCHIVE_PUBLISHER_POLICY,)
+            qualify = qualify_archive_s3_credential_payload
+        elif identity_scope is not None and identity_scope.adapter_key == 'ldap' and scope == f'ldap-{identity_scope.provider_id}':
+            allowed = (publisher_policy(scope),)
+            qualify = lambda value: qualify_identity_service_credential(value, scope=identity_scope)
+        else:
             raise ValueError('Invalid publication scope')
-        allowed = (PUBLISH_POLICY, REPORT_PUBLISHER_POLICY) if scope == 'report' else (ARCHIVE_PUBLISHER_POLICY,)
         if str(UUID(cluster_id)) != cluster_id or transport.namespace or not token or policy not in allowed:
             raise ValueError('Invalid publication target')
         _, data_path, metadata_path = reader_contract(scope)
-        qualify = qualify_report_s3_credential_payload if scope == 'report' else qualify_archive_s3_credential_payload
+        verify_token = runtime_token if policy == PUBLISH_POLICY else publisher_token
         pair = qualify(payload)
         _require_current_cluster(transport, cluster_id=cluster_id)
-        runtime_token(transport, token, policy=policy)
+        verify_token(transport, token, policy=policy)
         code, body = transport._request('/v1/' + metadata_path, token=token)
         if code != 404 or body.get('data') is not None:
             raise ValueError('Native storage path is not virgin')
         _require_current_cluster(transport, cluster_id=cluster_id)
-        runtime_token(transport, token, policy=policy)
+        verify_token(transport, token, policy=policy)
     except Exception:
         raise ReportPublicationRejected('Storage publication preflight rejected; no material write attempted.') from None
 
@@ -100,7 +113,7 @@ def publish_first_report_material(
         )
         if actual != pair:
             raise ValueError('Exact readback differs')
-        runtime_token(transport, token, policy=policy)
+        verify_token(transport, token, policy=policy)
         _require_current_cluster(transport, cluster_id=cluster_id)
         return ReportPublicationEvidence(cluster_id=cluster_id, version=1)
     except Exception:

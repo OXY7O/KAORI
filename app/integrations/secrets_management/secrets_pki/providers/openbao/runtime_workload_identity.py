@@ -56,6 +56,7 @@ ARCHIVE_PUBLISHER_FILE = '/run/kaori/archive-publication-identity/publisher.pem'
 REPORT_PUBLISHER_POLICY = 'kaori-report-storage-publish-jwt'
 REPORT_PUBLISHER_ROLE = 'publisher'
 REPORT_PUBLISHER_FILE = '/run/kaori/report-publication-identity/publisher.pem'
+_LDAP_PUBLISHER = re.compile(r'ldap-[1-9][0-9]{0,9}-publisher')
 _READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
 _READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
 _TOKEN_TTL = 300
@@ -76,7 +77,7 @@ def _deny() -> SecretProviderError:
 
 def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
     runtime = authority == _REGISTRATION_AUTHORITY or _READER_AUTHORITY.fullmatch(authority) is not None
-    if (authority not in _POLICIES and authority not in (_CHECKPOINT_AUTHORITY, _REPORT_PUBLISHER_AUTHORITY, _ARCHIVE_PUBLISHER_AUTHORITY) and not runtime) or str(UUID(cluster_id)) != cluster_id:
+    if (authority not in _POLICIES and authority not in (_CHECKPOINT_AUTHORITY, _REPORT_PUBLISHER_AUTHORITY, _ARCHIVE_PUBLISHER_AUTHORITY) and not runtime and _LDAP_PUBLISHER.fullmatch(authority) is None) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
     # shared static-key mount could sign each other's subject claims.
@@ -226,10 +227,19 @@ def reader_workload_enrollment(*, scope: str, cluster_id: str, public_key: rsa.R
     )
 
 
+def publisher_policy(scope: str) -> str:
+    reader_contract(scope)
+    if scope == 'report':
+        return REPORT_PUBLISHER_POLICY
+    if scope == 'archive':
+        return ARCHIVE_PUBLISHER_POLICY
+    return f'kaori-identity-{scope}-publish-jwt'
+
+
 def storage_publisher_enrollment(*, scope: str, cluster_id: str, public_key: rsa.RSAPublicKey) -> WorkloadEnrollment:
-    if scope not in ('report', 'archive') or public_key.key_size != 3072:
+    if public_key.key_size != 3072:
         raise _deny()
-    policy = REPORT_PUBLISHER_POLICY if scope == 'report' else ARCHIVE_PUBLISHER_POLICY
+    policy = publisher_policy(scope)
     base = _enrollment(authority=f'{scope}-publisher', cluster_id=cluster_id,
                        key=public_key, role=REPORT_PUBLISHER_ROLE, policy=policy)
     # Publication, unlike a reader, must confirm individual token revocation.
@@ -285,6 +295,21 @@ def acquire_archive_publisher_token(transport: KV2HTTPTransport, *, cluster_id: 
         raise SecretProviderError('Archive publication workload authentication is unqualified.') from None
 
 
+def acquire_ldap_publisher_token(transport: KV2HTTPTransport, *, cluster_id: str, provider_id: int) -> str:
+    """An explicitly enrolled provider-instance publisher, never an issuer."""
+    try:
+        if type(provider_id) is not int or not 1 <= provider_id <= 2_147_483_647:
+            raise _deny()
+        scope = f'ldap-{provider_id}'
+        return _runtime_login(
+            transport, cluster_id=cluster_id,
+            key=_protected_runtime_key(f'/run/kaori/identity-publication/{provider_id}/publisher.pem'),
+            authority=scope + '-publisher', role=REPORT_PUBLISHER_ROLE, policy=publisher_policy(scope),
+        )
+    except Exception:
+        raise SecretProviderError('LDAP publication workload authentication is unqualified.') from None
+
+
 def _runtime_login(
     transport: KV2HTTPTransport, *, cluster_id: str, key: rsa.RSAPrivateKey,
     authority: str, role: str, policy: str,
@@ -301,15 +326,20 @@ def _runtime_login(
         payload={'role': role, 'jwt': assertion},
     )
     auth = response.get('auth')
+    publisher = authority.endswith('-publisher')
     if (
         code != 200 or not isinstance(auth, dict)
         or auth.get('policies') != [policy]
-        or auth.get('renewable') is not False
+        or (type(auth.get('renewable')) is not bool if publisher else auth.get('renewable') is not False)
         or type(auth.get('lease_duration')) is not int
         or not 0 < auth['lease_duration'] <= _TOKEN_TTL
         or not _printable(auth.get('client_token'))
     ):
         raise _deny()
+    if publisher:
+        from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import publisher_token
+
+        publisher_token(transport, auth['client_token'], policy=policy)
     _require_current_cluster(transport, cluster_id=cluster_id)
     return auth['client_token']
 

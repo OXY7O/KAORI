@@ -147,3 +147,14 @@ def test_report_publisher_is_not_a_runtime_reader(signing_key):
     assert enrollment.mount != identity.reader_workload_enrollment(
         scope='report', cluster_id=CLUSTER, public_key=signing_key.public_key(),
     ).mount
+
+
+def test_ldap_publisher_is_bound_to_exact_instance(signing_key):
+    first = identity.storage_publisher_enrollment(scope='ldap-17', cluster_id=CLUSTER, public_key=signing_key.public_key())
+    second = identity.storage_publisher_enrollment(scope='ldap-18', cluster_id=CLUSTER, public_key=signing_key.public_key())
+    assert first.mount != second.mount
+    assert first.role_config['token_policies'] == ['kaori-identity-ldap-17-publish-jwt']
+    assert first.role_config['token_explicit_max_ttl'] == 300
+    assert identity.reader_contract('ldap-17')[1] == 'kaori-config/data/identity-providers/ldap/17'
+    with pytest.raises(SecretProviderError):
+        identity.publisher_policy('ldap-0')

@@ -304,8 +304,7 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
     the provider enrollment job. The caller must separately qualify delivery.
     """
     from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-        ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, reader_contract, reader_workload_enrollment,
-        storage_publisher_enrollment,
+        publisher_policy, reader_contract, reader_workload_enrollment, storage_publisher_enrollment,
     )
 
     if not isinstance(declarations, list) or not 1 <= len(declarations) <= 32:
@@ -333,12 +332,12 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
         if public in public_keys:
             raise _deny()
         public_keys.add(public)
-        if scope in ('report-publisher', 'archive-publisher'):
+        if scope.endswith('-publisher'):
             if scope in publishers_seen:
                 raise _deny()
             publishers_seen.add(scope)
             domain = scope.removesuffix('-publisher')
-            policy = REPORT_PUBLISHER_POLICY if domain == 'report' else ARCHIVE_PUBLISHER_POLICY
+            policy = publisher_policy(domain)
             _, data_path, metadata_path = reader_contract(domain)
             policies[policy] = _policy(
                 _LOOKUP, (metadata_path, ('read',)), (data_path, ('create', 'read')),

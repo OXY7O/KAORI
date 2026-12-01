@@ -18,6 +18,7 @@ from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import REGISTRATION_JWT_MOUNT
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     acquire_reader_token, reader_role,
 )
@@ -131,7 +132,17 @@ def resolve_service_credential(scope: IdentityCredentialScope) -> IdentityServic
         if _current_scope(scope.provider_id) != scope:
             raise _deny()
         selection = _selection(scope)
-        row = registered_target(selection.store_provider_id)
+        server = os.getenv('APP_ENV') == 'production'
+        if server:
+            if (os.getenv('KAORI_LDAP_NATIVE_CANDIDATE') != 'true'
+                    or scope.adapter_key != 'ldap' or selection.role_id != reader_role(f'ldap-{scope.provider_id}')
+                    or os.getenv('KAORI_LDAP_NATIVE_PROVIDER_ID') != str(scope.provider_id)):
+                raise _deny()
+            row = registered_target(selection.store_provider_id, ldap_server=True)
+            if row.auth_mount != REGISTRATION_JWT_MOUNT or os.getenv('KAORI_LDAP_NATIVE_CLUSTER_ID') != row.cluster_id:
+                raise _deny()
+        else:
+            row = registered_target(selection.store_provider_id)
         policy = f'kaori-identity-{scope.adapter_key}-{scope.provider_id}-read'
         if selection.role_id.endswith('-reader-jwt'):
             reader_scope = f'ldap-{scope.provider_id}'

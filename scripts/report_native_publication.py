@@ -12,6 +12,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao import bo
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, acquire_archive_publisher_token, acquire_report_publisher_token,
+    acquire_ldap_publisher_token, publisher_policy,
 )
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
@@ -19,6 +20,9 @@ from app.integrations.secrets_management.secrets_pki.providers.report_s3_credent
 )
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     SCHEMA as ARCHIVE_SCHEMA, qualify_archive_s3_credential_payload,
+)
+from app.access.authentication.identity_provider.credential_material import (
+    IdentityCredentialScope, qualify_identity_service_credential,
 )
 from app.reports.storage.native_publication import (
     PUBLISH_POLICY,
@@ -95,25 +99,33 @@ def publish_as_operator(
 
 def publish_as_native_workload(
     transport: KV2HTTPTransport, *, cluster_id: str, payload: object, scope: str = 'report',
+    identity_scope: IdentityCredentialScope | None = None,
 ) -> ReportPublicationEvidence:
     """Use a fresh scoped native service token and confirm self-revocation."""
     try:
         require(str(UUID(cluster_id)) == cluster_id and not transport.namespace
                 and transport.endpoint == bootstrap.ENDPOINT)
-        require(scope in ('report', 'archive'))
-        if scope == 'archive':
+        if identity_scope is not None:
+            require(identity_scope.adapter_key == 'ldap' and scope == f'ldap-{identity_scope.provider_id}')
+            qualify_identity_service_credential(payload, scope=identity_scope)
+            token = acquire_ldap_publisher_token(transport, cluster_id=cluster_id, provider_id=identity_scope.provider_id)
+            policy = publisher_policy(scope)
+        elif scope == 'archive':
             qualify_archive_s3_credential_payload(payload)
             token = acquire_archive_publisher_token(transport, cluster_id=cluster_id)
             policy = ARCHIVE_PUBLISHER_POLICY
-        else:
+        elif scope == 'report':
             qualify_report_s3_credential_payload(payload)
             token = acquire_report_publisher_token(transport, cluster_id=cluster_id)
             policy = REPORT_PUBLISHER_POLICY
+        else:
+            raise ValueError('Unsupported publication scope')
     except Exception:
         raise ReportPublicationRejected('Native publisher preflight rejected; no material write attempted.') from None
     try:
         return publish_first_report_material(
             transport, token=token, cluster_id=cluster_id, payload=payload, policy=policy, scope=scope,
+            identity_scope=identity_scope,
         )
     finally:
         try:
