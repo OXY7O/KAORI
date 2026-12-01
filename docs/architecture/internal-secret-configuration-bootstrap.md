@@ -861,6 +861,30 @@ upgrade, general rotation, off-host custody and recovery after a failed
 transaction are not yet admitted. This is a bounded qualification, not
 a production deployment or a replacement for Full Admission.
 
+### Storage configuration UX and backend ownership (#5816)
+
+Both Reports Storage and Data Lifecycle Archive Storage expose independent
+Local and S3-compatible configuration choices using the shared Violet
+provider-choice and form patterns. The configuration view defaults to
+the actual active backend (Local when unconfigured on a fresh installation).
+Selecting a view is GET-only navigation, not an activation or persisted
+backend preference. The S3 view retains the existing encrypted candidate
+save/verify workflow and fresh local authentication, CSRF, exact destination
+and worker checks. The Local view describes the retained-reader requirement
+when S3 is already active. Save and verification redirect to the S3 view.
+
+The maintainer's requested end state is domain-owned UI selection,
+configuration, verification and governed Apply for independent Report and
+Archive backends, defaulting independently to Local on new installations.
+The current deployment-managed backend/target selectors and legacy Archive
+fallback still exist; do not silently change these for an existing estate.
+Durable UI-owned backend and destination authority, bounded outbound target
+admission, safe legacy migration, coordinated consumer activation and
+independent Archive retained-reader recovery are still required. This UI
+increment neither enables arbitrary S3 egress nor exposes an Apply action
+that cannot safely execute. Existing active storage and historical artifacts
+remain unchanged. See #5532, #5609 and #5813.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
