@@ -47,7 +47,7 @@ def test_authentication_security_does_not_mislabel_inactive_mfa_or_captcha() -> 
     assert "prefix='authentication-security'" in template
     assert "hx_target='#authentication-security-page'" in template
     assert "'submenu_tabs': submenu_tabs" in source('app/access/authentication_security/__init__.py')
-    assert 'None, href) for key, label, icon, href in tabs' in source('app/access/authentication_security/__init__.py')
+    assert 'tab_badges.get(key), href) for key, label, icon, href in tabs' in source('app/access/authentication_security/__init__.py')
     assert "'Enforced' if bot_mode == 'always' else 'Not Enabled'" in template
     assert "'Configured' if bot_has_secret and bot_site_key and bot_hostname" in template
     assert 'Cloudflare Siteverify' in template
@@ -74,7 +74,7 @@ def test_authentication_security_submenu_uses_shared_server_route_tabs() -> None
     assert "hx_target='#authentication-security-page'" in template
     assert 'hx-sync="this:replace"' in template
     assert "'submenu_tabs': submenu_tabs" in route
-    assert 'None, href) for key, label, icon, href in tabs' in route
+    assert 'tab_badges.get(key), href) for key, label, icon, href in tabs' in route
     assert route.count("url_for('access.authentication_security.index', tab=key)") == 1
     assert template.count('workspace_tabs.render_navigation(') == 1
 
@@ -169,3 +169,12 @@ def test_selected_tab_is_allowlisted_to_prevent_untrusted_template_selection() -
     assert "return requested if requested in supported else 'overview'" in routes
     for key in ('overview', 'mfa', 'bot', 'login-protection', 'sessions'):
         assert f"('{key}'," in routes
+
+
+def test_security_tab_indicators_use_same_committed_modes_as_page_context() -> None:
+    route = source('app/access/authentication_security/__init__.py')
+    assert 'tab_badges = _security_tab_badges(mfa_mode, bot_mode, lockout_mode)' in route
+    assert "'mfa_policy_mode': mfa_mode" in route
+    assert "'bot_mode': bot_mode" in route
+    assert "'lockout_mode': lockout_mode" in route
+    assert 'tab_badges.get(key)' in route

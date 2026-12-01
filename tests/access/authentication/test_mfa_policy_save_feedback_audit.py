@@ -248,3 +248,22 @@ def test_committed_mfa_event_keeps_actor_policy_delta_and_session_reference(
         assert 'verification_code' not in event.metadata_json
         assert 'totp_secret' not in event.metadata_json
         assert 'recovery_code' not in event.metadata_json
+
+
+@pytest.mark.parametrize(
+    ('mfa', 'bot', 'lockout', 'expected'),
+    [
+        ('disabled', 'disabled', 'disabled', ('Disabled', 'Disabled', 'Disabled')),
+        ('optional', 'always', 'monitor_only', ('Optional', 'Always', 'Monitor Only')),
+        ('required_privileged', 'always', 'enforced', ('Required · Privileged', 'Always', 'Enforced')),
+        ('required_all', 'disabled', 'enforced', ('Required · All Users', 'Disabled', 'Enforced')),
+        ('unknown', 'unknown', 'unknown', ('Unknown', 'Unknown', 'Unknown')),
+    ],
+)
+def test_security_tab_badges_preserve_distinct_committed_policy_modes(
+    mfa: str, bot: str, lockout: str, expected: tuple[str, str, str]
+) -> None:
+    badges = security_routes._security_tab_badges(mfa, bot, lockout)
+    assert (badges['mfa'], badges['bot'], badges['login-protection']) == expected
+    assert 'overview' not in badges
+    assert 'sessions' not in badges
