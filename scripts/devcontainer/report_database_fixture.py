@@ -18,8 +18,9 @@ from app.artifact_storage.database_cutover import candidate_digest, latest_candi
 from app.commands.report_credentials import verify_database_initial, verify_database_runtime
 from app.extensions.db import db
 from app.models.audit import AuditEvent
-from app.models.job import JobExecution
+from app.models.job import JobExecution, JobExecutionSubscriber
 from app.models.report import Report, ReportStorageCandidate
+from app.models.user import User
 from app.platform_operations.jobs.service import mark_job_canceled
 from app.reports.storage.database_candidate import save_candidate
 from app.reports.storage.service import (
@@ -81,7 +82,8 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
 def create_fixture_schema() -> None:
     """Create only required mapped tables and their FK dependencies in the fresh DB."""
     tables = set()
-    pending = [ReportStorageCandidate.__table__, JobExecution.__table__, Report.__table__, AuditEvent.__table__]
+    pending = [ReportStorageCandidate.__table__, JobExecution.__table__, Report.__table__,
+               AuditEvent.__table__, JobExecutionSubscriber.__table__]
     while pending:
         table = pending.pop()
         if table in tables:
@@ -173,27 +175,29 @@ def main() -> None:
             db.session.commit()
             report_id = report.id
             stage = 'CANONICAL_CANDIDATE_TASK'
-            from celery import Celery
+            from scripts.devcontainer.report_database_fixture_worker import configure_celery, workers
 
-            # A local eager task executes the existing task body, not broker/worker delivery.
-            celery = Celery('report-database-fixture', broker='memory://', backend='cache+memory://')
-            celery.conf.update(task_store_eager_result=False)
-            celery.set_current()
-            from app.reports.storage.tasks import verify_report_storage_task
+            celery = configure_celery(app)
+            from app.reports.storage.jobs import enqueue_report_storage_candidate_verification
 
-            job = queued_candidate_job(revision)
-            job_id, task_id = job.id, job.celery_task_id
-            require(task_id is not None)
+            user_id = db.session.execute(User.__table__.insert().values(
+                username='fixture-operator', email='fixture@example.invalid',
+            ).returning(User.id)).scalar_one()
+            db.session.commit()
             row = latest_candidate(ReportStorageCandidate)
             require(row is not None and row.verified_target_digest is None)
-            result = verify_report_storage_task.apply(
-                kwargs={'backend_name': 's3-candidate', 'config_fingerprint': revision,
-                        'requested_by_user_id': None, 'job_execution_id': job_id},
-                task_id=task_id, throw=True,
-            )
-            require(result.successful() and result.result.get('readback_verified') is True)
+            with workers(celery, inputs, 'local', '', ('maintenance',)):
+                dispatched = enqueue_report_storage_candidate_verification(
+                    revision=revision, requested_by_user_id=user_id,
+                )
+                require(dispatched.created and dispatched.job is not None)
+                job_id, task_id = dispatched.job.id, dispatched.job.celery_task_id
+                require(task_id is not None)
+                result = celery.AsyncResult(task_id).get(timeout=90)
+                require(result.get('readback_verified') is True)
             db.session.remove()
             mark(stage)
+            mark('ACTUAL_BROKER_DISPATCH')
             stage = 'CANONICAL_COMMITTED_PROOF'
             proof = candidate_digest('report', revision)
             row = latest_candidate(ReportStorageCandidate)
@@ -232,6 +236,13 @@ def main() -> None:
             db.session.add(historical)
             db.session.commit()
             mark(stage)
+        stage = 'S3_CONSUMER_CONVERGENCE'
+        from scripts.devcontainer.report_database_fixture_worker import verify_consumers
+
+        with make_app(inputs, 's3', revision).app_context() as ctx:
+            verify_consumers(ctx.app, inputs, 's3', revision, proof,
+                             [local_uri, s3_uri], [local_payload, s3_payload])
+            mark(stage)
         stage = 'HISTORICAL_S3_PREFLIGHT_DENIED'
         with make_app(inputs, 'local').app_context():
             require_initial_denial(revision, 'Historical storage estate requires review.')
@@ -246,6 +257,11 @@ def main() -> None:
             for uri, expected in ((local_uri, local_payload), (s3_uri, s3_payload),
                                   (rollback_uri, rollback_payload)):
                 require(build_report_download_path(uri).read_bytes() == expected)
+            mark(stage)
+        stage = 'RETAINED_READER_CONSUMER_CONVERGENCE'
+        with make_app(inputs, 'local', revision).app_context() as ctx:
+            verify_consumers(ctx.app, inputs, 'local', revision, proof,
+                             [local_uri, s3_uri, rollback_uri], [local_payload, s3_payload, rollback_payload])
             mark(stage)
         stage = 'WRONG_REVISION_DENIED'
         wrong = uuid4().hex

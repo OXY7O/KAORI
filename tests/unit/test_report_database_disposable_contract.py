@@ -36,3 +36,10 @@ def test_fixture_requires_canonical_completion_and_initial_preflight():
         'INITIAL_ACTIVATION_PREFLIGHT', 'ACTIVE_JOB_PREFLIGHT_DENIED',
         'HISTORICAL_S3_PREFLIGHT_DENIED',
     } <= set(fixture.MARKERS)
+
+
+def test_fixture_requires_actual_broker_and_separate_consumer_evidence():
+    assert {
+        'ACTUAL_BROKER_DISPATCH', 'S3_CONSUMER_CONVERGENCE',
+        'RETAINED_READER_CONSUMER_CONVERGENCE',
+    } <= set(fixture.MARKERS)

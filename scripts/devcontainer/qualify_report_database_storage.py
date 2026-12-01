@@ -21,10 +21,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PRIVATE = '/tmp/kaori-report-fixture'
 MARKERS = (
     'ENCRYPTED_POSTGRESQL', 'LOCAL_ARTIFACT', 'CANONICAL_CANDIDATE_TASK',
-    'CANONICAL_COMMITTED_PROOF', 'REAL_S3_CANDIDATE_READBACK',
+    'ACTUAL_BROKER_DISPATCH', 'CANONICAL_COMMITTED_PROOF', 'REAL_S3_CANDIDATE_READBACK',
     'INITIAL_ACTIVATION_PREFLIGHT', 'ACTIVE_JOB_PREFLIGHT_DENIED',
     'HISTORICAL_S3_PREFLIGHT_DENIED',
-    'S3_WRITE_AND_LOCAL_READ', 'LOCAL_WRITE_RETAINED_S3_READ', 'WRONG_REVISION_DENIED',
+    'S3_WRITE_AND_LOCAL_READ', 'S3_CONSUMER_CONVERGENCE', 'LOCAL_WRITE_RETAINED_S3_READ',
+    'RETAINED_READER_CONSUMER_CONVERGENCE', 'WRONG_REVISION_DENIED',
     'WRONG_KEYRING_DENIED', 'ARTIFACT_CLEANUP', 'REPORT_DATABASE_ADAPTER_QUALIFICATION',
 )
 
@@ -93,6 +94,7 @@ def main():
     parser.add_argument('--app-image', required=True, help='Trusted local KAORI development image reference/ID')
     parser.add_argument('--postgres-image', required=True, help='Trusted local PostgreSQL 16 image reference/ID')
     parser.add_argument('--s3-image', required=True, help='Trusted local MinIO server image reference/ID')
+    parser.add_argument('--redis-image', required=True, help='Trusted local Redis 7 server image reference/ID')
     args = parser.parse_args()
     stage = 'LOCAL_IMAGES'
     network = None
@@ -102,18 +104,22 @@ def main():
     suffix = uuid4().hex
     name = 'kaori-report-fixture-' + suffix
     try:
-        app_image, postgres_image, s3_image = map(image_id, (args.app_image, args.postgres_image, args.s3_image))
+        app_image, postgres_image, s3_image, redis_image = map(
+            image_id, (args.app_image, args.postgres_image, args.s3_image, args.redis_image),
+        )
         stage = 'TRACKED_SOURCE'
         revision = checked(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']).decode().strip()
         require(re.fullmatch(r'[a-f0-9]{40}', revision) is not None)
         checked(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--',
                  'scripts/devcontainer/qualify_report_database_storage.py',
-                 'scripts/devcontainer/report_database_fixture.py'])
+                 'scripts/devcontainer/report_database_fixture.py',
+                 'scripts/devcontainer/report_database_fixture_worker.py'])
         print('FIXTURE_RUN_ID=' + suffix, flush=True)
         print('FIXTURE_SOURCE_SHA=' + revision, flush=True)
         print('FIXTURE_APP_IMAGE_ID=' + app_image, flush=True)
         print('FIXTURE_POSTGRES_IMAGE_ID=' + postgres_image, flush=True)
         print('FIXTURE_S3_IMAGE_ID=' + s3_image, flush=True)
+        print('FIXTURE_REDIS_IMAGE_ID=' + redis_image, flush=True)
         inputs = {'db_password': secrets.token_hex(24), 'access_key': secrets.token_hex(16),
                   'secret_key': secrets.token_hex(24)}
         stage = 'INTERNAL_NETWORK'
@@ -160,7 +166,10 @@ def main():
             ], s3_image, ['server', '/data', '--certs-dir', '/certs',
                           '--address', ':9000', '--console-address', ':9001'], env=s3_env)
             checked(['docker', 'cp', str(certs), s3 + ':/certs'])
-            checked(['docker', 'start', pg, s3])
+            redis = create('fixture-redis', [
+                '--tmpfs', '/data:rw,nosuid,size=128m',
+            ], redis_image, ['redis-server', '--save', '', '--appendonly', 'no'])
+            checked(['docker', 'start', pg, s3, redis])
             stage = 'ISOLATED_APPLICATION'
             app = create('fixture-app', [
                 '--user', '1000:1000', '--read-only', '--cap-drop', 'ALL',
@@ -184,6 +193,9 @@ def main():
                                         capture_output=True, check=False, timeout=120)
                 require(result.returncode == 0)
             stage = 'PROVIDER_READINESS'
+            await_ready(['docker', 'exec', redis, 'redis-cli', 'ping'])
+            require(checked(['docker', 'exec', redis, 'redis-cli', 'ping']).strip() == b'PONG')
+            require(re.search(rb'v=7\.', checked(['docker', 'exec', redis, 'redis-server', '--version'])) is not None)
             await_ready(['docker', 'exec', pg, 'pg_isready', '-h', '127.0.0.1', '-U', 'fixture', '-d', 'fixture'])
             version = checked(['docker', 'exec', pg, 'postgres', '--version']).decode().strip()
             require(re.search(r'PostgreSQL\) 16\.', version) is not None)
@@ -200,7 +212,7 @@ def main():
             stage = 'ADAPTER_QUALIFICATION'
             result = run(['docker', 'exec', '-i', '-w', PRIVATE + '/source', app,
                           'python', '-m', 'scripts.devcontainer.report_database_fixture'],
-                         data=json.dumps(inputs).encode(), timeout=180)
+                         data=json.dumps(inputs).encode(), timeout=420)
             # Do not print raw application/provider logs. Only known fixed markers.
             lines = result.stdout.decode('utf-8', errors='replace').splitlines()
             for marker in MARKERS:
