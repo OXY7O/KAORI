@@ -384,7 +384,10 @@ def _verify_database_candidate(
         require_candidate_target(revision)
         if candidate_digest('report', revision) != digest:
             raise ReportStorageConfigurationChanged('Candidate target changed.')
-        summary = commit_verified_generation('report', revision, digest, job_execution_id, task_id=task_id)
+        summary = commit_verified_generation(
+            'report', revision, digest, job_execution_id, task_id=task_id,
+            readback_verified=result['readback_verified'],
+        )
         return {'status': 'healthy', **summary}
     except Exception:
         db.session.rollback()
