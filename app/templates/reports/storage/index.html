@@ -106,7 +106,7 @@
             {% if payload.workspace == 'overview' %}
                 <div class="space-y-4 p-5 sm:p-6"
                      data-storage-overview-layout="dense-posture-grid">
-                    {% if database_candidate is defined and database_candidate is not none %}
+                    {% if database_candidate is defined %}
                         {% include 'reports/storage/_database_candidate.html' %}
                     {% endif %}
                     {% if publication_ready %}

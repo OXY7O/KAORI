@@ -30,7 +30,7 @@
         {{ table_label.status_label(lifecycle.storage.status_label, storage_tone, 'database') }}
     </div>
     <div class="space-y-4 p-5 lg:p-6">
-        {% if lifecycle.database_candidate is defined and lifecycle.database_candidate is not none %}
+        {% if lifecycle.database_candidate is defined %}
             {% include 'platform_operations/data_lifecycle/partials/_storage_candidate.html' %}
         {% endif %}
         <section class="border-b border-outline-subtle pb-4"
