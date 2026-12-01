@@ -39,7 +39,7 @@ def test_proof_and_success_share_canonical_commit(monkeypatch, domain: str) -> N
 
     monkeypatch.setattr(jobs, 'mark_job_succeeded', succeed)
     assert cutover.commit_verified_generation(
-        domain, revision, 'digest', 1, task_id='synthetic-task',
+        domain, revision, 'digest', 1, task_id='synthetic-task', readback_verified=domain == 'report',
     )['verified'] is True
     session.get.assert_called_once_with(cutover.JobExecution, 1, with_for_update=True, populate_existing=True)
     latest.assert_called_once_with(cutover._MODELS[domain], lock=True)
@@ -76,8 +76,28 @@ def test_superseded_candidate_never_stages_proof(monkeypatch) -> None:
     succeed = Mock()
     monkeypatch.setattr(jobs, 'mark_job_succeeded', succeed)
     with pytest.raises(ValueError, match='target changed'):
-        cutover.commit_verified_generation('report', revision, 'digest', 1, task_id='synthetic-task')
+        cutover.commit_verified_generation('report', revision, 'digest', 1, task_id='synthetic-task', readback_verified=True)
     assert row.verified_target_digest is None
     assert 'verification_evidence' not in session.get.return_value.payload_json
+    succeed.assert_not_called()
+    session.commit.assert_not_called()
+
+
+def test_report_completion_requires_readback(monkeypatch) -> None:
+    revision = 'a' * 32
+    session = Mock()
+    session.get.return_value = SimpleNamespace(
+        status='running', celery_task_id='synthetic-task', job_type='report_storage',
+        operation='verify_backend', scope_type='report_storage_backend', scope_key='s3-candidate',
+        payload_json={'config_fingerprint': revision},
+    )
+    monkeypatch.setattr(cutover, 'db', SimpleNamespace(session=session))
+    latest = Mock()
+    succeed = Mock()
+    monkeypatch.setattr(cutover, 'latest_candidate', latest)
+    monkeypatch.setattr(jobs, 'mark_job_succeeded', succeed)
+    with pytest.raises(ValueError, match='readback'):
+        cutover.commit_verified_generation('report', revision, 'digest', 1, task_id='synthetic-task')
+    latest.assert_not_called()
     succeed.assert_not_called()
     session.commit.assert_not_called()
