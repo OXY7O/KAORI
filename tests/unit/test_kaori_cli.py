@@ -345,3 +345,14 @@ def test_registration_recovery_requires_explicit_target_and_private_terminal():
     source = (ROOT / 'kaori').read_text()
     assert 'life rotate-registration' in source
     assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in source
+
+def test_primary_migrate_help_is_available_without_docker():
+    result = cli('migrate', '--help')
+    assert result.returncode == 0
+    assert '--check' in result.stdout
+    assert 'primary Development DevContainer' in result.stdout
+
+
+def test_primary_migrate_rejects_isolated_project_selector():
+    result = cli('migrate', '--project', 'kaori-dev-fresh-example')
+    assert result.returncode != 0
