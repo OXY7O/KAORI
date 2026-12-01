@@ -73,3 +73,14 @@ def test_archive_candidate_and_publisher_are_not_normal_runtime_services():
     assert all(m['read_only'] for m in candidate['volumes'])
     assert 'env_file' not in services['native-archive-publisher']
     assert 'compose.archive-candidate.yml' not in (ROOT / 'deploy/server/native-preflight.sh').read_text()
+
+
+def test_archive_active_overlay_mounts_only_archive_reader_consumers():
+    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.archive-active.yml').read_text())['services']
+    assert set(services) == {'web', 'maintenance-worker'}
+    for name, service in services.items():
+        assert service['environment']['KAORI_ARCHIVE_NATIVE_CONSUMER'] == name
+        mounts = {mount['target']: mount for mount in service['volumes']}
+        assert mounts['/run/kaori/archive-openbao/secret-id']['source'].endswith('/' + name + '.secret-id')
+        assert all(mount['read_only'] and not mount['bind']['create_host_path'] for mount in mounts.values())
+        assert len(mounts) == 3

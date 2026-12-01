@@ -68,6 +68,7 @@ record() {
   rm -- "$tmp"
 }
 require_qualified() {
+  [[ ! -e "$KAORI_STATE_DIR/archive-activation-pending" && ! -L "$KAORI_STATE_DIR/archive-activation-pending" ]] || fail 'pending Archive activation; inspect before ordinary lifecycle operations'
   [[ ! -e "$KAORI_STATE_DIR/report-activation-pending" && ! -L "$KAORI_STATE_DIR/report-activation-pending" ]] || fail 'pending Report activation; inspect before any ordinary lifecycle operation'
   [[ ! -e "$KAORI_STATE_DIR/native-upgrade-pending" && ! -L "$KAORI_STATE_DIR/native-upgrade-pending" ]] || fail 'pending upgrade; no ordinary lifecycle action'
   [[ ! -e "$KAORI_STATE_DIR/native-recovery-fence" && ! -L "$KAORI_STATE_DIR/native-recovery-fence" ]] || fail 'source fenced by independent recovery; no activation'
@@ -80,6 +81,9 @@ require_qualified() {
     fail 'qualified release/profile identity mismatch'
   if [[ "$report_active" = true ]]; then
     [[ "$(grep -c "^KAORI_REPORT_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'active Report cluster differs from qualified identity'
+  fi
+  if [[ "$archive_active" = true ]]; then
+    [[ "$(grep -c "^KAORI_ARCHIVE_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'active Archive cluster differs from qualified identity'
   fi
 }
 native() {
@@ -237,11 +241,21 @@ verify_active_report_consumers() {
   done
   echo "NATIVE_REPORT_CONSUMERS=PASS 3/3 ($1)"
 }
+verify_active_archive_consumers() {
+  [[ "$archive_active" = true ]] || return 0
+  local service
+  for service in web maintenance-worker; do
+    "${compose[@]}" exec -T "$service" flask --app run:app archive-credentials-store --action "$1" ||
+      fail "active Archive consumer verification failed: $service"
+  done
+  echo "NATIVE_ARCHIVE_CONSUMERS=PASS 2/2 ($1)"
+}
 verify_before_beat() {
   local attempt
   for attempt in {1..12}; do
     if bash "$SCRIPT_DIR/verify.sh" --native-before-beat "${identity[@]}"; then
       verify_active_report_consumers verify-active
+      verify_active_archive_consumers verify-active
       return 0
     fi
     sleep 3
@@ -254,6 +268,7 @@ verify_all() {
   verify_registration
   bash "$SCRIPT_DIR/verify.sh" --native-candidate "${identity[@]}"
   verify_active_report_consumers verify-runtime
+  verify_active_archive_consumers verify-runtime
 }
 check_virgin() {
   [[ ! -e "$pending" && ! -L "$pending" && ! -e "$qualified" && ! -L "$qualified" ]] ||
@@ -310,6 +325,7 @@ case "$action" in
   --native-report-activate) activate_native_report ;;
   --native-archive-publish) publish_native_archive_candidate ;;
   --native-archive-verify) verify_native_archive_candidate ;;
+  --native-archive-activate) activate_native_archive ;;
   --native-backup) capture_native_checkpoint ;;
   --native-restore) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
@@ -317,7 +333,7 @@ case "$action" in
   --native-rollback) restore_native_checkpoint ;;
   --native-stop-failed-upgrade) stop_failed_native_upgrade ;;
   --native-install)
-    [[ "$report_active" = false ]] || fail 'virgin install must use Local Report profile'
+    [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'

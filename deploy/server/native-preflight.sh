@@ -96,11 +96,27 @@ private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
    "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" &&
    "$(stat -c %u:%a:%h "$KAORI_APP_ENV_FILE")" = 0:600:1 ]] || fail 'unsafe application config'
 # Native Report activation is explicit and independently bound to the existing
-# target profile and protected per-consumer identities. Archive remains Local.
+# target profile and protected per-consumer identities.
 report_active=false
 unset KAORI_REPORT_ACTIVE_DIR KAORI_REPORT_ACTIVE_READER_DIR
+archive_active=false
+unset KAORI_ARCHIVE_ACTIVE_DIR KAORI_ARCHIVE_ACTIVE_READER_DIR
 if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?ARCHIVE_STORAGE_BACKEND[[:space:]]*=[[:space:]]*['\"]?s3(['\"[:space:]#]|$)" "$KAORI_APP_ENV_FILE"; then
-  fail 'native Archive S3 lifecycle is not admitted'
+  [[ "$(grep -c '^ARCHIVE_STORAGE_BACKEND=s3$' "$KAORI_APP_ENV_FILE")" = 1 &&
+     "$(grep -c '^KAORI_ARCHIVE_NATIVE_ACTIVE=true$' "$KAORI_APP_ENV_FILE")" = 1 ]] ||
+    fail 'native Archive S3 lifecycle not admitted; explicit active profile required'
+  export KAORI_ARCHIVE_ACTIVE_DIR="$config_root/archive-active"
+  export KAORI_ARCHIVE_ACTIVE_READER_DIR="$config_root/archive-candidate"
+  [[ -d "$KAORI_ARCHIVE_ACTIVE_READER_DIR" && ! -L "$KAORI_ARCHIVE_ACTIVE_READER_DIR" &&
+     "$(stat -c %u:%a "$KAORI_ARCHIVE_ACTIVE_READER_DIR")" = 0:700 ]] || fail 'private Archive reader directory required'
+  reader_owner="$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")"
+  [[ "$reader_owner" =~ ^[1-9][0-9]*$ ]] || fail 'measured runtime UID required'
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" archive-active-verify "$KAORI_APP_ENV_FILE" \
+    "$KAORI_ARCHIVE_ACTIVE_READER_DIR" "$KAORI_ARCHIVE_ACTIVE_DIR/s3-ca.crt" "$reader_owner" \
+    "$KAORI_ARCHIVE_ACTIVE_DIR/intent.json" >/dev/null || fail 'active Archive configuration or protected delivery differs'
+  archive_active=true
+elif grep -Eq '^[[:space:]]*(export[[:space:]]+)?(KAORI_ARCHIVE_NATIVE_|ARCHIVE_OPENBAO_|ARCHIVE_S3_CREDENTIAL_SOURCE|ARCHIVE_S3_CA_BUNDLE)' "$KAORI_APP_ENV_FILE"; then
+  fail 'unexpected active Archive selectors on Local profile'
 fi
 if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?REPORT_STORAGE_BACKEND[[:space:]]*=[[:space:]]*['\"]?s3(['\"[:space:]#]|$)" "$KAORI_APP_ENV_FILE"; then
   [[ "$(grep -c '^REPORT_STORAGE_BACKEND=s3$' "$KAORI_APP_ENV_FILE")" = 1 &&
@@ -155,6 +171,9 @@ compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
   -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml")
 if [[ "$report_active" = true ]]; then
   compose+=(-f "$SCRIPT_DIR/secret-store/compose.report-active.yml")
+fi
+if [[ "$archive_active" = true ]]; then
+  compose+=(-f "$SCRIPT_DIR/secret-store/compose.archive-active.yml")
 fi
 "${compose[@]}" config --quiet ||
   fail 'native candidate Compose render failed'

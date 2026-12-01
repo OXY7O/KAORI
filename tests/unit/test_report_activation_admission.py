@@ -58,8 +58,12 @@ def test_jwt_readers_compare_public_identity_not_pem_format(tmp_path):
 
 
 def test_active_transition_requires_staged_evidence_and_preserves_old_profile():
-    source = (ROOT / 'deploy/server/native-report-candidate.sh').read_text().split('activate_native_report() {', 1)[1]
-    assert source.index('receipt "$receipt"') < source.index('record "$pending_report"') < source.index('  drain')
-    assert source.index('  drain') < source.index('mv -T -- "$new_profile"')
-    assert source.index('verify_before_beat') < source.index('--force-recreate beat')
-    assert source.index('verify_all') < source.index('report-activation-committed') < source.index('rm -- "$pending_report"')
+    report = (ROOT / 'deploy/server/native-report-candidate.sh').read_text()
+    archive = (ROOT / 'deploy/server/native-archive-candidate.sh').read_text().split('activate_native_archive() {', 1)[1]
+    report_action, transition = report.split('commit_native_storage_activation() {', 1)
+    for action in (report_action.split('activate_native_report() {', 1)[1], archive):
+        assert action.index('receipt "$receipt"') < action.index('commit_native_storage_activation ')
+    assert transition.index('record "$pending_activation"') < transition.index('  drain')
+    assert transition.index('  drain') < transition.index('mv -T -- "$new_profile"')
+    assert transition.index('verify_before_beat') < transition.index('--force-recreate beat')
+    assert transition.index('verify_all') < transition.index('record "$KAORI_STATE_DIR/$domain-activation-committed"') < transition.index('rm -- "$pending_activation"')

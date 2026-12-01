@@ -59,7 +59,7 @@ verify_native_archive_candidate() {
   archive_candidate_context
   local original="$archive_binding" file
   local receipt="$KAORI_STATE_DIR/archive-candidate-verified"
-  [[ ! -e "$receipt" && ! -L "$receipt" ]] || fail 'existing Archive evidence; inspect independently'
+  if [[ -e "$receipt" || -L "$receipt" ]]; then private_checkpoint_file "$receipt"; fi
   confirm 'Verify isolated Archive S3 candidate and independent web/maintenance reader identities'
   archive_candidate_compose
   for file in "${archive_files[@]:0:3}"; do
@@ -69,6 +69,25 @@ verify_native_archive_candidate() {
   done
   archive_candidate_context
   [[ "$archive_binding" = "$original" ]] || fail 'Archive candidate settings or delivery changed'
-  record "$receipt" "$archive_binding $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local refreshed
+  refreshed="$(mktemp "$KAORI_STATE_DIR/.archive-verified.XXXXXXXX")"
+  printf '%s %s\n' "$archive_binding" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$refreshed"
+  chmod 0600 "$refreshed"
+  mv -T -- "$refreshed" "$receipt"
   echo 'ARCHIVE_CANDIDATE_VERIFICATION=PASS; three independent probes; Local remains active'
+}
+
+
+activate_native_archive() {
+  archive_candidate_context
+  local receipt="$KAORI_STATE_DIR/archive-candidate-verified" original="$archive_binding"
+  private_checkpoint_file "$receipt"
+  python3 "$SCRIPT_DIR/report-activation-admission.py" receipt "$receipt" "$archive_binding" ||
+    fail 'Archive candidate evidence stale or changed'
+  confirm 'Activate isolated Archive S3; external writers fenced, historical Local artifacts retained, original reader and CA custody confirmed'
+  archive_candidate_context
+  [[ "$archive_binding" = "$original" ]] || fail 'Archive settings or delivery changed'
+  python3 "$SCRIPT_DIR/report-activation-admission.py" receipt "$receipt" "$archive_binding" ||
+    fail 'Archive candidate evidence expired'
+  commit_native_storage_activation archive "$archive_settings" "$archive_dir" "$archive_ca" "$archive_trust" "$archive_uid" "$archive_binding"
 }
