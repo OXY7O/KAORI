@@ -1390,3 +1390,37 @@ def test_delivery_statistics_share_filtered_read_scope_and_htmx_registry() -> No
     assert 'across all pages' in guide
     assert 'result_count=payload.delivery_pagination.total_items' in delivery
     assert delivery.count("'notification-delivery-registry'") == 3
+
+
+
+def test_channel_lifecycle_indicators_use_unfiltered_posture_and_read_only_boundary() -> None:
+    source = read('app/templates/integrations/delivery/notification_channels/partials/_channels_workspace.html')
+    start = source.index('{% set channel_lifecycle_tabs =')
+    end = source.index('{% set channel_clear_action', start)
+    environment = Environment(autoescape=True)
+    environment.globals['framed_tabs'] = environment.from_string(
+        read('app/templates/components/framed_workspace_tabs.html')
+    ).module
+    environment.globals['url_for'] = lambda _endpoint, **kwargs: '/' + kwargs['channel_lifecycle']
+    template = environment.from_string(source[start:end])
+    for posture in (
+        'Operational', 'Ready', 'Degraded', 'Validation Failed',
+        'Validation Required', 'Disabled', 'Not Configured',
+    ):
+        for lifecycle in ('active', 'retired'):
+            html = template.render(payload={
+                'posture': {'label': posture},
+                'channel_lifecycle': lifecycle,
+                'channel_pagination': {'per_page': 5},
+            })
+            active = html.split('id="notification-channel-lifecycle-active-nav-badge"', 1)[1].split('</span>', 1)[0]
+            archived = html.split('id="notification-channel-lifecycle-retired-nav-badge"', 1)[1].split('</span>', 1)[0]
+            assert f'>{posture}' in active
+            assert '>Read-only' in archived
+            selected = active if lifecycle == 'active' else archived
+            unselected = archived if lifecycle == 'active' else active
+            assert 'bg-kaori-soft' in selected
+            assert 'bg-surface-card text-content-muted' in unselected
+            assert html.count('aria-current="page"') == 1
+            assert 'hx-target="#notification-channel-registry"' in html
+            assert 'hx-select="#notification-channel-registry"' in html

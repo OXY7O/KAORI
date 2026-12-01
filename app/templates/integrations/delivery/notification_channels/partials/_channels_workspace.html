@@ -120,8 +120,8 @@
                  class="{{ integration_ui.section_shell_classes() }}"
                  hx-indicator="#notification-channel-loading">
             {% set channel_lifecycle_tabs = [
-                            ('active', 'Active', 'radio-tower', url_for('notification_channels.index', tab='channels', channel_lifecycle='active', channel_page=1, channel_per_page=payload.channel_pagination.per_page)),
-                            ('retired', 'Archived', 'archive', url_for('notification_channels.index', tab='channels', channel_lifecycle='retired', channel_page=1, channel_per_page=payload.channel_pagination.per_page))
+                            ('active', 'Active', 'radio-tower', url_for('notification_channels.index', tab='channels', channel_lifecycle='active', channel_page=1, channel_per_page=payload.channel_pagination.per_page), payload.posture.label),
+                            ('retired', 'Archived', 'archive', url_for('notification_channels.index', tab='channels', channel_lifecycle='retired', channel_page=1, channel_per_page=payload.channel_pagination.per_page), 'Read-only')
                         ] %}
             {{ framed_tabs.render_navigation(channel_lifecycle_tabs,
                         payload.channel_lifecycle,

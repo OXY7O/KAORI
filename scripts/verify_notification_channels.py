@@ -249,6 +249,8 @@ def main() -> int:
         and 'raise NotificationChannelDeletionBlocked(usage)' in lifecycle,
         'retired channel lifecycle UI': 'framed_tabs.render_navigation(' in channels_template
         and "aria_label='Channel lifecycle views'" in channels_template
+        and 'payload.channel_pagination.per_page), payload.posture.label)' in channels_template
+        and "payload.channel_pagination.per_page), 'Read-only')" in channels_template
         and "hx_target='#notification-channel-registry'" in channels_template
         and "hx_select='#notification-channel-registry'" in channels_template
         and 'hx-indicator="#notification-channel-loading"' in channels_template

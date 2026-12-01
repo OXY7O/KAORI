@@ -776,3 +776,7 @@ upgrade, worker/concurrent DB test or official admission has been inferred
 from source implementation; retain disabled-by-default recovery and explicit
 at-least-once / remote-acknowledgment limitations. Never conflate provider
 Retry-After, channel validation status or human receipt.
+
+## Notification Channel lifecycle semantic indicators (#5740, 2026-12-01)
+
+The Active/Archived framed workspace tabs approved in #2768 / #2770 use the existing optional semantic indicator tuple, matching Access #5718 / #5721. Active displays the canonical, unfiltered committed active-channel posture (`payload.posture.label`), independent of registry filters or pagination; Archived displays `Read-only`, describing terminal lifecycle authority even for an empty archive. Neither indicator is a result count or a live provider probe. Preserve server route/HTMX ownership, shared badge geometry, permission and lifecycle enforcement. Level-3 Navigation remains badge-free per #5728. No additional queries or shared component changes.
