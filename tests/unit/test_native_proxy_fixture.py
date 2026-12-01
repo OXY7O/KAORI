@@ -12,6 +12,8 @@ def test_synthetic_certificate_generation(tmp_path):
     fixture.generate_certificates(tmp_path)
     assert (tmp_path / 'reader.crt').read_bytes() != (tmp_path / 'wrong.crt').read_bytes()
     assert (tmp_path / 'reader.key').read_bytes() != (tmp_path / 'wrong.key').read_bytes()
+    assert (tmp_path / 'reader.crt').read_bytes() != (tmp_path / 'replacement.crt').read_bytes()
+    assert (tmp_path / 'reader.key').read_bytes() != (tmp_path / 'replacement.key').read_bytes()
     assert all((tmp_path / name).is_file() for name in ('ca.crt', 'server.crt', 'server.key'))
 
 
@@ -152,3 +154,18 @@ def test_operator_accessor_is_unique_and_preserves_baseline():
         fixture.observed_accessor(baseline, {'first'})
     with pytest.raises(ValueError, match='OPERATOR_ACCESSOR_AMBIGUOUS'):
         fixture.observed_accessor(baseline, {'root', 'first', 'second'})
+
+
+@pytest.mark.parametrize('returncode,stderr,expected', [
+    (2, b'Code: 403. Errors:', True),
+    (2, b'Code: 503. Errors:', True),
+    (2, b'Code: 400. Errors:', True),
+    (2, b'Code: 500. Errors:', True),
+    (0, b'Code: 403. Errors:', False),
+    (2, b'Code: 4030. Errors:', False),
+    (2, b'Code: 404. Errors:', False),
+    (2, b'connection refused', False),
+    (2, b'unknown flag', False),
+])
+def test_interrupted_replacement_requires_http_failure(returncode, stderr, expected):
+    assert fixture.interrupted_replacement_denied(returncode, stderr) is expected
