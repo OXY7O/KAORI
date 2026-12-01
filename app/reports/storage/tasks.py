@@ -264,10 +264,12 @@ def verify_report_storage_task(
         'verification_mode': 'write_confirm_delete',
         'size_bytes': int(result.get('size_bytes') or 0),
         'exists_after_upload': bool(result.get('exists_after_upload')),
+        **({'readback_verified': True} if result.get('readback_verified') is True else {}),
     }
     _store_verification_evidence(
         job_execution_id=job_execution_id,
-        evidence={'failure_class': None, 'verified': True},
+        evidence={'failure_class': None, 'verified': True,
+                  **({'readback_verified': True} if result.get('readback_verified') is True else {})},
     )
     lifecycle.succeed(
         result_type='report_storage_verification',
