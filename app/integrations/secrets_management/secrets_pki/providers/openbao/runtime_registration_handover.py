@@ -89,6 +89,7 @@ def rotate_workload_registration(
     prior_ref: str,
     prior_accessor: str,
     execution_budget: timedelta,
+    qualification_rotate: bool = False,
 ) -> RegistrationHandover | None:
     """Replace the existing encrypted row after exact independent native proof.
 
@@ -131,10 +132,17 @@ def rotate_workload_registration(
             scope='registration', cluster_id=cluster_id, expected={'registration': prior_ref},
             now=datetime.now(UTC), execution_budget=execution_budget,
         )
-        if plan.mode == 'not_due':
+        if plan.mode == 'not_due' and not qualification_rotate:
             db.session.rollback()
             return None
-        if plan.mode != 'overlap_candidate':
+        # Explicit isolated qualification may replace a healthy generation early.
+        # It never overrides unknown/expired/insufficient overlap evidence.
+        if plan.mode not in ('overlap_candidate', 'not_due'):
+            raise _deny()
+        if qualification_rotate and (
+            os.getenv('KAORI_REGISTRATION_WORKLOAD_CANDIDATE') != 'true'
+            or not os.getenv('KAORI_DEV_SESSION_NAMESPACE', '').startswith('kaori-dev-fresh-')
+        ):
             raise _deny()
         row = _registered(cluster_id, lock=True)
         if row is None or row.integration_instance_id != provider_id or not hmac.compare_digest(
@@ -377,7 +385,10 @@ def enroll_registration(*, root: Path, cluster_id: str, token: str) -> int:
                 os.close(fd)
 
 
-def registration_cycle(*, root: Path, cluster_id: str, provider_id: int, execution_budget: timedelta) -> CycleResult:
+def registration_cycle(
+    *, root: Path, cluster_id: str, provider_id: int, execution_budget: timedelta,
+    qualification_rotate: bool = False,
+) -> CycleResult:
     """Connect canonical handover and finalization without issuing twice.
 
     A retained pending slot ALWAYS has precedence over a new issue request.
@@ -390,12 +401,13 @@ def registration_cycle(*, root: Path, cluster_id: str, provider_id: int, executi
         fd = _open_root(root, cluster_id)
         active = read_active_registration(fd, cluster_id=cluster_id, provider_id=provider_id)
         if _exists(fd, 'registration.pending'):
+            # A qualification request never issues another successor while pending.
             state = finalize_registration_rotation(root=root, cluster_id=cluster_id, provider_id=provider_id)
             return CycleResult('registration', state)
         result = rotate_workload_registration(
             root=root, cluster_id=cluster_id, provider_id=provider_id,
             prior_ref=active['delivery_ref'], prior_accessor=active['accessor'],
-            execution_budget=execution_budget,
+            execution_budget=execution_budget, qualification_rotate=qualification_rotate,
         )
         if result is None:
             return CycleResult('registration', 'not_due')

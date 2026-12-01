@@ -49,6 +49,7 @@ Options for local lifecycle:
   --to SHA        Exact reviewed descendant source SHA (upgrade only)
   --service NAME   Required for logs (one runtime service)
   --tail N         1-1000 log lines (default: 100; logs only)
+  --qualification-rotate  Early replacement on an isolated target (registration-cycle only; explicit confirmation)
 
 Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
 
@@ -169,6 +170,7 @@ checkpoint_path=''
 upgrade_sha=''
 log_service=''
 log_tail=100
+qualification_rotate=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) [[ $# -ge 2 && "$2" != --* && "$project_explicit" = false ]] || abort 'supply one project'; project_name="$2"; project_explicit=true; shift 2 ;;
@@ -176,6 +178,7 @@ while [[ $# -gt 0 ]]; do
     --to) [[ "$command_name" = upgrade && $# -ge 2 && "$2" =~ ^[0-9a-f]{40}$ && -z "$upgrade_sha" ]] || abort 'upgrade requires one exact target SHA'; upgrade_sha="$2"; shift 2 ;;
     --checkpoint) [[ "$command_name" = restore && $# -ge 2 && "$2" = /* && -z "$checkpoint_path" ]] || abort 'supply one absolute restore checkpoint path'; checkpoint_path="$2"; shift 2 ;;
     --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
+    --qualification-rotate) [[ "$command_name" = registration-cycle && "$qualification_rotate" = false ]] || abort 'qualification rotation is registration-cycle-only'; qualification_rotate=true; shift ;;
     --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
     *) abort 'unknown option' ;;
   esac
@@ -217,6 +220,8 @@ if [[ "$command_name" = registration-cycle || "$command_name" = registration-sta
   [[ "$project_explicit" = true ]] || abort 'explicit isolated project required'
   if [[ "$command_name" = registration-status ]]; then
     life registration-workload-status
+  elif [[ "$qualification_rotate" = true ]]; then
+    life registration-workload-cycle --qualification-rotate
   else
     life registration-workload-cycle
   fi

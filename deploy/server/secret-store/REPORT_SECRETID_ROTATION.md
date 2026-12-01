@@ -218,6 +218,15 @@ On an independently installed exact clean native Linux
 ./kaori registration-cycle --project kaori-dev-fresh-qualification
 ```
 
+For actual replacement qualification only, an operator can run
+`./kaori registration-cycle --project kaori-dev-fresh-qualification --qualification-rotate`.
+This explicitly requests early overlap replacement on the isolated target,
+without altering native TTL or clock. Unknown, expired or insufficient
+prior overlap still blocks. Follow with ordinary noninteractive cycle calls
+to reconcile retirement and after the actual residual service-token maximum;
+never replay early replacement while a pending generation exists. A normal
+scheduler invokes only the ordinary cycle, never this qualification flag.
+
 The first command requires an explicit private terminal and transient native
 enrollment authority. The next two use the dedicated one-shot operator job,
 exact installed workspace image and protected keys. The status command

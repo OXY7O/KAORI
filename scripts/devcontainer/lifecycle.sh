@@ -550,6 +550,12 @@ except Exception:
     fi
     ;;
   registration-workload-enroll|registration-workload-cycle|registration-workload-status)
+    qualification=false
+    if [[ "$action" = registration-workload-cycle && $# -eq 1 && "$1" = --qualification-rotate ]]; then
+      [[ -t 0 && -t 1 ]] || abort 'private qualification terminal required'
+      qualification=true
+      shift
+    fi
     [[ $# -eq 0 ]] || abort 'registration workload action takes no additional arguments'
     require_same_source
     verify_peer_inactive
@@ -603,6 +609,9 @@ except Exception:
     elif [[ "$action" = registration-workload-status ]]; then
       "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
         --cluster-id "$cluster_id" --status
+    elif [[ "$qualification" = true ]]; then
+      "${compose[@]}" run --rm --no-deps --no-build --pull never native-registration-workload \
+        --cluster-id "$cluster_id" --qualification-rotate
     else
       "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
         --cluster-id "$cluster_id"

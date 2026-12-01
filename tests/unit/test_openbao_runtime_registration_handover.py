@@ -136,3 +136,32 @@ def test_lifetime_status_fences_pending(candidate):
     ) == 'unknown'
     issuer.issue.assert_not_called()
     session.commit.assert_not_called()
+
+
+def test_qualification_replacement_preserves_overlap(candidate, monkeypatch):
+    args, issuer, session, _ = candidate
+    now = datetime.now(UTC)
+    handover.observe_runtime_expiry.return_value = RuntimeExpiryObservation(
+        'registration', CLUSTER, REF, now, now + timedelta(hours=12),
+    )
+    monkeypatch.setenv('KAORI_REGISTRATION_WORKLOAD_CANDIDATE', 'true')
+    monkeypatch.setenv('KAORI_DEV_SESSION_NAMESPACE', 'kaori-dev-fresh-fixture')
+    result = handover.rotate_workload_registration(**args, qualification_rotate=True)
+    assert result.provider_id == 12
+    issuer.issue.assert_called_once()
+    session.commit.assert_called_once()
+
+
+@pytest.mark.parametrize('remaining_hours', [-1, 1])
+def test_qualification_never_overrides_unsafe_prior(candidate, monkeypatch, remaining_hours):
+    args, issuer, session, _ = candidate
+    now = datetime.now(UTC)
+    handover.observe_runtime_expiry.return_value = RuntimeExpiryObservation(
+        'registration', CLUSTER, REF, now, now + timedelta(hours=remaining_hours),
+    )
+    monkeypatch.setenv('KAORI_REGISTRATION_WORKLOAD_CANDIDATE', 'true')
+    monkeypatch.setenv('KAORI_DEV_SESSION_NAMESPACE', 'kaori-dev-fresh-fixture')
+    with pytest.raises(ValueError, match='reconcile pending custody'):
+        handover.rotate_workload_registration(**args, qualification_rotate=True)
+    issuer.issue.assert_not_called()
+    session.commit.assert_not_called()

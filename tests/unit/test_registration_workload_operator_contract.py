@@ -51,3 +51,12 @@ def test_existing_cli_exposes_readonly_observation_and_noninteractive_cycle():
     assert 'life registration-workload-status' in doctor
     assert 'life registration-workload-cycle' not in doctor
     assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in doctor
+
+
+def test_early_qualification_is_explicit_and_not_scheduler_default():
+    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    cli = (ROOT / 'kaori').read_text()
+    assert 'private qualification terminal required' in script
+    assert '--cluster-id "$cluster_id" --qualification-rotate' in script
+    assert 'life registration-workload-cycle --qualification-rotate' in cli
+    assert 'qualification rotation is registration-cycle-only' in cli

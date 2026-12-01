@@ -219,8 +219,9 @@ def rotate_internal_openbao_registration(cluster_id: str, server_recovery: bool)
 @click.option('--cluster-id', required=True)
 @click.option('--enroll', is_flag=True, help='One-time explicit enrollment and initial receipt adoption.')
 @click.option('--status', is_flag=True, help='Observe lifetime without issuance or receipt mutation.')
+@click.option('--qualification-rotate', is_flag=True, help='Explicit early replacement on a disposable target.')
 @with_appcontext
-def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool) -> None:
+def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool, qualification_rotate: bool) -> None:
     import re
     from datetime import timedelta
     from pathlib import Path
@@ -242,8 +243,8 @@ def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool)
         raise click.ClickException('Explicit isolated registration workload candidate required.')
     _internal_endpoint()
     root = Path('/run/kaori/registration-state')
-    if enroll and status:
-        raise click.ClickException('Choose enrollment or observation, not both.')
+    if sum((enroll, status, qualification_rotate)) > 1:
+        raise click.ClickException('Choose enrollment, observation or qualification replacement.')
     try:
         if enroll:
             if click.prompt(f'Confirm isolated target {target}') != target:
@@ -264,9 +265,11 @@ def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool)
             )
             click.echo(f'REGISTRATION_LIFETIME={lifetime.upper()}')
             return
+        if qualification_rotate and click.prompt(f'Confirm early replacement on isolated target {target}') != target:
+            raise ValueError
         state = registration_cycle(
             root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
-            execution_budget=timedelta(hours=1),
+            execution_budget=timedelta(hours=1), qualification_rotate=qualification_rotate,
         )
         click.echo(f'REGISTRATION_WORKLOAD_CYCLE={state.state}')
     except Exception:
