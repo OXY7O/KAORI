@@ -129,3 +129,32 @@ def test_data_lifecycle_final_lock_is_release_gated() -> None:
         ROOT / 'docs/design/audits/KAORI_PLATFORM_OPERATIONS_DATA_LIFECYCLE_FINAL_LOCK_V1_2_AUDIT_2026_08_08.md'
     ).exists()
     assert 'verify_data_lifecycle_final_lock.py' in read('scripts/quality_gate.sh')
+
+
+
+def test_lifecycle_tab_indicators_and_archive_title_guides_use_existing_authority() -> None:
+    from jinja2 import Environment
+
+    index = (ROOT / 'app/templates/platform_operations/data_lifecycle/index.html').read_text(encoding='utf-8')
+    history = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_history.html').read_text(
+        encoding='utf-8'
+    )
+    storage = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage.html').read_text(
+        encoding='utf-8'
+    )
+    for template in (index, history, storage):
+        Environment().parse(template)
+    tabs = index.split('{% set lifecycle_tabs =', 1)[1].split('%}', 1)[0]
+    assert "lifecycle.enabled_domain_count ~ ' Enabled'" in tabs
+    assert "lifecycle.failed_archive_total ~ ' Attention' if lifecycle.failed_archive_total else none" in tabs
+    assert "tab='storage'))" in tabs
+    assert 'lifecycle.storage' not in tabs
+    assert 'history_pagination' not in tabs
+    assert "table_label.metadata_label(table_label.count_text(pager.total, 'Archive'), icon='list-filter')" in history
+    assert "table_label.metadata_label('Storage Contract', icon='hard-drive')" in storage
+    for name, template in (('history', history), ('storage', storage)):
+        assert template.count(f"info_tip.render('data-lifecycle-archive-{name}-guide'") == 1
+        assert "variant='guide'" in template
+        assert "placement='right'" in template
+    assert "table_label.status_label(lifecycle.storage.status_label, storage_tone, 'database')" in storage
+    assert 'info_tip.render(' not in index
