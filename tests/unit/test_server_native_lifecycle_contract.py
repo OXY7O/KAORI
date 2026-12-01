@@ -1,5 +1,8 @@
-"""Source-only native server orchestration boundaries."""
+"""Native server orchestration boundaries."""
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / 'deploy/server'
@@ -90,3 +93,33 @@ def test_report_database_preparation_reuses_locked_checkpoint_and_keeps_fence():
     assert 'mv -T' not in prepare and 'up -d' not in prepare
     start = lifecycle.split('  --native-start)', 1)[1].split('  --native-stop)', 1)[0]
     assert start.index('invalidate_latest_checkpoint') < start.index('start postgres redis')
+
+
+@pytest.mark.parametrize(('output', 'command_status', 'accepted'), [
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, True),
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'c' * 32 + ' proof=' + 'b' * 64, 0, False),
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=invalid', 0, False),
+    ('extra output\\nREPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, False),
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 1, False),
+])
+def test_database_initial_proof_requires_exact_success_marker(output, command_status, accepted):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+source "$1"
+report_database_revision="$2"
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+# Pass synthetic output via positional parameters; actual CLI is never invoked.
+fake_cli() { printf '%s\\n' "$fixture_output"; return "$fixture_status"; }
+fixture_output="$3"
+fixture_status="$4"
+report_database_initial_proof fake_cli
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), 'a' * 32, output, str(command_status),
+    ], capture_output=True, text=True, check=False)
+    if accepted:
+        assert result.returncode == 0
+        assert result.stdout.strip() == 'b' * 64
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+        assert output not in result.stderr
