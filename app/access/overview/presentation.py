@@ -78,22 +78,19 @@ def _permission_supporting_text(summary: dict[str, Any]) -> str:
             f'{summary["drift_count"]} permission contract(s) differ from the code-owned registry; '
             'run the explicit RBAC convergence workflow after review.'
         )
+    mappings = summary['role_mappings']
+    unused = summary['unused_contracts']
     return (
-        f'{summary["role_mappings"]} role-permission mapping(s); '
-        f'{summary["unused_contracts"]} canonical permission contract(s) currently unassigned.'
+        f'{mappings} role-permission mapping{"s" if mappings != 1 else ""}; '
+        f'{unused} unassigned contract{"s" if unused != 1 else ""}.'
     )
 
 
 def _activity_supporting_text(summary: dict[str, Any]) -> str:
-    if summary['attention_24h']:
-        return (
-            f'{summary["attention_24h"]} warning/error event(s) in the Notification-backed Activity Register '
-            'during the last 24 hours.'
-        )
-    return (
-        'No warning/error events in the Notification-backed Activity Register during the last 24 hours; '
-        'other administrative evidence sources remain separate.'
-    )
+    count = summary['attention_24h']
+    if not count:
+        return 'No Activity Register warning/error events · 24h.'
+    return f'{count} Activity Register warning/error event{"s" if count != 1 else ""} · 24h.'
 
 
 def build_access_overview() -> dict[str, Any]:
@@ -246,7 +243,7 @@ def build_access_overview() -> dict[str, Any]:
                 'key': 'activity-audit',
                 'label': 'Activity Audit',
                 'description': (
-                    'Notification-backed administrative and authentication activity; other sources remain separate.'
+                    'Notification-backed activity; other sources remain separate.'
                 ),
                 'icon': 'history',
                 'status_label': activity['posture_label'],
