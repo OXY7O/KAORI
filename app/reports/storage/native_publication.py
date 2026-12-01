@@ -18,7 +18,12 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     qualify_report_s3_credential_payload,
 )
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import REPORT_PUBLISHER_POLICY
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, reader_contract,
+)
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
+    qualify_archive_s3_credential_payload,
+)
 from app.reports.storage.openbao_credentials import DATA_PATH, METADATA_PATH
 
 PUBLISH_POLICY = 'kaori-report-storage-publish'
@@ -45,6 +50,7 @@ def publish_first_report_material(
     cluster_id: str,
     payload: object,
     policy: str = PUBLISH_POLICY,
+    scope: str = 'report',
 ) -> ReportPublicationEvidence:
     """CAS-zero create and exact readback; never overwrite an existing path.
 
@@ -55,22 +61,27 @@ def publish_first_report_material(
     invitation to retry, delete a native version, or activate S3.
     """
     try:
-        if str(UUID(cluster_id)) != cluster_id or transport.namespace or not token or policy not in (PUBLISH_POLICY, REPORT_PUBLISHER_POLICY):
+        if scope not in ('report', 'archive'):
+            raise ValueError('Invalid publication scope')
+        allowed = (PUBLISH_POLICY, REPORT_PUBLISHER_POLICY) if scope == 'report' else (ARCHIVE_PUBLISHER_POLICY,)
+        if str(UUID(cluster_id)) != cluster_id or transport.namespace or not token or policy not in allowed:
             raise ValueError('Invalid publication target')
-        pair = qualify_report_s3_credential_payload(payload)
+        _, data_path, metadata_path = reader_contract(scope)
+        qualify = qualify_report_s3_credential_payload if scope == 'report' else qualify_archive_s3_credential_payload
+        pair = qualify(payload)
         _require_current_cluster(transport, cluster_id=cluster_id)
         runtime_token(transport, token, policy=policy)
-        code, body = transport._request('/v1/' + METADATA_PATH, token=token)
+        code, body = transport._request('/v1/' + metadata_path, token=token)
         if code != 404 or body.get('data') is not None:
-            raise ValueError('Report native path is not virgin')
+            raise ValueError('Native storage path is not virgin')
         _require_current_cluster(transport, cluster_id=cluster_id)
         runtime_token(transport, token, policy=policy)
     except Exception:
-        raise ReportPublicationRejected('Report publication preflight rejected; no material write attempted.') from None
+        raise ReportPublicationRejected('Storage publication preflight rejected; no material write attempted.') from None
 
     try:
         code, body = transport._request(
-            '/v1/' + DATA_PATH,
+            '/v1/' + data_path,
             method='POST',
             token=token,
             payload={'options': {'cas': 0}, 'data': payload},
@@ -83,9 +94,9 @@ def publish_first_report_material(
             token,
             1,
             cluster_id,
-            data_path=DATA_PATH,
-            metadata_path=METADATA_PATH,
-            qualify=qualify_report_s3_credential_payload,
+            data_path=data_path,
+            metadata_path=metadata_path,
+            qualify=qualify,
         )
         if actual != pair:
             raise ValueError('Exact readback differs')
@@ -94,5 +105,5 @@ def publish_first_report_material(
         return ReportPublicationEvidence(cluster_id=cluster_id, version=1)
     except Exception:
         raise ReportPublicationUncertain(
-            'Report publication attempted; preserve native state, do not retry or activate.'
+            'Storage publication attempted; preserve native state, do not retry or activate.'
         ) from None

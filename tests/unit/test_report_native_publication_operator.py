@@ -75,3 +75,19 @@ def test_native_publication_unconfirmed_retirement_blocks_success(client, monkey
     client._request.side_effect = [(200, {})]
     with pytest.raises(publication.ReportPublicationUncertain, match='retirement not confirmed'):
         operator.publish_as_native_workload(client, cluster_id=CLUSTER, payload=PAIR)
+
+
+def test_archive_native_publication_never_uses_report_publisher(client, monkeypatch):
+    from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import SCHEMA as ARCHIVE_SCHEMA
+
+    archive = Mock(return_value='archive-writer')
+    report = Mock(side_effect=AssertionError('cross-scope publisher'))
+    monkeypatch.setattr(operator, 'acquire_archive_publisher_token', archive)
+    monkeypatch.setattr(operator, 'acquire_report_publisher_token', report)
+    client._request.side_effect = [(403, {})]
+    assert operator.publish_as_native_workload(client, cluster_id=CLUSTER,
+        payload={**PAIR, 'schema': ARCHIVE_SCHEMA}, scope='archive').version == 1
+    archive.assert_called_once_with(client, cluster_id=CLUSTER)
+    report.assert_not_called()
+    assert operator.publish_first_report_material.call_args.kwargs['policy'] == operator.ARCHIVE_PUBLISHER_POLICY
+    assert operator.publish_first_report_material.call_args.kwargs['scope'] == 'archive'

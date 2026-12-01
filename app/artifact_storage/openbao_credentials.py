@@ -15,6 +15,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     OpenBaoClient,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import REGISTRATION_JWT_MOUNT, local_provider_enabled
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     acquire_reader_token, reader_role,
 )
@@ -80,7 +81,16 @@ def resolve_runtime_credentials() -> ArchiveS3CredentialMaterial:
         provider_id, version = selector()
         role_id = os.environ['ARCHIVE_OPENBAO_ROLE_ID']
         path = os.environ['ARCHIVE_OPENBAO_SECRET_ID_FILE']
-        row = registered_target(provider_id)
+        if local_provider_enabled():
+            row = registered_target(provider_id)
+        else:
+            if (os.getenv('KAORI_ARCHIVE_NATIVE_CANDIDATE') != 'true'
+                    or role_id != reader_role('archive') or path != '/run/kaori/archive-openbao/secret-id'
+                    or current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 's3'):
+                raise _deny()
+            row = registered_target(provider_id, archive_candidate=True)
+            if row.auth_mount != REGISTRATION_JWT_MOUNT:
+                raise _deny()
         if role_id == reader_role('archive'):
             client, token = acquire_reader_token(
                 endpoint=row.endpoint, cluster_id=row.cluster_id, scope='archive', identity_file=path,

@@ -148,3 +148,14 @@ def test_archive_config_never_exposes_report_fallback_in_provider_mode(monkeypat
     assert _archive_legacy_credentials() == (None, None)
     monkeypatch.setenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
     assert _archive_legacy_credentials() == ('report-access', 'report-secret')
+
+
+def test_archive_server_without_explicit_candidate_denies_before_provider_lookup(archive_app, monkeypatch):
+    _archive_source(monkeypatch)
+    monkeypatch.setattr(openbao_credentials, 'local_provider_enabled', lambda: False)
+    target = Mock()
+    monkeypatch.setattr(openbao_credentials, 'registered_target', target)
+    monkeypatch.delenv('KAORI_ARCHIVE_NATIVE_CANDIDATE', raising=False)
+    with archive_app.app_context(), pytest.raises(SecretProviderError):
+        openbao_credentials.resolve_runtime_credentials()
+    target.assert_not_called()

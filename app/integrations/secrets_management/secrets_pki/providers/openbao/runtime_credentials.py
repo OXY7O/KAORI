@@ -16,6 +16,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    internal_provider_enabled,
     local_provider_enabled,
     verify_health,
 )
@@ -27,8 +28,8 @@ def _deny() -> SecretProviderError:
     return SecretProviderError('Exact internal OpenBao credential scope is unqualified.')
 
 
-def registered_target(provider_id: int) -> OpenBaoInstance:
-    if not local_provider_enabled():
+def registered_target(provider_id: int, *, archive_candidate: bool = False) -> OpenBaoInstance:
+    if not local_provider_enabled() and not (archive_candidate and internal_provider_enabled()):
         raise _deny()
     row = db.session.execute(
         select(OpenBaoInstance)

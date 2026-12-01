@@ -11,11 +11,14 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import K
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    REPORT_PUBLISHER_POLICY, acquire_report_publisher_token,
+    ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, acquire_archive_publisher_token, acquire_report_publisher_token,
 )
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
     qualify_report_s3_credential_payload,
+)
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
+    SCHEMA as ARCHIVE_SCHEMA, qualify_archive_s3_credential_payload,
 )
 from app.reports.storage.native_publication import (
     PUBLISH_POLICY,
@@ -91,19 +94,26 @@ def publish_as_operator(
 
 
 def publish_as_native_workload(
-    transport: KV2HTTPTransport, *, cluster_id: str, payload: object,
+    transport: KV2HTTPTransport, *, cluster_id: str, payload: object, scope: str = 'report',
 ) -> ReportPublicationEvidence:
     """Use a fresh scoped native service token and confirm self-revocation."""
     try:
         require(str(UUID(cluster_id)) == cluster_id and not transport.namespace
                 and transport.endpoint == bootstrap.ENDPOINT)
-        qualify_report_s3_credential_payload(payload)
-        token = acquire_report_publisher_token(transport, cluster_id=cluster_id)
+        require(scope in ('report', 'archive'))
+        if scope == 'archive':
+            qualify_archive_s3_credential_payload(payload)
+            token = acquire_archive_publisher_token(transport, cluster_id=cluster_id)
+            policy = ARCHIVE_PUBLISHER_POLICY
+        else:
+            qualify_report_s3_credential_payload(payload)
+            token = acquire_report_publisher_token(transport, cluster_id=cluster_id)
+            policy = REPORT_PUBLISHER_POLICY
     except Exception:
         raise ReportPublicationRejected('Native publisher preflight rejected; no material write attempted.') from None
     try:
         return publish_first_report_material(
-            transport, token=token, cluster_id=cluster_id, payload=payload, policy=REPORT_PUBLISHER_POLICY,
+            transport, token=token, cluster_id=cluster_id, payload=payload, policy=policy, scope=scope,
         )
     finally:
         try:
@@ -121,7 +131,9 @@ def main() -> None:
     try:
         require(len(sys.argv) in (2, 3) and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)))
         legacy = len(sys.argv) == 3 and sys.argv[2] == '--legacy-root'
-        require(len(sys.argv) == 2 or legacy)
+        archive = len(sys.argv) == 3 and sys.argv[2] == '--archive'
+        require(len(sys.argv) == 2 or legacy or archive)
+        scope = 'archive' if archive else 'report'
         cluster_id = sys.argv[1]
         require(str(UUID(cluster_id)) == cluster_id)
         environment = os.getenv('APP_ENV')
@@ -139,18 +151,20 @@ def main() -> None:
         if legacy:
             root = getpass('Transient independent operator root token: ')
             verify_policy(transport, root, cluster_id)
-        payload = {'schema': SCHEMA, 'access_key_id': getpass('Report S3 access key: '),
-                   'secret_access_key': getpass('Report S3 secret key: ')}
-        require(input('Type PUBLISH to create the virgin Report path: ') == 'PUBLISH')
+        label = scope.title()
+        payload = {'schema': ARCHIVE_SCHEMA if archive else SCHEMA,
+                   'access_key_id': getpass(f'{label} S3 access key: '),
+                   'secret_access_key': getpass(f'{label} S3 secret key: ')}
+        require(input(f'Type PUBLISH to create the virgin {label} path: ') == 'PUBLISH')
         if legacy:
             result = publish_as_operator(transport, root=root, cluster_id=cluster_id, payload=payload)
         else:
-            result = publish_as_native_workload(transport, cluster_id=cluster_id, payload=payload)
+            result = publish_as_native_workload(transport, cluster_id=cluster_id, payload=payload, scope=scope)
     except (ReportPublicationRejected, ReportPublicationUncertain) as error:
         raise SystemExit(str(error)) from None
     except Exception:
         raise SystemExit('ABORT: Report operator input or authority rejected; inspect prerequisites.') from None
-    print(f'REPORT_NATIVE_PUBLICATION=PASS; cluster={result.cluster_id}; version={result.version}; writer retired; not activated')
+    print(f'{scope.upper()}_NATIVE_PUBLICATION=PASS; cluster={result.cluster_id}; version={result.version}; writer retired; not activated')
 
 
 if __name__ == '__main__':

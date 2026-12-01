@@ -50,6 +50,9 @@ CHECKPOINT_POLICY = 'kaori-startup-checkpoint-read'
 CHECKPOINT_MOUNT = 'kaori-runtime-checkpoint-reader-jwt'
 _CHECKPOINT_AUTHORITY = 'checkpoint-reader'
 _REPORT_PUBLISHER_AUTHORITY = 'report-publisher'
+_ARCHIVE_PUBLISHER_AUTHORITY = 'archive-publisher'
+ARCHIVE_PUBLISHER_POLICY = 'kaori-archive-storage-publish-jwt'
+ARCHIVE_PUBLISHER_FILE = '/run/kaori/archive-publication-identity/publisher.pem'
 REPORT_PUBLISHER_POLICY = 'kaori-report-storage-publish-jwt'
 REPORT_PUBLISHER_ROLE = 'publisher'
 REPORT_PUBLISHER_FILE = '/run/kaori/report-publication-identity/publisher.pem'
@@ -73,7 +76,7 @@ def _deny() -> SecretProviderError:
 
 def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
     runtime = authority == _REGISTRATION_AUTHORITY or _READER_AUTHORITY.fullmatch(authority) is not None
-    if (authority not in _POLICIES and authority not in (_CHECKPOINT_AUTHORITY, _REPORT_PUBLISHER_AUTHORITY) and not runtime) or str(UUID(cluster_id)) != cluster_id:
+    if (authority not in _POLICIES and authority not in (_CHECKPOINT_AUTHORITY, _REPORT_PUBLISHER_AUTHORITY, _ARCHIVE_PUBLISHER_AUTHORITY) and not runtime) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
     # shared static-key mount could sign each other's subject claims.
@@ -223,15 +226,20 @@ def reader_workload_enrollment(*, scope: str, cluster_id: str, public_key: rsa.R
     )
 
 
-def report_publisher_enrollment(*, cluster_id: str, public_key: rsa.RSAPublicKey) -> WorkloadEnrollment:
-    if public_key.key_size != 3072:
+def storage_publisher_enrollment(*, scope: str, cluster_id: str, public_key: rsa.RSAPublicKey) -> WorkloadEnrollment:
+    if scope not in ('report', 'archive') or public_key.key_size != 3072:
         raise _deny()
-    base = _enrollment(authority=_REPORT_PUBLISHER_AUTHORITY, cluster_id=cluster_id,
-                       key=public_key, role=REPORT_PUBLISHER_ROLE, policy=REPORT_PUBLISHER_POLICY)
+    policy = REPORT_PUBLISHER_POLICY if scope == 'report' else ARCHIVE_PUBLISHER_POLICY
+    base = _enrollment(authority=f'{scope}-publisher', cluster_id=cluster_id,
+                       key=public_key, role=REPORT_PUBLISHER_ROLE, policy=policy)
     # Publication, unlike a reader, must confirm individual token revocation.
     return WorkloadEnrollment(base.mount, base.role, base.config, {
         **base.role_config, 'token_type': 'service', 'token_explicit_max_ttl': _TOKEN_TTL,
     })
+
+
+def report_publisher_enrollment(*, cluster_id: str, public_key: rsa.RSAPublicKey) -> WorkloadEnrollment:
+    return storage_publisher_enrollment(scope='report', cluster_id=cluster_id, public_key=public_key)
 
 
 def _protected_runtime_key(identity_file: str) -> rsa.RSAPrivateKey:
@@ -265,6 +273,16 @@ def acquire_report_publisher_token(transport: KV2HTTPTransport, *, cluster_id: s
         )
     except Exception:
         raise SecretProviderError('Report publication workload authentication is unqualified.') from None
+
+
+def acquire_archive_publisher_token(transport: KV2HTTPTransport, *, cluster_id: str) -> str:
+    try:
+        return _runtime_login(
+            transport, cluster_id=cluster_id, key=_protected_runtime_key(ARCHIVE_PUBLISHER_FILE),
+            authority=_ARCHIVE_PUBLISHER_AUTHORITY, role=REPORT_PUBLISHER_ROLE, policy=ARCHIVE_PUBLISHER_POLICY,
+        )
+    except Exception:
+        raise SecretProviderError('Archive publication workload authentication is unqualified.') from None
 
 
 def _runtime_login(
