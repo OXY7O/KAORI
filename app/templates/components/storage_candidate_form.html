@@ -3,118 +3,210 @@
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/table_label.html" as table_label %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
-<section class="rounded-xl border border-outline-subtle bg-surface-elevated p-4"
+{% set active_backend = candidate_active_backend|default('unknown', true) %}
+{% set selected_backend = candidate_selected_backend if candidate_selected_backend in ['local', 's3'] else active_backend %}
+<section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
          aria-labelledby="{{ candidate_title_id }}">
-    {% set active_backend = candidate_active_backend|default('unknown', true) %}
-    {% set selected_backend = candidate_selected_backend if candidate_selected_backend in ['local', 's3'] else active_backend %}
-    <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-            <h3 id="{{ candidate_title_id }}" class="text-base font-semibold text-content-primary">Storage Configuration</h3>
-            <p class="mt-1 text-sm leading-5 text-content-secondary">Choose a backend to review or configure. The active backend changes only through an admitted storage transition.</p>
+    <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle px-4 py-4 sm:px-5">
+        <div class="flex min-w-0 items-start gap-3">
+            {{ integration_ui.palette_icon('database-cog', 'brand', size='lg') }}
+            <div class="min-w-0">
+                <h3 id="{{ candidate_title_id }}" class="text-base font-semibold text-content-primary">Storage Configuration</h3>
+                <p class="mt-1 text-sm leading-5 text-content-secondary">Select a backend to review its settings and verification requirements.</p>
+            </div>
         </div>
         {{ table_label.status_label('Active: ' ~ ('Local' if active_backend == 'local' else ('S3-compatible' if active_backend == 's3' else 'Unknown')), 'info') }}
-    </div>
-    <nav class="mt-4 grid gap-3 sm:grid-cols-2" aria-label="Storage configuration backend">
-        {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'KAORI-managed persistent storage. Default for new installations.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'Configure a dedicated endpoint, bucket, and encrypted credential pair.', candidate_s3_url)] %}
-            <article class="flex min-w-0 flex-col rounded-xl border p-4 {{ 'border-kaori-primary bg-kaori-soft' if selected_backend == key else 'border-outline-subtle bg-surface-card' }}"
-                     data-storage-configuration-choice="{{ key }}">
-                <div class="flex min-w-0 items-start gap-3">
+    </header>
+    <div class="space-y-4 p-4 sm:p-5">
+        <nav class="grid gap-3 sm:grid-cols-2" aria-label="Storage configuration backend">
+            {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'KAORI-managed persistent storage.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'External object storage endpoint.', candidate_s3_url)] %}
+                <a href="{{ href }}"
+                   {% if selected_backend == key %}aria-current="true"{% endif %}
+                   data-storage-configuration-choice="{{ key }}"
+                   class="flex min-w-0 items-start gap-3 rounded-xl border p-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus {{ 'border-kaori-primary bg-kaori-soft' if selected_backend == key else 'border-outline-default bg-surface-card hover:border-outline-strong hover:bg-surface-hover' }}">
                     {{ integration_ui.palette_icon(icon, 'brand', size='lg') }}
                     <div class="min-w-0 flex-1">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <h4 class="text-sm font-semibold text-content-primary">{{ label }}</h4>
+                        <span class="flex flex-wrap items-center gap-2">
+                            <span class="text-sm font-semibold text-content-primary">{{ label }}</span>
                             {% if active_backend == key %}{{ table_label.status_label('Active', 'normal') }}{% endif %}
-                        </div>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">{{ description }}</p>
+                        </span>
+                        <span class="mt-1 block text-xs leading-5 text-content-secondary">{{ description }}</span>
                     </div>
-                </div>
-                <a href="{{ href }}" {% if selected_backend == key %}aria-current="true"{% endif %}
-                   class="mt-3 {{ action_button.classes('soft' if selected_backend == key else 'secondary') }}">
-                    {{ 'Selected for configuration' if selected_backend == key else ('Review Local' if key == 'local' else 'Configure S3') }}
+                    <i data-lucide="{{ 'circle-check' if selected_backend == key else 'circle' }}"
+                       class="mt-0.5 h-5 w-5 shrink-0 {{ 'text-kaori-primary dark:text-kaori-accent' if selected_backend == key else 'text-content-muted' }}"
+                       aria-hidden="true"></i>
                 </a>
-            </article>
-        {% endfor %}
-    </nav>
-    {% if selected_backend == 'local' %}
-        {% if active_backend == 'local' %}
-            <p class="mt-4 text-sm text-content-secondary">Local storage is active. No S3 credentials are required for Local writes. Existing historical S3 reader requirements remain separate.</p>
-        {% else %}
-            {{ operational_callout.render("Local Transition Required", "Switching writes to Local requires an admitted transition. Preserve access to historical S3 artifacts; this selection does not change active storage.", icon="shield-check", tone="info", extra_classes="mt-4") }}
-        {% endif %}
-    {% elif selected_backend == 's3' %}
-        <div class="mt-4 border-t border-outline-subtle pt-4">
-            <h4 class="text-sm font-semibold text-content-primary">{{ candidate_title }}</h4>
-            <p class="mt-1 text-xs leading-5 text-content-muted">{{ candidate_description }}</p>
-            {% if database_candidate is none %}
-                {{ operational_callout.render("Configuration unavailable", "KAORI could not load the saved S3 configuration. Reload after checking database readiness. Saving and verification are disabled; active storage remains unchanged.", icon="triangle-alert", tone="warning", extra_classes="mt-3") }}
-            {% else %}
-                <p class="mt-2 text-sm font-medium text-content-primary">{{ database_candidate.status }}</p>
-                {% if database_candidate.selected_revision %}
-                    <p class="mt-1 text-xs text-content-muted">Active database revision: {{ database_candidate.selected_revision }}</p>
-                {% endif %}
-                {% if database_candidate.revision %}
-                    <p class="mt-1 text-xs text-content-muted">Candidate revision: {{ database_candidate.revision }}</p>
-                {% endif %}
-                {% if candidate_editable %}
-                    <form method="post" action="{{ candidate_save_url }}"
-                          autocomplete="off" class="mt-4 space-y-3">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
-                        <div class="grid gap-3 sm:grid-cols-2">
-                            {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Prefix', candidate_prefix_placeholder)] %}
-                                <label class="block">
-                                    {{ form_field.label_row(label) }}
-                                    <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}"
-                                           placeholder="{{ placeholder }}" {% if name != 'prefix' %}required{% endif %}
-                                           class="{{ form_field.input_classes() }}">
-                                </label>
-                            {% endfor %}
-                            <label class="block">
-                                {{ form_field.label_row("Addressing Style") }}
-                                <select name="force_path_style" class="{{ form_field.input_classes() }}">
-                                    <option value="false" {% if not database_candidate.force_path_style %}selected{% endif %}>Virtual-hosted</option>
-                                    <option value="true" {% if database_candidate.force_path_style %}selected{% endif %}>Path style</option>
-                                </select>
-                            </label>
-                            <label class="block">
-                                {{ form_field.label_row("S3 Access Key") }}
-                                <input type="password" name="access_key_id" required autocomplete="new-password"
-                                       class="{{ form_field.input_classes() }}">
-                            </label>
-                            <label class="block">
-                                {{ form_field.label_row("S3 Secret Key") }}
-                                <input type="password" name="secret_access_key" required autocomplete="new-password"
-                                       class="{{ form_field.input_classes() }}">
-                            </label>
-                            <label class="block">
-                                {{ form_field.label_row("Current KAORI Password") }}
-                                <input type="password" name="current_password" required autocomplete="current-password"
-                                       class="{{ form_field.input_classes() }}">
-                            </label>
-                        </div>
-                        <button type="submit" class="{{ action_button.classes('primary') }}">Save Candidate</button>
-                    </form>
-                    {% if database_candidate.revision and database_candidate.target_approved %}
-                        <form method="post" action="{{ candidate_verify_url }}"
-                              autocomplete="off" class="mt-4 space-y-3 border-t border-outline-subtle pt-4">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
-                            <label class="block">
-                                {{ form_field.label_row("Current KAORI Password") }}
-                                <input type="password" name="current_password" required autocomplete="current-password"
-                                       class="{{ form_field.input_classes() }}">
-                            </label>
-                            <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Candidate</button>
-                        </form>
-                    {% elif database_candidate.revision %}
-                        <p class="mt-2 text-xs text-content-muted">{{ candidate_approval_message }}</p>
+            {% endfor %}
+        </nav>
+        {% if selected_backend == 'local' %}
+            <section class="rounded-lg border border-outline-subtle" aria-label="Local Storage Configuration">
+                <header class="border-b border-outline-subtle px-4 py-3">
+                    <h4 class="text-sm font-semibold text-content-primary">Local Storage Configuration</h4>
+                    <p class="mt-1 text-xs leading-5 text-content-muted">Persistent filesystem storage with no external S3 credentials.</p>
+                </header>
+                <dl class="grid gap-3 px-4 py-4 sm:grid-cols-2 xl:grid-cols-3">
+                    <div class="min-w-0">
+                        <dt class="text-xs text-content-muted">Storage Ownership</dt>
+                        <dd class="mt-1 text-sm font-semibold text-content-primary">KAORI-managed</dd>
+                    </div>
+                    <div class="min-w-0">
+                        <dt class="text-xs text-content-muted">Persistent Location</dt>
+                        <dd class="mt-1 break-all text-sm font-semibold text-content-primary">{{ candidate_local_location|default('Managed deployment volume', true) }}</dd>
+                    </div>
+                    <div class="min-w-0">
+                        <dt class="text-xs text-content-muted">External Credentials</dt>
+                        <dd class="mt-1 text-sm font-semibold text-content-primary">Not required</dd>
+                    </div>
+                </dl>
+                <div class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle px-4 py-3">
+                    <div class="min-w-0">
+                        <p class="text-xs font-semibold text-content-primary">Local Storage Verification</p>
+                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ candidate_local_readiness|default('Independent Local verification is not yet available.', true) }}</p>
+                    </div>
+                    {% if active_backend == 'local' and candidate_local_verify_href is defined %}
+                        <a href="{{ candidate_local_verify_href }}" class="{{ action_button.classes('secondary') }}">
+                            <i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>
+                            {{ candidate_local_verify_label }}
+                        </a>
                     {% endif %}
-                {% else %}
-                    <p class="mt-2 text-xs text-content-muted">Fresh local administrator authentication is required to change or verify a candidate. Sign out from the account menu and sign in again with a local account, then reopen Configure S3.</p>
-                {% endif %}
+                </div>
+            </section>
+            {% if active_backend != 'local' %}
+                {{ operational_callout.render("Local Transition Required", "Local activation is not available yet. Existing S3 writes and historical readers remain unchanged.", icon="shield-check", tone="info") }}
             {% endif %}
-        </div>
-    {% else %}
-        {{ operational_callout.render("Storage Configuration Unavailable", "The active backend could not be identified. Choose a configuration to review; no backend is changed.", icon="triangle-alert", tone="warning", extra_classes="mt-4") }}
-    {% endif %}
+        {% elif selected_backend == 's3' %}
+            <section class="rounded-lg border border-outline-subtle" aria-label="S3 Storage Configuration">
+                <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle px-4 py-3">
+                    <div class="min-w-0">
+                        <h4 class="text-sm font-semibold text-content-primary">S3 Storage Configuration</h4>
+                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ candidate_description }}</p>
+                    </div>
+                    {% if database_candidate is not none %}
+                        {{ table_label.status_label('Saved' if database_candidate.revision else 'Not configured', 'info' if database_candidate.revision else 'warning') }}
+                    {% endif %}
+                </header>
+                <div class="space-y-4 p-4">
+                    {% if database_candidate is none %}
+                        {{ operational_callout.render("Configuration unavailable", "Saved configuration could not be loaded. Reload after checking database readiness. Active storage remains unchanged.", icon="triangle-alert", tone="warning") }}
+                    {% else %}
+                        {% if not candidate_editable %}
+                            {{ operational_callout.render("Authentication Required", "Configuration is read-only. Sign out from the account menu and sign in again with a fresh local account to save or verify.", icon="lock-keyhole", tone="warning") }}
+                        {% endif %}
+                        {% if candidate_editable %}
+                            <form method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-4">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                        {% endif %}
+                        <fieldset class="min-w-0 space-y-4" {% if not candidate_editable %}disabled{% endif %}>
+                            <legend class="sr-only">S3 destination and access</legend>
+                            <div>
+                                <p class="text-xs font-semibold text-content-primary">Destination</p>
+                                <div class="mt-2 grid gap-x-4 gap-y-3 sm:grid-cols-2">
+                                    {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Object Prefix', candidate_prefix_placeholder)] %}
+                                        <label class="block min-w-0 {{ 'sm:col-span-2' if name == 'endpoint_url' else '' }}">
+                                            {{ form_field.label_row(label) }}
+                                            <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}"
+                                                   placeholder="{{ placeholder }}" {% if name != 'prefix' %}required{% endif %}
+                                                   class="{{ form_field.input_classes() }}">
+                                        </label>
+                                    {% endfor %}
+                                    <label class="block min-w-0">
+                                        {{ form_field.label_row("Addressing Style") }}
+                                        <select name="force_path_style" class="{{ form_field.select_classes() }}">
+                                            <option value="false" {% if not database_candidate.force_path_style %}selected{% endif %}>Virtual-hosted</option>
+                                            <option value="true" {% if database_candidate.force_path_style %}selected{% endif %}>Path style</option>
+                                        </select>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="border-t border-outline-subtle pt-3">
+                                <p class="text-xs font-semibold text-content-primary">Access Credentials</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">Enter both keys to save a new encrypted revision. Saved credentials are never displayed.</p>
+                                <div class="mt-2 grid gap-3 sm:grid-cols-2">
+                                    <label class="block min-w-0">
+                                        {{ form_field.label_row("S3 Access Key") }}
+                                        <input type="password" {% if candidate_editable %}name="access_key_id" required{% endif %} autocomplete="new-password"
+                                               class="{{ form_field.input_classes() }}">
+                                    </label>
+                                    <label class="block min-w-0">
+                                        {{ form_field.label_row("S3 Secret Key") }}
+                                        <input type="password" {% if candidate_editable %}name="secret_access_key" required{% endif %} autocomplete="new-password"
+                                               class="{{ form_field.input_classes() }}">
+                                    </label>
+                                </div>
+                            </div>
+                        </fieldset>
+                        {% if candidate_editable %}
+                                <div class="grid items-end gap-3 border-t border-outline-subtle pt-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                                    <label class="block min-w-0">
+                                        {{ form_field.label_row("Current KAORI Password") }}
+                                        <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                    </label>
+                                    <button type="submit" class="{{ action_button.classes('primary') }}">
+                                        <i data-lucide="save" class="h-4 w-4" aria-hidden="true"></i>
+                                        Save Configuration
+                                    </button>
+                                </div>
+                            </form>
+                        {% endif %}
+                    {% endif %}
+                </div>
+            </section>
+            {% if database_candidate is not none %}
+                {% set verification_status = database_candidate.status %}
+                {% set verification_running = verification_status in ['Queued', 'Verifying'] %}
+                {% set verification_tone = 'normal' if verification_status in ['Verified candidate', 'Synthetic candidate verified'] else ('info' if verification_running else 'warning') %}
+                <section class="rounded-lg border border-outline-subtle" aria-label="S3 Configuration Verification">
+                    <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle px-4 py-3">
+                        <div class="min-w-0">
+                            <h4 class="text-sm font-semibold text-content-primary">Storage Verification</h4>
+                            <p class="mt-1 text-xs leading-5 text-content-muted">Worker-generated evidence for the saved S3 revision, not the active backend.</p>
+                        </div>
+                        <span role="status">{{ table_label.status_label(verification_status, verification_tone) }}</span>
+                    </header>
+                    <div class="space-y-3 p-4">
+                        {% if database_candidate.revision %}
+                            <dl class="grid gap-3 sm:grid-cols-2">
+                                <div class="min-w-0">
+                                    <dt class="text-xs text-content-muted">Saved Revision</dt>
+                                    <dd class="mt-1 break-all font-mono text-xs font-semibold text-content-primary">{{ database_candidate.revision }}</dd>
+                                </div>
+                                <div class="min-w-0">
+                                    <dt class="text-xs text-content-muted">Active Database Revision</dt>
+                                    <dd class="mt-1 break-all font-mono text-xs font-semibold text-content-primary">{{ database_candidate.selected_revision or 'None' }}</dd>
+                                </div>
+                            </dl>
+                            {% if not database_candidate.target_approved %}
+                                {{ operational_callout.render("Target Approval Required", candidate_approval_message, icon="shield-alert", tone="warning") }}
+                            {% elif verification_running %}
+                                <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">
+                                    <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
+                                    Refresh Verification
+                                </a>
+                            {% elif candidate_editable %}
+                                <form method="post" action="{{ candidate_verify_url }}" autocomplete="off"
+                                      class="grid items-end gap-3 border-t border-outline-subtle pt-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                                    <label class="block min-w-0">
+                                        {{ form_field.label_row("Current KAORI Password") }}
+                                        <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                    </label>
+                                    <button type="submit" class="{{ action_button.classes('secondary') }}">
+                                        <i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>
+                                        Verify Configuration
+                                    </button>
+                                </form>
+                            {% endif %}
+                        {% else %}
+                            <p class="text-sm text-content-secondary">Save the S3 configuration before requesting verification.</p>
+                        {% endif %}
+                    </div>
+                </section>
+            {% endif %}
+            {{ operational_callout.render("Backend Activation", "Saving or verifying configuration does not activate it. Backend transition is not available from this workspace yet.", icon="shield-check", tone="info") }}
+        {% else %}
+            {{ operational_callout.render("Storage Configuration Unavailable", "The active backend could not be identified. Choose a configuration to review; no backend is changed.", icon="triangle-alert", tone="warning") }}
+        {% endif %}
+    </div>
 </section>

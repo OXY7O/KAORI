@@ -5,8 +5,11 @@
 {% set candidate_local_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='local') %}
 {% set candidate_s3_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3') %}
 {% set candidate_title_id = 'archive-database-candidate-title' %}
-{% set candidate_title = 'Archive S3 Configuration Candidate' %}
-{% set candidate_description = 'Save an independent encrypted pair and verify synthetic data and manifest from the maintenance worker. Active storage and historical artifacts remain unchanged.' %}
+{% set candidate_local_location = lifecycle.storage.location if candidate_active_backend == 'local' else none %}
+{% set candidate_local_readiness = lifecycle.storage.status_label if candidate_active_backend == 'local' else 'Local is not active; verification requires a separate transition.' %}
+{% set candidate_local_verify_href = url_for('platform_operations.data_lifecycle.index', tab='history') %}
+{% set candidate_local_verify_label = 'View Archive Evidence' %}
+{% set candidate_description = 'Configure an independent Archive S3 destination and encrypted access credentials.' %}
 {% set candidate_save_url = url_for('platform_operations.data_lifecycle.save_storage_candidate') %}
 {% set candidate_verify_url = url_for('platform_operations.data_lifecycle.verify_storage_candidate') %}
 {% set candidate_bucket_placeholder = 'kaori-archives' %}
