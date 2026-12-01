@@ -173,13 +173,13 @@ def test_kubernetes_admin_controls_heading_is_inside_shared_card() -> None:
 
     # The approved section header (title, short copy and dynamic badge) belongs
     # INSIDE the shared Operational Section Card, not above a second shell.
-    start = overview.index("'Managed Administration Controls',")
+    start = overview.index("'Managed Administration Controls',", overview.index('{% endset %}', overview.index('{% set controls_badge %}')))
     description = overview.index('Manage Secret Reveal prerequisites and Namespace access policies.', start)
     badge = overview.index('header_badge=controls_badge', description)
     contents = overview.index('id="kubernetes-admin-controls-list"', badge)
     close = overview.index('{% endcall %}', contents)
     assert start < description < badge < contents < close
-    assert overview.count("'Managed Administration Controls'") == 2  # Title + aria-label
+    assert overview.count("'Managed Administration Controls'") == 3  # Title + aria-label + Guide title
     assert "body_classes='p-0'" in overview[start:contents]
     assert 'kubernetes-admin-controls-title' not in overview
     assert "'Administration Coverage'," in overview
