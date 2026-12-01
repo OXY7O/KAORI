@@ -12,6 +12,7 @@ from flask_wtf.csrf import validate_csrf
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.access.rbac.decorators import permission_required
+from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -242,13 +243,15 @@ def verify_storage_candidate() -> ResponseReturnValue:
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid verification input.')
         revision = request.form['revision']
+        target_bound = stage_candidate_target('archive', revision)
         require_candidate_target(revision)
         actor_id = actor.id
         stage_operational_activity(
             user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
             title='Archive S3 candidate verification requested',
             message='Synthetic checksum verification requested; retention and historical artifacts are unchanged.',
-            metadata={'revision': revision, 'outcome': 'verification_requested'},
+            metadata={'revision': revision, 'outcome': 'verification_requested',
+                      'target_authority_committed': target_bound},
         )
         db.session.commit()
         job, created = enqueue_canonical_job(

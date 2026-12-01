@@ -10,6 +10,7 @@ from werkzeug.exceptions import HTTPException
 from app.access.rbac.decorators import permission_required
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
+from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -303,6 +304,7 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid candidate verification input')
         revision = request.form['revision']
+        target_bound = stage_candidate_target('report', revision)
         require_candidate_target(revision)
         actor_id = actor.id
         # Release the user lock before canonical job dispatch.
@@ -310,7 +312,8 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
             user_id=actor_id, event_type='report_storage_database_candidate',
             status='info', title='Report S3 candidate verification requested',
             message='Worker verification requested for an inactive candidate.',
-            metadata={'revision': revision, 'outcome': 'verification_requested'},
+            metadata={'revision': revision, 'outcome': 'verification_requested',
+                      'target_authority_committed': target_bound},
         )
         db.session.commit()
         outcome = enqueue_report_storage_candidate_verification(revision=revision, requested_by_user_id=actor_id)
