@@ -183,6 +183,10 @@ List pages remain metadata-first and must never treat a reachable backend plus r
 
 Registry's generic scope filter includes active IntegrationInstance Registry options through `get_active_registry_options()`, alongside Kubernetes and Object Storage. Each persisted report's immutable scope label snapshot remains authoritative for historical presentation even when an integration is unavailable; absent snapshots use a safe Registry Integration ID fallback without per-row provider or IntegrationInstance lookups. Registry rows/detail display `Artifact Registry` / `Integration Scope`, not Kubernetes/namespace metadata. Scope filters remain server-side committed SQL.
 
+### Templates presentation (#5770)
+
+Template Governance Posture follows the compact Schedules metric geometry, with a dynamic ordinary indicator count, full-width KPI helpers, concise governance copy and independent source-owned catalog and customization status. Template Management is a shared external section introduction outside the registry HTMX boundary; Template Registry retains its filtered Results count and contextual ownership/contract Guide. The shared filter layout continues to fill wrapped rows. Catalog coverage, template lifecycle, permissions, forms, filters and pagination remain unchanged. Executable checks and browser Visual QA remain required.
+
 ### Report Templates POST type/status admission (#1561)
 
 Custom Template create and update preserve the submitted report type and lifecycle status until catalog validation. Unknown/missing type or status is rejected before database mutation and cannot be normalized into a different Analytics contract or draft template. UI form defaults remain distinct from submitted values; only the canonical Reports catalog determines supported types.
