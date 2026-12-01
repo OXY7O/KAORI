@@ -1,7 +1,7 @@
 {% import "components/framed_workspace_tabs.html" as framed_tabs %}
 {% set identity_workspace_tabs = [
-    ('providers', 'Provider Registry', 'blocks', url_for('identity_providers.index', tab='providers')),
-    ('directory', 'Directory Provisioning', 'contact-round', url_for('identity_providers.index', tab='directory'))
+    ('providers', 'Provider Registry', 'blocks', url_for('identity_providers.index', tab='providers'), summary.posture_label),
+    ('directory', 'Directory Provisioning', 'contact-round', url_for('identity_providers.index', tab='directory'), 'Registered' if summary.directory > 0 else 'Not Configured')
 ] %}
 {{ framed_tabs.render_navigation(identity_workspace_tabs,
 active_tab,

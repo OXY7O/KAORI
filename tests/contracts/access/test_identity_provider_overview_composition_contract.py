@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from jinja2 import Environment
+import pytest
+from jinja2 import Environment, FileSystemLoader
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -208,3 +209,31 @@ def test_directory_authorization_owner_keeps_provider_local_boundary_concise() -
     assert 'summary.directory' in directory
     assert "current_user.has_permission('identity_providers.provision')" in directory
     assert 'whitespace-nowrap' not in directory
+
+
+@pytest.mark.parametrize(
+    ('posture', 'directory_count', 'directory_badge'),
+    [
+        ('Not Configured', 0, 'Not Configured'),
+        ('Drafts', 1, 'Registered'),
+        ('Configured', 1, 'Registered'),
+        ('Enabled', 2, 'Registered'),
+        ('Review Required', 1, 'Registered'),
+        ('Enabled', 0, 'Not Configured'),
+    ],
+)
+def test_identity_provider_tab_indicators_use_unfiltered_registration_scope(
+    posture: str, directory_count: int, directory_badge: str
+) -> None:
+    environment = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    environment.globals['url_for'] = lambda endpoint, **kwargs: f"/{endpoint}?tab={kwargs['tab']}"
+    html = environment.get_template('access/identity_providers/partials/_tabs.html').render(
+        active_tab='providers',
+        summary={'posture_label': posture, 'directory': directory_count, 'matching': 0},
+    )
+    provider = html.split('id="identity-provider-workspace-providers-nav-badge"', 1)[1].split('</span>', 1)[0]
+    directory = html.split('id="identity-provider-workspace-directory-nav-badge"', 1)[1].split('</span>', 1)[0]
+    assert provider.endswith(f'>{posture}')
+    assert directory.endswith(f'>{directory_badge}')
+    assert 'aria-current="page"' in html
+    assert 'hx-target="#identity-provider-workspace"' in html
