@@ -164,3 +164,79 @@ def test_cli_retained_reader_marker(app, monkeypatch):
     assert result.exit_code == 0
     assert result.output.strip() == f'REPORT_DATABASE_RETAINED_READER=PASS revision={REVISION} proof={PROOF}'
     verify.assert_called_once_with(REVISION, retained_reader=True)
+
+
+@pytest.mark.parametrize('failure', [None, 'stale', 'reused', 'readback', 'terminal', 'fingerprint', 'redis', 'proof'])
+def test_transition_write_requires_fresh_canonical_and_shared_evidence(app, monkeypatch, failure):
+    from datetime import UTC, datetime
+
+    from app.reports.storage import jobs, state
+
+    app.config['REPORT_STORAGE_BACKEND'] = 's3'
+    fingerprint = 'c' * 16
+    verify = Mock(side_effect=[PROOF, 'd' * 64 if failure == 'proof' else PROOF])
+    monkeypatch.setattr(command, 'verify_database_runtime', verify)
+    monkeypatch.setattr(command, 'require_database_transition_quiescence', Mock())
+    task_id = 'synthetic-task'
+    job = SimpleNamespace(id=1, status='failed' if failure == 'terminal' else 'succeeded',
+                          celery_task_id=task_id, job_type='report_storage', operation='verify_backend',
+                          scope_type='report_storage_backend', scope_key='s3',
+                          active_deduplication_key=None, completed_at=datetime.now(UTC),
+                          payload_json={'config_fingerprint': 'wrong' if failure == 'fingerprint' else fingerprint},
+                          result_summary_json={'readback_verified': True})
+    enqueue = Mock(return_value=SimpleNamespace(created=failure != 'reused', job=job))
+    monkeypatch.setattr(jobs, 'enqueue_report_storage_verification', enqueue)
+    monkeypatch.setattr(import_module('app.extensions.db'), 'db', SimpleNamespace(
+        session=SimpleNamespace(remove=Mock(), get=Mock(return_value=job)),
+    ))
+    app.extensions['celery'] = SimpleNamespace(AsyncResult=Mock(return_value=SimpleNamespace(
+        get=Mock(return_value={'verified': True, 'readback_verified': failure != 'readback'}),
+    )))
+    monkeypatch.setattr(state, 'get_storage_config_fingerprint', lambda _: fingerprint)
+    snapshots = iter([{'checked_at': '2020-01-01T00:00:00+00:00'} if failure == 'stale' else None, None])
+
+    def shared(name, *, allow_stale=False):
+        if allow_stale:
+            return next(snapshots)
+        return None if failure == 'redis' else {'checked_at': datetime.now(UTC).isoformat()}
+
+    monkeypatch.setattr(state, 'get_shared_report_storage_status', shared)
+    monkeypatch.setattr(state, 'require_published_report_storage_status', Mock())
+    with app.app_context():
+        if failure is None:
+            assert command.verify_database_transition_write(REVISION) == PROOF
+        else:
+            with pytest.raises(ValueError):
+                command.verify_database_transition_write(REVISION)
+    if failure == 'stale':
+        enqueue.assert_not_called()
+
+
+@pytest.mark.parametrize('failure', [None, 'missing-s3', 'bad-reference', 'size', 'limit'])
+def test_retained_estate_requires_actual_bounded_s3_and_local_reads(app, monkeypatch, tmp_path, failure):
+    from app.reports.storage import service
+
+    app.config['REPORT_STORAGE_BACKEND'] = 'local'
+    monkeypatch.setattr(command, 'verify_database_runtime', Mock(return_value=PROOF))
+    monkeypatch.setattr(command, 'require_database_transition_quiescence', Mock())
+    artifact = tmp_path / 'artifact'
+    artifact.write_bytes(b'fixture')
+    rows = [('local:reports/local.txt', 7)]
+    if failure != 'missing-s3':
+        rows.append(('s3:reports/s3.txt', 8 if failure == 'size' else 7))
+    if failure == 'bad-reference':
+        rows.append(('local:/reports/bad.txt', 7))
+    if failure == 'limit':
+        rows *= 251
+    monkeypatch.setattr(import_module('app.extensions.db'), 'db', SimpleNamespace(
+        session=SimpleNamespace(execute=Mock(return_value=SimpleNamespace(all=Mock(return_value=rows)))),
+    ))
+    reader = Mock(return_value=artifact)
+    monkeypatch.setattr(service, 'build_report_download_path', reader)
+    with app.app_context():
+        if failure is None:
+            assert command.verify_database_retained_estate(REVISION) == PROOF
+            assert reader.call_count == 2
+        else:
+            with pytest.raises(ValueError):
+                command.verify_database_retained_estate(REVISION)

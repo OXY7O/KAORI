@@ -406,6 +406,16 @@ registration boundary; it no longer plans LDAP IDs or enrolls optional static
 Report/Archive/LDAP readers. Keep Local storage on fresh installation. Ordinary
 static credential onboarding belongs to the KAORI UI, after its functional
 qualification. Existing admitted native profiles and independent recovery remain
-unchanged. Production validation and native preflight explicitly reject the
-transitional database S3 revision selectors until coordinated cutover, historical
-access and paired recovery are admitted. No live deployment is authorized.
+unchanged. Ordinary production validation continues to reject database S3 revision selectors.
+The explicit isolated Report candidate trial below is the only bounded successor
+path; it is not governed deployment admission. No live deployment is authorized.
+
+### Coordinated Report database candidate transition (#5813)
+
+Follow the [consolidated isolated server qualification sequence](../../docs/architecture/internal-secret-configuration-bootstrap.md#coordinated-report-database-candidate-transition-5813).
+It requires an exact clean immutable candidate image, a separate paired native
+recovery target, approved disposable HTTPS Report bucket, fenced predecessor
+and external writers, and an actual forward/retained-reader UI artifact test.
+The production validator remains fenced by default. Do not attempt ordinary
+restart/restore/upgrade after selecting the database candidate; do not replay
+failed transitions or remove pending state. No live deployment is authorized.
