@@ -1,0 +1,86 @@
+"""Internal transition intent staging; not a public activation endpoint."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import select
+
+from app.artifact_storage.database_cutover import require_verified_committed_generation
+from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
+from app.extensions.db import db
+from app.models.storage_runtime import StorageRuntimeAuthority
+from app.platform_operations.notifications.service import stage_operational_activity
+
+
+def _locked_legacy_state(domain: str, expected_epoch: int) -> StorageRuntimeAuthority:
+    require_exclusive_runtime_lock(domain)
+    row = db.session.scalars(select(StorageRuntimeAuthority).where(
+        StorageRuntimeAuthority.domain == domain,
+    ).with_for_update().execution_options(populate_existing=True)).one_or_none()
+    if row is None or row.active_source != 'legacy' or row.epoch != expected_epoch:
+        raise ValueError('Storage transition authority changed or is unavailable.')
+    return row
+
+
+def stage_transition_intent(
+    domain: str, *, backend: str, revision: str | None, expected_epoch: int, actor_id: int,
+) -> tuple[str, dict[str, Any]]:
+    """Stage a durable drain fence and audit in the caller-owned transaction.
+
+    Requires exclusive runtime ownership. Caller must commit before releasing
+    the lock; no provider I/O, active selection, or implicit commit here.
+    Not exposed through a route or CLI until recovery/consumer admission.
+    """
+    row = _locked_legacy_state(domain, expected_epoch)
+    if row.phase != 'idle' or backend not in {'local', 's3'}:
+        raise ValueError('Storage transition cannot be staged.')
+    if backend == 's3':
+        if revision is None:
+            raise ValueError('Exact verified S3 revision is required.')
+        require_verified_committed_generation(domain, revision)
+    elif revision is not None:
+        raise ValueError('Local storage does not accept an S3 revision.')
+    transition_id = uuid4().hex
+    row.phase = 'draining'
+    row.epoch += 1
+    row.transition_id = transition_id
+    row.requested_backend = backend
+    row.requested_revision = revision
+    row.updated_at = datetime.now(UTC)
+    feedback = stage_operational_activity(
+        user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',
+        title='Storage Transition Staged',
+        message='Runtime fenced. No backend change has been applied.',
+        metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch,
+                  'requested_backend': backend, 'revision': revision, 'outcome': 'draining'},
+    )
+    return transition_id, feedback
+
+
+def stage_pre_activation_abort(
+    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+) -> dict[str, Any]:
+    """Abort only a drain intent that has not entered provider mutation.
+
+    No failed-state recovery or committed rollback is authorized here.
+    Caller owns the same transaction and exclusive lock contract.
+    """
+    row = _locked_legacy_state(domain, expected_epoch)
+    if row.phase != 'draining' or row.transition_id != transition_id:
+        raise ValueError('Storage transition cannot be aborted.')
+    row.phase = 'idle'
+    row.epoch += 1
+    row.transition_id = None
+    row.requested_backend = None
+    row.requested_revision = None
+    row.updated_at = datetime.now(UTC)
+    return stage_operational_activity(
+        user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',
+        title='Storage Transition Aborted',
+        message='Pre-activation intent cleared. Existing legacy backend remains authoritative.',
+        metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch,
+                  'outcome': 'aborted_before_activation'},
+    )

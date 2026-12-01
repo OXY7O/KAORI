@@ -1,0 +1,32 @@
+"""Durable fail-closed runtime state, separate from candidate verification.
+
+The current consumers are still legacy adapters. No code may select a
+committed backend until a coordinated runtime adapter is admitted.
+"""
+
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+
+class StorageRuntimeFenced(RuntimeError):
+    """Persistent authority does not permit the current runtime operation."""
+
+
+def require_legacy_runtime_open(connection: Connection, domain: str) -> None:
+    """Check committed state on the lock-owning PostgreSQL session.
+
+    The caller holds the shared advisory lock. A coordinator must obtain
+    exclusive ownership to change the state. Missing rows, incomplete
+    transitions, and a committed selector unsupported by this adapter
+    all deny operation rather than falling back to ENV.
+    """
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    row = connection.execute(text(
+        'SELECT active_source, active_backend, active_revision, phase '
+        'FROM storage_runtime_authority WHERE domain = :domain',
+    ), {'domain': domain}).mappings().one_or_none()
+    if row is None or (
+        row['active_source'], row['active_backend'], row['active_revision'], row['phase'],
+    ) != ('legacy', None, None, 'idle'):
+        raise StorageRuntimeFenced('Storage runtime authority requires coordinated recovery.')

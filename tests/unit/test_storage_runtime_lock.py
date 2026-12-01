@@ -17,6 +17,7 @@ def postgres(monkeypatch):
     engine.dialect.name = 'postgresql'
     engine.connect.return_value = connection
     monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(engine=engine))
+    monkeypatch.setattr(runtime_lock, 'require_legacy_runtime_open', MagicMock())
     return engine, connection
 
 
@@ -118,3 +119,24 @@ def test_uncertain_acquisition_commit_invalidates_connection(postgres):
             pytest.fail('Uncertain operation entered')
     connection.invalidate.assert_called_once()
     assert connection.execute.call_count == 1
+
+
+def test_durable_fence_is_checked_after_shared_acquisition_and_releases_on_denial(postgres):
+    _, connection = postgres
+    runtime_lock.require_legacy_runtime_open.side_effect = RuntimeError('Transition pending')
+    with pytest.raises(RuntimeError, match='Transition pending'):
+        with runtime_lock.storage_runtime_lock('report'):
+            pytest.fail('Fenced operation entered')
+    runtime_lock.require_legacy_runtime_open.assert_called_once_with(connection, 'report')
+    assert connection.execute.call_count == 2
+    connection.rollback.assert_called_once()
+
+
+def test_exclusive_owner_can_inspect_pending_state(postgres):
+    with runtime_lock.storage_runtime_lock('archive', exclusive=True):
+        runtime_lock.require_exclusive_runtime_lock('archive')
+        with pytest.raises(runtime_lock.StorageRuntimeBusy):
+            runtime_lock.require_exclusive_runtime_lock('report')
+    runtime_lock.require_legacy_runtime_open.assert_not_called()
+    with pytest.raises(runtime_lock.StorageRuntimeBusy):
+        runtime_lock.require_exclusive_runtime_lock('archive')
