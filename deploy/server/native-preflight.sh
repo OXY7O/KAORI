@@ -95,12 +95,58 @@ private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
 [[ -f "$KAORI_APP_ENV_FILE" && ! -L "$KAORI_APP_ENV_FILE" && -r "$KAORI_APP_ENV_FILE" &&
    "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" &&
    "$(stat -c %u:%a:%h "$KAORI_APP_ENV_FILE")" = 0:600:1 ]] || fail 'unsafe application config'
-# Database S3 runtime readers are qualification source only until coordinated
-# deployment, historical access and independent recovery are admitted.
-# Reject even Local profiles with a database revision selector; do not source
-# app.env or print values. Existing native and Local contracts remain unchanged.
+# Default database selector fence. Only a protected, exact-profile native
+# candidate transaction can enter the explicit Report qualification path.
+report_database_profile=false
+report_database_mode=''
+report_database_revision_active=''
+report_database_proof_active=''
+report_database_authority=''
+report_database_profile_receipt() {
+  local path="$1"
+  [[ -f "$path" && ! -L "$path" && "$(readlink -f -- "$path")" = "$path" &&
+     "$(stat -c %u:%a:%h "$path")" = 0:600:1 ]] || fail 'unsafe Report database transaction custody'
+}
 if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?(REPORT|ARCHIVE)_S3_(DATABASE_REVISION[[:space:]]*=|CREDENTIAL_SOURCE[[:space:]]*=[[:space:]]*['\"]?[[:space:]]*database(['\"[:space:]#]|$))" "$KAORI_APP_ENV_FILE"; then
-  fail 'database S3 cutover not admitted; keep current qualified storage profile'
+  for governed in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image" "$KAORI_STATE_DIR/previous-image"; do
+    [[ ! -e "$governed" && ! -L "$governed" ]] || fail 'database S3 cutover not admitted for governed release'
+  done
+  db_pending="$KAORI_STATE_DIR/report-activation-pending"
+  db_committed="$KAORI_STATE_DIR/report-database-transition-committed"
+  db_authority="$db_committed"
+  if [[ -e "$db_pending" || -L "$db_pending" ]]; then db_authority="$db_pending"; fi
+  [[ -e "$db_authority" && ! -L "$db_authority" ]] ||
+    fail 'database S3 cutover not admitted; keep current qualified storage profile'
+  report_database_profile_receipt "$db_authority"
+  [[ "$(stat -c %s "$db_authority")" -le 4096 ]] || fail 'database profile receipt oversized'
+  report_database_authority="$(cat "$db_authority")" || fail 'database profile receipt unreadable'
+  read -r db_format db_project db_sha db_image db_cluster db_revision db_proof db_context db_origin db_stage db_checkpoint db_mode db_selected db_extra <<< "$report_database_authority"
+  [[ "$db_format" = report-database-profile-v1 &&
+     "$db_project $db_sha $db_image" = "$project $sha $image" &&
+     "$db_cluster" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ &&
+     "$db_revision" =~ ^[a-f0-9]{32}$ && "$db_proof" =~ ^[a-f0-9]{64}$ &&
+     "$db_context" =~ ^[a-f0-9]{64}$ && "$db_origin" =~ ^[a-f0-9]{64}$ &&
+     "$db_stage" =~ ^[a-f0-9]{64}$ && "$db_checkpoint" =~ ^[a-f0-9]{64}$ &&
+     "$db_selected" =~ ^[a-f0-9]{64}$ && -z "$db_extra" &&
+     ( "$db_mode" = s3-write || "$db_mode" = local-write-retain-s3 ) &&
+     "$(stat -c %s "$db_authority")" = "$(( ${#report_database_authority} + 1 ))" &&
+     "$report_database_authority" = "$db_format $db_project $db_sha $db_image $db_cluster $db_revision $db_proof $db_context $db_origin $db_stage $db_checkpoint $db_mode $db_selected" ]] ||
+    fail 'database S3 cutover not admitted; exact native candidate receipt required'
+  db_original="$KAORI_STATE_DIR/report-database-transition-origin.env"
+  db_stage_dir="$KAORI_STATE_DIR/report-database-stage"
+  report_database_profile_receipt "$db_original"
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" database-stage-verify "$db_original" "$db_revision" "$db_stage_dir" >/dev/null ||
+    fail 'database candidate staged profile differs'
+  [[ "$db_origin" = "$(sha256sum "$db_original" | cut -d ' ' -f1)" &&
+     "$db_stage" = "$(sha256sum "$db_stage_dir/s3-write.env" "$db_stage_dir/local-write-retain-s3.env" | sha256sum | cut -d ' ' -f1)" &&
+     "$db_context" = "$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_STATE_DIR/candidate-release.env" | sha256sum | cut -d ' ' -f1)" &&
+     "$db_selected" = "$(sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1)" ]] &&
+     cmp -s -- "$KAORI_APP_ENV_FILE" "$db_stage_dir/$db_mode.env" ||
+    fail 'database S3 cutover not admitted; protected profile binding differs'
+  report_database_profile=true
+  report_database_mode="$db_mode"
+  report_database_revision_active="$db_revision"
+  report_database_proof_active="$db_proof"
 else
   [[ $? -eq 1 ]] || fail 'database S3 cutover fence could not inspect application config'
 fi
@@ -127,7 +173,9 @@ if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?ARCHIVE_STORAGE_BACKEND[[:space:
 elif grep -Eq '^[[:space:]]*(export[[:space:]]+)?(KAORI_ARCHIVE_NATIVE_|ARCHIVE_OPENBAO_|ARCHIVE_S3_CREDENTIAL_SOURCE|ARCHIVE_S3_CA_BUNDLE)' "$KAORI_APP_ENV_FILE"; then
   fail 'unexpected active Archive selectors on Local profile'
 fi
-if grep -Eiq "^[[:space:]]*(export[[:space:]]+)?REPORT_STORAGE_BACKEND[[:space:]]*=[[:space:]]*['\"]?s3(['\"[:space:]#]|$)" "$KAORI_APP_ENV_FILE"; then
+if [[ "$report_database_profile" = true ]]; then
+  [[ "$archive_active" = false ]] || fail 'database Report candidate requires independent Local Archive'
+elif grep -Eiq "^[[:space:]]*(export[[:space:]]+)?REPORT_STORAGE_BACKEND[[:space:]]*=[[:space:]]*['\"]?s3(['\"[:space:]#]|$)" "$KAORI_APP_ENV_FILE"; then
   [[ "$(grep -c '^REPORT_STORAGE_BACKEND=s3$' "$KAORI_APP_ENV_FILE")" = 1 &&
      "$(grep -c '^KAORI_REPORT_NATIVE_ACTIVE=true$' "$KAORI_APP_ENV_FILE")" = 1 ]] ||
     fail 'native optional S3 lifecycle not admitted; explicit Report active profile required'
