@@ -160,6 +160,7 @@
   Tuple shape:
       (key, label, icon, href)
 #}
+{# Query-backed tuples: (key, label, icon, href[, badge]). Missing badges are omitted. #}
 {% macro render_query_tabs(
     tabs,
     active_key,
@@ -177,6 +178,7 @@
                 {% set tab_label = tab[1] %}
                 {% set tab_icon = tab[2] %}
                 {% set tab_href = tab[3] %}
+                {% set tab_badge = tab[4] if tab|length > 4 else none %}
                 <a href="{{ tab_href }}"
                    hx-get="{{ tab_href }}"
                    hx-target="{{ hx_target }}"
@@ -189,6 +191,9 @@
                    class="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-t-xl border px-4 py-2.5 text-sm font-semibold transition {{ 'border-outline-default border-b-surface-card bg-surface-card text-kaori-primary' if active_key == tab_key else 'border-transparent text-content-muted hover:bg-kaori-soft hover:text-kaori-primary' }}">
                     <i data-lucide="{{ tab_icon }}" class="h-4 w-4" aria-hidden="true"></i>
                     <span>{{ tab_label }}</span>
+                    {% if tab_badge is not none and tab_badge != '' %}
+                        <span class="{{ badge_classes() }} whitespace-nowrap {{ inactive_badge_classes() if active_key == tab_key else 'bg-surface-card text-content-muted' }}">{{ tab_badge }}</span>
+                    {% endif %}
                 </a>
             {% endfor %}
         </div>
