@@ -779,13 +779,17 @@ This trial reuses the existing native lifecycle and is restricted to an
 independently restored, isolated native server candidate whose predecessor
 is still stopped and fenced by the existing paired native recovery contract.
 Use the exact clean review source, locally available immutable matching
-application image, and the same approved, independent Report HTTPS bucket
-with system trust and Local Archive. Do not use an active production host.
+application image, and the same approved, disposable Report HTTPS test bucket
+with system trust and Local Archive. Never use a production bucket. Do not use an active production host.
 
 The consolidated operator sequence is:
 
-1. Prepare/install the isolated source with the existing native setup command
-   and exact immutable identity. Use the Report Storage UI to save and verify
+1. Prepare the isolated source with the existing native setup command and
+   exact immutable identity. Set the explicit non-secret approved HTTPS Report
+   destination, region, prefix and path-style fields, Local Report/Archive
+   backends and empty Archive bucket in its protected app.env **before** initial
+   native installation; do not change the qualified profile afterward. Install
+   using the existing native lifecycle. Use the Report Storage UI to save and verify
    the independent database candidate; create and download a Local report.
 2. Capture its paired checkpoint (`--native-backup`). Independently prepare
    a different virgin target using the existing `./kaori prepare-recovery
