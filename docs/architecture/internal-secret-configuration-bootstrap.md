@@ -239,14 +239,56 @@ and `TOKEN_CONTRACT_DIAGNOSTIC=ACCESSOR` isolated the remaining Proxy lookup
 failure. The precise upstream reason for the unavailable accessor is not
 established. Independent direct operator evidence replaces reliance on
 workload-visible token identity, without weakening lifecycle acceptance.
-Native execution remains required before acceptance.
+The maintainer's WSL/Docker run at
+`f1aba45db33c336ae42ffe334a69b22940df47ec` passed all ten original
+qualification markers. Evidence is recorded in #5756; this qualifies the
+disposable token primitive only.
 
-This is a qualification candidate, not deployment configuration or actual
-renewable workload identity acceptance. Synthetic certificate generation
-and isolation checks do not prove the pinned binary behavior. Native
-execution, independently governed production-equivalent certificate
-replacement/revocation and protected-file recovery equivalence remain
-required before introducing a Proxy or Agent into KAORI runtime.
+### Independent identity replacement boundary (#5756)
+
+Extend the existing disposable fixture. The synthetic issuer generates
+a distinct replacement keypair outside the provider container. The
+operator replaces the exact leaf enrollment using the same role and
+policy, proves old-certificate login denial, revokes the active token by
+accessor, and verifies the Proxy cannot read the previously allowed
+resource before replacement delivery. Native cert Auto-Auth with
+`reload = true` must recover after delivery with a new accessor, the
+exact original token contract and scoped read. Repeat old-certificate
+and cross-scope/operator endpoint denial. This exercises explicit
+interruption, not atomic pair replacement, overlap, zero downtime or
+CRL-based issuer revocation. The replacement private key is synthetic
+and retained in the operator process until delivery. The CA key is not
+delivered to the provider. The shared disposable container boundary
+does not prove deployment identity custody. New markers:
+`CERTIFICATE_RETIREMENT`, `CERTIFICATE_REPLACEMENT_FAIL_CLOSED`,
+`CERTIFICATE_REPLACEMENT_REAUTHENTICATION`; actual execution required.
+
+| Consumer | Current authority / decision |
+| --- | --- |
+| Startup material | Exact-version protected files; no OpenBao network access at application startup. Retain. |
+| Native internal registration | Existing scoped JWT registration or separately admitted legacy source; no automatic switch. |
+| Native checkpoint comparison | Existing independent operator JWT identity and exact startup paths; retain until qualified replacement and paired recovery. |
+| Governed Secrets & PKI / automation | Existing provider-qualified grant and worker boundaries (#5200/#5204); select an actual narrowly scoped consumer before Proxy deployment. |
+| Report, Archive, LDAP/SSO | Encrypted PostgreSQL successor; no new native identities. Preserve existing transition/recovery paths until accepted migration. |
+
+No independently renewable deployment issuer is established by the
+reviewed fresh-install and recovery contracts. Do not use bundled
+OpenBao as its own sole bootstrap/recovery certificate authority.
+Docker/VM deployment requires an independently approved issuer and
+renewal mechanism, protected generation handoff, exact consumer ACL,
+expiry/revocation and interrupted replacement tests, independent recovery
+with provider unavailable/sealed, and actual workload admission. Select
+the real issuer and consumer through existing #5690/#5204 authority;
+do not create a KAORI CA or issuer daemon as a workaround. Kubernetes
+projected identity remains a separate deployment contract.
+See [native cert Auto-Auth](https://openbao.org/docs/agent-and-proxy/autoauth/methods/cert/)
+and [certificate auth](https://openbao.org/docs/auth/cert/). Native Auto-Auth
+reloads certificate material on authentication attempts; this is not
+certificate issuance or renewal.
+
+The extended fixture is not deployment configuration or acceptance of
+actual independently renewable identity. Protected-file startup and
+independent recovery remain unchanged until equivalence is proven.
 
 Upstream:
 [Auto-Auth](https://openbao.org/docs/agent-and-proxy/autoauth/),
@@ -303,8 +345,8 @@ actual remaining consumers; (4) fresh/upgrade/restart/paired restore and
 legacy retirement; (5) Developer Check, Full Admission, functional and
 visual UAT, human acceptance; (6) separately approved disposable
 Kubespray preflight/Plan/run. CI, protected promotion and real
-infrastructure mutation remain HOLD. No evidence of runtime success is
-claimed here.
+infrastructure mutation remain HOLD. Disposable native token qualification
+is recorded above; no deployment-level runtime success is claimed.
 
 
 ### Report and Archive S3 configuration workspace (#5762)
