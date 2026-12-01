@@ -88,7 +88,7 @@ def index():
     bot_mode = row.bot_mode if row is not None else 'disabled'
     lockout_mode = row.lockout_mode if row is not None else 'disabled'
     tab_badges = _security_tab_badges(mfa_mode, bot_mode, lockout_mode)
-    submenu_tabs = tuple((key, label, icon, tab_badges.get(key), href) for key, label, icon, href in tabs)
+    submenu_tabs = tuple((key, label, icon, href, tab_badges.get(key)) for key, label, icon, href in tabs)
     context = {
         'lockout_mode': lockout_mode,
         'lockout_revision': row.lockout_revision if row is not None else 1,
