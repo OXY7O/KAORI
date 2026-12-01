@@ -325,7 +325,7 @@ report_database_stopped_binding() {
     row="$(docker inspect --format '{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.State.FinishedAt}} {{.RestartCount}}' "$cid")" ||
       fail 'cannot inspect stopped service history'
     read -r full_id status started finished restarts extra <<< "$row"
-    [[ "$full_id" =~ ^[a-f0-9]{64}$ && "$status" = exited &&
+    [[ "$full_id" =~ ^[a-f0-9]{64}$ && "$full_id" = "$cid"* && "$status" = exited &&
        "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ &&
        "$finished" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ &&
        "$started" != 0001-* && "$finished" != 0001-* &&
@@ -423,7 +423,8 @@ check_report_database_prepared() {
   local recorded_checkpoint recorded_path recorded_stop extra path checkpoint_hash checkpoint_path_hash stopped_hash
   private_checkpoint_file "$receipt"
   [[ "$(stat -c %s "$receipt")" -le 4096 ]] || fail 'preparation receipt oversized'
-  raw="$(cat "$receipt")"
+  raw="$(cat "$receipt")" || fail 'cannot read preparation receipt'
+  [[ "$(stat -c %s "$receipt")" = "$(( ${#raw} + 1 ))" ]] || fail 'receipt must be one exact line'
   read -r receipt_version rp rs ri rf rc revision proof report_database_stage_hash recorded_checkpoint recorded_path recorded_stop extra <<< "$raw"
   [[ "$receipt_version" = report-database-prepared-v2 &&
      "$rp $rs $ri $rf" = "$binding" && "$rc" = "$cluster" &&
@@ -434,7 +435,10 @@ check_report_database_prepared() {
      "$raw" = "$receipt_version $binding $cluster $revision $proof $report_database_stage_hash $recorded_checkpoint $recorded_path $recorded_stop" ]] ||
     fail 'preparation receipt does not bind exact revision and target'
   private_checkpoint_file "$pointer"
-  path="$(cat "$pointer")"
+  [[ "$(stat -c %s "$pointer")" -le 4096 ]] || fail 'checkpoint pointer oversized'
+  path="$(cat "$pointer")" || fail 'cannot read checkpoint pointer'
+  [[ "$path" != *$'\n'* && "$(stat -c %s "$pointer")" = "$(( ${#path} + 1 ))" ]] ||
+    fail 'checkpoint pointer must be one exact line'
   checkpoint_path_hash="$(printf '%s' "$path" | sha256sum | cut -d ' ' -f1)"
   [[ "$checkpoint_path_hash" = "$recorded_path" ]] || fail 'checkpoint eligibility differs'
   report_database_verify_stage
@@ -449,5 +453,7 @@ check_report_database_prepared() {
     fail 'prepared source changed during revalidation'
   report_database_verify_stage
   report_database_check_preparation_binding
+  [[ "$(report_database_stopped_binding)" = "$recorded_stop" ]] ||
+    fail 'source stopped history changed during revalidation'
   echo 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS; source stopped; activation not admitted'
 }
