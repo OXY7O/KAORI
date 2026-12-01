@@ -44,6 +44,7 @@ def stage_transition_intent(
     elif revision is not None:
         raise ValueError('Local storage does not accept an S3 revision.')
     transition_id = uuid4().hex
+    row.target_readiness = None
     row.phase = 'draining'
     row.epoch += 1
     row.transition_id = transition_id
@@ -71,6 +72,7 @@ def stage_pre_activation_abort(
     row = _locked_legacy_state(domain, expected_epoch)
     if row.phase != 'draining' or row.transition_id != transition_id:
         raise ValueError('Storage transition cannot be aborted.')
+    row.target_readiness = None
     row.phase = 'idle'
     row.epoch += 1
     row.transition_id = None
@@ -93,6 +95,7 @@ def stage_transition_failure(
     row = _locked_legacy_state(domain, expected_epoch)
     if row.phase != 'draining' or row.transition_id != transition_id:
         raise ValueError('Storage transition failure cannot be recorded.')
+    row.target_readiness = None
     row.phase = 'failed'
     row.epoch += 1
     row.updated_at = datetime.now(UTC)

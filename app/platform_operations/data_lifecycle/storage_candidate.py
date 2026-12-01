@@ -110,8 +110,6 @@ def candidate_presentation() -> dict[str, object]:
 
 def verify_candidate(revision: str) -> str:
     """Run worker-only synthetic checksum proof, not a restore or retention run."""
-    from app.platform_operations.data_lifecycle.retention.service import _verify_stored_file
-
     require_candidate_target(revision)
     row = db.session.execute(
         select(ArchiveStorageCandidate).options(
@@ -136,39 +134,49 @@ def verify_candidate(revision: str) -> str:
             cache_dir=root / 'download', ca_bundle=materialize_candidate_ca('archive', row, root),
             explicit_tls_trust=True,
         )
-        data = root / 'data.jsonl.gz'
-        data.write_bytes(gzip.compress(b'{"synthetic":true}\n', mtime=0))
-        manifest = root / 'manifest.json'
-        manifest.write_text(json.dumps({
-            'synthetic': True, 'sha256': hashlib.sha256(data.read_bytes()).hexdigest(),
-        }), encoding='utf-8')
-        key_root = f'archive-storage-verification/{uuid4().hex}'
-        keys: list[str] = []
         try:
-            backend.test_connection()
-            for source in (data, manifest):
-                # Track the unique intended key before uploading in case response is lost.
-                relative_key = f'{key_root}/{source.name}'
-                intended = f'{backend.prefix}/{relative_key}' if backend.prefix else relative_key
-                keys.append(intended)
-                stored = backend.save_file(source, relative_key)
-                if stored.object_key != intended:
-                    raise RuntimeError('Unexpected synthetic object key.')
-                _verify_stored_file(
-                    backend=backend, object_key=stored.object_key, expected_size=source.stat().st_size,
-                    expected_checksum=hashlib.sha256(source.read_bytes()).hexdigest(),
-                )
+            verify_archive_synthetic_backend(backend, root)
         finally:
-            cleanup_failed = False
-            for key in keys:
-                try:
-                    backend.delete(key)
-                    cleanup_failed = backend.exists(key) or cleanup_failed
-                except Exception:
-                    cleanup_failed = True
-            if cleanup_failed:
-                raise RuntimeError('Synthetic object cleanup could not be confirmed.')
+            backend.client.close()
     require_candidate_target(revision)
     if candidate_qualification_digest('archive', row) != digest:
         raise ValueError('Archive target trust changed during verification.')
     return digest
+
+
+def verify_archive_synthetic_backend(backend: S3ArtifactStorage, root: Path) -> None:
+    """Reuse the canonical Archive data/manifest checksum and cleanup probe."""
+    from app.platform_operations.data_lifecycle.retention.service import _verify_stored_file
+
+    data = root / 'data.jsonl.gz'
+    data.write_bytes(gzip.compress(b'{"synthetic":true}\n', mtime=0))
+    manifest = root / 'manifest.json'
+    manifest.write_text(json.dumps({
+        'synthetic': True, 'sha256': hashlib.sha256(data.read_bytes()).hexdigest(),
+    }), encoding='utf-8')
+    key_root = f'archive-storage-verification/{uuid4().hex}'
+    keys: list[str] = []
+    try:
+        backend.test_connection()
+        for source in (data, manifest):
+            # Track the unique intended key before uploading in case response is lost.
+            relative_key = f'{key_root}/{source.name}'
+            intended = f'{backend.prefix}/{relative_key}' if backend.prefix else relative_key
+            keys.append(intended)
+            stored = backend.save_file(source, relative_key)
+            if stored.object_key != intended:
+                raise RuntimeError('Unexpected synthetic object key.')
+            _verify_stored_file(
+                backend=backend, object_key=stored.object_key, expected_size=source.stat().st_size,
+                expected_checksum=hashlib.sha256(source.read_bytes()).hexdigest(),
+            )
+    finally:
+        cleanup_failed = False
+        for key in keys:
+            try:
+                backend.delete(key)
+                cleanup_failed = backend.exists(key) or cleanup_failed
+            except Exception:
+                cleanup_failed = True
+        if cleanup_failed:
+            raise RuntimeError('Synthetic object cleanup could not be confirmed.')
