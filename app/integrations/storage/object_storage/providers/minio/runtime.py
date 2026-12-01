@@ -11,6 +11,8 @@ from app.integrations.storage.object_storage.providers.minio.contracts import (
     MinioRuntimeProbeResult,
 )
 
+from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
+
 
 def probe_runtime_values(
     *,
@@ -37,7 +39,7 @@ def probe_runtime_values(
             method,
             probe_url,
             timeout=max(int(timeout), 1),
-            verify=verify_ssl,
+            verify=minio_tls_verify(endpoint, verify_ssl),
             allow_redirects=False,
         )
     except requests.exceptions.SSLError as exc:

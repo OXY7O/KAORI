@@ -55,3 +55,24 @@ def test_fallback_timeout_never_produces_connected_state(monkeypatch) -> None:
     monkeypatch.setattr(runtime.requests, 'request', timeout)
     with pytest.raises(MinioConnectionError, match='could not reach'):
         runtime.probe_runtime_values(endpoint='https://s3.example.invalid', product='s3_compatible')
+
+
+def test_private_ca_applies_to_runtime_and_invalid_ca_blocks(monkeypatch, tmp_path) -> None:
+    import ssl
+    from pathlib import Path
+
+    ca = ssl.get_default_verify_paths().cafile
+    if ca is None:
+        pytest.fail('Test environment requires its default CA bundle')
+    path = str(Path(ca).resolve())
+    monkeypatch.setenv('INTEGRATION_MINIO_CA_BUNDLE', path)
+
+    def respond(*_args, **kwargs):
+        assert kwargs['verify'] == path
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(runtime.requests, 'request', respond)
+    assert runtime.probe_runtime_values(endpoint='https://minio.example.invalid', product='minio').connected
+    monkeypatch.setenv('INTEGRATION_MINIO_CA_BUNDLE', str(tmp_path / 'missing.pem'))
+    with pytest.raises(MinioConnectionError, match='CA bundle'):
+        runtime.probe_runtime_values(endpoint='https://minio.example.invalid', product='minio')
