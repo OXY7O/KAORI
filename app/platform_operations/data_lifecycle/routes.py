@@ -79,6 +79,22 @@ def _context(*, feedback: dict | None = None, preview: bool = False) -> dict:
 @permission_required('platform_operations.view_data_lifecycle')
 def index() -> ResponseReturnValue:
     context = _context()
+    # Storage is a complete workspace, not a policy/history fragment. Resolve
+    # its permission-scoped metadata before handling those fragment targets.
+    if context.get('active_tab') == 'storage':
+        if current_user.has_permission('platform_operations.manage_data_lifecycle'):
+            try:
+                context['database_candidate'] = candidate_presentation()
+            except Exception:
+                db.session.rollback()
+                current_app.logger.warning('Archive S3 candidate metadata is unavailable.')
+                context['database_candidate'] = None
+            context['candidate_editable'] = login_fresh() and not current_user.is_external
+        return make_response(
+            render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
+            200,
+            {'Cache-Control': 'no-store, max-age=0'},
+        )
     if request.headers.get('HX-Request') == 'true':
         target = request.headers.get('HX-Target')
         if target == 'data-lifecycle-history':
@@ -87,18 +103,6 @@ def index() -> ResponseReturnValue:
             return render_template(
                 'platform_operations/data_lifecycle/partials/_domain_workspace.html', lifecycle=context
             )
-    if context.get('active_tab') == 'storage' and current_user.has_permission('platform_operations.manage_data_lifecycle'):
-        try:
-            context['database_candidate'] = candidate_presentation()
-        except Exception:
-            db.session.rollback()
-            context['database_candidate'] = None
-        context['candidate_editable'] = login_fresh() and not current_user.is_external
-        return make_response(
-            render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
-            200,
-            {'Cache-Control': 'no-store, max-age=0'},
-        )
     return render_template('platform_operations/data_lifecycle/index.html', lifecycle=context)
 
 

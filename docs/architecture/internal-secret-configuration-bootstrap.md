@@ -276,6 +276,21 @@ Kubespray preflight/Plan/run. CI, protected promotion and real
 infrastructure mutation remain HOLD. No evidence of runtime success is
 claimed here.
 
+
+### Report and Archive S3 configuration workspace (#5762)
+
+Use **Reports → Storage → Storage Overview** and **Operations Center → Data
+Lifecycle → Archive Storage**. Authorized fresh local sessions can save an
+independent encrypted S3 configuration candidate (endpoint, bucket, region,
+prefix, addressing style and write-only access/secret pair) after current
+KAORI password confirmation. A missing candidate is a valid empty state;
+metadata failure is a separate unavailable state and disables mutations.
+Archive full-page and workspace requests retain the same permission boundary.
+Saving does not change the active backend. Worker verification still requires
+an independently deployment-approved destination and exact revision/target
+proof; activation and recovery remain separately admitted. Do not reuse a
+Report credential for Archive or expose credential values in evidence.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.

@@ -1,71 +1,76 @@
 {% import "components/form_field.html" as form_field %}
 {% import "components/action_button.html" as action_button %}
+{% import "components/operational_callout.html" as operational_callout %}
 <section class="rounded-xl border border-outline-subtle bg-surface-elevated p-4"
          aria-labelledby="{{ candidate_title_id }}">
     <h3 id="{{ candidate_title_id }}" class="text-sm font-semibold text-content-primary">{{ candidate_title }}</h3>
     <p class="mt-1 text-xs leading-5 text-content-muted">{{ candidate_description }}</p>
-    <p class="mt-2 text-sm font-medium text-content-primary">{{ database_candidate.status }}</p>
-    {% if database_candidate.selected_revision %}
-        <p class="mt-1 text-xs text-content-muted">Selected revision: {{ database_candidate.selected_revision }}</p>
-    {% endif %}
-    {% if database_candidate.revision %}
-        <p class="mt-1 text-xs text-content-muted">Candidate revision: {{ database_candidate.revision }}</p>
-    {% endif %}
-    {% if candidate_editable %}
-        <form method="post" action="{{ candidate_save_url }}"
-              autocomplete="off" class="mt-4 space-y-3">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
-            <div class="grid gap-3 sm:grid-cols-2">
-                {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Prefix', candidate_prefix_placeholder)] %}
-                    <label class="block">
-                        {{ form_field.label_row(label) }}
-                        <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}"
-                               placeholder="{{ placeholder }}" {% if name != 'prefix' %}required{% endif %}
-                               class="{{ form_field.input_classes() }}">
-                    </label>
-                {% endfor %}
-                <label class="block">
-                    {{ form_field.label_row("Addressing Style") }}
-                    <select name="force_path_style" class="{{ form_field.input_classes() }}">
-                        <option value="false" {% if not database_candidate.force_path_style %}selected{% endif %}>Virtual-hosted</option>
-                        <option value="true" {% if database_candidate.force_path_style %}selected{% endif %}>Path style</option>
-                    </select>
-                </label>
-                <label class="block">
-                    {{ form_field.label_row("S3 Access Key") }}
-                    <input type="password" name="access_key_id" required autocomplete="new-password"
-                           class="{{ form_field.input_classes() }}">
-                </label>
-                <label class="block">
-                    {{ form_field.label_row("S3 Secret Key") }}
-                    <input type="password" name="secret_access_key" required autocomplete="new-password"
-                           class="{{ form_field.input_classes() }}">
-                </label>
-                <label class="block">
-                    {{ form_field.label_row("Current KAORI Password") }}
-                    <input type="password" name="current_password" required autocomplete="current-password"
-                           class="{{ form_field.input_classes() }}">
-                </label>
-            </div>
-            <button type="submit" class="{{ action_button.classes('primary') }}">Save Candidate</button>
-        </form>
-        {% if database_candidate.revision and database_candidate.target_approved %}
-            <form method="post" action="{{ candidate_verify_url }}"
-                  autocomplete="off" class="mt-4 space-y-3 border-t border-outline-subtle pt-4">
+    {% if database_candidate is none %}
+        {{ operational_callout.render("Configuration unavailable", "KAORI could not load the saved S3 configuration. Reload after checking database readiness. Saving and verification are disabled; active storage remains unchanged.", icon="triangle-alert", tone="warning", extra_classes="mt-3") }}
+    {% else %}
+        <p class="mt-2 text-sm font-medium text-content-primary">{{ database_candidate.status }}</p>
+        {% if database_candidate.selected_revision %}
+            <p class="mt-1 text-xs text-content-muted">Selected revision: {{ database_candidate.selected_revision }}</p>
+        {% endif %}
+        {% if database_candidate.revision %}
+            <p class="mt-1 text-xs text-content-muted">Candidate revision: {{ database_candidate.revision }}</p>
+        {% endif %}
+        {% if candidate_editable %}
+            <form method="post" action="{{ candidate_save_url }}"
+                  autocomplete="off" class="mt-4 space-y-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
-                <label class="block">
-                    {{ form_field.label_row("Current KAORI Password") }}
-                    <input type="password" name="current_password" required autocomplete="current-password"
-                           class="{{ form_field.input_classes() }}">
-                </label>
-                <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Candidate</button>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Prefix', candidate_prefix_placeholder)] %}
+                        <label class="block">
+                            {{ form_field.label_row(label) }}
+                            <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}"
+                                   placeholder="{{ placeholder }}" {% if name != 'prefix' %}required{% endif %}
+                                   class="{{ form_field.input_classes() }}">
+                        </label>
+                    {% endfor %}
+                    <label class="block">
+                        {{ form_field.label_row("Addressing Style") }}
+                        <select name="force_path_style" class="{{ form_field.input_classes() }}">
+                            <option value="false" {% if not database_candidate.force_path_style %}selected{% endif %}>Virtual-hosted</option>
+                            <option value="true" {% if database_candidate.force_path_style %}selected{% endif %}>Path style</option>
+                        </select>
+                    </label>
+                    <label class="block">
+                        {{ form_field.label_row("S3 Access Key") }}
+                        <input type="password" name="access_key_id" required autocomplete="new-password"
+                               class="{{ form_field.input_classes() }}">
+                    </label>
+                    <label class="block">
+                        {{ form_field.label_row("S3 Secret Key") }}
+                        <input type="password" name="secret_access_key" required autocomplete="new-password"
+                               class="{{ form_field.input_classes() }}">
+                    </label>
+                    <label class="block">
+                        {{ form_field.label_row("Current KAORI Password") }}
+                        <input type="password" name="current_password" required autocomplete="current-password"
+                               class="{{ form_field.input_classes() }}">
+                    </label>
+                </div>
+                <button type="submit" class="{{ action_button.classes('primary') }}">Save Candidate</button>
             </form>
-        {% elif database_candidate.revision %}
-            <p class="mt-2 text-xs text-content-muted">{{ candidate_approval_message }}</p>
+            {% if database_candidate.revision and database_candidate.target_approved %}
+                <form method="post" action="{{ candidate_verify_url }}"
+                      autocomplete="off" class="mt-4 space-y-3 border-t border-outline-subtle pt-4">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                    <label class="block">
+                        {{ form_field.label_row("Current KAORI Password") }}
+                        <input type="password" name="current_password" required autocomplete="current-password"
+                               class="{{ form_field.input_classes() }}">
+                    </label>
+                    <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Candidate</button>
+                </form>
+            {% elif database_candidate.revision %}
+                <p class="mt-2 text-xs text-content-muted">{{ candidate_approval_message }}</p>
+            {% endif %}
+        {% else %}
+            <p class="mt-2 text-xs text-content-muted">Fresh local administrator authentication is required to change or verify a candidate.</p>
         {% endif %}
-    {% else %}
-        <p class="mt-2 text-xs text-content-muted">Fresh local administrator authentication is required to change or verify a candidate.</p>
     {% endif %}
 </section>
