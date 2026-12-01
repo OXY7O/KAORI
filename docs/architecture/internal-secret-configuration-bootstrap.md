@@ -484,19 +484,20 @@ in place; these staged profiles are not authorized for live deployment.
 Run on the trusted local Docker host (WSL or Linux) from the exact
 review checkout. Use the existing development image with application
 dependencies and explicitly selected trusted locally available PostgreSQL
-16 and MinIO server images. No image is pulled by the fixture. References
+16, MinIO server and Redis 7 images. No image is pulled by the fixture. References
 are resolved to immutable local image IDs before creating containers.
 
 ```bash
 python3 -m scripts.devcontainer.qualify_report_database_storage \
   --app-image "$APP_IMAGE" \
   --postgres-image "$POSTGRES_IMAGE" \
-  --s3-image "$S3_IMAGE"
+  --s3-image "$S3_IMAGE" \
+  --redis-image "$REDIS_IMAGE"
 ```
 
-The runner creates a uniquely named internal Docker network and three
+The runner creates a uniquely named internal Docker network and four
 disposable containers, without published ports or existing volumes or
-bind mounts. PostgreSQL and MinIO data use disposable tmpfs. The runner
+bind mounts. PostgreSQL, MinIO and Redis data use disposable tmpfs. The runner
 generates synthetic credentials and a one-day TLS CA and server
 certificate; only the public CA reaches the application. It copies the
 tracked `app` and `scripts` trees from the recorded Git SHA into the
@@ -540,6 +541,31 @@ replacement, writer drain, readiness publication or independently
 recoverable checkpoints. Those remain distinct acceptance gates. No
 governed server fence is removed and no deployment configuration is
 changed.
+
+### Disposable broker and consumer convergence (#5795)
+
+The extension adds a separately pinned local Redis 7 image (required
+`--redis-image`), without published ports, external networks or existing
+storage. The broker and result backend use separate Redis databases in
+the disposable server. The canonical domain enqueue function now creates
+the candidate job and subscriber for a synthetic user and delivers the
+existing task to a separate maintenance worker process via Redis, using
+the existing Flask context task initialization. Eager execution is disabled.
+The original committed proof and preflight controls remain required.
+
+For S3-write and Local-write retained-reader profiles, the controller and
+two separately started solo Celery workers (reports and maintenance)
+must agree on the exact qualified target proof, configured write backend,
+and SHA-256 content of retained Local/S3 artifacts. The worker probe is
+fixture-only and does not register a production task. Distinct process IDs,
+exact queue registrations, idle worker inspection, empty ready/unacked
+broker state before and after graceful shutdown are required. No broker
+purge or live service transition is performed.
+
+These are real broker and separate process checks, not full web HTTP,
+production prefork/Compose topology, report rendering, deployment profile
+replacement, readiness publication, production ACL or independent
+checkpoint recovery. The production governed deployment fence remains.
 
 ## Historical architecture and implementation increments
 
