@@ -31,6 +31,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_i
     _authority,
     inspect_issuer_candidate,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import acquire_operator_token
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_successor_custody import (
     IssuedDelivery,
     StagedGeneration,
@@ -157,4 +158,35 @@ def stage_native_file_successors(
         root=root, scope=scope, cluster_id=cluster_id, expected=expected,
         prior=prior, prior_accessors=prior_accessors, execution_budget=execution_budget,
         issue=adapter.issue, verify=adapter.verify,
+    )
+
+
+def stage_workload_file_successors(
+    *,
+    root: Path,
+    scope: str,
+    cluster_id: str,
+    expected: Mapping[str, str],
+    prior: tuple[ConsumerExpiry, ...],
+    prior_accessors: Mapping[str, str],
+    execution_budget: timedelta,
+) -> StagedGeneration:
+    """Same durable staging boundary, no caller-supplied native bearer tokens.
+
+    A separately admitted operator job mounts only the exact independent
+    issuer and inspection keys. Acquire fresh tokens for the bounded batch;
+    interruption preserves the existing pending intent for reconciliation.
+    """
+    if scope not in ('report', 'archive', 'ldap-1'):
+        raise _deny()
+    return stage_native_file_successors(
+        root=root,
+        scope=scope,
+        cluster_id=cluster_id,
+        expected=expected,
+        prior=prior,
+        prior_accessors=prior_accessors,
+        execution_budget=execution_budget,
+        issuer_token=acquire_operator_token(authority=scope, cluster_id=cluster_id),
+        inspection_token=acquire_operator_token(authority='inspection', cluster_id=cluster_id),
     )

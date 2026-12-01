@@ -1,0 +1,86 @@
+"""Synthetic independent JWT identity regressions; no live OpenBao."""
+
+import base64
+import json
+from unittest.mock import Mock
+
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_workload_identity as identity
+
+CLUSTER = '12345678-1234-4234-9234-123456789abc'
+
+
+@pytest.fixture
+def signing_key(monkeypatch):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    monkeypatch.setattr(identity, '_read_signing_key', Mock(return_value=key))
+    return key
+
+
+def _decode(value):
+    return base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+
+
+def test_exact_independent_mount_and_finite_assertion(signing_key):
+    report = identity.candidate_workload_enrollment(authority='report', cluster_id=CLUSTER)
+    archive = identity.candidate_workload_enrollment(authority='archive', cluster_id=CLUSTER)
+    assert report.mount != archive.mount
+    assert report.role_config['token_policies'] != archive.role_config['token_policies']
+    assert report.role_config['token_type'] == 'batch'
+    assert report.role_config['token_ttl'] == 300
+    assert 'PRIVATE KEY' not in repr(report)
+    assertion = identity._assertion(authority='report', cluster_id=CLUSTER, key=signing_key)
+    header, claims, signature = assertion.split('.')
+    signing_key.public_key().verify(
+        _decode(signature), f'{header}.{claims}'.encode(), padding.PKCS1v15(), hashes.SHA256(),
+    )
+    decoded = json.loads(_decode(claims))
+    assert decoded['exp'] - decoded['iat'] == 60
+    assert decoded['sub'] == report.role_config['bound_subject']
+    assert decoded['aud'] in report.role_config['bound_audiences']
+    assert decoded['kaori_authority'] == 'report'
+
+
+def test_reauthentication_does_not_require_prior_token(signing_key, monkeypatch):
+    transport = Mock()
+    transport._request.side_effect = [
+        (200, {'auth': {'policies': [identity._POLICIES['report']], 'renewable': False,
+                        'lease_duration': 300, 'client_token': 'synthetic-first'}}),
+        (200, {'auth': {'policies': [identity._POLICIES['report']], 'renewable': False,
+                        'lease_duration': 300, 'client_token': 'synthetic-second'}}),
+    ]
+    monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/synthetic/ca')
+    monkeypatch.setattr(identity, 'KV2HTTPTransport', Mock(return_value=transport))
+    monkeypatch.setattr(identity, '_require_current_cluster', Mock())
+    monkeypatch.setattr(identity, '_inspect_issuer_token', Mock())
+    assert identity.acquire_operator_token(authority='report', cluster_id=CLUSTER) == 'synthetic-first'
+    assert identity.acquire_operator_token(authority='report', cluster_id=CLUSTER) == 'synthetic-second'
+    first, second = transport._request.call_args_list
+    assert first.args[0] == second.args[0] == '/v1/auth/kaori-runtime-report-jwt/login'
+    assert first.kwargs['payload']['jwt'] != second.kwargs['payload']['jwt']
+    assert 'token' not in first.kwargs and 'token' not in second.kwargs
+
+
+@pytest.mark.parametrize('patch', [
+    {'policies': ['root']}, {'renewable': True}, {'lease_duration': 301},
+])
+def test_wrong_native_token_rejected(signing_key, monkeypatch, patch):
+    transport = Mock()
+    auth = {'policies': [identity._POLICIES['report']], 'renewable': False,
+            'lease_duration': 300, 'client_token': 'synthetic-private'}
+    transport._request.return_value = (200, {'auth': {**auth, **patch}})
+    monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/synthetic/ca')
+    monkeypatch.setattr(identity, 'KV2HTTPTransport', Mock(return_value=transport))
+    monkeypatch.setattr(identity, '_require_current_cluster', Mock())
+    with pytest.raises(SecretProviderError, match='workload authentication is unqualified') as exc:
+        identity.acquire_operator_token(authority='report', cluster_id=CLUSTER)
+    assert 'synthetic-private' not in str(exc.value)
+
+
+def test_unknown_authority_denied(signing_key):
+    with pytest.raises(SecretProviderError):
+        identity.candidate_workload_enrollment(authority='arbitrary', cluster_id=CLUSTER)

@@ -377,3 +377,51 @@ identity, effective ACL comparison, isolated target authority and actual
 delivery custody must be qualified first. This adapter is not wired to
 automatic scheduling or the runtime application. Existing operator
 rotation/cutover and rollback evidence requirements still apply.
+
+### Independent operator workload authentication (JWT candidate, #5605 / #5690)
+
+Normal rotation must not require an operator-supplied recurring bearer
+token. OpenBao Agent AppRole auto-auth alone cannot recover after its
+input SecretID expires. For the present Docker/Compose adapter, evaluate
+native JWT authentication with separately enrolled deployment-owned
+signing identity rather than an AppRole chained to the expired consumer.
+See [OpenBao JWT API](https://openbao.org/docs/api/auth/jwt/) and
+[Agent AppRole auto-auth](https://openbao.org/docs/agent-and-proxy/autoauth/methods/approle/).
+
+The review candidate uses separate exact static-public-key JWT mounts for
+registration issuer, Report issuer, Archive issuer, LDAP-1 issuer and
+inspection. Each mount has a distinct signing key; shared keys or a shared
+static-key mount across privileged roles are not acceptable. An operator
+job gets only its exact issuer and inspection keys through independent
+private read-only custody; no normal KAORI worker/web, repository,
+database, ENV, token sink or Docker socket gets these keys. The public
+enrollment contract pins RS256, issuer, subject, audience, cluster and
+scope, with explicit no-default-policy and finite nonrenewable batch
+tokens (300 seconds). Every authentication signs a new 60-second assertion.
+Neither a prior token nor a consumer SecretID is needed. Native batch
+tokens cannot be individually revoked; their bounded residual lifetime
+must be respected. Key enrollment, revocation/compromise recovery and
+planned key replacement are independent deployment trust operations, not
+daily SecretID issuance or token renewal. Never share signing keys between
+deployment clusters. The key is a durable trust credential, not a
+perpetually valid OpenBao token.
+
+The native file staging helper has a workload-identity entrypoint which
+obtains tokens without interactive input. No scheduler, cutover, native
+enrollment mutation or production activation is wired by this change.
+Qualification must first prove the JWT plugin exists on the pinned image,
+exact independent per-mount key/policy/role admission, cross-scope and
+cross-cluster denial, repeated login after actual token expiration and
+operator job restart, native key revocation behavior and independently
+recoverable custody. The candidate is not admitted until that evidence
+exists. No manual token refresh is acceptable in normal operation.
+
+For the generation cutover, evaluate private per-consumer directory
+delivery with atomic file replacement and fresh resolver reads instead of
+replacing a single-file bind mount (which retains the old inode).
+Do not change existing live mounts without independently qualifying
+consumer isolation, file ownership, atomic publish/recovery, old/new
+native validity, actual reads and restart behavior. Canonical registration
+remains an encrypted committed row; its separate automatic DB handover
+must preserve identity. Do not substitute unbounded SecretID TTL or
+persist root to bypass this release blocker.
