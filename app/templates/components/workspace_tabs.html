@@ -3,31 +3,35 @@
 
   Semantic style key: integrated-workspace. The owning page supplies Alpine
   state through activeTab/setTab and owns the tab panels. This component owns
-  tab geometry, hierarchy, focus treatment, and ARIA linkage. The full-width
-  neutral rail aligns with the workspace content; it is not a floating card.
+  tab geometry, hierarchy, focus treatment, and ARIA linkage. The flat navigation
+  aligns with the application header or owning workspace; it is not a toolbar.
 
   Optional fifth tuple value: href. When present, the tab renders as an anchor
   with Alpine click interception. Normal operation remains instant/client-side;
   the href is only a progressive server-navigation fallback when Alpine is not
   available.
 #}
-{% macro rail_classes() -%}
-    w-full min-w-0 overflow-x-auto rounded-xl border border-outline-subtle bg-surface-hover p-1
+{% macro rail_classes(header=false) -%}
+    w-full min-w-0 overflow-x-auto{{ '' if header else ' border-b border-outline-subtle' }}
+{%- endmacro %}
+{# The layout and page-owned HTMX workspaces share the same full-bleed header band. #}
+{% macro header_band_classes() -%}
+    -mx-5 -mt-5 min-w-0 border-b border-outline-subtle bg-surface-shell px-5 pt-2 lg:-mx-6 lg:-mt-6 lg:px-6 2xl:-mx-7 2xl:-mt-7 2xl:px-7 group-has-[#global-flash-messages]/page-content:mt-0
 {%- endmacro %}
 {% macro item_classes() -%}
-    inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus focus-visible:ring-inset
+    inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-t-lg border-b-2 px-3.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus focus-visible:ring-inset
 {%- endmacro %}
 {% macro active_classes() -%}
-    border-transparent bg-kaori-primary-dark text-white
+    border-kaori-primary bg-kaori-soft text-kaori-primary-dark dark:text-kaori-accent
 {%- endmacro %}
 {% macro inactive_classes() -%}
-    border-outline-subtle bg-surface-card text-content-secondary hover:border-outline-strong hover:bg-surface-hover hover:text-content-primary
+    border-transparent text-content-secondary hover:bg-surface-hover hover:text-content-primary
 {%- endmacro %}
 {% macro badge_classes() -%}
     kaori-semantic-label inline-flex min-h-5 min-w-5 items-center justify-center rounded-md px-1.5 text-xs font-semibold
 {%- endmacro %}
 {% macro active_badge_classes() -%}
-    bg-white/20 text-white
+    bg-surface-card text-kaori-primary-dark dark:text-kaori-accent
 {%- endmacro %}
 {% macro inactive_badge_classes() -%}
     bg-kaori-soft text-kaori-primary dark:text-kaori-accent
@@ -36,7 +40,7 @@
     <nav class="{{ rail_classes() }}"
          aria-label="{{ aria_label }}"
          data-kaori-tab-variant="integrated-workspace">
-        <div class="flex min-w-max gap-1.5"
+        <div class="flex min-w-max gap-2"
              role="tablist"
              aria-label="{{ aria_label }}">
             {% for tab in tabs %}
@@ -106,11 +110,11 @@
   Badge IDs intentionally match render() so HTMX OOB counters can update both
   variants without page-local selectors.
 #}
-{% macro render_navigation(tabs, active_key, prefix='workspace', aria_label='Workspace Sections', hx_target='', hx_select='', hx_indicator='') -%}
-    <nav class="{{ rail_classes() }}"
+{% macro render_navigation(tabs, active_key, prefix='workspace', aria_label='Workspace Sections', hx_target='', hx_select='', hx_indicator='', header=false) -%}
+    <nav class="{{ rail_classes(header) }}"
          aria-label="{{ aria_label }}"
          data-kaori-tab-variant="integrated-workspace-server">
-        <div class="flex min-w-max gap-1.5">
+        <div class="flex min-w-max gap-2">
             {% for tab in tabs %}
                 {% set tab_key = tab[0] %}
                 {% set tab_label = tab[1] %}

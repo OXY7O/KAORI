@@ -11,7 +11,7 @@ The numeric name is convenient during UI reviews. The semantic key is the stable
 
 ## Purpose
 
-Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs occupy a full-width neutral navigation rail aligned with the page content, without a detached content-width card or independent shadows.
+Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs form a flat navigation row aligned with the application header or owning workspace, without a detached rail, card, or independent shadows.
 
 Use this style when each tab represents a peer view of the same resource scope, operational context, or workspace. This includes server-rendered **level-3 route peers inside one sidebar capability** such as Kubernetes Inventory `Overview · Topology · Nodes · ...`.
 
@@ -64,14 +64,14 @@ This is the canonical KAORI treatment for route-level level-3 navigation under S
 
 ## Visual contract
 
-- full-width neutral rail with subtle border, rounded corners and compact padding; no detached card or shadow;
-- compact rounded controls, 44px minimum interaction height, existing Lucide icons and `text-sm font-semibold` labels;
-- solid Violet active control with white foreground and readable active badges; neutral card-surface inactive controls;
+- full-width shell-surface header band for level-3 route navigation, a single bottom divider, no enclosing rounded rail or individual tab borders/shadows;
+- compact top-rounded controls, 44px minimum interaction height, existing Lucide icons and `text-sm font-semibold` labels;
+- soft Violet active surface and foreground with thin Violet underline; transparent inactive controls and restrained hover;
 - horizontal overflow on narrow viewports, natural labels, existing focus indicators and theme tokens;
 - client and server renderers reuse one set of class macros; no page-local tab geometry;
 - query-backed HTMX variant and Styles 2–4 remain unchanged.
 
-Approved visual refinement #5728 (2026-12-01) supersedes the underline-only visual contract, not the route/section hierarchy. The rail aligns with the Hero when placed above it; existing consumer placement remains authoritative.
+Visual UAT refinement #5728 (2026-12-01) supersedes the solid-Violet rail in #5729, not the route/section hierarchy. Layout-owned navigation and page-owned Notification Channels / Secrets & PKI Lifecycle use the shared `header_band_classes()` with `render_navigation(..., header=true)` to align with the navbar and the existing page padding. The band remains inside the existing scroll/HTMX boundary; flash messages retain their order and suppress negative top spacing when present. Other client/server consumers inherit the flat visual tokens without changing their DOM ownership or placement.
 
 ## Do not use
 

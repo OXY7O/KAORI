@@ -24,7 +24,7 @@ The page-level selection authority is `../patterns/PAGE_ARCHETYPE_AND_NAVIGATION
 | Are there peer server-rendered routes that define the current capability workspace? | **Tab Style 1 — Integrated Workspace Tabs** |
 | Are there several closely related content states/sections inside one established route/page? | **Tab Style 4 — Content Tabs** |
 | Are these peer operational domains inside an explicit framed parent workspace? | **Tab Style 2 — Framed Workspace Tabs** |
-| Are these peer sections that define one workspace and attach through an integrated full-width rail? | **Tab Style 1 — Integrated Workspace Tabs** |
+| Are these peer sections that define one workspace and attach through a flat integrated navigation row? | **Tab Style 1 — Integrated Workspace Tabs** |
 | Are four measured-resource metric cards a selector for one ranked evidence view? | **Tab Style 5 — Resource Lens Tabs** |
 | Are technical detail categories selected in a vertical navigation rail beside a read-only comparison? | **Tab Style 6 — Vertical Technical Category Tabs** |
 | Does none of the above apply? | **No tabs**; prefer sections, routes, cards, or a detail surface |
@@ -40,7 +40,7 @@ Selection is semantic, not aesthetic. A fifth style is not created to change col
 | Component | `components/workspace_tabs.html` |
 | References | Kubernetes Operations Dashboard |
 | Content relationship | Peer sections within one workspace and one active scope |
-| Surface | Full-width neutral rail with solid Violet active controls; no detached card shell |
+| Surface | Flat header-aligned navigation, soft Violet active state and underline; no detached card shell |
 | State | Stored in the URL and preserved through HTMX scope changes |
 | Layout | Horizontal tabs with narrow-screen overflow |
 

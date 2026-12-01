@@ -41,16 +41,18 @@
                 {% include "components/navigation/navbar.html" %}
                 <main data-kaori-main-scroll
                       class="min-h-0 flex-1 overflow-y-auto scroll-pt-5 bg-surface-page transition-colors duration-300 [scrollbar-gutter:stable] lg:scroll-pt-6 2xl:scroll-pt-7">
-                    <div class="p-5 lg:p-6 2xl:p-7">
+                    <div class="group/page-content p-5 lg:p-6 2xl:p-7">
                         {% include "components/states/_flash_messages.html" %}
                         {% block page_capability_navigation %}
                             {% if capability_navigation %}
-                                <div class="mb-4 min-w-0"
+                                <div class="{{ workspace_tabs.header_band_classes() }} mb-4"
+                                     data-kaori-page-navigation-header
                                      data-kaori-capability-navigation="{{ capability_navigation.key }}">
                                     {{ workspace_tabs.render_navigation(capability_navigation.tabs,
                                                                         capability_navigation.active_key,
                                                                         prefix='detail-' ~ capability_navigation.key,
-                                                                        aria_label=capability_navigation.label ~ ' views') }}
+                                                                        aria_label=capability_navigation.label ~ ' views',
+                                                                        header=true) }}
                                 </div>
                             {% endif %}
                         {% endblock page_capability_navigation %}
