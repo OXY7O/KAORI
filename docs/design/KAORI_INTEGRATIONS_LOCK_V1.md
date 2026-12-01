@@ -195,8 +195,7 @@ workspaces (**Overview**, **Channels**, **Delivery Activity**) and all existing
 provider governance, RBAC, credential secrecy, journal, retry/deduplication,
 HTMX registry filtering and default-five pagination. The operator-approved
 page-hierarchy alignment deliberately replaces its formerly **framed tabs below
-Hero** with shared **Integrated Workspace Tabs above Hero**, matching the
-level-3 navigation pattern elsewhere in KAORI. The tab selector, Hero and active
+Hero** with shared **Integrated Workspace Tabs**, matching the level-3 navigation semantics elsewhere in KAORI. The #5728 Native Violet Hero Navigation visual pilot supersedes the above-Hero placement for Notification Channels only: the tab row is the shared Hero footer, below the existing identity and context, inside the same outer Hero. The tab selector, Hero and active
 view share one server-rendered HTMX replacement boundary, retaining ordinary
 anchor fallback and `?tab=` deep links.
 
