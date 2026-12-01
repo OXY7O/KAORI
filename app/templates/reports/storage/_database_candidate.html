@@ -4,8 +4,11 @@
 {% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local') %}
 {% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3') %}
 {% set candidate_title_id = 'report-database-candidate-title' %}
-{% set candidate_title = 'S3 Configuration Candidate' %}
-{% set candidate_description = 'Save an encrypted credential pair and verify it from the storage worker. Active storage remains unchanged.' %}
+{% set candidate_local_location = payload.local.root_path if payload.active_backend == 'local' and payload.local else none %}
+{% set candidate_local_readiness = payload.storage_posture.status_label if payload.active_backend == 'local' else 'Local is not active; verification requires a separate transition.' %}
+{% set candidate_local_verify_href = url_for('reports.storage', workspace='integrity') %}
+{% set candidate_local_verify_label = 'Open Verification' %}
+{% set candidate_description = 'Configure an independent S3 destination and encrypted access credentials.' %}
 {% set candidate_save_url = url_for('reports.save_database_storage_candidate') %}
 {% set candidate_verify_url = url_for('reports.verify_database_storage_candidate') %}
 {% set candidate_bucket_placeholder = 'kaori-reports' %}

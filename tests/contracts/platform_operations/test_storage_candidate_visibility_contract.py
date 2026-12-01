@@ -66,11 +66,11 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
 def test_shared_form_distinguishes_configuration_choice_and_active_backend(candidate, editable, active, selected, has_form):
     env = Environment(loader=DictLoader({
         'form': SHARED.read_text(),
-        'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}',
+        'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}{% macro select_classes() %}{% endmacro %}',
         'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
         'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
         'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
-        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes) %}{{ title }} {{ description }}{% endmacro %}',
+        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes='') %}{{ title }} {{ description }}{% endmacro %}',
     }), autoescape=True)
     html = env.get_template('form').render(
         database_candidate=candidate, candidate_editable=editable,
@@ -83,15 +83,20 @@ def test_shared_form_distinguishes_configuration_choice_and_active_backend(candi
     assert ('name="access_key_id"' in html) is has_form
     assert ('name="secret_access_key"' in html) is has_form
     assert ('Configuration unavailable' in html) is (candidate is None)
-    assert ('Save Candidate' in html) is has_form
+    assert ('Save Configuration' in html) is has_form
     assert 'data-storage-configuration-choice="local"' in html
     assert 'data-storage-configuration-choice="s3"' in html
     assert 'href="/storage?configure_backend=local"' in html
     assert 'href="/storage?configure_backend=s3"' in html
-    assert ('Local Transition Required' in html) is (selected == 'local' and active == 's3')
+    assert ('Local Transition Required' in html) is ((selected if selected in ('local', 's3') else active) == 'local' and active != 'local')
     assert ('Active: Local' in html) is (active == 'local')
     assert ('Active: S3-compatible' in html) is (active == 's3')
     assert ('Sign out from the account menu' in html) is (not editable and selected == 's3')
+    if not editable and selected == 's3':
+        assert 'disabled' in html and 'Endpoint URL' in html
+        assert 'action="/save"' not in html
+    assert 'Selected for configuration' not in html
+    assert ('Local Storage Configuration' in html) is ((selected if selected in ('local', 's3') else active) == 'local')
 
 
 def test_both_storage_templates_include_defined_candidate_even_on_metadata_failure():
