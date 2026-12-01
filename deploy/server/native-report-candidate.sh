@@ -555,6 +555,7 @@ transition_report_database_candidate() {
   local original="$KAORI_STATE_DIR/report-database-transition-origin.env"
   local transaction="$KAORI_STATE_DIR/report-activation-pending"
   local committed="$KAORI_STATE_DIR/report-database-transition-committed"
+  local forward_receipt="$KAORI_STATE_DIR/report-database-transition-forward"
   local proof stage_hash origin_hash context_hash selected_hash evidence qualified_tmp commit_tmp
   local -a other_workers=()
   local service
@@ -565,7 +566,8 @@ transition_report_database_candidate() {
     fail 'cannot inspect infrastructure identity'
   if [[ "$next" = s3-write ]]; then
     [[ "$report_database_profile" = false && "$report_active" = false && "$archive_active" = false &&
-       ! -e "$original" && ! -L "$original" && ! -e "$committed" && ! -L "$committed" ]] ||
+       ! -e "$original" && ! -L "$original" && ! -e "$committed" && ! -L "$committed" &&
+       ! -e "$forward_receipt" && ! -L "$forward_receipt" ]] ||
       fail 'initial database activation requires original Local profile'
     check_report_database_prepared
     confirm 'Activate Report S3 on independently restored candidate only; external writers fenced and checkpoint custody confirmed'
@@ -582,7 +584,11 @@ transition_report_database_candidate() {
       fail 'retained-reader rollback requires exact active S3 candidate'
     proof="$report_database_proof_active"
     private_checkpoint_file "$original"
+    private_checkpoint_file "$forward_receipt"
+    cmp -s -- "$forward_receipt" "$committed" || fail 'original forward transition evidence differs'
     confirm 'Rollback Report writes to Local while preserving exact S3 reader; external writers fenced'
+    report_database_command_proof verify-database-rollback-estate ROLLBACK_ESTATE "$proof" \
+      "${compose[@]}" exec -T web
     # The existing checkpoint path drains and stops the entire candidate.
     # Capture current data, never restore the older pre-S3 database.
     capture_native_checkpoint
@@ -693,6 +699,7 @@ with flask_app.app_context():
   chmod 0600 "$qualified_tmp"
   mv -T -- "$qualified_tmp" "$qualified"
   if [[ "$next" = s3-write ]]; then
+    record "$forward_receipt" "$evidence"
     record "$committed" "$evidence"
   else
     private_checkpoint_file "$committed"
