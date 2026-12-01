@@ -28,7 +28,14 @@ distribution to existing Linux files only in the child process environment;
 foreign or missing UNC sources fail closed. No persistent .env, permission,
 key or envelope rewrite is performed. The Windows VS Code configuration is
 preserved. Run within the owning WSL distribution with WSL_DISTRO_NAME
-available. Host Python 3 and local Docker Compose are required. The wrapper
+available. Run as the owning host user, outside the DevContainer, without
+switching to a root login shell. The adapter checks readability of existing
+Compose files and both PostgreSQL role credential files before invoking Docker.
+It reports the affected relative file name or missing WSL distribution identity
+without emitting raw Compose diagnostics, file contents, or bind path values.
+If host file access is denied, restore authorized access through the existing
+host filesystem/Windows ACL procedure below; do not weaken permissions or
+regenerate credentials. Host Python 3 and local Docker Compose are required. The wrapper
 does not rebuild images or migrate automatically during reopen. If dependencies
 are stale, rebuild the existing development image using the same overlays.
 Use isolated native `./kaori upgrade` for separately installed targets, not

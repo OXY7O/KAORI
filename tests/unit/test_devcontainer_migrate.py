@@ -1,4 +1,5 @@
 """Primary DevContainer migration adapter boundaries (#5747)."""
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -44,10 +45,11 @@ def test_environment_keeps_legacy_and_unrelated_values(tmp_path):
 
 @pytest.fixture
 def local_target(tmp_path, monkeypatch):
-    for name in ('.env', *migrate.COMPOSE_FILES):
+    for name in migrate.REQUIRED_CONFIG_FILES:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
+    monkeypatch.setattr(migrate, 'in_container', lambda: False)
     monkeypatch.delenv('DOCKER_HOST', raising=False)
     monkeypatch.delenv('DOCKER_TLS_VERIFY', raising=False)
     capture = Mock(side_effect=['unix:///var/run/docker.sock', '', '', 'db\nredis\n'])
@@ -97,3 +99,51 @@ def test_remote_context_denied(local_target):
     with pytest.raises(migrate.MigrationError, match='local Unix'):
         migrate.migrate(root, check=False)
     run.assert_not_called()
+
+
+def test_container_execution_denied_before_docker(local_target, monkeypatch):
+    root, capture, run = local_target
+    monkeypatch.setattr(migrate, 'in_container', lambda: True)
+    with pytest.raises(migrate.MigrationError, match='Host execution required'):
+        migrate.migrate(root, check=True)
+    capture.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize('name', [
+    'secrets/devcontainer/postgres-bootstrap.env',
+    'secrets/devcontainer/postgres-migrate.env',
+    'secrets/devcontainer/compose.runtime-overrides.yml',
+])
+def test_unreadable_config_denied_before_docker(local_target, monkeypatch, name):
+    root, capture, run = local_target
+    original = Path.open
+
+    def deny(path, *args, **kwargs):
+        if path == root / name:
+            raise PermissionError('synthetic private detail')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', deny)
+    with pytest.raises(migrate.MigrationError, match=name) as error:
+        migrate.migrate(root, check=True)
+    assert 'synthetic private detail' not in str(error.value)
+    capture.assert_not_called()
+    run.assert_not_called()
+
+
+def test_missing_wsl_identity_names_key_without_value():
+    key = migrate.BIND_KEYS[0]
+    output = 'KAORI_DEV_RUNTIME_MODE=openbao\n' + key + '=//wsl.localhost/Ubuntu/private.json\n'
+    with pytest.raises(migrate.MigrationError, match='WSL_DISTRO_NAME is missing') as error:
+        migrate.compose_environment(output, {})
+    assert key in str(error.value)
+    assert 'private.json' not in str(error.value)
+
+
+def test_compose_permission_error_is_sanitized(monkeypatch):
+    run = Mock(return_value=Mock(returncode=1, stderr='permission denied: synthetic secret'))
+    monkeypatch.setattr(migrate.subprocess, 'run', run)
+    with pytest.raises(migrate.MigrationError, match='Permission denied') as error:
+        migrate.capture(['docker'], {}, 'Cannot resolve local Compose environment.')
+    assert 'synthetic secret' not in str(error.value)
