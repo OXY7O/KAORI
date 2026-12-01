@@ -449,8 +449,10 @@ def purge_expired_archives(
         for artifact in candidates:
             try:
                 if artifact.storage_binding is not None:
-                    raise ArchiveVerificationError('Bound archive purge requires retained-object mutation admission.')
-                if artifact.storage_backend:
+                    from app.platform_operations.data_lifecycle.retention.retained_purge import purge_bound_archive
+
+                    artifact = purge_bound_archive(artifact.id, domain_name=domain_name, retention_days=retention_days)
+                elif artifact.storage_backend:
                     backend = build_artifact_storage_for_backend(
                         'archive',
                         artifact.storage_backend,
