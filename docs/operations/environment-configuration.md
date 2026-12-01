@@ -170,3 +170,20 @@ Database runtime resolves the exact revision's non-secret metadata and checks it
 committed target/trust proof before loading the deferred encrypted S3 pair.
 The refreshed generation is checked again before returning material to the
 caller. An unverified or changed generation is rejected without fallback.
+
+During database candidate qualification, both Report and Archive independently
+reject a shared endpoint/bucket even when both use database credentials. A
+different prefix does not establish separate destination ownership. Rotation
+and rollback continue to select the explicitly pinned immutable generation,
+never the latest saved candidate. A previously verified pin is not proof that
+the provider still accepts the old credential or that historical reads succeed.
+
+Before retiring any prior credential, record actual evidence under the existing
+workstreams: drain consumers; verify the replacement against the unchanged
+destination; read retained Report objects and verify Archive data, manifest and
+supplemental checksums; restart all consumers with the admitted pin; exercise
+rollback with the still-valid previous credential and verify again. Separately
+prove Archive restore access using the approved independent recovery custody
+while the application PostgreSQL database is unavailable. These are admission
+requirements, not an authorized cutover procedure. No new recovery store or
+automatic fallback is introduced.

@@ -102,3 +102,52 @@ def test_exact_pair_read_rechecks_generation(monkeypatch, database_selection, do
             with pytest.raises(ValueError, match='not verified'):
                 database_cutover._selected_row(domain, secrets=True)
     assert row.call_args_list == [call(domain, 'a' * 32), call(domain, 'a' * 32, secrets=True)]
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+@pytest.mark.parametrize('same_target', [True, False])
+def test_digest_requires_independent_peer_target(monkeypatch, database_selection, domain, same_target) -> None:
+    app = database_selection(domain)
+    monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
+    for name in ('REPORT', 'ARCHIVE'):
+        destination = {
+            'ENDPOINT_URL': 'https://s3.example.invalid',
+            'BUCKET': 'shared' if same_target else name.lower(),
+            'REGION': 'us-east-1',
+            'PREFIX': name.lower(),
+            'FORCE_PATH_STYLE': True,
+        }
+        for suffix, value in destination.items():
+            key = f'{name}_S3_{suffix}'
+            app.config[key] = value
+            if name == 'ARCHIVE':
+                monkeypatch.setenv(key, 'true' if value is True else str(value))
+    row = SimpleNamespace(
+        revision='a' * 32, endpoint_url='https://s3.example.invalid',
+        bucket='shared' if same_target else domain, region='us-east-1',
+        prefix=domain, force_path_style=True,
+    )
+    with app.app_context():
+        if same_target:
+            with pytest.raises(ValueError, match='independent'):
+                qualification_digest(domain, row)
+        else:
+            assert len(qualification_digest(domain, row)) == 64
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+@pytest.mark.parametrize('revision', ['a' * 32, 'b' * 32])
+def test_rotation_and_rollback_use_explicit_pin(monkeypatch, database_selection, domain, revision) -> None:
+    app = database_selection(domain)
+    key = f'{domain.upper()}_S3_DATABASE_REVISION'
+    app.config[key] = revision
+    monkeypatch.setenv(key, revision)
+    selected = SimpleNamespace(revision=revision, verified_target_digest='verified')
+    row = Mock(return_value=selected)
+    latest = Mock(side_effect=AssertionError('implicit latest generation selection'))
+    monkeypatch.setattr(database_cutover, '_row', row)
+    monkeypatch.setattr(database_cutover, 'latest_candidate', latest)
+    monkeypatch.setattr(database_cutover, 'qualification_digest', Mock(return_value='verified'))
+    with app.app_context():
+        assert database_cutover._selected_row(domain, secrets=True) is selected
+    assert row.call_args_list == [call(domain, revision), call(domain, revision, secrets=True)]
+    latest.assert_not_called()

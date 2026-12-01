@@ -80,10 +80,12 @@ def qualification_digest(domain: str, row: Any) -> str:
             raw_style == 'true',
         ) != (endpoint, bucket, region, key_prefix, style):
             raise ValueError('Independent Archive target differs.')
-        if bucket == str(config.get('REPORT_S3_BUCKET') or '') and endpoint.rstrip('/') == str(
-            config.get('REPORT_S3_ENDPOINT_URL') or ''
-        ).rstrip('/'):
-            raise ValueError('Archive and Report targets must be independent.')
+    # Both domains independently reject a shared destination.
+    peer = 'ARCHIVE' if domain == 'report' else 'REPORT'
+    if bucket == str(config.get(f'{peer}_S3_BUCKET') or '') and endpoint.rstrip('/') == str(
+        config.get(f'{peer}_S3_ENDPOINT_URL') or ''
+    ).rstrip('/'):
+        raise ValueError('Archive and Report targets must be independent.')
     if os.getenv('AWS_CA_BUNDLE'):
         raise ValueError('Unexpected ambient AWS trust configuration.')
     ca_path = config.get(f'{prefix}_S3_CA_BUNDLE')
