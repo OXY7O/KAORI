@@ -240,7 +240,7 @@ else
   → No Tabs
 ```
 
-**Content Tabs vs Integrated Workspace Tabs:** Content Tabs switch subordinate content inside one route/page. Integrated Workspace Tabs define peer routes/sections of the current capability workspace and visually align through a header-aligned flat row without a floating shell.
+**Content Tabs vs Integrated Workspace Tabs:** Content Tabs switch subordinate content inside one route/page. Integrated Workspace Tabs define peer routes/sections of the current capability workspace and visually align through a header-aligned flat row without a floating shell. Level-3 route peers use Minimal Focus Navigation: icon and route name only, soft selected surface, no underline or additional badge, horizontal overflow and a distinct keyboard focus ring. The Hero remains separate.
 
 **Framed vs Integrated Workspace Tabs:** use Framed Workspace Tabs only when the parent frame is semantically meaningful. Visual preference for a card is not sufficient.
 

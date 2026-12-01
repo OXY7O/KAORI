@@ -101,12 +101,8 @@ def main() -> int:
         'integrated notification navigation': 'components/workspace_tabs.html' in delivery_template
         and 'workspace_tabs.render_navigation' in delivery_template
         and 'framed_workspace_tabs' not in delivery_template
-        and delivery_template.index('page_hero.shell_classes(navigation=true)')
-        < delivery_template.index('page_hero.navigation_footer()')
-        < delivery_template.index('workspace_tabs.render_navigation')
-        < delivery_template.index('</section>', delivery_template.index('page_hero.navigation_footer()'))
-        and 'page_hero.navigation_body_classes()' in delivery_template
-        and 'hero=true' in delivery_template
+        and delivery_template.index('workspace_tabs.render_navigation')
+        < delivery_template.index('page_hero.shell_classes()')
         and "hx_target='#notification-channels-workspace'" in delivery_template
         and "hx_select='#notification-channels-workspace'" in delivery_template
         and delivery_template.count('section_intro.render(') == 3
