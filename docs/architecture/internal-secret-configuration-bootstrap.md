@@ -363,6 +363,20 @@ an independently deployment-approved destination and exact revision/target
 proof; activation and recovery remain separately admitted. Do not reuse a
 Report credential for Archive or expose credential values in evidence.
 
+Report candidate verification (#5774) qualifies the full target profile,
+including region, prefix, addressing style, CA and independent peer target,
+before credential loading and provider operations. The worker must upload
+a unique synthetic object, confirm existence, download and compare exact
+bytes, delete the object, confirm absence and remove the synthetic download
+cache. GET failure, content mismatch or incomplete cleanup cannot publish
+proof or active readiness. The Report qualification digest includes the
+readback contract version; previously verified Report database revisions
+require re-verification. Archive and legacy active verification semantics
+remain unchanged. This is candidate qualification, not a destination
+cutover: existing Report artifact references do not identify the destination.
+Keep activation fenced until retained-artifact compatibility, rollback and
+recovery have been separately qualified.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
