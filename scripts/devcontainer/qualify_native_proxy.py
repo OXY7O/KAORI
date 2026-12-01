@@ -43,8 +43,8 @@ auto_auth {
     config = {
       name = "reader"
       ca_cert = "/tmp/kaori-proxy-fixture/ca.crt"
-      client_cert = "/tmp/kaori-proxy-fixture/reader.crt"
-      client_key = "/tmp/kaori-proxy-fixture/reader.key"
+      client_cert = "/tmp/kaori-proxy-fixture/active.crt"
+      client_key = "/tmp/kaori-proxy-fixture/active.key"
       reload = true
     }
   }
@@ -73,7 +73,7 @@ def generate_certificates(directory: Path) -> None:
              '-subj', '/CN=KAORI disposable issuer',
              '-addext', 'basicConstraints=critical,CA:TRUE',
              '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], 'SYNTHETIC_CA')
-    for name in ('server', 'reader', 'wrong'):
+    for name in ('server', 'reader', 'wrong', 'replacement'):
         key = directory / f'{name}.key'
         csr = directory / f'{name}.csr'
         cert = directory / f'{name}.crt'
@@ -208,7 +208,7 @@ def main() -> int:
                        'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE BAO_CLIENT_CERT BAO_CLIENT_KEY; '
                        f'export BAO_CACERT={PRIVATE}/ca.crt; export BAO_MAX_RETRIES=0; ')
             if certificate:
-                require(certificate in ('reader', 'wrong') and not proxy, stage)
+                require(certificate in ('reader', 'wrong', 'replacement') and not proxy, stage)
                 command += f'export BAO_CLIENT_CERT={PRIVATE}/{certificate}.crt BAO_CLIENT_KEY={PRIVATE}/{certificate}.key; '
             return run(['docker', 'exec', '-i', cid, '/bin/sh', '-ec', command + 'exec bao "$@"',
                         'fixture', address, *args], token.encode('ascii') + b'\n' + payload)
@@ -236,6 +236,10 @@ def main() -> int:
             for name in ('ca.crt', 'server.crt', 'server.key', 'reader.crt', 'reader.key', 'wrong.crt', 'wrong.key'):
                 put(name, (directory / name).read_bytes())
             reader_cert = (directory / 'reader.crt').read_text(encoding='ascii')
+            replacement_cert = (directory / 'replacement.crt').read_bytes()
+            replacement_key = (directory / 'replacement.key').read_bytes()
+            put('active.crt', (directory / 'reader.crt').read_bytes())
+            put('active.key', (directory / 'reader.key').read_bytes())
         put('server.hcl', SERVER_CONFIG.encode('ascii'))
         put('proxy.hcl', PROXY_CONFIG.encode('ascii'))
         stage = 'PINNED_TLS_PROVIDER'
@@ -262,11 +266,14 @@ def main() -> int:
             write(f'fixture/data/{scope}', {'data': {'value': 'synthetic-' + scope}}, root)
         command(['policy', 'write', 'fixture-reader', '-'], root, POLICY.encode('ascii'))
         command(['auth', 'enable', '-path=fixture-cert', 'cert'], root)
-        write('auth/fixture-cert/certs/reader', {
-            'certificate': reader_cert, 'token_policies': ['fixture-reader'],
-            'token_no_default_policy': True, 'token_type': 'service',
-            'token_ttl': TTL, 'token_max_ttl': MAX_TTL, 'token_explicit_max_ttl': MAX_TTL,
-        }, root)
+        def enroll_reader(certificate_pem):
+            write('auth/fixture-cert/certs/reader', {
+                'certificate': certificate_pem, 'token_policies': ['fixture-reader'],
+                'token_no_default_policy': True, 'token_type': 'service',
+                'token_ttl': TTL, 'token_max_ttl': MAX_TTL, 'token_explicit_max_ttl': MAX_TTL,
+            }, root)
+
+        enroll_reader(reader_cert)
         denied(bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
                    payload=b'{"name":"reader"}', certificate='wrong'))
         print('WRONG_CERTIFICATE_DENIED=PASS', flush=True)
@@ -346,10 +353,49 @@ def main() -> int:
         write('auth/token/revoke-accessor', {'accessor': accessor}, root)
         denied(bao(['write', '-format=json', 'auth/token/lookup-accessor', '-'], root,
                    json.dumps({'accessor': accessor}).encode('ascii')))
-        require(lookup(previous=accessor) != accessor, stage)
+        renewed_accessor = lookup(previous=accessor)
+        require(renewed_accessor != accessor, stage)
         data = command(['read', '-format=json', 'fixture/data/allowed'], proxy=True, expect_json=True)
         require(data['data']['data'] == {'value': 'synthetic-allowed'}, stage)
         print('NATIVE_TOKEN_REAUTHENTICATION=PASS', flush=True)
+
+        # The replacement leaf was issued outside the provider container.
+        # Explicitly retire old trust and token before delivering the new pair.
+        # This proves a fail-closed, interrupted replacement, not zero downtime.
+        stage = 'CERTIFICATE_RETIREMENT'
+        enroll_reader(replacement_cert.decode('ascii'))
+        denied(bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
+                   payload=b'{"name":"reader"}', certificate='reader'))
+        write('auth/token/revoke-accessor', {'accessor': renewed_accessor}, root)
+        denied(bao(['write', '-format=json', 'auth/token/lookup-accessor', '-'], root,
+                   json.dumps({'accessor': renewed_accessor}).encode('ascii')))
+        require(operator_accessors() == baseline, stage)
+        print('CERTIFICATE_RETIREMENT=PASS', flush=True)
+
+        stage = 'CERTIFICATE_REPLACEMENT_FAIL_CLOSED'
+        result = bao(['read', '-format=json', 'fixture/data/allowed'], proxy=True)
+        last_error = result.stderr
+        require(result.returncode != 0 and re.search(rb'Code:\\s*(400|403|500|503)\\b',
+                                                    result.stderr) is not None, stage)
+        require(operator_accessors() == baseline, stage)
+        exited = run(['docker', 'exec', cid, 'test', '-f', f'{PRIVATE}/proxy.exit'])
+        require(exited.returncode != 0, stage)
+        print('CERTIFICATE_REPLACEMENT_FAIL_CLOSED=PASS', flush=True)
+
+        stage = 'CERTIFICATE_REPLACEMENT_DELIVERY'
+        put('active.crt', replacement_cert)
+        put('active.key', replacement_key)
+        del replacement_key, replacement_cert
+        stage = 'CERTIFICATE_REPLACEMENT_REAUTHENTICATION'
+        replacement_accessor = lookup(previous=renewed_accessor)
+        require(replacement_accessor not in {accessor, renewed_accessor}, stage)
+        data = command(['read', '-format=json', 'fixture/data/allowed'], proxy=True, expect_json=True)
+        require(data['data']['data'] == {'value': 'synthetic-allowed'}, stage)
+        denied(bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
+                   payload=b'{"name":"reader"}', certificate='reader'))
+        denied(bao(['read', '-format=json', 'fixture/data/denied'], root, proxy=True))
+        denied(bao(['list', '-format=json', 'auth/token/accessors'], root, proxy=True))
+        print('CERTIFICATE_REPLACEMENT_REAUTHENTICATION=PASS', flush=True)
         stage = 'CLEANUP'
         checked(['docker', 'rm', '-f', cid], stage)
         cid = None
