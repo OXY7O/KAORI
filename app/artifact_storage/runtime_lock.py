@@ -16,8 +16,8 @@ from typing import ParamSpec, TypeVar
 
 from sqlalchemy import text
 
-from app.extensions.db import db
 from app.artifact_storage.runtime_state import require_legacy_runtime_open
+from app.extensions.db import db
 
 _P = ParamSpec('_P')
 _R = TypeVar('_R')
@@ -72,6 +72,8 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
                     raise StorageRuntimeBusy('Storage runtime is busy; retry the operation after the transition.')
                 if not exclusive:
                     require_legacy_runtime_open(connection, domain)
+                    # Do not hold a read transaction open during provider I/O.
+                    connection.commit()
                 token = _HELD.set(held | {domain})
                 exclusive_token = _EXCLUSIVE.set(exclusive)
                 try:

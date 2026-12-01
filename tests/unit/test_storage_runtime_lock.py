@@ -33,7 +33,7 @@ def test_shared_lock_uses_dedicated_session_and_reuses_nested_calls(postgres):
     assert 'pg_try_advisory_lock_shared' in str(calls[0].args[0])
     assert 'pg_advisory_unlock_shared' in str(calls[1].args[0])
     assert calls[0].args[1] == calls[1].args[1] == {'key': 'kaori:storage-runtime:report'}
-    assert connection.commit.call_count == 2
+    assert connection.commit.call_count == 3
 
 
 def test_exclusive_lock_is_not_shared_and_cannot_nest(postgres):

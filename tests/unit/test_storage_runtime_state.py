@@ -99,3 +99,21 @@ def test_unverified_revision_does_not_stage_intent(intent):
         )
     assert row.phase == 'idle' and row.epoch == 0
     audit.assert_not_called()
+
+
+def test_failed_transition_retains_target_and_cannot_be_aborted(intent):
+    row, session, _, _, audit = intent
+    token, _ = transition_intent.stage_transition_intent(
+        'report', backend='s3', revision='a' * 32, expected_epoch=0, actor_id=1,
+    )
+    transition_intent.stage_transition_failure(
+        'report', transition_id=token, expected_epoch=1, actor_id=1,
+    )
+    assert row.phase == 'failed' and row.epoch == 2
+    assert row.requested_revision == 'a' * 32 and row.transition_id == token
+    assert audit.call_args.kwargs['status'] == 'error'
+    with pytest.raises(ValueError):
+        transition_intent.stage_pre_activation_abort(
+            'report', transition_id=token, expected_epoch=2, actor_id=1,
+        )
+    session.commit.assert_not_called()

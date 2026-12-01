@@ -84,3 +84,22 @@ def stage_pre_activation_abort(
         metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch,
                   'outcome': 'aborted_before_activation'},
     )
+
+
+def stage_transition_failure(
+    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+) -> dict[str, Any]:
+    """Retain the pending target and fence after an interrupted transition."""
+    row = _locked_legacy_state(domain, expected_epoch)
+    if row.phase != 'draining' or row.transition_id != transition_id:
+        raise ValueError('Storage transition failure cannot be recorded.')
+    row.phase = 'failed'
+    row.epoch += 1
+    row.updated_at = datetime.now(UTC)
+    return stage_operational_activity(
+        user_id=actor_id, event_type=f'{domain}_storage_transition', status='error',
+        title='Storage Transition Fenced',
+        message='Transition interrupted. Runtime remains fenced pending coordinated recovery.',
+        metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch,
+                  'outcome': 'failed'},
+    )

@@ -15,8 +15,21 @@ class StorageRuntimeAuthority(db.Model):
         CheckConstraint("active_source IN ('legacy', 'committed')", name='ck_storage_runtime_source'),
         CheckConstraint("phase IN ('idle', 'draining', 'failed')", name='ck_storage_runtime_phase'),
         CheckConstraint("epoch >= 0", name='ck_storage_runtime_epoch'),
-        CheckConstraint("(active_source = 'legacy' AND active_backend IS NULL AND active_revision IS NULL) OR (active_source = 'committed' AND active_backend IS NOT NULL AND ((active_backend = 'local' AND active_revision IS NULL) OR (active_backend = 's3' AND active_revision IS NOT NULL)))", name='ck_storage_runtime_active'),
-        CheckConstraint("(phase = 'idle' AND transition_id IS NULL AND requested_backend IS NULL AND requested_revision IS NULL) OR (phase IN ('draining', 'failed') AND transition_id IS NOT NULL AND requested_backend IS NOT NULL AND ((requested_backend = 'local' AND requested_revision IS NULL) OR (requested_backend = 's3' AND requested_revision IS NOT NULL)))", name='ck_storage_runtime_pending'),
+        CheckConstraint(
+            "(active_source = 'legacy' AND active_backend IS NULL AND active_revision IS NULL) OR "
+            "(active_source = 'committed' AND active_backend IS NOT NULL AND ((active_backend = "
+            "'local' AND active_revision IS NULL) OR (active_backend = 's3' AND active_revision IS "
+            "NOT NULL)))"
+            name='ck_storage_runtime_active',
+        ),
+        CheckConstraint(
+            "(phase = 'idle' AND transition_id IS NULL AND requested_backend IS NULL AND "
+            "requested_revision IS NULL) OR (phase IN ('draining', 'failed') AND transition_id IS "
+            "NOT NULL AND requested_backend IS NOT NULL AND ((requested_backend = 'local' AND "
+            "requested_revision IS NULL) OR (requested_backend = 's3' AND requested_revision IS "
+            "NOT NULL)))"
+            name='ck_storage_runtime_pending',
+        ),
     )
 
     domain: Mapped[str] = mapped_column(db.String(16), primary_key=True)
