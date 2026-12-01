@@ -332,7 +332,7 @@ def test_every_wizard_section_explains_its_operational_contract() -> None:
     assert 'Retained Asset Identity' in source
     assert 'Queueing creates a governed report request first.' in source
     assert 'Only published sections are accepted; revalidated before queueing.' in source
-    assert 'Ready artifacts follow the Generated Report Data Lifecycle retention policy.' in source
+    assert 'Ready artifacts follow retention policy.' in source
     assert 'description.textContent = section.description' in runtime
 
 
@@ -585,12 +585,8 @@ def test_generate_composition_uses_full_width_contracts_and_review() -> None:
     assert 'sm:grid-cols-2 xl:grid-cols-4' in source
     assert 'Only published sections are accepted; revalidated before queueing.' in source
     assert 'list-disc' not in source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
-    item = (
-        'flex min-w-0 max-w-full items-start gap-1.5 '
-        'text-xs leading-5 text-content-secondary'
-    )
-    assert item in source
-    assert item in runtime
+    assert "table_label.metadata_label(section.label, icon='check', wrap=true)" in source
+    assert "item.className = 'min-w-0 max-w-full'" in runtime
 
 
 def test_generate_aligns_contract_inputs_and_wraps_read_only_section_checklist() -> None:
@@ -605,12 +601,18 @@ def test_generate_aligns_contract_inputs_and_wraps_read_only_section_checklist()
     assert 'All Namespaces covers the cluster; options use committed inventory.' in source
     checklist = source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
     assert 'role="list"' in checklist
-    assert 'flex flex-wrap items-start gap-x-6 gap-y-2' in checklist
+    assert 'flex flex-wrap items-start gap-2' in checklist
     assert 'grid-cols-' not in checklist
     assert 'rounded-md border' not in checklist
-    assert 'data-lucide="check"' in checklist
-    assert "marker.setAttribute('data-lucide', 'check')" in runtime
-    assert "marker.setAttribute('aria-hidden', 'true')" in runtime
-    assert 'if (selectedLabels.length)' in runtime
+    assert "table_label.metadata_label(section.label, icon='check', wrap=true)" in checklist
+    assert '<template data-preview-section-label-template>' in source
+    assert "table_label.metadata_label('', icon='check', wrap=true)" in source
+    assert "documentRoot.querySelector('[data-preview-section-label-template]')" in runtime
+    assert 'previewSectionLabelTemplate.content.cloneNode(true)' in runtime
+    assert "content.querySelector('.kaori-semantic-label > span')" in runtime
+    assert 'if (selectedLabels.length && previewSectionLabelTemplate)' in runtime
+    assert 'name.textContent = label' in runtime
+    assert 'Track status in Generated Reports.' in source
+    assert 'Ready artifacts follow retention policy.' in source
     assert 'No sections selected.' in checklist
     assert 'No sections selected.' in runtime

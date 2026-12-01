@@ -79,6 +79,7 @@
         const previewPeriod = documentRoot.getElementById('preview-period')
         const previewSections = documentRoot.getElementById('preview-sections')
         const previewIncludedSections = documentRoot.getElementById('preview-included-sections')
+        const previewSectionLabelTemplate = documentRoot.querySelector('[data-preview-section-label-template]')
         const previewOutputFormat = documentRoot.getElementById('preview-output-format')
         const previewReportScopeRequirement = documentRoot.getElementById('preview-report-scope-requirement')
         const previewReportSectionCount = documentRoot.getElementById('preview-report-section-count')
@@ -328,17 +329,18 @@
                 previewIncludedSections.replaceChildren(
                     ...labels.map(function (label) {
                         const item = document.createElement('li')
-                        item.className =
-                            'flex min-w-0 max-w-full items-start gap-1.5 text-xs leading-5 text-content-secondary'
-                        if (selectedLabels.length) {
-                            const marker = document.createElement('i')
-                            marker.setAttribute('data-lucide', 'check')
-                            marker.setAttribute('aria-hidden', 'true')
-                            marker.className = 'mt-0.5 h-3.5 w-3.5 shrink-0 text-kaori-primary'
-                            item.appendChild(marker)
+                        item.className = 'min-w-0 max-w-full'
+                        if (selectedLabels.length && previewSectionLabelTemplate) {
+                            const content = previewSectionLabelTemplate.content.cloneNode(true)
+                            const name = content.querySelector('.kaori-semantic-label > span')
+                            if (name) {
+                                name.textContent = label
+                                item.appendChild(content)
+                                return item
+                            }
                         }
                         const name = document.createElement('span')
-                        name.className = 'min-w-0 break-words'
+                        name.className = 'text-xs leading-5 text-content-muted'
                         name.textContent = label
                         item.appendChild(name)
                         return item
