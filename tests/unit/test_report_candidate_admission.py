@@ -67,7 +67,7 @@ def test_trust_bound_to_both_candidate_receipts():
     assert '"$settings" "$s3_ca"' in source
     assert 'before="$binding $cluster $selectors $candidate_hash $generation"' in source
     assert source.count('  report_candidate_compose_trust\n') == 2
-    assert source.count('  report_candidate_context\n') == 4
+    assert source.count('  report_candidate_context\n') == 5
 
 def test_public_ca_bundle_identity_and_rejection():
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

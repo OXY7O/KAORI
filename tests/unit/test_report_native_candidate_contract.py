@@ -39,3 +39,14 @@ def test_private_ca_overlay_is_candidate_only():
     assert mount['read_only'] is True
     assert mount['bind']['create_host_path'] is False
     assert path.name not in (ROOT / 'deploy/server/native-preflight.sh').read_text()
+
+
+def test_publisher_is_independent_and_not_part_of_normal_runtime():
+    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.report-candidate.yml').read_text())['services']
+    publisher = services['native-report-publisher']
+    assert publisher['profiles'] == ['report-publication']
+    assert 'env_file' not in publisher
+    assert publisher['entrypoint'][-1] == 'scripts.report_native_publication'
+    assert len(publisher['volumes']) == 2
+    assert all(m['read_only'] and not m['bind']['create_host_path'] for m in publisher['volumes'])
+    assert 'report-publication-identity' not in (ROOT / 'deploy/server/compose.native-startup.yml').read_text()

@@ -286,6 +286,7 @@ source "$SCRIPT_DIR/native-upgrade.sh"
 source "$SCRIPT_DIR/native-resume-install.sh"
 case "$action" in
   --native-resume-install) resume_pending_install ;;
+  --native-report-publish) publish_native_report_candidate ;;
   --native-report-verify) verify_native_report_candidate ;;
   --native-report-stage) stage_native_report_activation ;;
   --native-backup) capture_native_checkpoint ;;
@@ -319,9 +320,10 @@ case "$action" in
     "${compose[@]}" run --rm --no-deps --pull never -T migrate
     "${compose[@]}" run --rm --no-deps --pull never db-bootstrap-admin
     "${compose[@]}" run --rm --no-deps --pull never -T db-verify
-    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
+    reader_manifest=$(prepare_native_report_identities) || fail 'optional Report identity preparation incomplete; preserve target'
+    { printf '%s\n' "$bootstrap_root"; printf '%s' "$reader_manifest"; } | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
       flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin
-    unset bootstrap_root
+    unset reader_manifest bootstrap_root
     verify_registration
     version_refs
     compare_startup_material

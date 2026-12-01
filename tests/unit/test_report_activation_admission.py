@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('report_activation_admission', ROOT / 'deploy/server/report-activation-admission.py')
@@ -41,3 +43,15 @@ def test_activation_staging_does_not_modify_active_profile():
     assert 'report-activation-staged' in source
     assert 'Local remains active' in source
     assert 'mv ' not in source
+
+
+def test_jwt_readers_compare_public_identity_not_pem_format(tmp_path):
+    paths = [tmp_path / str(i) for i in range(4)]
+    keys = [rsa.generate_private_key(public_exponent=65537, key_size=3072) for _ in paths]
+    for path, key in zip(paths, keys, strict=True):
+        path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+        path.chmod(0o600)
+    assert admission.distinct_readers(paths, jwt=True)
+    paths[-1].write_bytes(paths[0].read_bytes() + b'\n')
+    assert not admission.distinct_readers(paths, jwt=True)

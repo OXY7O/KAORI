@@ -98,6 +98,6 @@ if __name__ == '__main__':
         with path.open('rb') as handle:
             values = parse_candidate(handle.read(8193).decode('ascii'))
         identity = trust_identity(values, Path(sys.argv[2]))
-        print(values['REPORT_OPENBAO_PROVIDER_ID'], values['REPORT_OPENBAO_VERSION'], identity)
+        print(values['REPORT_OPENBAO_PROVIDER_ID'], values['REPORT_OPENBAO_VERSION'], values['REPORT_OPENBAO_ROLE_ID'], identity)
     except (IndexError, OSError, ValueError):
         raise SystemExit('ABORT: unqualified non-secret Report candidate settings') from None

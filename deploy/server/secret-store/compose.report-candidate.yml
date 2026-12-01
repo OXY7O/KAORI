@@ -73,3 +73,34 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: "no"
+
+  # Only report-publish selects this service. No application DB, runtime or writer
+  # socket mount. Its private signer is never delivered to normal web/workers.
+  native-report-publisher:
+    profiles: [report-publication]
+    image: ${KAORI_IMAGE:?Supply immutable candidate image}
+    environment:
+      APP_ENV: production
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+    entrypoint: ["python", "-m", "scripts.report_native_publication"]
+    volumes:
+      - type: bind
+        source: ${KAORI_REPORT_PUBLISHER_IDENTITY_FILE:-/nonexistent/kaori/report-publisher.pem}
+        target: /run/kaori/report-publication-identity/publisher.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved CA}
+        target: /run/kaori/operator-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

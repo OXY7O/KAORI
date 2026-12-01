@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,8 +20,8 @@ def receipt_current(raw: str, expected: str, now: datetime) -> bool:
         return False
 
 
-def distinct_readers(paths: list[Path]) -> bool:
-    if len(paths) != 4:
+def distinct_readers(paths: list[Path], *, jwt: bool = False) -> bool:
+    if len(paths) not in ((4, 5) if jwt else (4,)):
         return False
     values: list[bytes] = []
     identities: set[tuple[int, int]] = set()
@@ -31,8 +32,22 @@ def distinct_readers(paths: list[Path]) -> bool:
             if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
                 return False
             identity = (info.st_dev, info.st_ino)
-            value = handle.read(4098).removesuffix(b'\n')
-            if identity in identities or not 1 <= len(value) <= 4096 or any(not 33 <= byte <= 126 for byte in value):
+            value = handle.read(8193 if jwt else 4098).removesuffix(b'\n')
+            if identity in identities:
+                return False
+            if jwt:
+                if not 0 < len(value) <= 8192 or not value.startswith(b'-----BEGIN PRIVATE KEY-----'):
+                    return False
+                # DER public identity, not a raw PEM comparison (format changes cannot hide reuse).
+                result = subprocess.run(
+                    ['openssl', 'pkey', '-in', '/dev/stdin', '-pubout', '-outform', 'DER'],
+                    input=value + b'\n', stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    timeout=5, check=False,
+                )
+                if result.returncode != 0 or not result.stdout:
+                    return False
+                value = result.stdout
+            elif not 1 <= len(value) <= 4096 or any(not 33 <= byte <= 126 for byte in value):
                 return False
             if value in values:
                 return False
@@ -49,13 +64,13 @@ def main() -> None:
             with Path(path).open('rb') as handle:
                 raw = handle.read(8193)
             valid = len(raw) <= 8192 and receipt_current(raw.decode('ascii'), expected, datetime.now(UTC))
-        elif mode == 'distinct':
-            valid = distinct_readers([Path(path) for path in args])
+        elif mode in ('distinct', 'distinct-jwt'):
+            valid = distinct_readers([Path(path) for path in args], jwt=mode == 'distinct-jwt')
         else:
             valid = False
         if not valid:
             raise ValueError('Admission denied')
-    except (ValueError, OSError):
+    except (ValueError, OSError, subprocess.SubprocessError):
         raise SystemExit('ABORT: Report activation evidence or delivery unqualified') from None
 
 
