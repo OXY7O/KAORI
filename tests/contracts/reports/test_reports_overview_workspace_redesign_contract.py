@@ -29,11 +29,14 @@ def test_reports_overview_uses_canonical_hero_and_separate_governed_sections() -
     assert '_reporting_operational_posture.html' in source
     assert '_reporting_estate_capability.html' in source
     assert '_reporting_contracts_automation.html' in source
-    assert '{% import "components/section_intro.html" as section_intro %}' in source
-    assert "section_intro.render('Reporting Landscape'," in source
-    assert "section_intro.render('Reporting Governance'," in source
-    assert 'aria-labelledby="reporting-landscape-heading"' in source
-    assert 'aria-labelledby="reporting-governance-heading"' in source
+    assert '{% import "components/framed_workspace_tabs.html" as framed_workspace_tabs %}' in source
+    assert 'id="reports-overview-workspace"' in source
+    assert 'framed_workspace_tabs.render_navigation(reporting_tabs,' in source
+    assert "hx_target='#reports-overview-workspace'" in source
+    assert "hx_select='#reports-overview-workspace'" in source
+    assert "hx_swap='outerHTML show:none'" in source
+    assert 'Reporting Landscape' not in source
+    assert 'Reporting Governance' not in source
     for legacy in (
         '_reporting_operations.html',
         '_reporting_statistics.html',
@@ -263,3 +266,89 @@ def test_reporting_landscape_has_independent_scalable_domain_and_artifact_cards(
     assert 'text-base font-semibold leading-6 text-content-primary">Artifact Estate</h2>' in estate
     assert 'data-report-domain-coverage' not in estate
     assert 'data-output-contract' in estate
+
+
+def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
+    from jinja2 import DictLoader, Environment
+
+    source = read(OVERVIEW / 'index.html')
+    workspace = source.split('        <section id="reports-overview-workspace"', 1)[1]
+    workspace = '<section id="reports-overview-workspace"' + workspace.split(
+        '    </div>\n{% endblock dashboard_content %}', 1
+    )[0]
+    estate = read(OVERVIEW / 'partials' / '_reporting_estate_capability.html')
+    estate = estate[estate.index("{% if selected_tab|default('coverage')"):]
+
+    def url_for(endpoint: str, **values: str) -> str:
+        return f'/reports/?tab={values["tab"]}' if endpoint == 'reports.overview' else '/reports/destination'
+
+    env = Environment(loader=DictLoader({
+        'reports/overview/partials/_reporting_estate_capability.html': estate,
+        'reports/overview/partials/_reporting_contracts_automation.html': (
+            '<section data-reports-overview-block="contracts-automation"></section>'
+        ),
+    }), autoescape=True)
+
+    class TableUI:
+        def block_classes(self) -> str:
+            return ''
+
+        def block_icon_classes(self) -> str:
+            return ''
+
+        def action_classes(self) -> str:
+            return ''
+
+    class TableLabel:
+        def count_text(self, count: int, singular: str) -> str:
+            return f'{count} {singular}'
+
+        def metadata_label(self, *args, **kwargs) -> str:
+            return ''
+
+    class InfoTip:
+        def render(self, *args, **kwargs) -> str:
+            return ''
+
+    class User:
+        def has_permission(self, _permission: str) -> bool:
+            return False
+
+    # Keep the selected-panel test independent of database and provider access.
+    # The real shared navigation macro is exercised using its native links.
+    framed = env.from_string(read(ROOT / 'app/templates/components/framed_workspace_tabs.html')).module
+    tabs = [
+        ('coverage', 'Domain Coverage', 'layers-3', url_for('reports.overview', tab='coverage')),
+        ('estate', 'Artifact Estate', 'database', url_for('reports.overview', tab='estate')),
+        ('automation', 'Contracts & Automation', 'workflow', url_for('reports.overview', tab='automation')),
+    ]
+    for selected, block in (
+        ('coverage', 'domain-coverage'),
+        ('estate', 'estate-capability'),
+        ('automation', 'contracts-automation'),
+    ):
+        rendered = env.from_string(workspace).render(
+            selected_tab=selected,
+            reporting_tabs=tabs,
+            framed_workspace_tabs=framed,
+            table_ui=TableUI(),
+            table_label=TableLabel(),
+            info_tip=InfoTip(),
+            current_user=User(),
+            url_for=url_for,
+            payload={
+                'report_type_coverage': {'domains': []},
+                'summary_cards': [{'value': 0}],
+                'artifact_statistics': [{}, {}, {'label': 'Artifact Footprint', 'value': '0 B', 'caption': ''}],
+                'artifact_portfolio': {'families': [], 'formats': []},
+            },
+        )
+        assert rendered.count('data-reports-overview-workspace=') == 1
+        assert f'data-reports-overview-workspace="{selected}"' in rendered
+        assert rendered.count('data-reports-overview-block=') == 1
+        assert f'data-reports-overview-block="{block}"' in rendered
+        assert rendered.count('aria-current="page"') == 1
+        for key in ('coverage', 'estate', 'automation'):
+            assert f'href="/reports/?tab={key}"' in rendered
+        assert 'hx-push-url="true"' in rendered
+        assert 'hx-target="#reports-overview-workspace"' in rendered

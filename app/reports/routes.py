@@ -1,6 +1,6 @@
 import logging
 
-from flask import Blueprint, render_template, url_for
+from flask import Blueprint, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from werkzeug.exceptions import HTTPException
 
@@ -76,6 +76,9 @@ def handle_reports_exception(exc: Exception) -> ResponseReturnValue:
 @reports_bp.route('/')
 @permission_required('reports.view')
 def overview() -> ResponseReturnValue:
+    active_tab = request.args.get('tab', 'coverage').strip()
+    if active_tab not in ('coverage', 'estate', 'automation'):
+        active_tab = 'coverage'
     try:
         payload = normalize_reports_overview_payload(get_reports_overview_payload())
     except HTTPException:
@@ -92,6 +95,7 @@ def overview() -> ResponseReturnValue:
     return render_template(
         'reports/overview/index.html',
         payload=payload,
+        active_tab=active_tab,
     )
 
 
