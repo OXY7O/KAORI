@@ -18,6 +18,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     qualify_report_s3_credential_payload,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import REPORT_PUBLISHER_POLICY
 from app.reports.storage.openbao_credentials import DATA_PATH, METADATA_PATH
 
 PUBLISH_POLICY = 'kaori-report-storage-publish'
@@ -43,6 +44,7 @@ def publish_first_report_material(
     token: str,
     cluster_id: str,
     payload: object,
+    policy: str = PUBLISH_POLICY,
 ) -> ReportPublicationEvidence:
     """CAS-zero create and exact readback; never overwrite an existing path.
 
@@ -53,16 +55,16 @@ def publish_first_report_material(
     invitation to retry, delete a native version, or activate S3.
     """
     try:
-        if str(UUID(cluster_id)) != cluster_id or transport.namespace or not token:
+        if str(UUID(cluster_id)) != cluster_id or transport.namespace or not token or policy not in (PUBLISH_POLICY, REPORT_PUBLISHER_POLICY):
             raise ValueError('Invalid publication target')
         pair = qualify_report_s3_credential_payload(payload)
         _require_current_cluster(transport, cluster_id=cluster_id)
-        runtime_token(transport, token, policy=PUBLISH_POLICY)
+        runtime_token(transport, token, policy=policy)
         code, body = transport._request('/v1/' + METADATA_PATH, token=token)
         if code != 404 or body.get('data') is not None:
             raise ValueError('Report native path is not virgin')
         _require_current_cluster(transport, cluster_id=cluster_id)
-        runtime_token(transport, token, policy=PUBLISH_POLICY)
+        runtime_token(transport, token, policy=policy)
     except Exception:
         raise ReportPublicationRejected('Report publication preflight rejected; no material write attempted.') from None
 
@@ -87,7 +89,7 @@ def publish_first_report_material(
         )
         if actual != pair:
             raise ValueError('Exact readback differs')
-        runtime_token(transport, token, policy=PUBLISH_POLICY)
+        runtime_token(transport, token, policy=policy)
         _require_current_cluster(transport, cluster_id=cluster_id)
         return ReportPublicationEvidence(cluster_id=cluster_id, version=1)
     except Exception:

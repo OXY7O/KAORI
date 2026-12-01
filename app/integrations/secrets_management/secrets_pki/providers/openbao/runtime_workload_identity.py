@@ -49,6 +49,10 @@ _REGISTRATION_POLICY = 'kaori-registration'
 CHECKPOINT_POLICY = 'kaori-startup-checkpoint-read'
 CHECKPOINT_MOUNT = 'kaori-runtime-checkpoint-reader-jwt'
 _CHECKPOINT_AUTHORITY = 'checkpoint-reader'
+_REPORT_PUBLISHER_AUTHORITY = 'report-publisher'
+REPORT_PUBLISHER_POLICY = 'kaori-report-storage-publish-jwt'
+REPORT_PUBLISHER_ROLE = 'publisher'
+REPORT_PUBLISHER_FILE = '/run/kaori/report-publication-identity/publisher.pem'
 _READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
 _READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
 _TOKEN_TTL = 300
@@ -69,7 +73,7 @@ def _deny() -> SecretProviderError:
 
 def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
     runtime = authority == _REGISTRATION_AUTHORITY or _READER_AUTHORITY.fullmatch(authority) is not None
-    if (authority not in _POLICIES and authority != _CHECKPOINT_AUTHORITY and not runtime) or str(UUID(cluster_id)) != cluster_id:
+    if (authority not in _POLICIES and authority not in (_CHECKPOINT_AUTHORITY, _REPORT_PUBLISHER_AUTHORITY) and not runtime) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
     # shared static-key mount could sign each other's subject claims.
@@ -219,6 +223,50 @@ def reader_workload_enrollment(*, scope: str, cluster_id: str, public_key: rsa.R
     )
 
 
+def report_publisher_enrollment(*, cluster_id: str, public_key: rsa.RSAPublicKey) -> WorkloadEnrollment:
+    if public_key.key_size != 3072:
+        raise _deny()
+    base = _enrollment(authority=_REPORT_PUBLISHER_AUTHORITY, cluster_id=cluster_id,
+                       key=public_key, role=REPORT_PUBLISHER_ROLE, policy=REPORT_PUBLISHER_POLICY)
+    # Publication, unlike a reader, must confirm individual token revocation.
+    return WorkloadEnrollment(base.mount, base.role, base.config, {
+        **base.role_config, 'token_type': 'service', 'token_explicit_max_ttl': _TOKEN_TTL,
+    })
+
+
+def _protected_runtime_key(identity_file: str) -> rsa.RSAPrivateKey:
+    if not os.path.isabs(identity_file):
+        raise _deny()
+    fd = os.open(identity_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+            or not os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY
+            or not 0 < info.st_size <= 8192
+        ):
+            raise _deny()
+        raw = stream.read(8193)
+    if len(raw) > 8192:
+        raise _deny()
+    key = serialization.load_pem_private_key(raw, password=None)
+    if not isinstance(key, rsa.RSAPrivateKey) or key.key_size != 3072:
+        raise _deny()
+    return key
+
+
+def acquire_report_publisher_token(transport: KV2HTTPTransport, *, cluster_id: str) -> str:
+    """Fixed operator-only protected identity; never a reader or root fallback."""
+    try:
+        return _runtime_login(
+            transport, cluster_id=cluster_id, key=_protected_runtime_key(REPORT_PUBLISHER_FILE),
+            authority=_REPORT_PUBLISHER_AUTHORITY, role=REPORT_PUBLISHER_ROLE, policy=REPORT_PUBLISHER_POLICY,
+        )
+    except Exception:
+        raise SecretProviderError('Report publication workload authentication is unqualified.') from None
+
+
 def _runtime_login(
     transport: KV2HTTPTransport, *, cluster_id: str, key: rsa.RSAPrivateKey,
     authority: str, role: str, policy: str,
@@ -264,24 +312,7 @@ def acquire_reader_token(*, endpoint: str, cluster_id: str, scope: str,
                          identity_file: str) -> tuple[KV2HTTPTransport, str]:
     """Use the existing isolated consumer delivery slot, never a stored provider token."""
     try:
-        if not os.path.isabs(identity_file):
-            raise _deny()
-        fd = os.open(identity_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as stream:
-            info = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
-                or not os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY
-                or not 0 < info.st_size <= 8192
-            ):
-                raise _deny()
-            raw = stream.read(8193)
-        if len(raw) > 8192:
-            raise _deny()
-        key = serialization.load_pem_private_key(raw, password=None)
-        if not isinstance(key, rsa.RSAPrivateKey):
-            raise _deny()
+        key = _protected_runtime_key(identity_file)
         policy, _, _ = reader_contract(scope)
         transport = KV2HTTPTransport(
             endpoint=endpoint, provider_label=OpenBaoClient.provider_label,

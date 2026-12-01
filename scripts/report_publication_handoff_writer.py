@@ -11,7 +11,7 @@ from getpass import getpass
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.reports.storage import publication_handoff as handoff
-from scripts.report_native_publication import publish_as_operator, verify_policy
+from scripts.report_native_publication import publish_as_native_workload, publish_as_operator, verify_policy
 
 
 def main() -> None:
@@ -19,6 +19,9 @@ def main() -> None:
     try:
         if not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)):
             raise ValueError('Private terminal required')
+        legacy = sys.argv[1:] == ['--legacy-root']
+        if sys.argv[1:] and not legacy:
+            raise ValueError('Unsupported writer authority mode')
         approved = handoff.intent()
         if approved is None or os.geteuid() != approved.writer_uid:
             raise ValueError('Independent writer authority required')
@@ -32,8 +35,9 @@ def main() -> None:
             ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
         if input(f'Confirm isolated publication operation {approved.operation}: ') != approved.operation:
             raise ValueError('Operation not confirmed')
-        root = getpass('Transient independent operator root token: ')
-        verify_policy(transport, root, approved.cluster)
+        if legacy:
+            root = getpass('Transient independent operator root token: ')
+            verify_policy(transport, root, approved.cluster)
         if handoff.intent() != approved:
             raise ValueError('Publication authority expired')
         # Exclusive durable attempt marker; the adapter must preserve this
@@ -67,7 +71,10 @@ def main() -> None:
                 request = handoff.read_frame(connection)
                 if set(request) != {'operation', 'actor', 'payload'} or request['operation'] != approved.operation or type(request['actor']) is not int or request['actor'] != approved.actor or handoff.intent() != approved:
                     raise ValueError('Unqualified publication request')
-                result = publish_as_operator(transport, root=root, cluster_id=approved.cluster, payload=request['payload'])
+                if legacy:
+                    result = publish_as_operator(transport, root=root, cluster_id=approved.cluster, payload=request['payload'])
+                else:
+                    result = publish_as_native_workload(transport, cluster_id=approved.cluster, payload=request['payload'])
                 handoff.send_frame(connection, {'operation': approved.operation, 'cluster': result.cluster_id,
                                                 'version': result.version, 'status': 'published'})
         print('REPORT_UI_HANDOFF=PASS; writer retired; backend not activated')

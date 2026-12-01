@@ -57,3 +57,21 @@ def test_retirement_failure_never_returns_success(client):
     operator.bootstrap._write.side_effect = RuntimeError('synthetic-root')
     with pytest.raises(publication.ReportPublicationUncertain, match='retirement not confirmed'):
         publish(client)
+
+
+def test_native_publication_uses_scoped_token_and_confirms_self_revocation(client, monkeypatch):
+    acquire = Mock(return_value='native-writer')
+    monkeypatch.setattr(operator, 'acquire_report_publisher_token', acquire)
+    client._request.side_effect = [(403, {})]
+    assert operator.publish_as_native_workload(client, cluster_id=CLUSTER, payload=PAIR).version == 1
+    acquire.assert_called_once_with(client, cluster_id=CLUSTER)
+    assert operator.publish_first_report_material.call_args.kwargs['policy'] == operator.REPORT_PUBLISHER_POLICY
+    operator.bootstrap._write.assert_called_once_with(client, 'native-writer', '/v1/auth/token/revoke-self', {})
+    assert client._request.call_args.args == ('/v1/auth/token/lookup-self',)
+
+
+def test_native_publication_unconfirmed_retirement_blocks_success(client, monkeypatch):
+    monkeypatch.setattr(operator, 'acquire_report_publisher_token', Mock(return_value='native-writer'))
+    client._request.side_effect = [(200, {})]
+    with pytest.raises(publication.ReportPublicationUncertain, match='retirement not confirmed'):
+        operator.publish_as_native_workload(client, cluster_id=CLUSTER, payload=PAIR)

@@ -10,6 +10,9 @@ from uuid import UUID
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    REPORT_PUBLISHER_POLICY, acquire_report_publisher_token,
+)
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
     qualify_report_s3_credential_payload,
@@ -87,9 +90,38 @@ def publish_as_operator(
                 ) from None
 
 
+def publish_as_native_workload(
+    transport: KV2HTTPTransport, *, cluster_id: str, payload: object,
+) -> ReportPublicationEvidence:
+    """Use a fresh scoped native service token and confirm self-revocation."""
+    try:
+        require(str(UUID(cluster_id)) == cluster_id and not transport.namespace
+                and transport.endpoint == bootstrap.ENDPOINT)
+        qualify_report_s3_credential_payload(payload)
+        token = acquire_report_publisher_token(transport, cluster_id=cluster_id)
+    except Exception:
+        raise ReportPublicationRejected('Native publisher preflight rejected; no material write attempted.') from None
+    try:
+        return publish_first_report_material(
+            transport, token=token, cluster_id=cluster_id, payload=payload, policy=REPORT_PUBLISHER_POLICY,
+        )
+    finally:
+        try:
+            _require_current_cluster(transport, cluster_id=cluster_id)
+            bootstrap._write(transport, token, '/v1/auth/token/revoke-self', {})
+            code, _ = transport._request('/v1/auth/token/lookup-self', token=token)
+            require(code == 403)
+        except Exception:
+            raise ReportPublicationUncertain(
+                'Native writer retirement not confirmed; preserve state and inspect audit. Do not activate.'
+            ) from None
+
+
 def main() -> None:
     try:
-        require(len(sys.argv) == 2 and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)))
+        require(len(sys.argv) in (2, 3) and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)))
+        legacy = len(sys.argv) == 3 and sys.argv[2] == '--legacy-root'
+        require(len(sys.argv) == 2 or legacy)
         cluster_id = sys.argv[1]
         require(str(UUID(cluster_id)) == cluster_id)
         environment = os.getenv('APP_ENV')
@@ -104,12 +136,16 @@ def main() -> None:
         transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
             allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
             ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
-        root = getpass('Transient independent operator root token: ')
-        verify_policy(transport, root, cluster_id)
+        if legacy:
+            root = getpass('Transient independent operator root token: ')
+            verify_policy(transport, root, cluster_id)
         payload = {'schema': SCHEMA, 'access_key_id': getpass('Report S3 access key: '),
                    'secret_access_key': getpass('Report S3 secret key: ')}
         require(input('Type PUBLISH to create the virgin Report path: ') == 'PUBLISH')
-        result = publish_as_operator(transport, root=root, cluster_id=cluster_id, payload=payload)
+        if legacy:
+            result = publish_as_operator(transport, root=root, cluster_id=cluster_id, payload=payload)
+        else:
+            result = publish_as_native_workload(transport, cluster_id=cluster_id, payload=payload)
     except (ReportPublicationRejected, ReportPublicationUncertain) as error:
         raise SystemExit(str(error)) from None
     except Exception:

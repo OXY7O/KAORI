@@ -137,3 +137,13 @@ def test_optional_reader_enrollment_is_exact_and_independent(signing_key):
         identity.reader_contract('arbitrary')
     with pytest.raises(SecretProviderError):
         identity.acquire_operator_token(authority=report.mount.removeprefix('kaori-runtime-').removesuffix('-jwt'), cluster_id=CLUSTER)
+
+
+def test_report_publisher_is_not_a_runtime_reader(signing_key):
+    enrollment = identity.report_publisher_enrollment(cluster_id=CLUSTER, public_key=signing_key.public_key())
+    assert enrollment.role_config['token_policies'] == [identity.REPORT_PUBLISHER_POLICY]
+    assert enrollment.role_config['token_type'] == 'service'
+    assert enrollment.role_config['token_explicit_max_ttl'] == 300
+    assert enrollment.mount != identity.reader_workload_enrollment(
+        scope='report', cluster_id=CLUSTER, public_key=signing_key.public_key(),
+    ).mount

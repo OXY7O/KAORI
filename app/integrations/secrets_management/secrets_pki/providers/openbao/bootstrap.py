@@ -304,7 +304,7 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
     the provider enrollment job. The caller must separately qualify delivery.
     """
     from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-        reader_contract, reader_workload_enrollment,
+        REPORT_PUBLISHER_POLICY, reader_contract, reader_workload_enrollment, report_publisher_enrollment,
     )
 
     if not isinstance(declarations, list) or not 1 <= len(declarations) <= 32:
@@ -318,6 +318,7 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
     policies: dict[str, str] = {}
     enrollments = []
     public_keys: set[bytes] = set()
+    publisher_seen = False
     for item in declarations:
         if not isinstance(item, dict) or set(item) != {'scope', 'public_key'}:
             raise _deny()
@@ -331,9 +332,19 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
         if public in public_keys:
             raise _deny()
         public_keys.add(public)
-        policy, data_path, metadata_path = reader_contract(scope)
-        policies[policy] = _policy(_LOOKUP, (metadata_path, ('read',)), (data_path, ('read',)))
-        enrollment = reader_workload_enrollment(scope=scope, cluster_id=cluster_id, public_key=key)
+        if scope == 'report-publisher':
+            if publisher_seen:
+                raise _deny()
+            publisher_seen = True
+            policies[REPORT_PUBLISHER_POLICY] = _policy(
+                _LOOKUP, _REPORT_METADATA, ('kaori-config/data/report-storage/s3', ('create', 'read')),
+                ('auth/token/revoke-self', ('update',)),
+            )
+            enrollment = report_publisher_enrollment(cluster_id=cluster_id, public_key=key)
+        else:
+            policy, data_path, metadata_path = reader_contract(scope)
+            policies[policy] = _policy(_LOOKUP, (metadata_path, ('read',)), (data_path, ('read',)))
+            enrollment = reader_workload_enrollment(scope=scope, cluster_id=cluster_id, public_key=key)
         enrollments.append(enrollment)
     for name, policy in policies.items():
         path = '/v1/sys/policies/acl/' + name
