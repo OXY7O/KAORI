@@ -75,7 +75,7 @@ def test_kubernetes_administration_no_cluster_and_namespace_states_are_canonical
     assert has_jinja_assignment(namespace, 'empty_state_title', 'No Live Namespace Available')
 
 
-def test_kubernetes_administration_uses_summary_metadata_and_scoped_guides() -> None:
+def test_kubernetes_administration_uses_nonredundant_labels_and_scoped_guides() -> None:
     overview = read('app/templates/platform_operations/kubernetes/_overview_workspace.html')
     reveal = read('app/templates/platform_operations/kubernetes/_secret_reveal_workspace.html')
     cluster = read('app/templates/platform_operations/kubernetes/secret_reveal/_cluster_workspace.html')
@@ -91,14 +91,17 @@ def test_kubernetes_administration_uses_summary_metadata_and_scoped_guides() -> 
         reveal.split('{% set global_gate_badge %}', 1)[1].split('{% endset %}', 1)[0],
     ):
         assert 'info_tip.render(' not in summary
-        assert "table_label.metadata_label('Committed State', icon='clipboard-check')" in summary
+        assert 'table_label.metadata_label(' not in summary
+        assert summary.count('table_label.status_indicator_label(') == 1
         assert 'table_label.status_indicator_label(' in summary
 
     controls = overview.split('{% set controls_badge %}', 1)[1].split('{% endset %}', 1)[0]
     assert "info_tip.render('kubernetes-administration-controls-guide'" in controls
-    assert controls.index('kubernetes-admin-control-count') < controls.index('info_tip.render(')
-    count = "table_label.metadata_label(table_label.count_text(administration_control_count, 'Managed Control')"
-    assert count in controls and count in oob
+    assert 'table_label.metadata_label(' not in controls
+    assert 'kubernetes-admin-control-count' not in overview + oob
+    assert 'administration_control_count' in overview
+    assert 'id="kubernetes-admin-overview-metric-1"' in oob
+    assert 'id="kubernetes-admin-controls-list" hx-swap-oob="innerHTML"' in oob
     assert 'info_tip.render(' not in oob
     assert "info_tip.render('kubernetes-secret-reveal-readiness-guide'" in cluster
     assert cluster.index('>Readiness Controls</h3>') < cluster.index('kubernetes-secret-reveal-readiness-guide')
@@ -106,8 +109,9 @@ def test_kubernetes_administration_uses_summary_metadata_and_scoped_guides() -> 
     assert "table_label.metadata_label('Kubernetes API', icon='server')" in source
     assert "table_label.status_indicator_label('Current' if namespace_source.available" in source
     policy = namespace.split('{% set namespace_policy_title_extra %}', 1)[1].split('{% endset %}', 1)[0]
-    assert "table_label.metadata_label(namespace_summary.enabled ~ ' Enabled'" in policy
-    assert "table_label.metadata_label(namespace_summary.total ~ ' Total Namespaces'" in policy
+    assert 'namespace_summary.enabled' not in policy
+    assert policy.count('table_label.metadata_label(') == 1
+    assert "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace')" in policy
     assert "table_label.status_label(namespace_summary.missing ~ ' Missing', 'warning')" in policy
     assert "table_label.status_label(namespace_summary.unknown ~ ' Unknown', 'unknown')" in policy
     assert "info_tip.render('kubernetes-secret-reveal-namespace-policies-guide'" in policy

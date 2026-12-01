@@ -46,8 +46,7 @@
          class="{{ table_ui.block_classes() }} shadow-none"
          x-data='{ "query": {{ (namespace_filters.query or '') | tojson }}, "policy": {{ (namespace_filters.policy or 'all') | tojson }} }'>
     {% set namespace_policy_title_extra %}
-        {{ table_label.metadata_label(namespace_summary.enabled ~ ' Enabled', icon='shield-check') }}
-        {{ table_label.metadata_label(namespace_summary.total ~ ' Total Namespaces', icon='list-filter') }}
+        {{ table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter') }}
         {% if namespace_summary.missing %}{{ table_label.status_label(namespace_summary.missing ~ ' Missing', 'warning') }}{% endif %}
         {% if namespace_summary.unknown %}{{ table_label.status_label(namespace_summary.unknown ~ ' Unknown', 'unknown') }}{% endif %}
         {{ info_tip.render('kubernetes-secret-reveal-namespace-policies-guide',
