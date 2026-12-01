@@ -10,6 +10,8 @@ import sys
 import time
 from contextlib import contextmanager
 
+from redis import Redis
+
 from app.commands.report_credentials import verify_database_runtime
 from app.extensions.celery import init_celery
 from app.reports.storage.service import build_report_download_path, get_configured_storage_backend_name
@@ -57,6 +59,24 @@ def main():
     ])
 
 
+def require_empty_broker():
+    from scripts.devcontainer.report_database_fixture import require
+
+    # Only this disposable fixture's dedicated broker database; never purge.
+    client = Redis.from_url(BROKER, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        for key in client.scan_iter():
+            kind = client.type(key)
+            if kind == b'list':
+                require(client.llen(key) == 0)
+            elif kind == b'hash' and key.endswith(b'unacked'):
+                require(client.hlen(key) == 0)
+            elif kind == b'zset' and key.endswith(b'unacked_index'):
+                require(client.zcard(key) == 0)
+    finally:
+        client.close()
+
+
 @contextmanager
 def workers(celery, inputs, backend, revision, queues):
     """Start distinct fixture workers and require exact registered consumers."""
@@ -96,18 +116,21 @@ def workers(celery, inputs, backend, revision, queues):
         for method in (inspector.active, inspector.reserved, inspector.scheduled):
             state = method() or {}
             require(set(state) == names and all(not value for value in state.values()))
+        require_empty_broker()
     finally:
         for process in processes.values():
             if process.poll() is None:
                 process.terminate()
+        forced = False
         for process in processes.values():
             try:
                 process.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-                raise ValueError('Fixture worker did not drain')
-        require(all(process.returncode == 0 for process in processes.values()))
+                forced = True
+        require(not forced and all(process.returncode == 0 for process in processes.values()))
+        require_empty_broker()
 
 
 def verify_consumers(app, inputs, backend, revision, proof, uris, payloads):
