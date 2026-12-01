@@ -457,3 +457,220 @@ check_report_database_prepared() {
     fail 'source stopped history changed during revalidation'
   echo 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS; source stopped; activation not admitted'
 }
+
+# Report database trial is restricted to a previously restored, isolated
+# native candidate. Keep the predecessor lock for the whole transition.
+require_report_database_recovery_lineage() {
+  local restored="$KAORI_STATE_DIR/native-restore-data-ready"
+  local attempted="$KAORI_STATE_DIR/native-restore-material-attempted"
+  local rp rs ri rf rc predecessor restored_hash extra source_state running all
+  private_checkpoint_file "$restored"
+  private_checkpoint_file "$attempted"
+  cmp -s -- "$restored" "$attempted" || fail 'native recovery material lineage differs'
+  read -r rp rs ri rf rc predecessor restored_hash extra < "$restored"
+  [[ "$rp $rs $ri $rc" = "$project $sha $image $cluster" &&
+     "$rf" =~ ^[a-f0-9]{64}$ && "$restored_hash" =~ ^[a-f0-9]{64}$ &&
+     "$predecessor" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     "$predecessor" != "$project" && -z "$extra" ]] ||
+    fail 'independent native recovery lineage required'
+  if [[ "$report_database_profile" = false ]]; then
+    [[ "$rf" = "$profile" ]] || fail 'restored original profile changed'
+  fi
+  source_state="/var/lib/kaori/targets/$predecessor/deploy-state"
+  [[ -d "$source_state" && ! -L "$source_state" &&
+     "$(readlink -f -- "$source_state")" = "$source_state" &&
+     "$(stat -c %u:%a "$source_state")" = 0:700 ]] ||
+    fail 'independent source custody unqualified'
+  private_checkpoint_file "$source_state/native-recovery-fence"
+  [[ -f "$source_state/native-lifecycle.lock" && ! -L "$source_state/native-lifecycle.lock" &&
+     "$(stat -c %u:%a:%h "$source_state/native-lifecycle.lock")" = 0:600:1 ]] ||
+    fail 'independent source lock unqualified'
+  exec 9<>"$source_state/native-lifecycle.lock"
+  flock -n 9 || fail 'independent source lifecycle active'
+  [[ "$(cat "$source_state/native-recovery-fence")" = "$project $cluster $restored_hash" ]] ||
+    fail 'independent source recovery fence differs'
+  running="$(docker ps -q --filter "label=com.docker.compose.project=$predecessor")" ||
+    fail 'cannot inspect recovery predecessor'
+  all="$(docker ps -aq --filter "label=com.docker.compose.project=$predecessor")" ||
+    fail 'cannot inspect recovery predecessor inventory'
+  [[ -z "$running" && -n "$all" ]] || fail 'recovery predecessor must remain stopped'
+}
+
+report_database_command_proof() {
+  local cli_action="$1" marker="$2" expected="$3" output
+  shift 3
+  output=$("$@" flask --app run:app report-credentials-store \
+    --action "$cli_action" --revision "$report_database_revision" 2>/dev/null) ||
+    fail "Report database qualification failed: $cli_action"
+  [[ "$output" = "REPORT_DATABASE_${marker}=PASS revision=$report_database_revision proof=$expected" ]] ||
+    fail "Report database proof mismatch: $cli_action"
+  printf '%s\n' "$output"
+}
+
+verify_database_report_consumers() {
+  [[ "$report_database_profile" = true ]] || return 0
+  local cli_action=verify-database-runtime marker=RUNTIME service
+  local report_database_revision="$report_database_revision_active"
+  [[ "$db_cluster" = "$cluster" ]] || fail 'candidate database cluster differs'
+  if [[ "$report_database_mode" = local-write-retain-s3 ]]; then
+    cli_action=verify-database-retained-reader
+    marker=RETAINED_READER
+  fi
+  for service in web reports-worker maintenance-worker; do
+    report_database_command_proof "$cli_action" "$marker" "$report_database_proof_active" \
+      "${compose[@]}" exec -T "$service"
+  done
+  echo 'REPORT_DATABASE_CONSUMERS=PASS 3/3'
+}
+
+report_database_switch_profile() {
+  local next="$1" selected="$report_database_stage/$1.env" tmp
+  [[ "$next" = s3-write || "$next" = local-write-retain-s3 ]] || fail 'invalid selected profile'
+  private_checkpoint_file "$selected"
+  tmp="$(mktemp "$(dirname "$KAORI_APP_ENV_FILE")/.report-db-app.XXXXXXXX")"
+  cat "$selected" > "$tmp"
+  chmod 0600 "$tmp"
+  cmp -s -- "$tmp" "$selected" || fail 'temporary profile differs'
+  # File and parent are private host-owned paths; no symlink replacement or
+  # partial in-place update. Pending state remains on every error.
+  python3 - "$tmp" <<'PY'
+import os, sys
+with open(sys.argv[1], "rb") as stream:
+    os.fsync(stream.fileno())
+PY
+  mv -T -- "$tmp" "$KAORI_APP_ENV_FILE"
+  python3 - "$(dirname "$KAORI_APP_ENV_FILE")" <<'PY'
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PY
+}
+
+transition_report_database_candidate() {
+  local next="$1" old_cluster old_ids observed checkpoint_hash
+  local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
+  local original="$KAORI_STATE_DIR/report-database-transition-origin.env"
+  local transaction="$KAORI_STATE_DIR/report-activation-pending"
+  local committed="$KAORI_STATE_DIR/report-database-transition-committed"
+  local proof stage_hash origin_hash context_hash selected_hash evidence qualified_tmp commit_tmp
+  local -a other_workers=()
+  local service
+  require_qualified
+  require_report_database_recovery_lineage
+  old_cluster="$cluster"
+  old_ids="$(for service in "${infrastructure[@]}"; do "${compose[@]}" ps -a -q "$service" || exit 1; done)" ||
+    fail 'cannot inspect infrastructure identity'
+  if [[ "$next" = s3-write ]]; then
+    [[ "$report_database_profile" = false && "$report_active" = false && "$archive_active" = false &&
+       ! -e "$original" && ! -L "$original" && ! -e "$committed" && ! -L "$committed" ]] ||
+      fail 'initial database activation requires original Local profile'
+    check_report_database_prepared
+    confirm 'Activate Report S3 on independently restored candidate only; external writers fenced and checkpoint custody confirmed'
+    check_report_database_prepared
+    read -r _ _ _ _ _ _ _ proof stage_hash checkpoint_hash _ _ < "$KAORI_STATE_DIR/report-database-prepared"
+    [[ "$proof" =~ ^[a-f0-9]{64}$ && "$checkpoint_hash" =~ ^[a-f0-9]{64}$ ]] ||
+      fail 'prepared proof unavailable'
+    (set -o noclobber; cat "$KAORI_APP_ENV_FILE" > "$original") ||
+      fail 'original profile custody failed'
+  else
+    [[ "$report_database_profile" = true && "$report_database_mode" = s3-write &&
+       "$report_database_revision_active" = "$report_database_revision" ]] ||
+      fail 'retained-reader rollback requires exact active S3 candidate'
+    proof="$report_database_proof_active"
+    private_checkpoint_file "$original"
+    confirm 'Rollback Report writes to Local while preserving exact S3 reader; external writers fenced'
+    # The existing checkpoint path drains and stops the entire candidate.
+    # Capture current data, never restore the older pre-S3 database.
+    capture_native_checkpoint
+    checkpoint_hash="$(report_database_checkpoint_binding "$checkpoint")" ||
+      fail 'rollback checkpoint binding failed'
+    stage_hash="$(report_database_stage_binding)" || fail 'staged profiles unavailable'
+  fi
+  private_checkpoint_file "$original"
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" database-stage-verify \
+    "$original" "$report_database_revision" "$report_database_stage" >/dev/null ||
+    fail 'protected paired profiles changed'
+  [[ "$stage_hash" = "$(report_database_stage_binding)" ]] || fail 'paired stage hash differs'
+  origin_hash="$(sha256sum "$original" | cut -d ' ' -f1)"
+  context_hash="$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)"
+  selected_hash="$(sha256sum "$report_database_stage/$next.env" | cut -d ' ' -f1)"
+  evidence="report-database-profile-v1 $project $sha $image $cluster $report_database_revision $proof $context_hash $origin_hash $stage_hash $checkpoint_hash $next $selected_hash"
+  record "$transaction" "$evidence"
+  trap 'rc=$?; if [[ $rc != 0 ]]; then echo "Report database transition incomplete; retain pending, checkpoint, original and both profiles. No automatic replay or ENV-only rollback." >&2; fi' EXIT
+  invalidate_latest_checkpoint
+  "${compose[@]}" start postgres redis
+  wait_infra
+  "${compose[@]}" start secret-store
+  unseal
+  [[ "$observed_cluster" = "$old_cluster" ]] || fail 'provider identity changed'
+  "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+  verify_registration
+  version_refs
+  compare_startup_material
+  "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+  assert_no_writers
+  assert_broker_empty
+  if [[ "$next" = s3-write ]]; then
+    observed="$(report_database_initial_proof "${compose[@]}" run --rm --no-deps --pull never -T web)" ||
+      fail 'initial proof unavailable after infrastructure restart'
+    [[ "$observed" = "$proof" ]] || fail 'initial candidate proof changed'
+  else
+    report_database_command_proof verify-database-runtime RUNTIME "$proof" \
+      "${compose[@]}" run --rm --no-deps --pull never -T web
+  fi
+  assert_no_writers
+  assert_broker_empty
+  [[ "$context_hash" = "$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)" &&
+     "$stage_hash" = "$(report_database_stage_binding)" &&
+     "$(cat "$transaction")" = "$evidence" ]] || fail 'transaction binding changed'
+  report_database_switch_profile "$next"
+  source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+  [[ "$report_database_profile" = true && "$report_database_mode" = "$next" &&
+     "$report_database_revision_active" = "$report_database_revision" &&
+     "$report_database_proof_active" = "$proof" && "$report_database_authority" = "$evidence" ]] ||
+    fail 'exact database profile not selected'
+  cluster="$old_cluster"
+  profile="$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)"
+  binding="$project $sha $image $profile"
+  "${compose[@]}" run --rm --no-deps --pull never -T -e "KAORI_SERVER_NATIVE_TARGET=$project" validate \
+    python -m scripts.validate_production_env --native-report-database-candidate
+  report_database_command_proof verify-database-retained-estate RETAINED_ESTATE "$proof" \
+    "${compose[@]}" run --rm --no-deps --pull never -T web
+  report_database_command_proof invalidate-database-readiness READINESS_INVALIDATED "$proof" \
+    "${compose[@]}" run --rm --no-deps --pull never -T web
+  assert_no_writers
+  assert_broker_empty
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait maintenance-worker
+  report_database_command_proof verify-database-transition-write TRANSITION_WRITE "$proof" \
+    "${compose[@]}" run --rm --no-deps --pull never -T web
+  assert_broker_empty
+  for service in "${workers[@]}"; do
+    if [[ "$service" != maintenance-worker ]]; then other_workers+=("$service"); fi
+  done
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait web "${other_workers[@]}"
+  verify_before_beat
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate beat
+  verify_container_identity
+  [[ "$(for service in "${infrastructure[@]}"; do "${compose[@]}" ps -a -q "$service" || exit 1; done)" = "$old_ids" ]] ||
+    fail 'infrastructure containers changed'
+  verify_all
+  qualified_tmp="$(mktemp "$KAORI_STATE_DIR/.native-qualified.XXXXXXXX")"
+  printf '%s\n' "$binding $cluster" > "$qualified_tmp"
+  chmod 0600 "$qualified_tmp"
+  mv -T -- "$qualified_tmp" "$qualified"
+  if [[ "$next" = s3-write ]]; then
+    record "$committed" "$evidence"
+  else
+    private_checkpoint_file "$committed"
+    commit_tmp="$(mktemp "$KAORI_STATE_DIR/.report-database-committed.XXXXXXXX")"
+    printf '%s\n' "$evidence" > "$commit_tmp"
+    chmod 0600 "$commit_tmp"
+    mv -T -- "$commit_tmp" "$committed"
+  fi
+  rm -- "$transaction"
+  trap - EXIT
+  printf 'REPORT_DATABASE_CANDIDATE_TRANSITION=PASS mode=%s; human UAT and full server recovery remain required\n' "$next"
+}
