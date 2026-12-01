@@ -76,17 +76,99 @@ def verify_database_runtime(revision: str, *, retained_reader: bool = False) -> 
     return after
 
 
+def verify_database_transition_write(revision: str) -> str:
+    """Fenced candidate only: fresh canonical worker verification and shared evidence."""
+    from datetime import UTC, datetime
+
+    from app.extensions.db import db
+    from app.models.job import JobExecution
+    from app.reports.storage.jobs import enqueue_report_storage_verification
+    from app.reports.storage.state import (
+        get_shared_report_storage_status, get_storage_config_fingerprint,
+        require_published_report_storage_status,
+    )
+
+    backend = str(current_app.config.get('REPORT_STORAGE_BACKEND'))
+    retained = backend == 'local'
+    proof = verify_database_runtime(revision, retained_reader=retained)
+    fingerprint = get_storage_config_fingerprint(backend)
+    if any(get_shared_report_storage_status(name, allow_stale=True) is not None
+           for name in ('local', 's3')):
+        raise ValueError('Selected profile readiness must first be invalidated.')
+    started = datetime.now(UTC)
+    dispatched = enqueue_report_storage_verification(requested_by_user_id=None)
+    if not dispatched.created or dispatched.job is None or not dispatched.job.celery_task_id:
+        raise ValueError('Fresh verification dispatch required.')
+    job_id, task_id = dispatched.job.id, dispatched.job.celery_task_id
+    db.session.remove()
+    celery = current_app.extensions['celery']
+    result = celery.AsyncResult(task_id).get(timeout=130)
+    db.session.remove()
+    job = db.session.get(JobExecution, job_id)
+    if (
+        not isinstance(result, dict) or result.get('verified') is not True
+        or result.get('readback_verified') is not True
+        or job is None or job.status != 'succeeded' or job.celery_task_id != task_id
+        or job.job_type != 'report_storage' or job.operation != 'verify_backend'
+        or (job.payload_json or {}).get('config_fingerprint') != fingerprint
+        or (job.result_summary_json or {}).get('readback_verified') is not True
+        or verify_database_runtime(revision, retained_reader=retained) != proof
+    ):
+        raise ValueError('Canonical verification evidence is unqualified.')
+    status = get_shared_report_storage_status(backend)
+    if status is None or datetime.fromisoformat(status['checked_at']) < started:
+        raise ValueError('Fresh shared readiness required.')
+    require_published_report_storage_status(status, expected_fingerprint=fingerprint)
+    return proof
+
+
+def verify_database_retained_estate(revision: str) -> str:
+    """Bounded candidate estate: verify actual downloads, never rewrite references."""
+    from sqlalchemy import select
+
+    from app.extensions.db import db
+    from app.models.report import Report
+    from app.reports.storage.service import build_report_download_path, parse_report_storage_uri
+
+    retained = current_app.config.get('REPORT_STORAGE_BACKEND') == 'local'
+    proof = verify_database_runtime(revision, retained_reader=retained)
+    rows = db.session.execute(select(Report.file_path, Report.file_size_bytes).where(
+        Report.file_path.is_not(None), Report.file_path != '',
+    ).order_by(Report.id).limit(501)).all()
+    if len(rows) > 500:
+        raise ValueError('Candidate estate exceeds bounded qualification.')
+    saw_s3 = False
+    for uri, size in rows:
+        backend, key = parse_report_storage_uri(uri)
+        if uri != f'{backend}:{key}' or any(part in ('', '.', '..') for part in key.split('/')):
+            raise ValueError('Noncanonical retained reference.')
+        if backend == 's3':
+            saw_s3 = True
+        path = build_report_download_path(uri)
+        if not path.is_file() or (size is not None and path.stat().st_size != size):
+            raise ValueError('Retained artifact continuity failed.')
+        with path.open('rb') as stream:
+            while stream.read(1024 * 1024):
+                pass
+    if retained and not saw_s3:
+        raise ValueError('Retained-reader rollback requires an actual historical S3 report.')
+    if verify_database_runtime(revision, retained_reader=retained) != proof:
+        raise ValueError('Retained artifact profile changed.')
+    return proof
+
+
 @click.command('report-credentials-store')
 @click.option('--action', type=click.Choice([
     'verify-runtime', 'verify-candidate', 'verify-active',
     'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader',
-    'invalidate-database-readiness',
+    'invalidate-database-readiness', 'verify-database-transition-write', 'verify-database-retained-estate',
 ]), default='verify-runtime')
 @click.option('--revision', default=None, help='Exact database candidate revision; database actions only.')
 @with_appcontext
 def report_credentials_store(action: str, revision: str | None = None) -> None:
     if action in {'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader',
-                  'invalidate-database-readiness'}:
+                  'invalidate-database-readiness', 'verify-database-transition-write',
+                  'verify-database-retained-estate'}:
         if not revision or not re.fullmatch(r'[a-f0-9]{32}', revision):
             raise click.ClickException('An exact database revision is required.')
         try:
@@ -94,6 +176,10 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
                 digest = verify_database_initial(revision)
             elif action == 'verify-database-retained-reader':
                 digest = verify_database_runtime(revision, retained_reader=True)
+            elif action == 'verify-database-transition-write':
+                digest = verify_database_transition_write(revision)
+            elif action == 'verify-database-retained-estate':
+                digest = verify_database_retained_estate(revision)
             elif action == 'invalidate-database-readiness':
                 from app.reports.storage.service import clear_report_storage_status_cache
                 from app.reports.storage.state import invalidate_database_profile_readiness
@@ -116,6 +202,8 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
             'verify-database-runtime': 'RUNTIME',
             'verify-database-retained-reader': 'RETAINED_READER',
             'invalidate-database-readiness': 'READINESS_INVALIDATED',
+            'verify-database-transition-write': 'TRANSITION_WRITE',
+            'verify-database-retained-estate': 'RETAINED_ESTATE',
         }[action]
         click.echo(f'REPORT_DATABASE_{marker}=PASS revision={revision} proof={digest}')
         return
