@@ -52,6 +52,36 @@ def _state_ttl_seconds() -> int:
     return max(_stale_after_seconds() * 2, min(value, 86400))
 
 
+def _database_profile_parts() -> tuple[str, ...]:
+    """Separate database write/reader profiles without reading secret material."""
+    config = current_app.config
+    source_key = 'REPORT_S3_CREDENTIAL_SOURCE'
+    revision_key = 'REPORT_S3_DATABASE_REVISION'
+    if (
+        'database' not in (config.get(source_key), os.getenv(source_key))
+        and not config.get(revision_key) and not os.getenv(revision_key)
+    ):
+        return ()
+    from app.artifact_storage.database_cutover import storage_trust_identity
+    from app.config.storage_helpers import select_storage_credential_source
+
+    source = select_storage_credential_source('report', config, os.environ)
+    try:
+        trust = storage_trust_identity('report')
+    except (OSError, ValueError):
+        trust = 'unqualified'
+    return (
+        'report-database-readiness-v1', source, str(config.get(revision_key) or ''),
+        str(os.getenv(revision_key) or ''),
+        *(str(config.get(key) or '') for key in (
+            'REPORT_STORAGE_BACKEND', 'REPORT_LOCAL_STORAGE_DIR', 'REPORT_S3_ENDPOINT_URL',
+            'REPORT_S3_BUCKET', 'REPORT_S3_REGION', 'REPORT_S3_PREFIX', 'REPORT_S3_FORCE_PATH_STYLE',
+            'REPORT_S3_CA_BUNDLE',
+        )),
+        trust,
+    )
+
+
 def get_storage_config_fingerprint(backend_name: str) -> str:
     normalized = str(backend_name or '').strip().lower()
     if normalized == 's3':
@@ -75,17 +105,20 @@ def get_storage_config_fingerprint(backend_name: str) -> str:
             'REPORT_S3_CREDENTIAL_SOURCE', 'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION',
             'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE', 'REPORT_S3_CA_BUNDLE',
         )))
-    if normalized == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
-        parts = (*parts, str(current_app.config.get('REPORT_S3_DATABASE_REVISION') or ''))
+    database_parts = _database_profile_parts()
+    if database_parts:
+        # No ENV credential material or native selectors contribute to database identity.
+        parts = (normalized, *database_parts)
     if normalized == 's3' and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
         parts = (*parts, os.getenv('KAORI_REPORT_NATIVE_S3_CA', ''))
     digest = hashlib.sha256('\x1f'.join(parts).encode('utf-8')).hexdigest()
     return digest[:16]
 
 
-def _state_key(backend_name: str) -> str:
+def _state_key(backend_name: str, fingerprint: str | None = None) -> str:
     normalized = str(backend_name or 'unknown').strip().lower() or 'unknown'
-    fingerprint = get_storage_config_fingerprint(normalized)
+    if fingerprint is None:
+        fingerprint = get_storage_config_fingerprint(normalized)
     return f'{READINESS_KEY_PREFIX}{normalized}:{fingerprint}'
 
 
@@ -122,14 +155,28 @@ def publish_shared_report_storage_status(
     status: dict[str, Any],
     *,
     source: str,
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     decorated = decorate_storage_readiness(status, source=source)
+    fingerprint = decorated['config_fingerprint']
+    if expected_fingerprint is not None and fingerprint != expected_fingerprint:
+        # A probe for an older configuration is not evidence for the new one.
+        return {
+            **decorated,
+            'configured': False, 'reachable': False, 'available': False,
+            'read_available': False, 'write_available': False,
+            'write_verification_required': True,
+            'state': 'misconfigured', 'status': 'Needs Review', 'tone': 'amber',
+            'icon': 'circle-alert', 'title': 'Storage Configuration Changed',
+            'description': 'Run storage verification for the current configuration.',
+            'action_label': 'Verify Storage',
+        }
     client = _redis_client()
     if client is None:
         return decorated
     try:
         client.set(
-            _state_key(str(decorated.get('backend') or 'unknown')),
+            _state_key(str(decorated.get('backend') or 'unknown'), fingerprint),
             json.dumps(decorated, separators=(',', ':'), default=str),
             ex=_state_ttl_seconds(),
         )
@@ -146,8 +193,9 @@ def get_shared_report_storage_status(
     client = _redis_client()
     if client is None:
         return None
+    fingerprint = get_storage_config_fingerprint(backend_name)
     try:
-        raw = client.get(_state_key(backend_name))
+        raw = client.get(_state_key(backend_name, fingerprint))
     except RedisError:
         logger.debug('Shared report-storage readiness state is unavailable.', exc_info=True)
         return None
@@ -159,7 +207,8 @@ def get_shared_report_storage_status(
         return None
     if not isinstance(payload, dict):
         return None
-    if payload.get('config_fingerprint') != get_storage_config_fingerprint(backend_name):
+    if (payload.get('config_fingerprint') != fingerprint
+            or fingerprint != get_storage_config_fingerprint(backend_name)):
         return None
 
     checked_at = _parse_checked_at(payload.get('checked_at'))
