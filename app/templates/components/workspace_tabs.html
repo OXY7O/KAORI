@@ -111,19 +111,19 @@
   variants without page-local selectors.
 #}
 {% macro hero_item_classes() -%}
-    inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg px-3.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset
+    inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-inset
 {%- endmacro %}
 {% macro hero_active_classes() -%}
-    bg-white text-kaori-primary-dark focus-visible:ring-kaori-primary-dark
+    bg-black/10 border-white/60 text-brand-foreground
 {%- endmacro %}
 {% macro hero_inactive_classes() -%}
-    text-white hover:bg-white/10 focus-visible:ring-white
+    border-transparent text-brand-foreground hover:bg-black/5
 {%- endmacro %}
 {% macro hero_active_badge_classes() -%}
-    bg-white text-kaori-primary-dark
+    bg-black/10 text-brand-foreground
 {%- endmacro %}
 {% macro hero_inactive_badge_classes() -%}
-    bg-white/15 text-white
+    bg-black/10 text-brand-foreground
 {%- endmacro %}
 {% macro render_navigation(tabs, active_key, prefix='workspace', aria_label='Workspace Sections', hx_target='', hx_select='', hx_indicator='', header=false, hero=false) -%}
     <nav class="{{ rail_classes(header or hero) }}"
