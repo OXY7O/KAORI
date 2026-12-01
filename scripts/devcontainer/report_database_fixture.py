@@ -74,6 +74,7 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
         ARCHIVE_STORAGE_BACKEND='local',
         ARCHIVE_S3_BUCKET='',
         REDIS_URL='redis://fixture-redis:6379/2',
+        REPORT_STORAGE_HEALTH_STATE_TTL_SECONDS=1200,
     )
     db.init_app(app)
     app.cli.add_command(report_credentials_store)
@@ -248,7 +249,7 @@ def main() -> None:
         from scripts.devcontainer.report_database_fixture_worker import verify_transition_readiness
 
         with make_app(inputs, 's3', revision).app_context() as ctx:
-            verify_transition_readiness(ctx.app, inputs, 's3', revision, proof)
+            forward_readiness = verify_transition_readiness(ctx.app, inputs, 's3', revision, proof)
             mark(stage)
         stage = 'HISTORICAL_S3_PREFLIGHT_DENIED'
         with make_app(inputs, 'local').app_context():
@@ -276,7 +277,7 @@ def main() -> None:
             mark(stage)
         stage = 'S3_RECURRENT_PROFILE_READINESS'
         with make_app(inputs, 's3', revision).app_context() as ctx:
-            verify_transition_readiness(ctx.app, inputs, 's3', revision, proof)
+            verify_transition_readiness(ctx.app, inputs, 's3', revision, proof, previous=forward_readiness)
             mark(stage)
         stage = 'WRONG_REVISION_DENIED'
         wrong = uuid4().hex
