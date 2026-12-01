@@ -249,7 +249,7 @@ def test_permission_catalog_detail_uses_count_free_shared_modal_hierarchy() -> N
     shared = read('app/templates/components/details/_detail_content.html')
 
     assert (
-        "('registry', 'Permission Registry', 'list-tree', url_for('access.permissions.index', view='registry'))"
+        "url_for('access.permissions.index', view='registry'), summary.posture_label)"
         in workspace
     )
     assert (
@@ -269,7 +269,7 @@ def test_permission_catalog_detail_uses_count_free_shared_modal_hierarchy() -> N
     assert '], compact=true, borderless=true)' in detail
     assert 'data-resource-detail-summary' in shared
     assert (
-        "{% macro summary_strip(metrics, columns=4, compact=false, borderless=false, layout='default', pinned=true)"
+        "{% macro summary_strip(metrics, columns=4, compact=false, borderless=false, layout='default', pinned=true,"
         in shared
     )
     assert 'data-kaori-summary-variant="borderless"' in shared

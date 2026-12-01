@@ -520,3 +520,13 @@ def test_activity_audit_workspaces_own_guides_and_overview_has_24h_metadata() ->
     assert 'registry_ui.clear_filters_action(' in administrative
     assert activity.count('table_label.result_count(') == 1
     assert administrative.count('table_label.result_count(') == 1
+
+
+
+def test_activity_audit_tabs_distinguish_evidence_ownership_without_count_badges() -> None:
+    workspace = read('app/templates/access/activity_audit/partials/_audit_records_workspace.html')
+    assert "url_for('access.activity_audit.index', view='activity'), 'Committed')" in workspace
+    gated = workspace.split('{% if has_administrative_sources %}', 1)[1].split('{% endif %}', 1)[0]
+    assert "url_for('access.activity_audit.index', view='administrative'), 'Source-owned')" in gated
+    assert 'summary.' not in workspace
+    assert 'matching_count' not in workspace
