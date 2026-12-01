@@ -231,3 +231,53 @@ def test_activity_attention_highlight_does_not_redefine_workspace_availability()
     template = read('app/templates/access/overview/index.html')
     assert "workspace.key == 'activity-audit' and label == 'Attention · 24H' and value > 0" in template
     assert 'table_label.status_indicator_label(workspace.status_label, workspace.status_tone)' in template
+
+
+def test_full_access_scope_has_six_sidebar_ordered_workspaces() -> None:
+    import ast
+    from typing import Any
+
+    source = ast.parse(read('app/access/overview/presentation.py'))
+    functions = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name != '_can']
+    namespace: dict[str, Any] = {
+        'Any': Any,
+        '_can': lambda _permission: True,
+        'build_user_access_summary': lambda: {
+            'active': 4, 'total': 4, 'external': 1, 'active_super_admins': 1,
+            'access_review': 0, 'posture_label': 'Ready', 'posture_tone': 'normal',
+        },
+        'build_identity_provider_summary': lambda: {
+            'total': 1, 'enabled': 1, 'configured': 1, 'identity_links': 1,
+            'enabled_incomplete': 0, 'jit_policy_review': 0,
+            'posture_label': 'Enabled', 'posture_tone': 'normal',
+        },
+        'build_authentication_security_summary': lambda: {
+            'mfa': 'Optional', 'bot': 'Disabled', 'login_protection': 'Monitor Only',
+            'posture_label': 'Controls Enabled', 'posture_tone': 'info',
+        },
+        'build_roles_overview_summary': lambda: {
+            'active_roles': 5, 'system_roles': 5, 'custom_roles': 0,
+            'baseline_drift_count': 0, 'inactive_assigned_users': 0,
+            'posture_label': 'Ready', 'posture_tone': 'normal',
+        },
+        'build_permission_registry_summary': lambda: {
+            'canonical_permissions': 72, 'control_modules': 20, 'drift_count': 0,
+            'role_mappings': 192, 'unused_contracts': 5,
+            'posture_label': 'Synchronized', 'posture_tone': 'normal',
+        },
+        'get_activity_audit_summary': lambda: {
+            'events_24h': 29, 'attention_24h': 15, 'actors_24h': 2,
+            'posture_label': 'Available', 'posture_tone': 'normal',
+        },
+    }
+    exec(compile(ast.Module(body=functions, type_ignores=[]), '<access-overview-full>', 'exec'), namespace)
+    result = namespace['build_access_overview']()
+    assert [row['label'] for row in result['workspaces']] == [
+        'Users', 'Identity Providers', 'Authentication Security', 'Roles', 'Permissions', 'Activity Audit'
+    ]
+    assert result['workspace_count'] == 6
+    assert len(result['boundaries']) == 4
+    assert all(len(row['metrics']) == 3 for row in result['workspaces'])
+    assert result['overall_status_label'] == 'Informational'
+    assert result['attention_workspace_count'] == 0
+    assert result['workspaces'][-1]['status_label'] == 'Available'
