@@ -232,3 +232,27 @@ def test_database_stage_never_overwrites_existing_destination(tmp_path, monkeypa
         parser.write_database_stage(source, DATABASE_REVISION, stage)
     assert (stage / 's3-write.env').read_text() == 'existing'
     assert source.read_text() == DATABASE_LOCAL
+
+
+def test_database_stage_private_file_custody(tmp_path):
+    import os
+    import stat
+
+    if os.geteuid() != 0:
+        pytest.skip('Actual root-owned host profile custody requires root')
+    tmp_path.chmod(0o700)
+    source = tmp_path / 'source.env'
+    source.write_text(DATABASE_LOCAL)
+    source.chmod(0o600)
+    stage = tmp_path / 'stage'
+    parser.write_database_stage(source, DATABASE_REVISION, stage)
+    assert stat.S_IMODE(stage.stat().st_mode) == 0o700
+    assert {path.name for path in stage.iterdir()} == {'s3-write.env', 'local-write-retain-s3.env'}
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in stage.iterdir())
+    assert source.read_text() == DATABASE_LOCAL
+    with pytest.raises(FileExistsError):
+        parser.write_database_stage(source, DATABASE_REVISION, stage)
+    tmp_path.chmod(0o755)
+    with pytest.raises(ValueError):
+        parser.write_database_stage(source, DATABASE_REVISION, tmp_path / 'unsafe')
+    assert not (tmp_path / 'unsafe').exists()
