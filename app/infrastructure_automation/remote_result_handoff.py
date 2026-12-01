@@ -16,7 +16,7 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from app.infrastructure_automation.kubernetes.kubespray_preflight import SUPPORTED_OPERATING_SYSTEMS
+from app.infrastructure_automation.kubernetes.kubespray_preflight import supports_pilot_os_package_manager
 from app.infrastructure_automation.remote_preflight_facts import (
     RemoteFactsReview,
     RemoteFactsTarget,
@@ -94,10 +94,7 @@ def _host(row: object, target: RemoteFactsTarget) -> RemoteLinuxFacts:
     memory = _integer(row['memory_mib'], minimum=1, maximum=2**40)
     disk = _integer(row['root_disk_gib'], minimum=0, maximum=(2**63 - 1) // 1024**3)
     available = _integer(row['root_available_gib'], minimum=0, maximum=disk)
-    supported = (distribution, release) in SUPPORTED_OPERATING_SYSTEMS and (
-        (distribution == 'Ubuntu' and manager == 'apt')
-        or (distribution == 'OracleLinux' and manager in ('dnf', 'dnf5', 'yum'))
-    )
+    supported = supports_pilot_os_package_manager(distribution, release, manager)
     sufficient = cpu >= 2 and memory >= 4096 and disk >= 40
     if row['os_supported'] is not supported or row['capacity_sufficient'] is not sufficient:
         raise _deny()

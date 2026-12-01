@@ -10,7 +10,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from app.infrastructure_automation.kubernetes.kubespray_preflight import SUPPORTED_OPERATING_SYSTEMS
+from app.infrastructure_automation.kubernetes.kubespray_preflight import supports_pilot_os_package_manager
 from app.infrastructure_automation.source import AutomationPilotDenied
 
 _ALIAS = re.compile(r'kaori-[1-9][0-9]{0,18}')
@@ -130,6 +130,15 @@ def _normalize(target: RemoteFactsTarget, facts: dict[str, Any]) -> RemoteLinuxF
     major = _text(facts.get('ansible_distribution_major_version'))
     if distribution == 'OracleLinux':
         release = major
+    elif distribution == 'CentOSStream':
+        # This is a canonical KAORI identity, not a native Ansible distribution.
+        raise _deny()
+    elif (
+        distribution == 'CentOS'
+        and release == major == '10'
+        and facts.get('ansible_distribution_release') == 'Stream'
+    ):
+        distribution = 'CentOSStream'
     cpu = _integer(facts.get('ansible_processor_vcpus'), minimum=1, maximum=65536)
     memory = _integer(facts.get('ansible_memtotal_mb'), minimum=1, maximum=2**40)
     mounts = facts.get('ansible_mounts')
@@ -140,13 +149,8 @@ def _normalize(target: RemoteFactsTarget, facts: dict[str, Any]) -> RemoteLinuxF
         raise _deny()
     total = _integer(roots[0].get('size_total'), minimum=1, maximum=2**63 - 1)
     available = _integer(roots[0].get('size_available'), minimum=0, maximum=total)
-    # Exact current policy supports these two distribution/version pairs only.
-    os_supported = (distribution, release) in SUPPORTED_OPERATING_SYSTEMS
     manager = _text(facts.get('ansible_pkg_mgr'))
-    os_supported = os_supported and (
-        (distribution == 'Ubuntu' and manager == 'apt')
-        or (distribution == 'OracleLinux' and manager in ('dnf', 'dnf5', 'yum'))
-    )
+    os_supported = supports_pilot_os_package_manager(distribution, release, manager)
     return RemoteLinuxFacts(
         asset_id=target.asset_id,
         role=target.role,

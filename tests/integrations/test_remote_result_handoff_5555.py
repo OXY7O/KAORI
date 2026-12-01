@@ -132,3 +132,27 @@ def test_signature_time_size_and_authority_denials():
     payload['facts']['full_preflight_verified'] = True
     with pytest.raises(AutomationPilotDenied):
         _verify(key, _wire(key, payload))
+
+
+@pytest.mark.parametrize(
+    ('distribution', 'release', 'manager', 'expected'),
+    [
+        ('CentOSStream', '10', 'dnf', True),
+        ('CentOSStream', '10', 'dnf5', True),
+        ('CentOSStream', '9', 'dnf', False),
+        ('CentOS', '10', 'dnf', False),
+        ('CentOSStream', '10', 'apt', False),
+    ],
+)
+def test_signed_centos_stream_support_is_recomputed(distribution, release, manager, expected):
+    key = Ed25519PrivateKey.generate()
+    payload = _payload()
+    payload['facts']['hosts'][0].update(
+        os_distribution=distribution, os_release=release, package_manager=manager, os_supported=expected
+    )
+    result = _verify(key, _wire(key, payload))
+    assert result.facts.hosts[0].os_supported is expected
+    assert result.execution_authorized is False
+    payload['facts']['hosts'][0]['os_supported'] = not expected
+    with pytest.raises(AutomationPilotDenied):
+        _verify(key, _wire(key, payload))

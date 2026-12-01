@@ -169,3 +169,41 @@ def test_cancel_discards_facts_and_cannot_be_reversed():
     assert not stream._observed
     with pytest.raises(AutomationPilotDenied):
         stream.finish(status='successful', rc=0)
+
+
+@pytest.mark.parametrize(
+    ('release', 'major', 'stream_release', 'manager', 'expected'),
+    [
+        ('10', '10', 'Stream', 'dnf', True),
+        ('10', '10', 'Stream', 'dnf5', True),
+        ('10', '10', None, 'dnf', False),
+        ('10', '10', 'Core', 'dnf', False),
+        ('9', '9', 'Stream', 'dnf', False),
+        ('10', '9', 'Stream', 'dnf', False),
+        ('10', '10', 'Stream', 'apt', False),
+    ],
+)
+def test_centos_stream_requires_native_release_evidence(release, major, stream_release, manager, expected):
+    events = _events()
+    facts = events[0]['event_data']['res']['ansible_facts']
+    facts.update(
+        ansible_distribution='CentOS',
+        ansible_distribution_version=release,
+        ansible_distribution_major_version=major,
+        ansible_pkg_mgr=manager,
+    )
+    if stream_release is not None:
+        facts['ansible_distribution_release'] = stream_release
+    result = normalize_remote_facts(_TARGETS, events=events, stats=_recap()['event_data'])
+    assert result.hosts[0].os_supported is expected
+    if expected:
+        assert result.hosts[0].os_distribution == 'CentOSStream'
+        assert result.hosts[0].os_release == '10'
+    assert result.execution_authorized is False
+
+
+def test_raw_canonical_stream_alias_is_not_native_evidence():
+    events = _events()
+    events[0]['event_data']['res']['ansible_facts']['ansible_distribution'] = 'CentOSStream'
+    with pytest.raises(AutomationPilotDenied):
+        normalize_remote_facts(_TARGETS, events=events, stats=_recap()['event_data'])
