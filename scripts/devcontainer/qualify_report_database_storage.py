@@ -162,6 +162,8 @@ def main():
                 '--user', '1000:1000', '--read-only', '--cap-drop', 'ALL',
                 '--tmpfs', '/tmp:rw,exec,nosuid,size=768m,mode=1777',
                 '--entrypoint', '/bin/sh', '--workdir', '/tmp',
+                '-e', 'KAORI_CONFIG_ENV_MODE=process', '-e', 'APP_ENV=testing',
+                '-e', 'PYTHONDONTWRITEBYTECODE=1',
             ], app_image, ['-c', 'exec sleep infinity'])
             checked(['docker', 'start', app])
             checked(['docker', 'exec', app, 'mkdir', '-p', PRIVATE + '/source'])
