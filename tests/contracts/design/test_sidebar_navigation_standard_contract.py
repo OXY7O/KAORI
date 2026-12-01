@@ -346,6 +346,17 @@ def test_hero_surface_navigation_is_opt_in_and_preserves_route_contract() -> Non
     assert str(component.hero_active_classes()) in hero
     assert str(component.hero_inactive_classes()) in hero
     assert str(component.hero_inactive_badge_classes()) in hero
+    active = hero.split('id="pilot-nav-channels"', 1)[1].split('</a>', 1)[0]
+    inactive = hero.split('id="pilot-nav-overview"', 1)[1].split('</a>', 1)[0]
+    assert 'bg-white/15 border-white/40 text-brand-foreground' in active
+    assert 'border-transparent text-brand-foreground hover:bg-white/10' in inactive
+    assert 'border-white/40' not in inactive
+    assert 'focus-visible:ring-white' in active
+    assert 'focus-visible:ring-white' in inactive
+    assert 'bg-white text-kaori-primary-dark' not in hero
+    footer = _read('app/templates/components/page_hero.html').split('macro navigation_footer()', 1)[1].split('{%- endmacro %}', 1)[0]
+    assert 'kaori-hero-tile min-w-0 border-t' in footer
+    assert 'bg-kaori-primary-dark' not in footer
     assert 'min-h-11' in hero
     assert 'overflow-x-auto' in hero
     assert 'href="/channels"' in hero
