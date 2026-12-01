@@ -151,3 +151,76 @@ def test_production_validator_accepts_admitted_native_dsn(native_env, monkeypatc
     output = capsys.readouterr()
     assert 'Production environment validation passed.' in output.out
     assert 'synthetic' not in output.out + output.err
+
+
+def _native_connection_app(native_env, monkeypatch):
+    from flask import Flask
+
+    app = Flask(__name__)
+    for name, value in native_env.items():
+        monkeypatch.setenv(name, value)
+    app.config.update(native_env)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI='',
+        CELERY={'broker_url': '', 'result_backend': '', 'task_default_queue': 'existing'},
+    )
+    return app
+
+
+def test_native_connection_publication_uses_admitted_snapshot(native_env, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.security import native_server_startup, runtime_connection_material
+
+    app = _native_connection_app(native_env, monkeypatch)
+    qualified = read_native_startup_material(native_env)
+    admission = Mock(return_value=qualified)
+    reread = Mock(side_effect=AssertionError('unexpected second envelope read'))
+    monkeypatch.setattr(native_server_startup, 'read_native_startup_material', admission)
+    monkeypatch.setattr(runtime_connection_material, '_read', reread)
+    original_celery = app.config['CELERY']
+    runtime_connection_material.init_runtime_connections(app)
+    assert app.config['SQLALCHEMY_DATABASE_URI'] == qualified.values['DATABASE_URL']
+    for name in runtime_connection_material.REDIS_KEYS:
+        assert app.config[name] == qualified.values[name]
+    assert app.config['CELERY'] == {
+        'broker_url': qualified.values['CELERY_BROKER_URL'],
+        'result_backend': qualified.values['CELERY_RESULT_BACKEND'],
+        'task_default_queue': 'existing',
+    }
+    assert original_celery['broker_url'] == ''
+    admission.assert_called_once()
+    reread.assert_not_called()
+
+
+@pytest.mark.parametrize('name', [
+    'DATABASE_URL_SOURCE', 'DATABASE_OPENBAO_VERSION', 'DATABASE_MATERIAL_FILE',
+    'REDIS_CONNECTION_SOURCE', 'REDIS_OPENBAO_VERSION', 'REDIS_MATERIAL_FILE',
+])
+def test_native_connection_selector_drift_denies_publication(native_env, monkeypatch, name):
+    from app.security import runtime_connection_material
+
+    app = _native_connection_app(native_env, monkeypatch)
+    app.config[name] = 'different'
+    before = dict(app.config)
+    with pytest.raises(runtime_connection_material.RuntimeConnectionMaterialError, match='unqualified'):
+        runtime_connection_material.init_runtime_connections(app)
+    assert dict(app.config) == before
+
+@pytest.mark.parametrize('scope', ['DATABASE', 'REDIS'])
+def test_native_connection_valid_alternate_envelope_denied(native_env, monkeypatch, tmp_path, scope):
+    import shutil
+    from pathlib import Path
+
+    from app.security import runtime_connection_material
+
+    app = _native_connection_app(native_env, monkeypatch)
+    name = f'{scope}_MATERIAL_FILE'
+    alternate = tmp_path / 'alternate.json'
+    shutil.copyfile(Path(native_env[name]), alternate)
+    alternate.chmod(0o600)
+    app.config[name] = str(alternate)
+    before = dict(app.config)
+    with pytest.raises(runtime_connection_material.RuntimeConnectionMaterialError, match='unqualified'):
+        runtime_connection_material.init_runtime_connections(app)
+    assert dict(app.config) == before

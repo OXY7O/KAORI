@@ -187,3 +187,11 @@ prove Archive restore access using the approved independent recovery custody
 while the application PostgreSQL database is unavailable. These are admission
 requirements, not an authorized cutover procedure. No new recovery store or
 automatic fallback is introduced.
+
+For native production connection publication, the loaded application source,
+version and envelope path for PostgreSQL and Redis must agree with the process
+declaration. SQLAlchemy, Redis, rate-limiter and nested Celery connection values
+are published together from the admitted startup material snapshot, without
+re-reading those two envelopes during connection publication. Development and
+legacy ENV connection handling remain unchanged. This does not replace native
+provenance checks or runtime connectivity and recovery qualification.
