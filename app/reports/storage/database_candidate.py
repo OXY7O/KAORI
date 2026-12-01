@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile as _profile
-from app.artifact_storage.database_cutover import generation_verified, latest_candidate
+from app.artifact_storage.database_cutover import candidate_digest, generation_verified, latest_candidate, qualification_digest
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
@@ -80,6 +80,7 @@ def require_candidate_target(revision: str) -> None:
     ).one_or_none()
     if target is None or not _target_approved(target.endpoint_url, target.bucket):
         raise ValueError('Candidate target is not deployment-approved.')
+    candidate_digest('report', revision)
 
 
 def candidate_presentation() -> dict[str, object]:
@@ -107,6 +108,11 @@ def candidate_presentation() -> dict[str, object]:
                 job.status, 'Verification not accepted'
             )
     target_approved = _target_approved(row.endpoint_url, row.bucket)
+    if target_approved:
+        try:
+            qualification_digest('report', row)
+        except Exception:
+            target_approved = False
     if not target_approved:
         status = 'Target approval required'
     return {
@@ -129,6 +135,7 @@ def build_candidate_backend(revision: str) -> S3ReportStorage:
     ).scalar_one_or_none()
     if row is None or not _target_approved(row.endpoint_url, row.bucket):
         raise ValueError('Candidate target changed or is unapproved.')
+    qualification_digest('report', row)
     pair = qualify_report_s3_credential_payload({
         'schema': SCHEMA, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key,
     })
