@@ -375,6 +375,7 @@ def get_report_storage_backend_status(
             }, source=source)
 
     cache = _get_storage_status_cache()
+
     def matches_current(status: dict[str, Any] | None) -> bool:
         return bool(
             status is not None and status.get('config_fingerprint') == fingerprint
