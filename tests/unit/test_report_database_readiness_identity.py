@@ -126,3 +126,71 @@ def test_request_cache_rejects_old_local_write_profile(app, monkeypatch):
         status = service.get_report_storage_backend_status('local')
         assert not status['available']
         assert status['config_fingerprint'] != old['config_fingerprint']
+
+
+def test_strict_invalidation_deletes_only_selected_profile(app, monkeypatch):
+    redis = Mock()
+    redis.exists.return_value = 0
+    monkeypatch.setattr(state, '_redis_client', lambda: redis)
+    with app.app_context():
+        keys = [state._state_key(name) for name in ('local', 's3')]
+        state.invalidate_database_profile_readiness()
+        redis.delete.assert_called_once_with(*keys)
+        redis.exists.assert_called_once_with(*keys)
+
+
+@pytest.mark.parametrize('failure', ['absent', 'remaining', 'redis-error', 'changed-source'])
+def test_strict_invalidation_denies_unqualified_state(app, monkeypatch, failure):
+    from redis.exceptions import RedisError
+
+    redis = Mock()
+    redis.exists.return_value = int(failure == 'remaining')
+    if failure == 'redis-error':
+        redis.delete.side_effect = RedisError('synthetic')
+    if failure == 'changed-source':
+        monkeypatch.setenv('REPORT_S3_DATABASE_REVISION', 'b' * 32)
+    monkeypatch.setattr(state, '_redis_client', lambda: None if failure == 'absent' else redis)
+    with app.app_context(), pytest.raises((RuntimeError, ValueError)):
+        state.invalidate_database_profile_readiness()
+
+
+@pytest.mark.parametrize('failure', [None, 'missing', 'old', 'wrong-source', 'not-ready', 'changed-profile'])
+def test_strict_publication_requires_exact_fresh_manual_snapshot(app, monkeypatch, failure):
+    with app.app_context():
+        status = state.decorate_storage_readiness({
+            'backend': 's3', 'state': 'ready', 'available': True,
+            'read_available': True, 'write_available': True,
+        }, source='manual_verification')
+        fingerprint = status['config_fingerprint']
+        observed = {**status, 'age_seconds': 1}
+        if failure == 'old':
+            observed['checked_at'] = '2020-01-01T00:00:00+00:00'
+        elif failure == 'wrong-source':
+            observed['source'] = 'periodic'
+        elif failure == 'not-ready':
+            observed['write_available'] = False
+        elif failure == 'changed-profile':
+            app.config['REPORT_STORAGE_BACKEND'] = 'local'
+        monkeypatch.setattr(state, 'get_shared_report_storage_status', Mock(
+            return_value=None if failure == 'missing' else observed,
+        ))
+        if failure is None:
+            state.require_published_report_storage_status(status, expected_fingerprint=fingerprint)
+        else:
+            with pytest.raises(RuntimeError):
+                state.require_published_report_storage_status(status, expected_fingerprint=fingerprint)
+
+
+def test_local_strong_readback_preserves_artifact_until_adapter_cleanup(tmp_path):
+    from app.artifact_storage.local import LocalArtifactStorage
+
+    class ObservedLocal(LocalArtifactStorage):
+        def delete(self, object_key):
+            assert self.exists(object_key)
+            super().delete(object_key)
+
+    root = tmp_path / 'local'
+    result = service.verify_report_storage_backend(ObservedLocal(root), 'local', require_readback=True)
+    assert result['verified'] is True and result['readback_verified'] is True
+    assert result['cleanup_confirmed'] is True
+    assert not list(root.rglob('*.txt'))

@@ -15,7 +15,7 @@ from flask import Flask
 from sqlalchemy import text
 
 from app.artifact_storage.database_cutover import candidate_digest, latest_candidate
-from app.commands.report_credentials import verify_database_initial, verify_database_runtime
+from app.commands.report_credentials import report_credentials_store, verify_database_initial, verify_database_runtime
 from app.extensions.db import db
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution, JobExecutionSubscriber
@@ -73,9 +73,11 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '') -> Flask:
         REPORT_DOWNLOAD_CACHE_DIR=str(ROOT / 'cache'),
         ARCHIVE_STORAGE_BACKEND='local',
         ARCHIVE_S3_BUCKET='',
-        REDIS_URL='',
+        REDIS_URL='redis://fixture-redis:6379/2',
+        REPORT_STORAGE_HEALTH_STATE_TTL_SECONDS=1200,
     )
     db.init_app(app)
+    app.cli.add_command(report_credentials_store)
     return app
 
 
@@ -243,6 +245,12 @@ def main() -> None:
             verify_consumers(ctx.app, inputs, 's3', revision, proof,
                              [local_uri, s3_uri], [local_payload, s3_payload])
             mark(stage)
+        stage = 'S3_STRICT_READINESS'
+        from scripts.devcontainer.report_database_fixture_worker import verify_transition_readiness
+
+        with make_app(inputs, 's3', revision).app_context() as ctx:
+            forward_readiness = verify_transition_readiness(ctx.app, inputs, 's3', revision, proof)
+            mark(stage)
         stage = 'HISTORICAL_S3_PREFLIGHT_DENIED'
         with make_app(inputs, 'local').app_context():
             require_initial_denial(revision, 'Historical storage estate requires review.')
@@ -262,6 +270,14 @@ def main() -> None:
         with make_app(inputs, 'local', revision).app_context() as ctx:
             verify_consumers(ctx.app, inputs, 'local', revision, proof,
                              [local_uri, s3_uri, rollback_uri], [local_payload, s3_payload, rollback_payload])
+            mark(stage)
+        stage = 'RETAINED_READER_STRICT_READINESS'
+        with make_app(inputs, 'local', revision).app_context() as ctx:
+            verify_transition_readiness(ctx.app, inputs, 'local', revision, proof)
+            mark(stage)
+        stage = 'S3_RECURRENT_PROFILE_READINESS'
+        with make_app(inputs, 's3', revision).app_context() as ctx:
+            verify_transition_readiness(ctx.app, inputs, 's3', revision, proof, previous=forward_readiness)
             mark(stage)
         stage = 'WRONG_REVISION_DENIED'
         wrong = uuid4().hex

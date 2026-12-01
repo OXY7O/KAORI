@@ -25,7 +25,8 @@ MARKERS = (
     'INITIAL_ACTIVATION_PREFLIGHT', 'ACTIVE_JOB_PREFLIGHT_DENIED',
     'HISTORICAL_S3_PREFLIGHT_DENIED',
     'S3_WRITE_AND_LOCAL_READ', 'S3_CONSUMER_CONVERGENCE', 'LOCAL_WRITE_RETAINED_S3_READ',
-    'RETAINED_READER_CONSUMER_CONVERGENCE', 'WRONG_REVISION_DENIED',
+    'RETAINED_READER_CONSUMER_CONVERGENCE', 'S3_STRICT_READINESS',
+    'RETAINED_READER_STRICT_READINESS', 'S3_RECURRENT_PROFILE_READINESS', 'WRONG_REVISION_DENIED',
     'WRONG_KEYRING_DENIED', 'ARTIFACT_CLEANUP', 'REPORT_DATABASE_ADAPTER_QUALIFICATION',
 )
 
@@ -212,7 +213,7 @@ def main():
             stage = 'ADAPTER_QUALIFICATION'
             result = run(['docker', 'exec', '-i', '-w', PRIVATE + '/source', app,
                           'python', '-m', 'scripts.devcontainer.report_database_fixture'],
-                         data=json.dumps(inputs).encode(), timeout=420)
+                         data=json.dumps(inputs).encode(), timeout=720)
             # Do not print raw application/provider logs. Only known fixed markers.
             lines = result.stdout.decode('utf-8', errors='replace').splitlines()
             for marker in MARKERS:

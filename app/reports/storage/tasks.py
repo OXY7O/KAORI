@@ -235,6 +235,11 @@ def verify_report_storage_task(
         result = verify_active_report_storage()
         if not bool(result.get('verified')):
             raise ReportStorageVerificationIncomplete('Strong verification could not confirm the temporary object.')
+        if result.get('readback_verified') is True and (
+            (result.get('readiness') or {}).get('config_fingerprint') != config_fingerprint
+            or get_storage_config_fingerprint(backend_name) != config_fingerprint
+        ):
+            raise ReportStorageConfigurationChanged('Database storage verification no longer matches queued profile.')
     except Exception as exc:
         logger.exception('Report storage verification worker failed.')
         evidence = _failure_evidence(exc)
@@ -264,10 +269,12 @@ def verify_report_storage_task(
         'verification_mode': 'write_confirm_delete',
         'size_bytes': int(result.get('size_bytes') or 0),
         'exists_after_upload': bool(result.get('exists_after_upload')),
+        **({'readback_verified': True} if result.get('readback_verified') is True else {}),
     }
     _store_verification_evidence(
         job_execution_id=job_execution_id,
-        evidence={'failure_class': None, 'verified': True},
+        evidence={'failure_class': None, 'verified': True,
+                  **({'readback_verified': True} if result.get('readback_verified') is True else {})},
     )
     lifecycle.succeed(
         result_type='report_storage_verification',

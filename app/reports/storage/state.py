@@ -234,6 +234,53 @@ def clear_shared_report_storage_status(backend_name: str) -> None:
         logger.debug('Could not clear shared report-storage readiness state.', exc_info=True)
 
 
+def invalidate_database_profile_readiness() -> None:
+    """Delete only the two current-profile readiness keys; caller fences writers."""
+    from app.config.storage_helpers import select_storage_credential_source
+
+    if select_storage_credential_source('report', current_app.config, os.environ) != 'database':
+        raise ValueError('Database readiness profile is unqualified.')
+    client = _redis_client()
+    if client is None:
+        raise RuntimeError('Shared storage readiness is unavailable.')
+    identities = {name: get_storage_config_fingerprint(name) for name in ('local', 's3')}
+    keys = [_state_key(name, fingerprint) for name, fingerprint in identities.items()]
+    try:
+        client.delete(*keys)
+        if client.exists(*keys):
+            raise RuntimeError('Shared storage readiness invalidation incomplete.')
+    except RedisError:
+        raise RuntimeError('Shared storage readiness invalidation failed.') from None
+    if any(get_storage_config_fingerprint(name) != fingerprint for name, fingerprint in identities.items()):
+        raise RuntimeError('Storage readiness profile changed.')
+
+
+def require_published_report_storage_status(
+    status: dict[str, Any], *, expected_fingerprint: str,
+) -> None:
+    """Require the exact fresh, healthy manual snapshot to exist in shared Redis."""
+    backend = str(status.get('backend') or '')
+    if (
+        backend not in {'local', 's3'}
+        or status.get('config_fingerprint') != expected_fingerprint
+        or status.get('source') != 'manual_verification'
+        or status.get('state') != 'ready'
+        or status.get('available') is not True
+        or status.get('read_available') is not True
+        or status.get('write_available') is not True
+        or not isinstance(status.get('checked_at'), str)
+        or get_storage_config_fingerprint(backend) != expected_fingerprint
+    ):
+        raise RuntimeError('Fresh storage readiness is unqualified.')
+    observed = get_shared_report_storage_status(backend)
+    # Age/staleness fields are recomputed by the existing shared reader.
+    if observed is None or any(
+        observed.get(key) != value for key, value in status.items()
+        if key not in {'age_seconds', 'stale', 'stale_after_seconds'}
+    ) or get_storage_config_fingerprint(backend) != expected_fingerprint:
+        raise RuntimeError('Shared storage readiness publication is unqualified.')
+
+
 def format_storage_check_age(status: dict[str, Any]) -> str:
     try:
         age = max(int(status.get('age_seconds') or 0), 0)

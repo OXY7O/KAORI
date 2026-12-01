@@ -80,11 +80,13 @@ def verify_database_runtime(revision: str, *, retained_reader: bool = False) -> 
 @click.option('--action', type=click.Choice([
     'verify-runtime', 'verify-candidate', 'verify-active',
     'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader',
+    'invalidate-database-readiness',
 ]), default='verify-runtime')
 @click.option('--revision', default=None, help='Exact database candidate revision; database actions only.')
 @with_appcontext
 def report_credentials_store(action: str, revision: str | None = None) -> None:
-    if action in {'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader'}:
+    if action in {'verify-database-initial', 'verify-database-runtime', 'verify-database-retained-reader',
+                  'invalidate-database-readiness'}:
         if not revision or not re.fullmatch(r'[a-f0-9]{32}', revision):
             raise click.ClickException('An exact database revision is required.')
         try:
@@ -92,6 +94,17 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
                 digest = verify_database_initial(revision)
             elif action == 'verify-database-retained-reader':
                 digest = verify_database_runtime(revision, retained_reader=True)
+            elif action == 'invalidate-database-readiness':
+                from app.reports.storage.service import clear_report_storage_status_cache
+                from app.reports.storage.state import invalidate_database_profile_readiness
+
+                # Operator-only transition step; caller must have fenced all writers.
+                retained = current_app.config.get('REPORT_STORAGE_BACKEND') == 'local'
+                digest = verify_database_runtime(revision, retained_reader=retained)
+                invalidate_database_profile_readiness()
+                clear_report_storage_status_cache()
+                if verify_database_runtime(revision, retained_reader=retained) != digest:
+                    raise ValueError('Storage readiness profile changed.')
             else:
                 digest = verify_database_runtime(revision)
         except Exception:
@@ -102,6 +115,7 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
             'verify-database-initial': 'INITIAL',
             'verify-database-runtime': 'RUNTIME',
             'verify-database-retained-reader': 'RETAINED_READER',
+            'invalidate-database-readiness': 'READINESS_INVALIDATED',
         }[action]
         click.echo(f'REPORT_DATABASE_{marker}=PASS revision={revision} proof={digest}')
         return

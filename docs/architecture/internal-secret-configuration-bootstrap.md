@@ -691,6 +691,52 @@ the writer fence. Actual runtime proof and recovery evidence must be
 re-established under the same lock before any future replacement.
 The governed deployment fence remains in place.
 
+### Strict database readiness at transition (#5807)
+
+After coordinated writer fencing and exact database profile selection,
+the existing Report credential CLI can invalidate only the two shared
+readiness keys for that selected profile:
+
+```bash
+flask --app run:app report-credentials-store \
+  --action invalidate-database-readiness --revision "$REVISION"
+```
+
+This requires the exact qualified database revision and runtime pair;
+it checks Redis deletion and absence of both Local and S3 keys, clears
+local caches and rechecks proof. Missing Redis, failed deletion or
+profile changes deny the operation. It does not purge other keys or
+grant activation. Do not run against an unfenced deployment as a
+substitute for the lifecycle transition.
+
+The existing canonical active verification task now requires unique
+synthetic content readback, deletion/absence confirmation, unchanged
+database profile/proof and actual fresh shared Redis readiness for
+database-selected write profiles. The strong result records readback
+evidence and must match the queued fingerprint. The shared readiness
+reader must observe the exact healthy manual snapshot; best-effort
+publication alone is not sufficient. Existing ENV/native verification
+is unchanged. For retained-reader Local writes, the strong probe uses
+Local and leaves S3 historical reader qualification separate; no S3
+write is required for this Local probe.
+
+The extended disposable fixture runs the existing canonical job over
+Redis for S3-write, Local-write retained-reader and S3-write recurrence.
+It verifies scoped invalidation, fresh shared readiness and preservation
+of unrelated Redis state; the recurrent profile must observe its actual
+previous forward snapshot before replacing it. Existing adapter,
+broker and historical artifact regression markers remain required.
+Fixture-only Redis readiness uses database 2, separate from broker and
+results. This tests application profiles, not protected server profile
+replacement, independently restored checkpoints, production permissions
+or a deployment-wide writer fence.
+
+The ordinary lightweight readiness monitor remains a connectivity
+observation, not transition authorization. A future guarded lifecycle
+must require fresh committed strong verification and matching Redis
+evidence before admitting writers. No governed deployment fence is
+removed in this increment.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
