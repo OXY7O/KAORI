@@ -239,3 +239,53 @@ def test_secret_replacement_title_help_uses_canonical_guide_trigger() -> None:
     assert 'Patch selected keys only' in source
     assert "guide_variant = variant == 'guide' and not button_text" in component
     assert "variant='icon'" in component
+
+
+def test_live_target_forms_reuse_reserved_label_geometry() -> None:
+    root = 'app/templates/kubernetes/operations/'
+    cases = {
+        'configmaps/_workspace.html': ('Cluster', 'Namespace', 'ConfigMap'),
+        'secrets/create.html': ('Cluster', 'Secret Name', 'Mutability'),
+        'secrets/_namespace_field.html': ('Namespace',),
+        'secrets/replace.html': ('Cluster',),
+        'secrets/delete.html': ('Cluster',),
+        'secrets/_replace_target_workspace.html': ('Namespace', 'Secret'),
+        'secrets/_delete_target_workspace.html': ('Namespace', 'Secret'),
+    }
+    for path, labels in cases.items():
+        source = read(root + path)
+        for label in labels:
+            assert (
+                f'form_field.label_row("{label}")' in source
+                or f"form_field.label_row('{label}', 'Live', 'normal', 'radio')" in source
+            )
+        assert 'form_field.select_classes()' in source
+    replacement = read(root + 'secrets/_replace_target_workspace.html')
+    assert 'No supported live Secret was found in this namespace.' not in replacement
+    assert 'No live Secrets available' in replacement
+    assert 'live_lookup.warning' in replacement
+
+
+def test_ssh_material_and_operation_registry_guides_follow_existing_patterns() -> None:
+    root = 'app/templates/kubernetes/operations/secrets/'
+    create = read(root + 'create.html')
+    ssh = create.split('x-show="secretType === \'ssh-auth\'"', 1)[1].split('</section>', 1)[0]
+    assert 'border-dashed border-outline-strong bg-surface-hover' in ssh
+    assert 'bg-status-warning-soft' not in ssh
+    assert 'name="ssh_private_key_file"' in ssh
+    assert 'name="ssh_private_key"' in ssh
+    assert ssh.count(':disabled="secretType !== \'ssh-auth\'"') == 2
+    assert 'autocomplete="off"' in ssh
+    for path, guide_id in (
+        ('_reveal_request_status.html', 'my-reveal-requests-guide'),
+        ('_reveal_pending_approvals.html', 'pending-reveal-approvals-guide'),
+        ('_bulk_target_table.html', 'bulk-tls-target-guide'),
+    ):
+        source = read(root + path)
+        assert f"guide=info_tip.render('{guide_id}'" in source
+        assert "variant='guide'" in source
+        assert 'allow_overflow=true' in source
+    rotation = read(root + 'tls_rotation.html')
+    assert "info_id='bulk-tls-upload-guide'" in rotation
+    assert "section_intro.render('TLS Rotation Targets'" in rotation
+    assert 'result_count=payload.pagination.total_items' in read(root + '_bulk_target_table.html')
