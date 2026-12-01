@@ -48,7 +48,7 @@ def test_late_install_resume_requires_original_boundary_and_no_replay():
     assert 'original pending install identity differs' in source
     assert 'Beat already created' in source
     assert 'repair changes exceed late-install verifier scope' in source
-    assert source.index('--server-compare') < source.index('record "$transition"') < source.index('  drain')
+    assert source.index('compare_startup_material') < source.index('record "$transition"') < source.index('  drain')
     assert source.index('verify_before_beat') < source.index('up -d --no-deps --pull never beat')
     assert source.index('verify_all') < source.index('record "$qualified"') < source.index('rm -- "$pending"')
     for forbidden in ('operator init', 'native-storage prepare', 'native-startup-provision', 'db-bootstrap-admin', 'pg_restore'):
@@ -82,3 +82,15 @@ def test_optional_reader_preparation_is_explicit_and_before_root_retirement():
     assert 'reader_dir="$state/runtime-readers"' in lifecycle
     assert 'chmod 0600 "$reader_dir/$reader.pem"' in lifecycle
     assert command.index('enroll_runtime_readers(cluster_id, token, readers)') < command.index('retire_initial_root(cluster_id, token)')
+
+
+def test_native_checkpoint_does_not_use_legacy_authority_after_jwt_failure():
+    local = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    server = (SERVER / 'native-lifecycle.sh').read_text()
+    for source in (local, server):
+        assert "REGISTRATION_AUTH_METHOD=jwt" in source
+        assert "REGISTRATION_AUTH_METHOD=approle" in source
+        assert '--legacy-compare' in local
+        assert '--server-legacy-compare' in server
+    assert 'native-startup-compare --server-compare' in server
+    assert 'compare_startup_material' in (SERVER / 'native-recovery.sh').read_text()

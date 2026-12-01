@@ -49,7 +49,7 @@ capture_native_checkpoint() {
   confirm 'Capture paired checkpoint and stop source; external writers fenced, independent custody ready'
   version_refs
   # Verify exact native material, not merely local selector syntax.
-  "${compose[@]}" run --rm --no-deps --pull never native-startup-compare --server-compare "$cluster" "${refs[@]}"
+  compare_startup_material
   drain
   "${compose[@]}" stop secret-store
   assert_no_writers

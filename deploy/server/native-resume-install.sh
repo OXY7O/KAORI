@@ -51,7 +51,7 @@ resume_pending_install() {
   # Corrected host verifier intentionally checks ORIGINAL image identity here.
   bash "$SCRIPT_DIR/verify.sh" --native-before-beat "${identity[@]}"
   confirm 'Complete pending isolated install with exact verifier-only replacement; external writers fenced and original custody retained'
-  "${compose[@]}" run --rm --no-deps --pull never native-startup-compare --server-compare "$cluster" "${refs[@]}"
+  compare_startup_material
   # Durable attempt marker before any service or receipt mutation. Any interruption
   # after this point requires independent inspection; never replay initial writes.
   record "$transition" "$old_binding $old_cluster $next_sha $next_image"

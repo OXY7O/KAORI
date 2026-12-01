@@ -521,8 +521,14 @@ except Exception:
         abort 'unexpected native version reference output'
     done
     mapfile -t version_refs <<< "$native_versions"
-    [[ -t 0 && -t 1 && -t 2 ]] || abort 'native checkpoint requires private terminal for live KV equivalence'
-    "${compose[@]}" run --rm --no-deps native-startup-compare --compare "$cluster_id" "${version_refs[@]}"
+    if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
+      "${compose[@]}" run --rm --no-deps -T native-startup-compare --compare "$cluster_id" "${version_refs[@]}"
+    elif grep -Fxq 'REGISTRATION_AUTH_METHOD=approle' <<< "${registration_result:-}"; then
+      [[ -t 0 && -t 1 && -t 2 ]] || abort 'legacy checkpoint requires independent operator authority'
+      "${compose[@]}" run --rm --no-deps native-startup-compare --legacy-compare "$cluster_id" "${version_refs[@]}"
+    else
+      abort 'registration authentication method unqualified'
+    fi
 }
 
 if [[ "$(cat "$state/install-mode")" = native ]]; then
@@ -638,6 +644,7 @@ print(json.dumps(items))' "$reader_dir") || abort 'optional public reader enroll
         "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster_id"
       fi
       verify_registration
+      if [[ "$installer" = true ]]; then qualify_native_checkpoint_material; fi
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"
       echo "FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT."

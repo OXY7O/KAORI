@@ -46,6 +46,9 @@ _POLICIES = {
 }
 _REGISTRATION_AUTHORITY = 'registration-reader'
 _REGISTRATION_POLICY = 'kaori-registration'
+CHECKPOINT_POLICY = 'kaori-startup-checkpoint-read'
+CHECKPOINT_MOUNT = 'kaori-runtime-checkpoint-reader-jwt'
+_CHECKPOINT_AUTHORITY = 'checkpoint-reader'
 _READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
 _READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
 _TOKEN_TTL = 300
@@ -66,7 +69,7 @@ def _deny() -> SecretProviderError:
 
 def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
     runtime = authority == _REGISTRATION_AUTHORITY or _READER_AUTHORITY.fullmatch(authority) is not None
-    if (authority not in _POLICIES and not runtime) or str(UUID(cluster_id)) != cluster_id:
+    if (authority not in _POLICIES and authority != _CHECKPOINT_AUTHORITY and not runtime) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
     # shared static-key mount could sign each other's subject claims.
@@ -163,6 +166,20 @@ def registration_workload_enrollment(*, cluster_id: str, key: rsa.RSAPrivateKey)
     """Separate runtime reader from all operator/issuer identities."""
     return _enrollment(authority=_REGISTRATION_AUTHORITY, cluster_id=cluster_id,
                        key=key.public_key(), role='runtime', policy=_REGISTRATION_POLICY)
+
+
+def checkpoint_workload_enrollment(*, cluster_id: str, key: rsa.RSAPublicKey) -> WorkloadEnrollment:
+    """Independent operator compare identity; not an issuer or application reader."""
+    return _enrollment(authority=_CHECKPOINT_AUTHORITY, cluster_id=cluster_id,
+                       key=key, role='checkpoint', policy=CHECKPOINT_POLICY)
+
+
+def acquire_checkpoint_token(transport: KV2HTTPTransport, *, cluster_id: str, key: rsa.RSAPrivateKey) -> str:
+    try:
+        return _runtime_login(transport, cluster_id=cluster_id, key=key,
+                              authority=_CHECKPOINT_AUTHORITY, role='checkpoint', policy=CHECKPOINT_POLICY)
+    except Exception:
+        raise SecretProviderError('Native checkpoint workload authentication is unqualified.') from None
 
 
 def reader_role(scope: str) -> str:

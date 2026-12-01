@@ -172,8 +172,18 @@ wait_infra() {
   ' || fail 'authenticated Redis or anonymous denial failed'
 }
 verify_registration() {
-  "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
-    flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster"
+  registration_result=$("${compose[@]}" run --rm --no-deps --pull never -T native-registration \
+    flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster") || fail 'registration verification failed'
+  printf '%s\n' "$registration_result"
+}
+compare_startup_material() {
+  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
+    "${compose[@]}" run --rm --no-deps --pull never -T native-startup-compare --server-compare "$cluster" "${refs[@]}"
+  elif grep -Fxq 'REGISTRATION_AUTH_METHOD=approle' <<< "${registration_result:-}"; then
+    "${compose[@]}" run --rm --no-deps --pull never native-startup-compare --server-legacy-compare "$cluster" "${refs[@]}"
+  else
+    fail 'registration authentication method unqualified'
+  fi
 }
 verify_container_identity() {
   local service cid expected network
@@ -312,6 +322,9 @@ case "$action" in
     printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
       flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin
     unset bootstrap_root
+    verify_registration
+    version_refs
+    compare_startup_material
     "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
     verify_before_beat
     "${compose[@]}" up -d --no-deps --pull never beat

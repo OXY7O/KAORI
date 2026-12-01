@@ -169,3 +169,15 @@ def test_reconciliation_uses_only_original_local_runtime_password():
     assert 'postgres-migrate.env' not in recovery
     assert '/postgresql-runtime.json' in recovery
     assert 'read_only: true' in recovery
+
+
+def test_checkpoint_workload_compare_has_no_root_issuance():
+    root = Path(__file__).resolve().parents[2]
+    source = (root / 'scripts/devcontainer/provision_native_startup.py').read_text()
+    compare = source.split('def compare_native(', 1)[1].split('def _local_recovery_password(', 1)[0]
+    assert 'acquire_checkpoint_token' in compare
+    assert 'read_exact_material' in compare
+    assert 'read_protected_material' in compare
+    assert 'auth/token/create' not in compare
+    assert 'getpass' not in compare
+    assert 'bootstrap._write' not in compare
