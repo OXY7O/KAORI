@@ -10,6 +10,7 @@ from flask import current_app
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.artifact_storage.runtime_lock import storage_operation
 from app.extensions.db import db
 from app.models.job import JobExecution
 from app.models.report import Report
@@ -193,6 +194,7 @@ class GeneratedReportArchiveDomain:
         )
         return int(artifact_bytes or 0) + (boundary.record_count * 1200)
 
+    @storage_operation('report')
     def cleanup_records(self, record_ids: Iterable[Any], policy: RetentionPolicy) -> int:
         deleted_total = 0
         now = datetime.now(UTC)

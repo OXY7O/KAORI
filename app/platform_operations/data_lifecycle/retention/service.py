@@ -4,6 +4,7 @@ import json
 import logging
 import shutil
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import mkdtemp
@@ -18,6 +19,7 @@ from app.artifact_storage.service import (
     build_storage_locator,
     resolve_app_path,
 )
+from app.artifact_storage.runtime_lock import storage_operation, storage_runtime_lock
 from app.extensions.db import db
 from app.models.archive import (
     ARCHIVE_STATUS_ARCHIVING,
@@ -103,6 +105,7 @@ def _require_audit_event_manual_admission(
         raise PermissionError('AuditEvent requester must remain an active Local Database Super Admin.')
 
 
+@storage_operation('archive')
 def run_retention_archive(
     *,
     domain_name: str,
@@ -140,7 +143,10 @@ def run_retention_archive(
         ):
             raise RuntimeError('Notification Delivery permits manual Archive Only, without scheduling.')
 
-    with retention_lock(domain.name):
+    # Generated-report archival reads and may delete Report artifacts. Hold
+    # both storage domains through the archive registry and cleanup commits.
+    report_scope = storage_runtime_lock('report') if domain.name == 'generated_report' else nullcontext()
+    with report_scope, retention_lock(domain.name):
         boundary = domain.inspect_boundary(policy)
         if boundary.record_count <= 0 or boundary.maximum_record_id is None:
             return {
@@ -185,6 +191,7 @@ def run_retention_archive(
         )
 
 
+@storage_operation('archive')
 def verify_archive_artifact(archive_id: str) -> dict[str, Any]:
     artifact = db.session.get(ArchiveArtifact, archive_id)
     if artifact is None:
@@ -368,6 +375,7 @@ def count_expired_archives(
     ).count()
 
 
+@storage_operation('archive')
 def purge_expired_archives(
     *,
     domain_name: str,
