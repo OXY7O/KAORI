@@ -38,6 +38,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import (
     _native_role,
     _optional,
+    _read,
     _receipt,
     candidate_retirement_policy,
     finalize_registration_rotation,
@@ -457,3 +458,42 @@ def registration_lifetime_status(*, root: Path, cluster_id: str, provider_id: in
         finally:
             if fd is not None:
                 os.close(fd)
+
+
+def registration_rotation_evidence(*, root: Path, cluster_id: str, provider_id: int) -> bool:
+    """Check exact completed replacement metadata for the currently active generation.
+
+    This is not proof of human acceptance, scheduler execution or optional
+    consumer continuity. No private credential material is returned.
+    """
+    fd = None
+    completed_fd = None
+    try:
+        fd = _open_root(root, cluster_id)
+        if _exists(fd, 'registration.pending'):
+            return False
+        active = read_active_registration(fd, cluster_id=cluster_id, provider_id=provider_id)
+        ref = active['delivery_ref']
+        completed_fd = os.open(
+            'registration.completed-' + ref, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd,
+        )
+        _private_directory(completed_fd)
+        intent = _read(completed_fd, 'intent.json')
+        issued = _read(completed_fd, 'issued.json')
+        confirmed = _read(completed_fd, 'retirement-confirmed.json')
+        confirmed_at = datetime.fromisoformat(confirmed['confirmed_at'])
+        return (
+            intent['scope'] == 'registration' and intent['cluster_id'] == cluster_id
+            and intent['provider_id'] == provider_id and intent['successor_ref'] == ref
+            and issued == {'delivery_ref': ref, 'accessor': active['accessor']}
+            and confirmed['delivery_ref'] == ref and confirmed['prior_ref'] == intent['prior_ref']
+            and confirmed_at.utcoffset() == timedelta(0)
+            and datetime.now(UTC) - confirmed_at >= timedelta(minutes=15)
+        )
+    except Exception:
+        return False
+    finally:
+        if completed_fd is not None:
+            os.close(completed_fd)
+        if fd is not None:
+            os.close(fd)

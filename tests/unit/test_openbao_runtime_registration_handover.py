@@ -165,3 +165,24 @@ def test_qualification_never_overrides_unsafe_prior(candidate, monkeypatch, rema
         handover.rotate_workload_registration(**args, qualification_rotate=True)
     issuer.issue.assert_not_called()
     session.commit.assert_not_called()
+
+
+def test_schedule_evidence_requires_completed_current_generation(candidate):
+    args, _, _, _ = candidate
+    root = args['root']
+    assert not handover.registration_rotation_evidence(root=root, cluster_id=CLUSTER, provider_id=12)
+    completed = root / ('registration.completed-' + REF)
+    completed.mkdir(mode=0o700)
+    for name, payload in (
+        ('intent.json', {'scope': 'registration', 'cluster_id': CLUSTER, 'provider_id': 12,
+                         'successor_ref': REF, 'prior_ref': 'b' * 64}),
+        ('issued.json', {'delivery_ref': REF, 'accessor': 'old-accessor'}),
+        ('retirement-confirmed.json', {'delivery_ref': REF, 'prior_ref': 'b' * 64,
+                                       'confirmed_at': (datetime.now(UTC) - timedelta(minutes=16)).isoformat()}),
+    ):
+        path = completed / name
+        path.write_text(json.dumps(payload, sort_keys=True, separators=(',', ':')) + '\n')
+        path.chmod(0o600)
+    assert handover.registration_rotation_evidence(root=root, cluster_id=CLUSTER, provider_id=12)
+    (root / 'registration.pending').mkdir(mode=0o700)
+    assert not handover.registration_rotation_evidence(root=root, cluster_id=CLUSTER, provider_id=12)

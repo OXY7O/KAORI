@@ -232,14 +232,35 @@ enrollment authority. The next two use the dedicated one-shot operator job,
 exact installed workspace image and protected keys. The status command
 observes the current registration only; pending or unprovable state is
 unknown, never healthy. Doctor calls observation only when custody exists.
-It still reports `CREDENTIAL_DURABILITY=NOT_ADMITTED`. No scheduler or
-automatic activation is enabled. Never run these commands against primary
+It still reports `CREDENTIAL_DURABILITY=NOT_ADMITTED`. Once an enrolled target
+exists, resume and foreground web require current healthy registration lifetime;
+unenrolled Local core remains explicitly unadmitted for durability. No
+scheduler or automatic activation is enabled by default. Never run these commands against primary
 `kaori-dev`; the existing exact installed-source and peer fences apply.
+
+### Host registration scheduling (isolated candidate)
+
+After actual early replacement, native retirement, residual TTL completion,
+and explicit human acceptance, use
+`./kaori registration-schedule --project kaori-dev-fresh-qualification --schedule enable`.
+The existing host cron service executes the ordinary noninteractive cycle
+once per five minutes. Enable checks a running cron daemon, default local
+Docker context, healthy current lifetime, exact completed current-generation
+receipt and explicit operator confirmation. The schedule is a single marked
+user crontab entry, no tracked scheduler file or worker; disable removes only
+that exact entry. Do not edit the crontab concurrently. Status reports
+configuration, not successful execution; check actual subsequent native cycle
+evidence and host logs. The host and cron daemon must remain running (WSL
+shutdown suspends execution); no automatic production enablement. A stopped,
+sealed, mismatched or unqualified target cannot issue credentials. Failed
+cycles emit only a fixed redacted host log. Lock contention can also log a
+blocked tick. Use existing manual recovery for exceptional conditions; an
+already enrolled recovery needs explicit receipt reconciliation before resume.
 
 ### Remaining admission
 
 Actual isolated enrollment, readback, concurrent lock behavior, automatic
-execution boundary and scheduler, registration generation replacement,
+execution qualification and actual scheduler ticks, registration generation replacement,
 optional host/native transport and actual Report/Archive/LDAP operation
 across generations, expiry/revocation and interrupted-generation recovery,
 readiness/activation enforcement and human acceptance are still required.

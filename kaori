@@ -26,6 +26,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   registration-enroll   One-time isolated registration workload enrollment (qualification)
   registration-cycle    Execute one noninteractive isolated registration lifecycle phase
   registration-status   Observe current isolated registration lifetime (read-only)
+  registration-schedule  Manage the admitted isolated host schedule (enable|disable|status)
   logs       Inspect recent logs for one named local service (private terminal)
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
   restore    Recover into a separate virgin target (local candidate)
@@ -50,6 +51,7 @@ Options for local lifecycle:
   --service NAME   Required for logs (one runtime service)
   --tail N         1-1000 log lines (default: 100; logs only)
   --qualification-rotate  Early replacement on an isolated target (registration-cycle only; explicit confirmation)
+  --schedule enable|disable|status  Registration-schedule action; enable requires accepted actual rotation
 
 Example: ./kaori install --project kaori-dev-fresh-demo --port 5500
 
@@ -159,7 +161,7 @@ if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help|--help|-h) [[ $# = 0 ]] || abort 'help takes no arguments'; usage; exit 0 ;;
   version|--version) [[ $# = 0 ]] || abort 'version takes no arguments'; cat "$root/VERSION"; exit 0 ;;
-  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade|registration-recover|registration-enroll|registration-cycle|registration-status) ;;
+  install|resume|start|stop|restart|status|doctor|logs|backup|restore|upgrade|registration-recover|registration-enroll|registration-cycle|registration-status|registration-schedule) ;;
   *) usage >&2; abort 'unknown or not-yet-admitted command' ;;
 esac
 project_name=kaori-dev-fresh-local
@@ -171,6 +173,7 @@ upgrade_sha=''
 log_service=''
 log_tail=100
 qualification_rotate=false
+schedule_action=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) [[ $# -ge 2 && "$2" != --* && "$project_explicit" = false ]] || abort 'supply one project'; project_name="$2"; project_explicit=true; shift 2 ;;
@@ -178,6 +181,7 @@ while [[ $# -gt 0 ]]; do
     --to) [[ "$command_name" = upgrade && $# -ge 2 && "$2" =~ ^[0-9a-f]{40}$ && -z "$upgrade_sha" ]] || abort 'upgrade requires one exact target SHA'; upgrade_sha="$2"; shift 2 ;;
     --checkpoint) [[ "$command_name" = restore && $# -ge 2 && "$2" = /* && -z "$checkpoint_path" ]] || abort 'supply one absolute restore checkpoint path'; checkpoint_path="$2"; shift 2 ;;
     --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
+    --schedule) [[ "$command_name" = registration-schedule && $# -ge 2 && -z "$schedule_action" && "$2" =~ ^(enable|disable|status)$ ]] || abort 'select one schedule action'; schedule_action="$2"; shift 2 ;;
     --qualification-rotate) [[ "$command_name" = registration-cycle && "$qualification_rotate" = false ]] || abort 'qualification rotation is registration-cycle-only'; qualification_rotate=true; shift ;;
     --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
     *) abort 'unknown option' ;;
@@ -214,6 +218,11 @@ if [[ "$command_name" = logs ]]; then
 fi
 if [[ "$command_name" = status ]]; then
   inspect_target
+  exit 0
+fi
+if [[ "$command_name" = registration-schedule ]]; then
+  [[ "$project_explicit" = true && -n "$schedule_action" ]] || abort 'explicit isolated project and schedule action required'
+  life registration-workload-schedule "$schedule_action"
   exit 0
 fi
 if [[ "$command_name" = registration-cycle || "$command_name" = registration-status ]]; then

@@ -231,6 +231,7 @@ def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool,
         enroll_registration,
         registration_cycle,
         registration_lifetime_status,
+        registration_rotation_evidence,
     )
 
     target = os.getenv('KAORI_DEV_SESSION_NAMESPACE', '')
@@ -264,6 +265,10 @@ def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool,
                 root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
             )
             click.echo(f'REGISTRATION_LIFETIME={lifetime.upper()}')
+            evidence = lifetime == 'healthy' and registration_rotation_evidence(
+                root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
+            )
+            click.echo('REGISTRATION_ROTATION_EVIDENCE=' + ('PASS' if evidence else 'NOT_PROVEN'))
             return
         if qualification_rotate and click.prompt(f'Confirm early replacement on isolated target {target}') != target:
             raise ValueError
