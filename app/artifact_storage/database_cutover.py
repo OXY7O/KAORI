@@ -107,7 +107,8 @@ def candidate_digest(domain: str, revision: str) -> str:
 
 
 def commit_verified_generation(
-    domain: str, revision: str, digest: str, job_execution_id: int | None, *, task_id: str
+    domain: str, revision: str, digest: str, job_execution_id: int | None, *, task_id: str,
+    readback_verified: bool = False,
 ) -> dict[str, Any]:
     """Commit exact revision proof and canonical terminal success in one transaction.
 
@@ -131,6 +132,8 @@ def commit_verified_generation(
         or (job.payload_json or {}).get(revision_key) != revision
     ):
         raise ValueError('Storage verification job is unqualified.')
+    if domain == 'report' and readback_verified is not True:
+        raise ValueError('Report content readback is unqualified.')
     row = latest_candidate(_MODELS[domain], lock=True)
     if row is None or row.revision != revision or qualification_digest(domain, row) != digest:
         raise ValueError('Storage qualification target changed.')
