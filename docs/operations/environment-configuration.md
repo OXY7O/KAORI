@@ -115,3 +115,8 @@ readiness cache or existing ENV/native configuration. Activation/migration and
 independent recovery are separate acceptance work. Do not remove existing
 native material or change deployment selectors on the strength of a candidate
 verification alone. Existing verified configurations remain in force.
+
+Candidate network verification is limited to the existing deployment-approved
+`REPORT_S3_ENDPOINT_URL` and `REPORT_S3_BUCKET`. A new target may be saved but
+not contacted until its destination is approved. This interim qualification
+fence does not introduce a new ENV credential or CLI publication procedure.

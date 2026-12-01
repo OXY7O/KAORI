@@ -16,7 +16,7 @@ from app.models.user import User
 from app.platform_operations.notifications.service import stage_operational_activity
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA, qualify_report_s3_credential_payload
 from app.reports.storage import publication_handoff as handoff
-from app.reports.storage.database_candidate import candidate_presentation, save_candidate
+from app.reports.storage.database_candidate import candidate_presentation, require_candidate_target, save_candidate
 from app.platform_operations.notifications.service import record_operational_activity
 from app.reports.storage.jobs import (
     ReportStorageVerificationEnqueueError,
@@ -54,7 +54,13 @@ def storage() -> ResponseReturnValue:
         approved and approved.actor == int(current_user.id) and login_fresh()
         and not current_user.is_external and handoff.socket_ready(approved)
     )
-    candidate = candidate_presentation() if workspace == 'overview' else None
+    candidate = None
+    if workspace == 'overview':
+        try:
+            candidate = candidate_presentation()
+        except Exception:
+            db.session.rollback()
+            logger.warning('Report S3 candidate metadata is unavailable.')
     response = make_response(render_template(
         'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
         database_candidate=candidate, candidate_editable=login_fresh() and not current_user.is_external,
@@ -269,6 +275,7 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid candidate verification input')
         revision = request.form['revision']
+        require_candidate_target(revision)
         actor_id = actor.id
         # Release the user lock before canonical job dispatch.
         stage_operational_activity(

@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.extensions.db import db
 from app.platform_operations.jobs.definitions.base import RegisteredJobDispatchResult
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
-from app.reports.storage.database_candidate import require_candidate_revision
+from app.reports.storage.database_candidate import require_candidate_target
 from app.reports.storage.service import get_configured_storage_backend_name
 from app.reports.storage.state import get_storage_config_fingerprint
 from app.reports.storage.tasks import scan_report_storage_integrity_task, verify_report_storage_task
@@ -123,7 +123,7 @@ def enqueue_report_storage_integrity_scan(*, requested_by_user_id: int | None) -
 def enqueue_report_storage_candidate_verification(
     *, revision: str, requested_by_user_id: int
 ) -> RegisteredJobDispatchResult:
-    require_candidate_revision(revision)
+    require_candidate_target(revision)
     payload = {
         'backend': 's3-candidate',
         'config_fingerprint': revision,

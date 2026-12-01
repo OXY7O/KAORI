@@ -42,7 +42,7 @@
             </div>
             <button type="submit" class="{{ action_button.classes('primary') }}">Save Candidate</button>
         </form>
-        {% if database_candidate.revision %}
+        {% if database_candidate.revision and database_candidate.target_approved %}
             <form method="post" action="{{ url_for('reports.verify_database_storage_candidate') }}"
                   autocomplete="off" class="mt-4 space-y-3 border-t border-outline-subtle pt-4">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -54,6 +54,8 @@
                 </label>
                 <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Candidate</button>
             </form>
+        {% elif database_candidate.revision %}
+            <p class="mt-2 text-xs text-content-muted">Verification requires the existing deployment-approved S3 endpoint and bucket.</p>
         {% endif %}
     {% else %}
         <p class="mt-2 text-xs text-content-muted">Fresh local administrator authentication is required to change or verify a candidate.</p>

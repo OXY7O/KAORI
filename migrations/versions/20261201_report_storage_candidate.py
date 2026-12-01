@@ -3,7 +3,7 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = '20261201_report_storage_candidate'
+revision = '20261201_report_s3_candidate'
 down_revision = '20261201_idp_service_credential'
 branch_labels = None
 depends_on = None

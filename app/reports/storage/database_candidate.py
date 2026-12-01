@@ -89,6 +89,26 @@ def require_candidate_revision(revision: str) -> None:
         raise ValueError('Candidate revision changed.')
 
 
+def _target_approved(endpoint: str, bucket: str) -> bool:
+    # The isolated worker may only contact the existing deployment-approved
+    # S3 endpoint and bucket. UI save never grants a new outbound destination.
+    approved_endpoint = str(current_app.config.get('REPORT_S3_ENDPOINT_URL') or '').strip().rstrip('/')
+    approved_bucket = str(current_app.config.get('REPORT_S3_BUCKET') or '').strip()
+    return bool(approved_endpoint and approved_bucket and endpoint.rstrip('/') == approved_endpoint
+                and bucket == approved_bucket)
+
+
+def require_candidate_target(revision: str) -> None:
+    require_candidate_revision(revision)
+    target = db.session.execute(
+        select(ReportStorageCandidate.endpoint_url, ReportStorageCandidate.bucket).where(
+            ReportStorageCandidate.id == 1, ReportStorageCandidate.revision == revision,
+        )
+    ).one_or_none()
+    if target is None or not _target_approved(target.endpoint_url, target.bucket):
+        raise ValueError('Candidate target is not deployment-approved.')
+
+
 def candidate_presentation() -> dict[str, object]:
     """Metadata only; deferred credential columns are never loaded for presentation."""
     row = db.session.get(ReportStorageCandidate, 1, populate_existing=True)
@@ -110,8 +130,12 @@ def candidate_presentation() -> dict[str, object]:
             status = {'queued': 'Queued', 'running': 'Verifying', 'retrying': 'Verifying'}.get(
                 job.status, 'Verification not accepted'
             )
+    target_approved = _target_approved(row.endpoint_url, row.bucket)
+    if not target_approved:
+        status = 'Target approval required'
     return {
-        'revision': row.revision, 'status': status, 'endpoint_url': row.endpoint_url,
+        'revision': row.revision, 'status': status, 'target_approved': target_approved,
+        'endpoint_url': row.endpoint_url,
         'bucket': row.bucket, 'region': row.region, 'prefix': row.prefix,
         'force_path_style': row.force_path_style,
     }
@@ -119,18 +143,20 @@ def candidate_presentation() -> dict[str, object]:
 
 def build_candidate_backend(revision: str) -> S3ReportStorage:
     """Read one exact row including both encrypted columns in one statement."""
-    require_candidate_revision(revision)
+    require_candidate_target(revision)
     row = db.session.execute(
         select(ReportStorageCandidate).options(
             undefer(ReportStorageCandidate.access_key_id), undefer(ReportStorageCandidate.secret_access_key),
         ).where(ReportStorageCandidate.id == 1, ReportStorageCandidate.revision == revision)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
-    if row is None:
-        raise ValueError('Candidate changed.')
+    if row is None or not _target_approved(row.endpoint_url, row.bucket):
+        raise ValueError('Candidate target changed or is unapproved.')
     pair = qualify_report_s3_credential_payload({
         'schema': SCHEMA, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key,
     })
+    if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
+        raise ValueError('Candidate credential is unqualified.')
     return S3ReportStorage(
         bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
         access_key_id=pair.access_key_id, secret_access_key=pair.secret_access_key,
