@@ -649,6 +649,48 @@ and independent recovery before admission. Do not purge Redis or
 treat a lightweight connection probe as proof of write admission.
 The governed deployment database-selector fence remains unchanged.
 
+### Stopped preparation revalidation (#5804)
+
+The preparation receipt format is now `report-database-prepared-v2`.
+In addition to the original binding, it records the exact eligible
+checkpoint path digest and the stopped lifecycle history of every
+expected target container (identity, state, start/finish timestamps
+and restart count). Older unversioned preparation receipts are not
+accepted for the successor. Preserve them as historical evidence;
+never upgrade or replay them manually.
+
+On the same isolated candidate target, using the same clean source,
+immutable image, version and explicit candidate revision as preparation:
+
+```bash
+sudo --preserve-env=KAORI_DEPLOY_ENV_FILE bash deploy/server/deploy.sh \
+  --native-report-database-check-prepared "$IMAGE" "$SOURCE_SHA" "$RELEASE_VERSION" "$REVISION"
+```
+
+The check holds the existing lifecycle lock and requires the original
+qualified Local profile, no pending native activation/upgrade or
+recovery fence, the unchanged eligible private checkpoint, exact
+source/cluster/image/startup-version/profile metadata and complete
+manifest checksums. It rederives both staged profiles byte-for-byte
+from the original profile and revision, checks protected file custody,
+and compares the exact stopped container inventory and history before
+and after validation. Missing/failed Docker observations, changed
+profiles, checkpoint pointer, container restart/recreation or invalid
+receipt deny the check. The existing native-start invalidates the
+eligible checkpoint pointer; a newer backup does not revive an old
+preparation receipt.
+
+Expected marker:
+`REPORT_DATABASE_PREPARED_REVALIDATION=PASS; source stopped; activation not admitted`.
+
+This is an offline custody and stopped-state observation, not a fresh
+provider or database proof, independent checkpoint restore, external
+writer fence, or wall-clock authorization. No service is started and
+no profile or receipt is changed. The host administrator must maintain
+the writer fence. Actual runtime proof and recovery evidence must be
+re-established under the same lock before any future replacement.
+The governed deployment fence remains in place.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
