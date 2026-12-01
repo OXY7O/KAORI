@@ -79,7 +79,7 @@ def test_generate_report_uses_five_step_guided_wizard_with_final_review() -> Non
     assert 'aria-label="Request readiness"' in source
     assert source.index('data-report-request-summary="true"') < source.index('preview-eligibility-status')
     assert 'Create &amp; Queue Report' in source
-    assert 'grid items-start gap-5 lg:grid-cols-3' in source
+    assert 'mt-5 space-y-4' in source
     assert 'What This Step Controls' in source
     assert 'Publication Readiness' in source
     assert 'Content Contract' in source
@@ -235,7 +235,7 @@ def test_generate_report_typography_and_summary_are_visually_hierarchical() -> N
     assert 'id="preview-report-type"' in source
     assert 'id="preview-cluster"' in source
     assert 'id="preview-output-format"' in source
-    assert 'grid items-start gap-5 lg:grid-cols-3' in source
+    assert 'mt-5 space-y-4' in source
     assert 'Select a specific cluster to load namespace options.' not in source + runtime
     assert 'Cluster selection loads namespace options.' not in source + runtime
     assert 'id="namespace-select-help"' not in source
@@ -259,10 +259,13 @@ def test_scope_filters_are_symmetric_and_use_guidance_instead_of_inline_warning(
     assert "periodModeLabel.textContent = isInventoryReport ? 'Snapshot' : 'Time Range'" in runtime
     assert 'data-generate-scope-tip="true"' in source
     assert 'Scope Contract' in source
-    assert (
-        'Kubernetes reports use one cluster; Object Storage reports use one system; Artifact Registry reports use one Registry integration.'
-        in source
-    )
+    for copy in (
+        'One cluster; optionally narrow by namespace.',
+        'One registered storage system; no cluster or namespace scope.',
+        'One active registry; committed KAORI evidence only.',
+    ):
+        assert copy in source
+        assert copy in runtime
     assert 'All Namespaces' in runtime
     assert 'Select a cluster before queueing.' not in source + runtime
     assert 'id="cluster-guard"' not in source
@@ -514,8 +517,8 @@ def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_al
     assert 'sm:grid-cols-2 lg:grid-cols-5' in source
     assert 'flex h-full min-h-14 w-full items-center' in source
     assert 'flex h-full min-h-14 w-full items-center' in runtime
-    assert source.count('grid items-start gap-5 lg:grid-cols-3') == 3
-    assert source.count('self-start overflow-hidden rounded-xl border border-outline-subtle bg-surface-card') == 3
+    assert 'grid items-start gap-5 lg:grid-cols-3' not in source
+    assert 'self-start overflow-hidden rounded-xl border outline-subtle' not in source
     assert source.count('min-w-0 bg-surface-card p-4 lg:col-span-4') == 3
     assert 'Format reference only; the selected contract determines which formats are available.' in source
     assert 'sm:grid-cols-2 xl:grid-cols-3' in runtime
@@ -564,3 +567,27 @@ def test_generate_review_guidance_and_readiness_glyphs_survive_runtime_updates()
         assert f'syncReadinessGlyph({marker}, isReady)' in runtime
         assert f"{marker}.setAttribute('data-lucide'" not in runtime
     assert "glyph.classList.toggle('hidden', glyph.dataset.readinessGlyph" in runtime
+
+
+def test_generate_composition_uses_full_width_contracts_and_review() -> None:
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    for step in (1, 2, 5):
+        panel = source.split(f'data-wizard-panel="{step}">', 1)[1].split(
+            '</section>', 1
+        )[0]
+        assert 'mt-5 space-y-4' in panel
+        assert 'self-start' not in panel
+        assert 'grid items-start gap-5 lg:grid-cols-3' not in panel
+    assert 'grid items-start gap-4 md:grid-cols-2' in source
+    assert 'lg:col-span-2' in source
+    assert 'md:col-span-3' in source
+    assert 'sm:grid-cols-2 xl:grid-cols-4' in source
+    assert 'Only published sections are accepted; revalidated before queueing.' in source
+    assert 'list-disc' not in source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
+    tile = (
+        'min-w-0 break-words rounded-md border border-outline-subtle '
+        'bg-surface-subtle px-3 py-2 text-xs leading-5 text-content-secondary'
+    )
+    assert tile in source
+    assert tile in runtime

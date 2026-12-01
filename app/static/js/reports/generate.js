@@ -328,7 +328,8 @@
                 previewIncludedSections.replaceChildren(
                     ...labels.map(function (label) {
                         const item = document.createElement('li')
-                        item.className = 'min-w-0 list-disc break-words'
+                        item.className =
+                            'min-w-0 break-words rounded-md border border-outline-subtle bg-surface-subtle px-3 py-2 text-xs leading-5 text-content-secondary'
                         item.textContent = label
                         return item
                     })
@@ -569,8 +570,8 @@
             if (wizardContentGuidance) {
                 wizardContentGuidance.textContent =
                     reportType.family === 'inventory'
-                        ? 'Inventory content is contract-locked so workbook structure stays consistent across generations.'
-                        : 'Analytics content is selectable. At least one published section must remain selected before the request can be queued.'
+                        ? 'Inventory content is contract-locked for consistent workbook structure.'
+                        : 'Analytics content is selectable; keep at least one published section selected.'
             }
             if (previewReportType) previewReportType.textContent = reportType.label
             if (previewReportDescription) previewReportDescription.textContent = reportType.description
@@ -750,10 +751,10 @@
             }
             if (scopeTipCopy) {
                 scopeTipCopy.textContent = objectStorageScope
-                    ? 'This report is bound to one registered Object Storage system; Kubernetes cluster and namespace fields are not part of the contract.'
+                    ? 'One registered storage system; no cluster or namespace scope.'
                     : artifactRegistryScope
-                      ? 'This report is bound to one active Artifact Registry integration and renders committed KAORI evidence only.'
-                      : 'This report is bound to one Kubernetes cluster; namespace optionally narrows the selected cluster.'
+                      ? 'One active registry; committed KAORI evidence only.'
+                      : 'One cluster; optionally narrow by namespace.'
             }
             if (selectedReportScope)
                 selectedReportScope.textContent = objectStorageScope
