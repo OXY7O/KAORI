@@ -14,6 +14,11 @@ COMPOSE_FILES = (
     'secrets/devcontainer/compose.host-overrides.yml',
     'secrets/devcontainer/compose.runtime-overrides.yml',
 )
+REQUIRED_CONFIG_FILES = (
+    '.env', *COMPOSE_FILES,
+    'secrets/devcontainer/postgres-bootstrap.env',
+    'secrets/devcontainer/postgres-migrate.env',
+)
 BIND_KEYS = (
     'KAORI_STARTUP_FLASK_SIGNING_FILE', 'KAORI_STARTUP_INTEGRATION_KEYRING_FILE',
     'KAORI_STARTUP_RESOLVER_SIGNING_FILE', 'KAORI_STARTUP_POSTGRESQL_RUNTIME_FILE',
@@ -33,9 +38,11 @@ def normalize_bind(value: str, distro: str) -> str:
     if not value.startswith(('\\\\', '//')):
         return value
     parts = value.replace('\\', '/').split('/')
+    if not distro:
+        raise MigrationError('WSL_DISTRO_NAME is missing; use the original WSL host terminal, not sudo su.')
     if (
         len(parts) < 5 or parts[2].lower() not in {'wsl.localhost', 'wsl$'}
-        or not distro or parts[3].casefold() != distro.casefold()
+        or parts[3].casefold() != distro.casefold()
         or any(part in {'', '.', '..'} for part in parts[4:])
     ):
         raise MigrationError('Unsupported or foreign WSL bind path; inspect local runtime configuration.')
@@ -52,7 +59,10 @@ def compose_environment(output: str, env: dict[str, str]) -> dict[str, str]:
     if values.get('KAORI_DEV_RUNTIME_MODE') == 'openbao':
         for key in BIND_KEYS:
             if values.get(key):
-                result[key] = normalize_bind(values[key], env.get('WSL_DISTRO_NAME', ''))
+                try:
+                    result[key] = normalize_bind(values[key], env.get('WSL_DISTRO_NAME', ''))
+                except MigrationError as exc:
+                    raise MigrationError(f'{key}: {exc}') from None
     result['COMPOSE_REMOVE_ORPHANS'] = 'false'
     return result
 
@@ -68,6 +78,8 @@ def compose_command(root: Path, files: tuple[str, ...]) -> list[str]:
 def capture(command: list[str], env: dict[str, str], error: str) -> str:
     result = subprocess.run(command, env=env, text=True, capture_output=True, check=False)
     if result.returncode:
+        if 'permission denied' in result.stderr.lower():
+            raise MigrationError(f'{error} Permission denied; verify existing host file and Docker access.')
         raise MigrationError(error)
     return result.stdout
 
@@ -97,9 +109,25 @@ print('DATABASE_MATERIAL_AND_ANCESTRY=PASS')
 '''
 
 
+def in_container() -> bool:
+    return Path('/.dockerenv').exists() or Path('/run/.containerenv').exists()
+
+
+def check_host_files(root: Path) -> None:
+    for name in REQUIRED_CONFIG_FILES:
+        try:
+            with (root / name).open('rb'):
+                pass
+        except PermissionError:
+            raise MigrationError(f'Host configuration is not readable: {name}. Preserve existing permissions and credentials.') from None
+        except OSError:
+            raise MigrationError(f'Existing host configuration is unavailable: {name}. No initialization attempted.') from None
+
+
 def migrate(root: Path, *, check: bool) -> None:
-    if not all((root / file).is_file() for file in ('.env', *COMPOSE_FILES)):
-        raise MigrationError('Existing primary DevContainer configuration is required; no initialization attempted.')
+    if in_container():
+        raise MigrationError('Host execution required; run from your Linux/WSL terminal outside the DevContainer.')
+    check_host_files(root)
     env = dict(os.environ)
     # Do not target remote engines or permit implicit orphan deletion.
     if env.get('DOCKER_HOST') or env.get('DOCKER_TLS_VERIFY'):
@@ -141,7 +169,12 @@ def main() -> int:
     try:
         migrate(ROOT, check=args.check)
     except (MigrationError, OSError) as exc:
-        message = str(exc) if isinstance(exc, MigrationError) else 'Local migration execution is unavailable.'
+        if isinstance(exc, MigrationError):
+            message = str(exc)
+        elif isinstance(exc, FileNotFoundError):
+            message = 'Required host executable is unavailable; verify Docker Compose on the Linux/WSL host.'
+        else:
+            message = 'Local migration execution is unavailable.'
         print(f'KAORI migrate: ABORT: {message}', file=sys.stderr)
         return 1
     return 0
