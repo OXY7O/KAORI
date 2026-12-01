@@ -1,0 +1,126 @@
+"""Directory cutover and alternate Compose overlay source regressions."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_file_cutover as cutover
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import RuntimeExpiryObservation
+
+CLUSTER = '12345678-1234-4234-9234-123456789abc'
+OLD = 'a' * 64
+NEW = 'b' * 64
+GEN = 'c' * 64
+CONSUMER = 'ldap-workspace'
+
+
+@pytest.fixture
+def candidate(tmp_path, monkeypatch):
+    root = tmp_path / 'operator'
+    root.mkdir(mode=0o700)
+    pending = root / 'ldap-1.pending'
+    pending.mkdir(mode=0o700)
+    directory = tmp_path / 'consumer'
+    directory.mkdir(mode=0o700)
+
+    def write(path, value):
+        path.write_text(json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n')
+        path.chmod(0o600)
+
+    for path, value in ((directory / 'secret-id', 'old-private'), (pending / (CONSUMER + '.secret-id'), 'new-private')):
+        path.write_text(value + '\n')
+        path.chmod(0o600)
+    receipt = {'consumer': CONSUMER, 'delivery_ref': NEW, 'accessor': 'new-accessor',
+               'observed_at': 'synthetic', 'expires_at': 'synthetic'}
+    write(pending / 'intent.json', {
+        'scope': 'ldap-1', 'cluster_id': CLUSTER, 'generation_ref': GEN,
+        'prior_refs': {CONSUMER: OLD}, 'successor_refs': {CONSUMER: NEW}, 'consumers': [CONSUMER],
+    })
+    write(pending / 'staged.json', {
+        'scope': 'ldap-1', 'cluster_id': CLUSTER, 'generation_ref': GEN, 'consumers': [receipt],
+    })
+    write(pending / (CONSUMER + '.verified.json'), receipt)
+    target = '/run/kaori/identity-openbao/1'
+    data = {
+        'Id': 'd' * 64, 'Name': '/kaori-dev-workspace-1', 'State': {'Running': True},
+        'Config': {'Labels': {'com.docker.compose.project': 'kaori-dev', 'com.docker.compose.service': 'workspace',
+                              'com.docker.compose.container-number': '1'}},
+        'Mounts': [{'Destination': target, 'Source': '/daemon/exact/consumer', 'RW': False, 'Type': 'bind'}],
+    }
+
+    def docker(*args):
+        if args[0] == 'inspect':
+            return json.dumps([data]).encode()
+        assert args[-1] == target + '/secret-id'
+        return (directory / 'secret-id').read_bytes()
+
+    monkeypatch.setattr(cutover, '_docker', docker)
+
+    def observe(consumer, delivery):
+        assert consumer == CONSUMER
+        now = datetime.now(UTC)
+        return RuntimeExpiryObservation('ldap-1', CLUSTER, delivery.delivery_ref, now, now + timedelta(hours=7))
+
+    def verify(consumer, ref):
+        assert consumer == CONSUMER and ref == NEW
+        assert (directory / 'secret-id').read_text() == 'new-private\n'
+        return True
+
+    args = {
+        'root': root, 'project': 'kaori-dev', 'scope': 'ldap-1', 'cluster_id': CLUSTER,
+        'current': {CONSUMER: cutover.DirectoryDelivery(CONSUMER, directory, '/daemon/exact/consumer',
+                                                       OLD, 'old-accessor')},
+        'observe': observe, 'verify_consumer': Mock(side_effect=verify),
+    }
+    return args, directory, pending, data
+
+
+def test_new_inode_same_container_and_private_backup(candidate):
+    args, directory, pending, _ = candidate
+    old_inode = (directory / 'secret-id').stat().st_ino
+    assert cutover.publish_directory_successors(**args) == GEN
+    assert (directory / 'secret-id').stat().st_ino != old_inode
+    assert (directory / 'secret-id').stat().st_mode & 0o777 == 0o600
+    assert (pending / (CONSUMER + '.previous-secret-id')).read_text() == 'old-private\n'
+    assert (pending / 'cutover-complete.json').exists()
+    with pytest.raises(ValueError, match='reconcile actual delivery'):
+        cutover.publish_directory_successors(**args)
+    args['verify_consumer'].assert_called_once()
+
+
+def test_nested_file_mount_is_denied_before_change(candidate):
+    args, directory, pending, data = candidate
+    data['Mounts'].append({'Destination': '/run/kaori/identity-openbao/1/secret-id',
+                           'Source': '/old/file', 'RW': False, 'Type': 'bind'})
+    with pytest.raises(ValueError, match='reconcile actual delivery'):
+        cutover.publish_directory_successors(**args)
+    assert (directory / 'secret-id').read_text() == 'old-private\n'
+    assert not (pending / 'cutover-intent.json').exists()
+
+
+def test_failed_actual_consumer_keeps_partial_receipt(candidate):
+    args, directory, pending, _ = candidate
+    args['verify_consumer'].side_effect = None
+    args['verify_consumer'].return_value = False
+    with pytest.raises(ValueError, match='reconcile actual delivery'):
+        cutover.publish_directory_successors(**args)
+    assert (directory / 'secret-id').read_text() == 'new-private\n'
+    assert (pending / (CONSUMER + '.cutover-requested.json')).exists()
+    assert not (pending / 'cutover-complete.json').exists()
+
+
+def test_alternate_overlay_keeps_existing_resolver_and_independence():
+    root = Path(__file__).resolve().parents[2]
+    source = (root / '.devcontainer/compose.openbao.directory.yml').read_text()
+    original = (root / '.devcontainer/compose.openbao.yml').read_text()
+    assert 'never append both' in source
+    assert source.count('_SECRET_ID_DIR:?') == 6
+    assert original.count('_SECRET_ID_FILE:?') == 6
+    assert 'target: /run/kaori/report-openbao/ca.crt' in source
+    assert 'KAORI_IDP_1_OPENBAO_SECRET_ID_FILE: /run/kaori/identity-openbao/1/secret-id' in source
+    report_worker = source.split('  reports-worker:', 1)[1].split('  forecasting-worker:', 1)[0]
+    assert 'ARCHIVE_OPENBAO' not in report_worker
+    assert 'create_host_path: true' not in source

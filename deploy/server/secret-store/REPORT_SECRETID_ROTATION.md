@@ -473,3 +473,33 @@ key/ACL enrollment, lifecycle lock orchestration and actual consumer
 continuity must be independently admitted on the disposable target.
 The helper is not scheduled or activated. Source tests only in this
 increment; no live revocation, policy installation or provider mutation.
+
+### Directory delivery without recurring container recreation (review candidate)
+
+The alternative Development overlay `.devcontainer/compose.openbao.directory.yml`
+reuses the existing opt-in profile and selectors, except that each of the
+six runtime consumers receives its own private read-only directory bind
+mount. Use it INSTEAD OF the existing `compose.openbao.yml`, never both.
+Report and Archive keep their separate CA and exact role/KV selections;
+LDAP retains its exact resolver path. A one-time deliberate migration to
+the directory topology still requires recreation and separate qualification.
+No current target is changed by this source increment.
+
+The host cutover helper verifies the complete staged scope, current and
+successor native lifetimes, private directory ownership, exact running
+container identity and directory mount (rejecting nested legacy file
+mounts). It retains the prior private material outside consumer mounts
+and durable intent before atomic per-consumer replacement of the file.
+It reads the new bytes through the same running container and requires
+an independent actual consumer operation before recording cutover.
+The existing resolvers re-open the path on each credential resolution;
+actual service cache/operation behavior must still be qualified. Partial
+cutover retains private evidence; no automatic replay, rollback, or
+retirement follows. The operator host must independently prove topology
+and isolation across all services and supply native/functional adapters
+and lifecycle writer exclusion. The helper is not wired or scheduled.
+No executable validation or deployment/provider change in this increment.
+
+Docker bind mount and Compose references:
+https://docs.docker.com/engine/storage/bind-mounts/
+https://docs.docker.com/reference/compose-file/merge/
