@@ -178,9 +178,16 @@ def _selected_row(domain: str, *, secrets: bool = False) -> Any:
         if config.get(key) or os.getenv(key):
             raise ValueError('Ambiguous storage credential source.')
     revision = str(config.get(f'{prefix}_S3_DATABASE_REVISION') or '')
-    row = _row(domain, revision, secrets=secrets)
+    # Qualify non-secret metadata before loading the deferred encrypted pair.
+    row = _row(domain, revision)
     if row.verified_target_digest != qualification_digest(domain, row):
         raise ValueError('Exact storage generation is not verified.')
+    if secrets:
+        row = _row(domain, revision, secrets=True)
+        # Recheck the refreshed generation in case proof or trust changed
+        # between metadata qualification and the exact-pair read.
+        if row.verified_target_digest != qualification_digest(domain, row):
+            raise ValueError('Exact storage generation is not verified.')
     return row
 
 

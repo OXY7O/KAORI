@@ -165,3 +165,8 @@ revision for each selected domain. A dangling revision pin, selector mismatch
 or inconsistent peer declaration fails closed before credential or SDK access;
 legacy ENV and native source selection remains unchanged outside database mode.
 The production cutover fence remains in force.
+
+Database runtime resolves the exact revision's non-secret metadata and checks its
+committed target/trust proof before loading the deferred encrypted S3 pair.
+The refreshed generation is checked again before returning material to the
+caller. An unverified or changed generation is rejected without fallback.
