@@ -11,7 +11,7 @@ The numeric name is convenient during UI reviews. The semantic key is the stable
 
 ## Purpose
 
-Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs attach visually to the content area and do not render as a separate card or floating block.
+Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs occupy a full-width neutral navigation rail aligned with the page content, without a detached content-width card or independent shadows.
 
 Use this style when each tab represents a peer view of the same resource scope, operational context, or workspace. This includes server-rendered **level-3 route peers inside one sidebar capability** such as Kubernetes Inventory `Overview · Topology · Nodes · ...`.
 
@@ -64,13 +64,14 @@ This is the canonical KAORI treatment for route-level level-3 navigation under S
 
 ## Visual contract
 
-- no outer `rounded`, border, background, or shadow shell;
-- one bottom divider shared with the content workspace;
-- horizontal overflow on narrow viewports;
-- `text-sm font-semibold` tab labels;
-- Violet bottom border and text for the active tab;
-- transparent inactive state with restrained hover treatment;
-- no page-local tab geometry.
+- full-width neutral rail with subtle border, rounded corners and compact padding; no detached card or shadow;
+- compact rounded controls, 44px minimum interaction height, existing Lucide icons and `text-sm font-semibold` labels;
+- solid Violet active control with white foreground and readable active badges; neutral card-surface inactive controls;
+- horizontal overflow on narrow viewports, natural labels, existing focus indicators and theme tokens;
+- client and server renderers reuse one set of class macros; no page-local tab geometry;
+- query-backed HTMX variant and Styles 2–4 remain unchanged.
+
+Approved visual refinement #5728 (2026-12-01) supersedes the underline-only visual contract, not the route/section hierarchy. The rail aligns with the Hero when placed above it; existing consumer placement remains authoritative.
 
 ## Do not use
 

@@ -257,7 +257,10 @@ def test_level_three_integrated_workspace_tabs_do_not_float() -> None:
     assert 'workspace_tabs.render_navigation(' in layout
     assert 'content_tabs.render_links(' not in layout
     assert 'data-kaori-tab-variant="integrated-workspace-server"' in workspace_tabs
-    assert 'overflow-x-auto border-b border-outline-subtle' in workspace_tabs
+    assert 'w-full min-w-0 overflow-x-auto rounded-xl border border-outline-subtle bg-surface-hover p-1' in workspace_tabs
+    assert 'border-transparent bg-kaori-primary-dark text-white' in workspace_tabs
+    assert 'bg-white/20 text-white' in workspace_tabs
+    assert 'border-outline-subtle bg-surface-card text-content-secondary' in workspace_tabs
     assert 'rounded-xl border border-outline-default bg-surface-card' in content_tabs
 
 
@@ -270,3 +273,37 @@ def test_kubernetes_analytics_overview_always_uses_layout_route_navigation() -> 
     assert "capability_key == 'kubernetes_analytics' and resolved_endpoint == 'analytics.overview'" not in model
     assert '{% block page_capability_navigation %}' not in overview
     assert "content_tabs.render_buttons('overview-content'" in overview
+
+
+def test_integrated_workspace_client_and_server_share_visual_tokens_and_navigation_hooks() -> None:
+    from jinja2 import Environment
+
+    component = Environment(autoescape=True).from_string(_read('app/templates/components/workspace_tabs.html')).module
+    client = component.render([
+        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+        ('activity', 'Activity', 'history', '3'),
+    ], prefix='peer')
+    server = component.render_navigation([
+        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+        ('activity', 'Activity', 'history', '3', '/activity'),
+    ], 'overview', prefix='peer', hx_target='#workspace')
+    for html in (client, server):
+        assert str(component.rail_classes()) in html
+        assert str(component.item_classes()) in html
+        assert str(component.active_classes()) in html
+        assert str(component.inactive_classes()) in html
+        assert 'id="peer-tab-count-overview"' in html
+        assert 'id="peer-tab-count-activity"' in html
+        assert 'href="/overview"' in html
+    assert 'role="tablist"' in client
+    assert 'aria-controls="peer-panel-overview"' in client
+    assert '@keydown.arrow-right.prevent' in client
+    assert '@keydown.home.prevent' in client
+    assert server.count('aria-current="page"') == 1
+    assert 'hx-target="#workspace"' in server
+    assert 'hx-push-url="true"' in server
+    active = server.split('id="peer-tab-count-overview"', 1)[1].split('</span>', 1)[0]
+    inactive = server.split('id="peer-tab-count-activity"', 1)[1].split('</span>', 1)[0]
+    assert str(component.active_badge_classes()) in active
+    assert str(component.inactive_badge_classes()) in inactive
+    assert 'bg-white/20' not in inactive
