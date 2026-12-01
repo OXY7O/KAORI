@@ -52,11 +52,20 @@ def normalize_bind(value: str, distro: str) -> str:
     return str(path)
 
 
-def compose_environment(output: str, env: dict[str, str]) -> dict[str, str]:
+def local_docker_endpoint(endpoint: str, *, windows: bool) -> bool:
+    if windows:
+        return endpoint.casefold() in {
+            'npipe:////./pipe/docker_engine',
+            'npipe:////./pipe/dockerdesktoplinuxengine',
+        }
+    return endpoint.startswith('unix:///')
+
+
+def compose_environment(output: str, env: dict[str, str], *, windows: bool = False) -> dict[str, str]:
     """Use Compose's own dotenv interpolation, retaining only known path keys."""
     result = env.copy()
     values = dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
-    if values.get('KAORI_DEV_RUNTIME_MODE') == 'openbao':
+    if not windows and values.get('KAORI_DEV_RUNTIME_MODE') == 'openbao':
         for key in BIND_KEYS:
             if values.get(key):
                 try:
@@ -126,7 +135,8 @@ def check_host_files(root: Path) -> None:
 
 def migrate(root: Path, *, check: bool) -> None:
     if in_container():
-        raise MigrationError('Host execution required; run from your Linux/WSL terminal outside the DevContainer.')
+        raise MigrationError('Host execution required; run from Linux/WSL or native Windows outside the DevContainer.')
+    windows = sys.platform == 'win32'
     check_host_files(root)
     env = dict(os.environ)
     # Do not target remote engines or permit implicit orphan deletion.
@@ -135,13 +145,16 @@ def migrate(root: Path, *, check: bool) -> None:
     env['COMPOSE_REMOVE_ORPHANS'] = 'false'
     endpoint = capture(['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], env,
                        'Local Docker context is unavailable.').strip()
-    if not endpoint.startswith('unix://'):
-        raise MigrationError('A local Unix Docker context is required.')
+    if not local_docker_endpoint(endpoint, windows=windows):
+        raise MigrationError('A local Docker context is required (Unix socket or Windows Docker Desktop named pipe).')
+    if windows and capture(['docker', 'info', '--format', '{{.OSType}}'], env,
+                           'Docker Desktop engine is unavailable.').strip() != 'linux':
+        raise MigrationError('Docker Desktop must use Linux containers.')
     # Compose resolves .env and process overrides without sourcing shell code.
     # Never print or persist this interpolation output.
     base = compose_command(root, COMPOSE_FILES[:2])
     env = compose_environment(capture(base + ['config', '--environment'], env,
-                                      'Cannot resolve local Compose environment.'), env)
+                                      'Cannot resolve local Compose environment.'), env, windows=windows)
     command = compose_command(root, COMPOSE_FILES)
     capture(command + ['config', '--quiet'], env, 'Compose configuration is unqualified; inspect local overlays.')
     running = capture(command + ['ps', '--status', 'running', '--services', 'db', 'redis'], env,
@@ -163,7 +176,7 @@ def migrate(root: Path, *, check: bool) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog='./kaori migrate', description='Migrate the existing primary Development DevContainer.')
+    parser = argparse.ArgumentParser(prog='KAORI migrate', description='Migrate the existing primary Development DevContainer.')
     parser.add_argument('--check', action='store_true', help='Read-only database and migration ancestry preflight.')
     args = parser.parse_args()
     try:
@@ -172,7 +185,7 @@ def main() -> int:
         if isinstance(exc, MigrationError):
             message = str(exc)
         elif isinstance(exc, FileNotFoundError):
-            message = 'Required host executable is unavailable; verify Docker Compose on the Linux/WSL host.'
+            message = 'Required host executable is unavailable; verify Docker Compose on the host.'
         else:
             message = 'Local migration execution is unavailable.'
         print(f'KAORI migrate: ABORT: {message}', file=sys.stderr)

@@ -5,13 +5,29 @@
 ## Primary Development DevContainer schema migration (#5747)
 
 For an existing primary VS Code DevContainer, run the product CLI from the
-repository checkout in Linux/WSL. Keep the database and Redis running; drain
+repository checkout on Linux/WSL or native Windows PowerShell. Keep the database and Redis running; drain
 application writers and retain an appropriate backup before approving DDL.
 
 ```bash
 ./kaori migrate --check
 ./kaori migrate
 ```
+
+On Windows, use native Python 3 and Docker Desktop in Linux-container mode
+from the same repository checkout (not a WSL shell):
+
+```powershell
+py -3 scripts/devcontainer/migrate.py --check
+py -3 scripts/devcontainer/migrate.py
+```
+
+If the Windows Python launcher is absent, use an existing native Python 3
+installation with `python` instead of `py -3`. This is the same adapter,
+not a separate migration implementation. It preserves native Windows/UNC
+paths and admits only the local Docker Desktop named pipes and Linux engine.
+For an existing Windows/OneDrive checkout whose protected files are readable
+from Windows but not WSL, use this native host path; do not elevate, change
+permissions or recreate credentials to bypass the WSL access boundary.
 
 The first command runs the existing database source resolver and checks the
 current Alembic revision against the checkout graph without schema mutation.
@@ -27,7 +43,7 @@ In OpenBao mode it translates known UNC bind paths from the current WSL
 distribution to existing Linux files only in the child process environment;
 foreign or missing UNC sources fail closed. No persistent .env, permission,
 key or envelope rewrite is performed. The Windows VS Code configuration is
-preserved. Run within the owning WSL distribution with WSL_DISTRO_NAME
+preserved. For WSL, run within the owning distribution with WSL_DISTRO_NAME
 available. Run as the owning host user, outside the DevContainer, without
 switching to a root login shell. The adapter checks readability of existing
 Compose files and both PostgreSQL role credential files before invoking Docker.
@@ -35,7 +51,7 @@ It reports the affected relative file name or missing WSL distribution identity
 without emitting raw Compose diagnostics, file contents, or bind path values.
 If host file access is denied, restore authorized access through the existing
 host filesystem/Windows ACL procedure below; do not weaken permissions or
-regenerate credentials. Host Python 3 and local Docker Compose are required. The wrapper
+regenerate credentials. Host Python 3 and local Docker Compose are required for the migration adapter. The wrapper
 does not rebuild images or migrate automatically during reopen. If dependencies
 are stale, rebuild the existing development image using the same overlays.
 Use isolated native `./kaori upgrade` for separately installed targets, not
