@@ -2,24 +2,28 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file, session, url_for
+from flask import (
+    Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file, session, url_for,
+)
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from flask_wtf.csrf import validate_csrf
 
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
+from app.access.rbac.decorators import permission_required
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.user import User
 from app.platform_operations.data_lifecycle.storage_candidate import (
-    candidate_presentation, require_candidate_target, save_candidate,
+    candidate_presentation,
+    require_candidate_target,
+    save_candidate,
 )
 from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
 from app.platform_operations.notifications.service import stage_operational_activity
 
-from app.access.rbac.decorators import permission_required
 from app.platform_operations.data_lifecycle.presentation import build_workspace_context
 from app.platform_operations.data_lifecycle.retention.domains import DOMAIN_FACTORIES
 from app.platform_operations.data_lifecycle.service import (
@@ -90,8 +94,11 @@ def index() -> ResponseReturnValue:
             db.session.rollback()
             context['database_candidate'] = None
         context['candidate_editable'] = login_fresh() and not current_user.is_external
-        return make_response(render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
-                             200, {'Cache-Control': 'no-store, max-age=0'})
+        return make_response(
+            render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
+            200,
+            {'Cache-Control': 'no-store, max-age=0'},
+        )
     return render_template('platform_operations/data_lifecycle/index.html', lifecycle=context)
 
 

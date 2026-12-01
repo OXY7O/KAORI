@@ -34,10 +34,15 @@ def _approved_target(endpoint: str, bucket: str) -> bool:
     # Never inherit Report defaults from the legacy config loader.
     expected_endpoint = os.getenv('ARCHIVE_S3_ENDPOINT_URL', '').strip().rstrip('/')
     expected_bucket = os.getenv('ARCHIVE_S3_BUCKET', '').strip()
+    # Reject a legacy loader/config mismatch instead of following another destination.
+    configured_endpoint = str(current_app.config.get('ARCHIVE_S3_ENDPOINT_URL') or '').strip().rstrip('/')
+    configured_bucket = str(current_app.config.get('ARCHIVE_S3_BUCKET') or '').strip()
     report_endpoint = str(current_app.config.get('REPORT_S3_ENDPOINT_URL') or '').strip().rstrip('/')
     report_bucket = str(current_app.config.get('REPORT_S3_BUCKET') or '').strip()
     return bool(
-        expected_endpoint and expected_bucket and endpoint.rstrip('/') == expected_endpoint
+        expected_endpoint and expected_bucket
+        and (expected_endpoint, expected_bucket) == (configured_endpoint, configured_bucket)
+        and endpoint.rstrip('/') == expected_endpoint
         and bucket == expected_bucket
         and (endpoint.rstrip('/'), bucket) != (report_endpoint, report_bucket)
     )
