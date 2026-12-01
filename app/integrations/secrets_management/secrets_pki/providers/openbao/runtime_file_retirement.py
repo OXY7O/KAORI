@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
+from dataclasses import replace
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import (
     _DEVELOPMENT_SCOPES,
+    ConsumerExpiry,
     CurrentDelivery,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_file_cutover import (
@@ -34,8 +36,10 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_f
     _isolated_project,
     _read_live,
     _secret,
+    publish_directory_successors,
     verify_directory_topology,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import plan_development_rotation
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import (
     _accessors,
     _native_role,
@@ -43,7 +47,10 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_r
     _read,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_successor_custody import (
+    CycleResult,
+    _exists,
     _json,
+    _open_root,
     _private_directory,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
@@ -315,3 +322,115 @@ def finalize_file_rotation(
             os.close(pending_fd)
         if root_fd is not None:
             os.close(root_fd)
+
+
+def file_cycle(
+    *,
+    root: Path,
+    project: str,
+    scope: str,
+    cluster_id: str,
+    deployment: Mapping[str, DirectoryDelivery],
+    execution_budget: timedelta,
+    observe: Callable[[str, CurrentDelivery], RuntimeExpiryObservation],
+    verify_consumer: Callable[[str, str], bool],
+    stage: Callable[[tuple[ConsumerExpiry, ...], Mapping[str, str], Mapping[str, str]], None],
+    finalize: Callable[[Mapping[str, DirectoryDelivery]], str],
+) -> CycleResult:
+    """Connect existing stage, cutover and retirement; at most one phase per tick.
+
+    Native callbacks are trusted deployment adapters, not an approval flag.
+    They must call the existing native staging/finalization contracts in
+    an independently admitted execution boundary, and return only when
+    their durable output exists. This separation does NOT implement or
+    qualify the host/container transport. A partial cutover is fenced.
+    """
+    fd = None
+    pending_fd = None
+    try:
+        consumers = _DEVELOPMENT_SCOPES.get(scope)
+        if (
+            not _isolated_project(project) or scope not in ('report', 'archive', 'ldap-1')
+            or consumers is None or set(deployment) != set(consumers)
+        ):
+            raise _cycle_denied()
+        fd = _open_root(root, cluster_id)
+        active = read_active_files(fd, scope=scope, cluster_id=cluster_id)['consumers']
+        current = {
+            consumer: replace(
+                deployment[consumer],
+                delivery_ref=active[consumer]['delivery_ref'],
+                accessor=active[consumer]['accessor'],
+            )
+            for consumer in consumers
+        }
+        if any(item.consumer != name for name, item in current.items()):
+            raise _cycle_denied()
+        verify_directory_topology(project, current)
+        pending_name = scope + '.pending'
+        if _exists(fd, pending_name):
+            pending_fd = os.open(pending_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            _private_directory(pending_fd)
+            if _exists(pending_fd, 'cutover-complete.json'):
+                state = finalize(current)
+                if state not in ('completed', 'residual_wait'):
+                    raise _cycle_denied()
+                return CycleResult(scope, state)
+            if _exists(pending_fd, 'cutover-intent.json') or not _exists(pending_fd, 'staged.json'):
+                raise _cycle_denied()
+            publish_directory_successors(
+                root=root, project=project, scope=scope, cluster_id=cluster_id,
+                current=current, observe=observe, verify_consumer=verify_consumer,
+            )
+            return CycleResult(scope, 'cutover_complete')
+
+        # New generation: independently read the actual mounted files, not
+        # the receipt alone. Each observation is short-lived; the existing
+        # planner rechecks freshness across the whole exact scope.
+        rows = []
+        refs = {}
+        accessors = {}
+        values = set()
+        for consumer, item in current.items():
+            if (
+                not item.directory.is_absolute() or item.directory.resolve(strict=True) != item.directory
+                or item.directory == root or root in item.directory.parents or item.directory in root.parents
+            ):
+                raise _cycle_denied()
+            directory_fd = os.open(item.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                _, secret = _read_live(project, item, directory_fd)
+            finally:
+                os.close(directory_fd)
+            if secret in values:
+                raise _cycle_denied()
+            values.add(secret)
+            refs[consumer] = item.delivery_ref
+            accessors[consumer] = item.accessor
+            observation = observe(consumer, CurrentDelivery(item.delivery_ref, secret, item.accessor))
+            rows.append(ConsumerExpiry(consumer, scope, cluster_id, item.delivery_ref, observation))
+        plan = plan_development_rotation(
+            tuple(rows), scope=scope, cluster_id=cluster_id, expected=refs,
+            now=datetime.now(UTC), execution_budget=execution_budget,
+        )
+        if plan.mode == 'not_due':
+            return CycleResult(scope, 'not_due')
+        if plan.mode != 'overlap_candidate':
+            raise _cycle_denied()
+        stage(tuple(rows), refs, accessors)
+        pending_fd = os.open(pending_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        _private_directory(pending_fd)
+        if not _exists(pending_fd, 'staged.json') or _exists(pending_fd, 'cutover-intent.json'):
+            raise _cycle_denied()
+        return CycleResult(scope, 'staged')
+    except Exception:
+        raise _cycle_denied() from None
+    finally:
+        if pending_fd is not None:
+            os.close(pending_fd)
+        if fd is not None:
+            os.close(fd)
+
+
+def _cycle_denied() -> ValueError:
+    return ValueError('Credential lifecycle cycle blocked; reconcile admitted custody before continuing.')

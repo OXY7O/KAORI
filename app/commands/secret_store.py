@@ -225,9 +225,9 @@ def registration_workload_candidate(cluster_id: str, enroll: bool) -> None:
     from pathlib import Path
 
     from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import _registered
-    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_lifecycle_cycle import registration_cycle
-    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_enrollment import (
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_handover import (
         enroll_registration,
+        registration_cycle,
     )
 
     target = os.getenv('KAORI_DEV_SESSION_NAMESPACE', '')

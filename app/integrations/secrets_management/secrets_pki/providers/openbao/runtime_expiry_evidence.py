@@ -22,8 +22,8 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import (
     ConsumerExpiry,
     _DEVELOPMENT_SCOPES,
+    lifetime_readiness,
 )
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_readiness import lifetime_readiness
 from app.models.notification import Notification
 from app.platform_operations.notifications.service import stage_operational_activity
 

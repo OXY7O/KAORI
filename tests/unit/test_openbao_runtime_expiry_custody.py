@@ -9,7 +9,7 @@ import pytest
 from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_expiry_custody as custody
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import RuntimeExpiryObservation
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import ConsumerExpiry
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_readiness import lifetime_readiness
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import lifetime_readiness
 
 CLUSTER = '12345678-1234-4234-9234-123456789abc'
 REF = 'a' * 64

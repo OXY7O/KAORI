@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     RuntimeExpiryObservation,
@@ -179,3 +180,29 @@ def stage_file_successors(
     except Exception:
         # No error text, native response, paths, token or accessor exported.
         raise _deny() from None
+
+
+@dataclass(frozen=True, slots=True)
+class CycleResult:
+    scope: str
+    state: str
+
+
+def _exists(fd: int, name: str) -> bool:
+    try:
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _open_root(root: Path, cluster_id: str) -> int:
+    if not root.is_absolute() or root.resolve(strict=True) != root or str(UUID(cluster_id)) != cluster_id:
+        raise _deny()
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _private_directory(fd)
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
