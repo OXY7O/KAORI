@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from app.artifact_storage.base import ArtifactStat, StoredArtifact
 from app.artifact_storage.database_cutover import (
@@ -35,10 +36,11 @@ def require_scoped_key(key: str, prefix: str) -> str:
 class CommittedS3Storage(S3ArtifactStorage):
     """Existing S3 transport with exact key scope and domain metadata."""
 
-    def __init__(self, *, domain: str, **kwargs) -> None:
+    def __init__(self, *, domain: str, writable: bool = False, **kwargs: Any) -> None:
         if domain not in {'report', 'archive'}:
             raise ValueError('Unsupported storage domain.')
         self.domain = domain
+        self._writable = writable
         super().__init__(**kwargs)
 
     def _build_key(self, object_key: str) -> str:
@@ -51,6 +53,8 @@ class CommittedS3Storage(S3ArtifactStorage):
         content_type: str = 'application/octet-stream',
         metadata: Mapping[str, str] | None = None,
     ) -> StoredArtifact:
+        if not self._writable:
+            raise RuntimeError('Committed storage operation is read-only.')
         if self.domain == 'report':
             metadata = {'artifact-kind': 'report', **dict(metadata or {})}
         return super().save_file(source_path, object_key, content_type=content_type, metadata=metadata)
@@ -65,12 +69,14 @@ class CommittedS3Storage(S3ArtifactStorage):
         return super().stat(require_scoped_key(object_key, self.prefix))
 
     def delete(self, object_key: str) -> None:
+        if not self._writable:
+            raise RuntimeError('Committed storage operation is read-only.')
         super().delete(require_scoped_key(object_key, self.prefix))
 
 
 @contextmanager
 def open_committed_s3(
-    domain: str, revision: str, *, cache_root: Path,
+    domain: str, revision: str, *, cache_root: Path, writable: bool = False,
 ) -> Iterator[CommittedS3Storage]:
     """Own TLS material and client lifetime for one exact generation.
 
@@ -88,7 +94,7 @@ def open_committed_s3(
         raise ValueError('Committed storage cache namespace is unqualified.')
     with TemporaryDirectory(prefix='kaori-committed-storage-ca-') as directory:
         backend = CommittedS3Storage(
-            domain=domain, bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
+            domain=domain, writable=writable, bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
             prefix=row.prefix, force_path_style=row.force_path_style,
             access_key_id=access_key, secret_access_key=secret_key, cache_dir=cache,
             ca_bundle=materialize_custodied_ca(domain, row, Path(directory)),

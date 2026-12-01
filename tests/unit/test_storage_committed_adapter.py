@@ -1,5 +1,6 @@
 """Exact committed adapter tests; no provider or production mutation."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -38,12 +39,12 @@ def test_adapter_owns_exact_generation_and_closes_client(monkeypatch, tmp_path, 
     storage = Mock()
     factory = Mock(return_value=storage)
     monkeypatch.setattr(adapter, 'CommittedS3Storage', factory)
-    from pathlib import Path
     with adapter.open_committed_s3(domain, revision, cache_root=tmp_path) as result:
         assert result is storage
         kwargs = factory.call_args.kwargs
         assert kwargs['cache_dir'] == tmp_path / domain / revision
         assert kwargs['strict_profile'] and kwargs['explicit_tls_trust']
+        assert kwargs['writable'] is False
         assert kwargs['access_key_id'] == 'synthetic-access'
         ca_path = Path(kwargs['ca_bundle'])
         assert ca_path.exists()
@@ -105,3 +106,55 @@ def test_strict_transport_sets_virtual_addressing_and_tls(monkeypatch, tmp_path)
     kwargs = client.call_args.kwargs
     assert kwargs['verify'] is True
     assert kwargs['config'].s3['addressing_style'] == 'virtual'
+
+
+@pytest.mark.parametrize('operation', ['exists', 'stat', 'build_download_path', 'delete'])
+def test_committed_object_scope_denies_transport(monkeypatch, tmp_path, operation):
+    import boto3
+
+    client = Mock()
+    monkeypatch.setattr(boto3, 'client', Mock(return_value=client))
+    storage = adapter.CommittedS3Storage(
+        domain='report', writable=True, bucket='report-bucket', cache_dir=tmp_path,
+        endpoint_url='https://objects.example.invalid', prefix='reports',
+        access_key_id='access', secret_access_key='secret',
+        explicit_tls_trust=True, strict_profile=True,
+    )
+    with pytest.raises(ValueError):
+        getattr(storage, operation)('outside/key')
+    assert client.mock_calls == []
+
+
+def test_read_only_adapter_denies_provider_mutation(monkeypatch, tmp_path):
+    import boto3
+
+    client = Mock()
+    monkeypatch.setattr(boto3, 'client', Mock(return_value=client))
+    storage = adapter.CommittedS3Storage(
+        domain='archive', bucket='archive-bucket', cache_dir=tmp_path,
+        endpoint_url='https://objects.example.invalid', prefix='archives',
+        access_key_id='access', secret_access_key='secret',
+        explicit_tls_trust=True, strict_profile=True,
+    )
+    with pytest.raises(RuntimeError, match='read-only'):
+        storage.save_file(tmp_path / 'source', 'archives/key')
+    with pytest.raises(RuntimeError, match='read-only'):
+        storage.delete('archives/key')
+    assert client.mock_calls == []
+
+
+def test_custodied_generation_does_not_read_own_legacy_destination(monkeypatch):
+    from flask import Flask
+
+    app = Flask(__name__)
+    row = SimpleNamespace(
+        revision='a' * 32, endpoint_url='https://objects.example.invalid', bucket='report-bucket',
+        region='us-east-1', prefix='reports', force_path_style=True, approved_ca_bundle=None,
+    )
+    row.approved_target_digest = row.verified_target_digest = cutover._profile_digest('report', row, 'system')
+    monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
+    monkeypatch.setenv('REPORT_S3_ENDPOINT_URL', 'https://legacy.example.invalid')
+    monkeypatch.setenv('REPORT_S3_CA_BUNDLE', '/unavailable/legacy-ca.pem')
+    monkeypatch.setattr(cutover, '_require_independent_committed_target', Mock())
+    with app.app_context():
+        assert cutover.custodied_generation_digest('report', row) == row.approved_target_digest
