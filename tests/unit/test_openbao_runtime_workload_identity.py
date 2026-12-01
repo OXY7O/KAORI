@@ -118,3 +118,22 @@ def test_registration_runtime_identity_is_not_an_issuer(signing_key, monkeypatch
     assert 'token' not in first.kwargs and 'token' not in second.kwargs
     with pytest.raises(SecretProviderError):
         identity.acquire_operator_token(authority='registration-reader', cluster_id=CLUSTER)
+
+
+def test_optional_reader_enrollment_is_exact_and_independent(signing_key):
+    second = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    report = identity.reader_workload_enrollment(scope='report', cluster_id=CLUSTER, public_key=signing_key.public_key())
+    report_worker = identity.reader_workload_enrollment(scope='report', cluster_id=CLUSTER, public_key=second.public_key())
+    archive = identity.reader_workload_enrollment(scope='archive', cluster_id=CLUSTER, public_key=second.public_key())
+    ldap = identity.reader_workload_enrollment(scope='ldap-1', cluster_id=CLUSTER, public_key=second.public_key())
+    assert len({report.mount, report_worker.mount, archive.mount, ldap.mount}) == 4
+    assert report.role_config['token_policies'] == ['kaori-report-storage-read']
+    assert archive.role_config['token_policies'] == ['kaori-archive-storage-read']
+    assert ldap.role_config['token_policies'] == ['kaori-identity-ldap-1-read']
+    assert report.role == identity.reader_role('report')
+    assert 'PRIVATE KEY' not in repr(report)
+    assert report.role_config['token_ttl'] == 300
+    with pytest.raises(SecretProviderError):
+        identity.reader_contract('arbitrary')
+    with pytest.raises(SecretProviderError):
+        identity.acquire_operator_token(authority=report.mount.removeprefix('kaori-runtime-').removesuffix('-jwt'), cluster_id=CLUSTER)

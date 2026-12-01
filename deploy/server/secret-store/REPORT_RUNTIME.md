@@ -198,3 +198,7 @@ rollback continuity are qualified. Do not hand-edit active app.env, use a
 candidate receipt as activation authority, or discard historical artifact
 access. The next gate is consolidated implementation audit and actual
 qualification, not additional speculative activation adapters.
+
+## Native workload reader candidate (#5690)
+
+The existing reader resolvers recognize the exact JWT role selector `kaori-report-reader-jwt`, `kaori-archive-reader-jwt` or `kaori-ldap-1-reader-jwt` (for the existing LDAP instance 1). In that explicit mode, the existing protected per-consumer credential delivery slot contains its independently enrolled RSA private identity, not an AppRole SecretID. Preserve the canonical read-only bind target and host custody; do not put a PEM in ENV or reuse another consumer's signer. The legacy `*_OPENBAO_SECRET_ID_FILE` selector remains a compatibility name for that delivery slot. Each public key has a separate native verification mount, exact read-only policy, cluster pin and 60-second assertion. OpenBao returns a fresh nonrenewable token of at most five minutes for each resolution. No token renewal, custom rotation or fallback is used after JWT failure. The exact committed provider, KV version and LDAP scope remain authoritative. Initial isolated preparation is described in [FRESH_INSTALL.md](FRESH_INSTALL.md); active deployment migration and functional qualification are not admitted by this source increment. Legacy AppRole remains explicit until independently migrated.

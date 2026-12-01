@@ -71,3 +71,14 @@ def test_fresh_install_transports_root_without_operator_token_input():
     command = (ROOT / 'app/commands/secret_store.py').read_text()
     assert 'apply_bootstrap(cluster_id, token, native_workload=True)' in command
     assert 'retire_initial_root(cluster_id, token)' in command
+
+
+def test_optional_reader_preparation_is_explicit_and_before_root_retirement():
+    cli = (ROOT / 'kaori').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    command = (ROOT / 'app/commands/secret_store.py').read_text()
+    assert 'prepare_optional_readers=false' in cli
+    assert 'optional reader preparation is initial-install only' in cli
+    assert 'reader_dir="$state/runtime-readers"' in lifecycle
+    assert 'chmod 0600 "$reader_dir/$reader.pem"' in lifecycle
+    assert command.index('enroll_runtime_readers(cluster_id, token, readers)') < command.index('retire_initial_root(cluster_id, token)')

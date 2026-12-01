@@ -18,6 +18,9 @@ from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    acquire_reader_token, reader_role,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
     protected_secret_id,
     read_exact_material,
@@ -129,15 +132,22 @@ def resolve_service_credential(scope: IdentityCredentialScope) -> IdentityServic
             raise _deny()
         selection = _selection(scope)
         row = registered_target(selection.store_provider_id)
-        client = OpenBaoClient(
-            endpoint=row.endpoint,
-            auth_mount=AUTH_MOUNT,
-            role_id=selection.role_id,
-            secret_id=protected_secret_id(selection.secret_id_file),
-        )
         policy = f'kaori-identity-{scope.adapter_key}-{scope.provider_id}-read'
-        _require_current_cluster(client, cluster_id=row.cluster_id)
-        token = client.login()
+        if selection.role_id.endswith('-reader-jwt'):
+            reader_scope = f'ldap-{scope.provider_id}'
+            if scope.adapter_key != 'ldap' or selection.role_id != reader_role(reader_scope):
+                raise _deny()
+            client, token = acquire_reader_token(
+                endpoint=row.endpoint, cluster_id=row.cluster_id, scope=reader_scope,
+                identity_file=selection.secret_id_file,
+            )
+        else:
+            client = OpenBaoClient(
+                endpoint=row.endpoint, auth_mount=AUTH_MOUNT,
+                role_id=selection.role_id, secret_id=protected_secret_id(selection.secret_id_file),
+            )
+            _require_current_cluster(client, cluster_id=row.cluster_id)
+            token = client.login()
         runtime_token(client, token, policy=policy)
         material = read_exact_material(
             client,

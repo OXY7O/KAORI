@@ -10,12 +10,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import defer
 
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
     _verify_inspection_authority,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    acquire_reader_token, reader_role,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
     internal_provider_enabled,
     local_provider_enabled,
@@ -131,7 +134,7 @@ def _client(row: OpenBaoInstance, *, runtime: bool) -> OpenBaoClient:
     )
 
 
-def _metadata_current(client: OpenBaoClient, token: str, version: int) -> None:
+def _metadata_current(client: KV2HTTPTransport, token: str, version: int) -> None:
     status, response = client._request('/v1/' + METADATA_PATH, token=token)
     data = response.get('data')
     if status != 200 or not isinstance(data, dict) or type(data.get('current_version')) is not int:
@@ -147,7 +150,7 @@ def _metadata_current(client: OpenBaoClient, token: str, version: int) -> None:
         raise _deny()
 
 
-def read_exact(client: OpenBaoClient, token: str, version: int, cluster_id: str) -> ReportS3CredentialMaterial:
+def read_exact(client: KV2HTTPTransport, token: str, version: int, cluster_id: str) -> ReportS3CredentialMaterial:
     _require_current_cluster(client, cluster_id=cluster_id)
     _metadata_current(client, token, version)
     status, response = client._request('/v1/' + DATA_PATH, token=token, kv2_version=version)
@@ -169,7 +172,7 @@ def read_exact(client: OpenBaoClient, token: str, version: int, cluster_id: str)
     return material
 
 
-def _runtime_token(client: OpenBaoClient, token: str) -> None:
+def _runtime_token(client: KV2HTTPTransport, token: str) -> None:
     _verify_inspection_authority(client, token, max_ttl=300)
     status, response = client._request('/v1/auth/token/lookup-self', token=token)
     data = response.get('data')
@@ -190,9 +193,22 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
         require_archive_independence()
         row = _registered_target()
         _, version = selector()
-        client = _client(row, runtime=True)
-        _require_current_cluster(client, cluster_id=row.cluster_id)
-        token = client.login()
+        role = str(current_app.config.get('REPORT_OPENBAO_ROLE_ID') or '')
+        if role == reader_role('report'):
+            if any(os.getenv(key) or current_app.config.get(key) for key in (
+                'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+            )):
+                raise _deny()
+            client, token = acquire_reader_token(
+                endpoint=row.endpoint, cluster_id=row.cluster_id, scope='report',
+                identity_file=str(current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') or ''),
+            )
+        else:
+            if role.endswith('-reader-jwt'):
+                raise _deny()
+            client = _client(row, runtime=True)
+            _require_current_cluster(client, cluster_id=row.cluster_id)
+            token = client.login()
         _runtime_token(client, token)
         result = read_exact(client, token, version, row.cluster_id)
         _runtime_token(client, token)

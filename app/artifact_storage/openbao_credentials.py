@@ -15,6 +15,9 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     OpenBaoClient,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    acquire_reader_token, reader_role,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
     protected_secret_id,
     read_exact_material,
@@ -61,6 +64,8 @@ def require_independent_configuration() -> None:
     path = os.getenv('ARCHIVE_OPENBAO_SECRET_ID_FILE', '')
     if not role_id or len(role_id) > 255 or not os.path.isabs(path):
         raise _deny()
+    if role_id.endswith('-reader-jwt') and role_id != reader_role('archive'):
+        raise _deny()
     if role_id == current_app.config.get('REPORT_OPENBAO_ROLE_ID'):
         raise _deny()
     report_path = str(current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') or '')
@@ -76,14 +81,17 @@ def resolve_runtime_credentials() -> ArchiveS3CredentialMaterial:
         role_id = os.environ['ARCHIVE_OPENBAO_ROLE_ID']
         path = os.environ['ARCHIVE_OPENBAO_SECRET_ID_FILE']
         row = registered_target(provider_id)
-        client = OpenBaoClient(
-            endpoint=row.endpoint,
-            auth_mount=AUTH_MOUNT,
-            role_id=role_id,
-            secret_id=protected_secret_id(path),
-        )
-        _require_current_cluster(client, cluster_id=row.cluster_id)
-        token = client.login()
+        if role_id == reader_role('archive'):
+            client, token = acquire_reader_token(
+                endpoint=row.endpoint, cluster_id=row.cluster_id, scope='archive', identity_file=path,
+            )
+        else:
+            client = OpenBaoClient(
+                endpoint=row.endpoint, auth_mount=AUTH_MOUNT,
+                role_id=role_id, secret_id=protected_secret_id(path),
+            )
+            _require_current_cluster(client, cluster_id=row.cluster_id)
+            token = client.login()
         runtime_token(client, token, policy=RUNTIME_POLICY)
         result = read_exact_material(
             client,

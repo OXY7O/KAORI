@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import click
@@ -12,6 +13,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
     REGISTRATION_JWT_MOUNT,
     _registered,
     apply_bootstrap,
+    enroll_runtime_readers,
     retire_initial_root,
     rotate_registration,
     verify_registered_internal,
@@ -95,6 +97,7 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
         _internal_endpoint()
         if not internal_provider_enabled() or not cluster_id:
             raise click.ClickException('Apply requires a qualified internal target and independently observed cluster UUID.')
+        readers = None
         if installer_stdin:
             stream = click.get_text_stream('stdin')
             if stream.isatty() or (
@@ -103,8 +106,18 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
             ):
                 raise click.ClickException('Fresh isolated installer transport required.')
             token = stream.readline(4098).removesuffix('\n')
-            if not 1 <= len(token) <= 4096 or not all(33 <= ord(c) <= 126 for c in token) or stream.read(1):
+            if not 1 <= len(token) <= 4096 or not all(33 <= ord(c) <= 126 for c in token):
                 raise click.ClickException('Installer authority transport invalid.')
+            manifest = stream.read(65_537)
+            if manifest:
+                try:
+                    if len(manifest) > 65_536:
+                        raise ValueError()
+                    readers = json.loads(manifest)
+                    if not isinstance(readers, list) or not readers:
+                        raise ValueError()
+                except (ValueError, TypeError):
+                    raise click.ClickException('Installer reader enrollment manifest invalid.') from None
         else:
             if os.getenv('APP_ENV') == 'production':
                 target = os.environ['KAORI_SERVER_NATIVE_TARGET']
@@ -115,6 +128,9 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
         try:
             if installer_stdin:
                 identity, created = apply_bootstrap(cluster_id, token, native_workload=True)
+                if readers is not None:
+                    enrolled = enroll_runtime_readers(cluster_id, token, readers)
+                    click.echo(f'OPTIONAL_READER_ENROLLMENT={enrolled}; delivery and functional admission remain separate.')
                 retire_initial_root(cluster_id, token)
             else:
                 identity, created = apply_bootstrap(cluster_id, token)

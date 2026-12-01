@@ -48,6 +48,7 @@ Environment selection (first option after COMMAND):
 Options for local lifecycle:
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (install default: 5500; explicit for restore)
+  --prepare-optional-readers  Enroll isolated Report/Archive/LDAP-1 reader identities during initial install
   --checkpoint PATH  Canonical absolute native checkpoint directory (restore only)
   --to SHA        Exact reviewed descendant source SHA (upgrade only)
   --service NAME   Required for logs (one runtime service)
@@ -216,6 +217,7 @@ log_service=''
 log_tail=100
 qualification_rotate=false
 schedule_action=''
+prepare_optional_readers=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) [[ $# -ge 2 && "$2" != --* && "$project_explicit" = false ]] || abort 'supply one project'; project_name="$2"; project_explicit=true; shift 2 ;;
@@ -224,6 +226,7 @@ while [[ $# -gt 0 ]]; do
     --checkpoint) [[ "$command_name" = restore && $# -ge 2 && "$2" = /* && -z "$checkpoint_path" ]] || abort 'supply one absolute restore checkpoint path'; checkpoint_path="$2"; shift 2 ;;
     --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
     --schedule) [[ "$command_name" = registration-schedule && $# -ge 2 && -z "$schedule_action" && "$2" =~ ^(enable|disable|status)$ ]] || abort 'select one schedule action'; schedule_action="$2"; shift 2 ;;
+    --prepare-optional-readers) [[ "$command_name" = install && "$prepare_optional_readers" = false ]] || abort 'optional reader preparation is initial-install only'; prepare_optional_readers=true; shift ;;
     --qualification-rotate) [[ "$command_name" = registration-cycle && "$qualification_rotate" = false ]] || abort 'qualification rotation is registration-cycle-only'; qualification_rotate=true; shift ;;
     --tail) [[ "$command_name" = logs && $# -ge 2 && "$2" =~ ^[1-9][0-9]{0,3}$ ]] || abort 'tail must be 1-1000 and is logs-only'; log_tail="$2"; (( log_tail <= 1000 )) || abort 'tail must be 1-1000'; shift 2 ;;
     *) abort 'unknown option' ;;
@@ -546,7 +549,9 @@ else
     : > "$state/wizard-bootstrap-attempted"
   fi
   [[ -n "${bootstrap_root:-}" ]] || abort 'initial bootstrap authority no longer in memory; exceptional independent recovery required'
-  life bootstrap "$cluster_id" --installer-stdin 7< <(printf '%s\n' "$bootstrap_root")
+  reader_options=()
+  if [[ "$prepare_optional_readers" = true ]]; then reader_options=(--prepare-optional-readers); fi
+  life bootstrap "$cluster_id" --installer-stdin "${reader_options[@]}" 7< <(printf '%s\n' "$bootstrap_root")
   unset bootstrap_root
 fi
 ok

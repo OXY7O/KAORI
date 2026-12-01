@@ -11,7 +11,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import stat
+from hashlib import sha256
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,6 +46,8 @@ _POLICIES = {
 }
 _REGISTRATION_AUTHORITY = 'registration-reader'
 _REGISTRATION_POLICY = 'kaori-registration'
+_READER_SCOPE = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})')
+_READER_AUTHORITY = re.compile(r'(?:report|archive|ldap-[1-9][0-9]{0,9})-reader-[a-f0-9]{32}')
 _TOKEN_TTL = 300
 _ASSERTION_TTL = 60
 
@@ -61,12 +65,13 @@ def _deny() -> SecretProviderError:
 
 
 def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
-    if authority not in (*_POLICIES, _REGISTRATION_AUTHORITY) or str(UUID(cluster_id)) != cluster_id:
+    runtime = authority == _REGISTRATION_AUTHORITY or _READER_AUTHORITY.fullmatch(authority) is not None
+    if (authority not in _POLICIES and not runtime) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
     # shared static-key mount could sign each other's subject claims.
     mount = f'kaori-runtime-{authority}-jwt'
-    kind = 'runtime' if authority == _REGISTRATION_AUTHORITY else 'operator'
+    kind = 'runtime' if runtime else 'operator'
     issuer = f'urn:kaori:{kind}:{cluster_id}:{authority}'
     audience = f'urn:kaori:openbao:{cluster_id}:{authority}'
     return mount, issuer, audience
@@ -109,10 +114,10 @@ def _read_signing_key(authority: str) -> rsa.RSAPrivateKey:
         os.close(directory_fd)
 
 
-def _enrollment(*, authority: str, cluster_id: str, key: rsa.RSAPrivateKey,
+def _enrollment(*, authority: str, cluster_id: str, key: rsa.RSAPublicKey,
                 role: str, policy: str) -> WorkloadEnrollment:
     mount, issuer, audience = _identity(authority, cluster_id)
-    public_pem = key.public_key().public_bytes(
+    public_pem = key.public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode('ascii')
     return WorkloadEnrollment(
@@ -148,7 +153,7 @@ def candidate_workload_enrollment(*, authority: str, cluster_id: str) -> Workloa
     """Return only the public operator contract; never install it."""
     try:
         return _enrollment(authority=authority, cluster_id=cluster_id,
-                           key=_read_signing_key(authority), role='operator',
+                           key=_read_signing_key(authority).public_key(), role='operator',
                            policy=_POLICIES[authority])
     except Exception:
         raise _deny() from None
@@ -157,38 +162,121 @@ def candidate_workload_enrollment(*, authority: str, cluster_id: str) -> Workloa
 def registration_workload_enrollment(*, cluster_id: str, key: rsa.RSAPrivateKey) -> WorkloadEnrollment:
     """Separate runtime reader from all operator/issuer identities."""
     return _enrollment(authority=_REGISTRATION_AUTHORITY, cluster_id=cluster_id,
-                       key=key, role='runtime', policy=_REGISTRATION_POLICY)
+                       key=key.public_key(), role='runtime', policy=_REGISTRATION_POLICY)
+
+
+def reader_role(scope: str) -> str:
+    if not _READER_SCOPE.fullmatch(scope):
+        raise _deny()
+    return f'kaori-{scope}-reader-jwt'
+
+
+def reader_contract(scope: str) -> tuple[str, str, str]:
+    """Only the existing optional credential scopes may be enrolled."""
+    reader_role(scope)
+    if scope in ('report', 'archive'):
+        path = f'{scope}-storage/s3'
+        policy = f'kaori-{scope}-storage-read'
+    else:
+        provider_id = scope.removeprefix('ldap-')
+        if int(provider_id) > 2_147_483_647:
+            raise _deny()
+        path = f'identity-providers/ldap/{provider_id}'
+        policy = f'kaori-identity-ldap-{provider_id}-read'
+    return policy, 'kaori-config/data/' + path, 'kaori-config/metadata/' + path
+
+
+def _reader_authority(scope: str, key: rsa.RSAPublicKey) -> str:
+    reader_contract(scope)
+    if key.key_size != 3072:
+        raise _deny()
+    public_der = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return f'{scope}-reader-{sha256(public_der).hexdigest()[:32]}'
+
+
+def reader_workload_enrollment(*, scope: str, cluster_id: str, public_key: rsa.RSAPublicKey) -> WorkloadEnrollment:
+    policy, _, _ = reader_contract(scope)
+    return _enrollment(
+        authority=_reader_authority(scope, public_key), cluster_id=cluster_id,
+        key=public_key, role=reader_role(scope), policy=policy,
+    )
+
+
+def _runtime_login(
+    transport: KV2HTTPTransport, *, cluster_id: str, key: rsa.RSAPrivateKey,
+    authority: str, role: str, policy: str,
+) -> str:
+    if transport.endpoint != 'https://secret-store:8200' or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
+        raise _deny()
+    if key.key_size != 3072:
+        raise _deny()
+    mount, _, _ = _identity(authority, cluster_id)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    assertion = _assertion(authority=authority, cluster_id=cluster_id, key=key)
+    code, response = transport._request(
+        f'/v1/auth/{mount}/login', method='POST',
+        payload={'role': role, 'jwt': assertion},
+    )
+    auth = response.get('auth')
+    if (
+        code != 200 or not isinstance(auth, dict)
+        or auth.get('policies') != [policy]
+        or auth.get('renewable') is not False
+        or type(auth.get('lease_duration')) is not int
+        or not 0 < auth['lease_duration'] <= _TOKEN_TTL
+        or not _printable(auth.get('client_token'))
+    ):
+        raise _deny()
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    return auth['client_token']
 
 
 def acquire_registration_token(transport: KV2HTTPTransport, *, cluster_id: str, signing_key: str) -> str:
     """Fresh scoped native authentication using the encrypted registration identity."""
     try:
-        if transport.endpoint != 'https://secret-store:8200' or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
-            raise _deny()
         key = serialization.load_pem_private_key(signing_key.encode('ascii'), password=None)
-        if not isinstance(key, rsa.RSAPrivateKey) or key.key_size != 3072:
+        if not isinstance(key, rsa.RSAPrivateKey):
             raise _deny()
-        mount, _, _ = _identity(_REGISTRATION_AUTHORITY, cluster_id)
-        _require_current_cluster(transport, cluster_id=cluster_id)
-        assertion = _assertion(authority=_REGISTRATION_AUTHORITY, cluster_id=cluster_id, key=key)
-        code, response = transport._request(
-            f'/v1/auth/{mount}/login', method='POST',
-            payload={'role': 'runtime', 'jwt': assertion},
-        )
-        auth = response.get('auth')
-        if (
-            code != 200 or not isinstance(auth, dict)
-            or auth.get('policies') != [_REGISTRATION_POLICY]
-            or auth.get('renewable') is not False
-            or type(auth.get('lease_duration')) is not int
-            or not 0 < auth['lease_duration'] <= _TOKEN_TTL
-            or not _printable(auth.get('client_token'))
-        ):
-            raise _deny()
-        _require_current_cluster(transport, cluster_id=cluster_id)
-        return auth['client_token']
+        return _runtime_login(transport, cluster_id=cluster_id, key=key,
+                              authority=_REGISTRATION_AUTHORITY, role='runtime', policy=_REGISTRATION_POLICY)
     except Exception:
         raise SecretProviderError('Internal registration workload authentication is unqualified.') from None
+
+
+def acquire_reader_token(*, endpoint: str, cluster_id: str, scope: str,
+                         identity_file: str) -> tuple[KV2HTTPTransport, str]:
+    """Use the existing isolated consumer delivery slot, never a stored provider token."""
+    try:
+        if not os.path.isabs(identity_file):
+            raise _deny()
+        fd = os.open(identity_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                or not os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY
+                or not 0 < info.st_size <= 8192
+            ):
+                raise _deny()
+            raw = stream.read(8193)
+        if len(raw) > 8192:
+            raise _deny()
+        key = serialization.load_pem_private_key(raw, password=None)
+        if not isinstance(key, rsa.RSAPrivateKey):
+            raise _deny()
+        policy, _, _ = reader_contract(scope)
+        transport = KV2HTTPTransport(
+            endpoint=endpoint, provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env, ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        )
+        token = _runtime_login(
+            transport, cluster_id=cluster_id, key=key,
+            authority=_reader_authority(scope, key.public_key()), role=reader_role(scope), policy=policy,
+        )
+        return transport, token
+    except Exception:
+        raise SecretProviderError('Independent runtime reader authentication is unqualified.') from None
 
 
 def _encode(raw: bytes) -> bytes:

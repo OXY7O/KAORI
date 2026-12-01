@@ -538,9 +538,12 @@ case "$action" in
     ;;
   bootstrap)
     if [[ "$(cat "$state/install-mode")" = native && ! -f "$state/installed-source" ]]; then
-      [[ ( $# -eq 1 || ( $# -eq 2 && "$2" = --installer-stdin ) ) &&
+      [[ ( $# -eq 1 || ( $# -eq 2 && "$2" = --installer-stdin ) ||
+         ( $# -eq 3 && "$2" = --installer-stdin && "$3" = --prepare-optional-readers ) ) &&
          -f "$state/native-preinit" && "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort "native pre-init source/cluster argument missing"
       installer=false
+      prepare_optional_readers=false
+      if [[ "${3:-}" = --prepare-optional-readers ]]; then prepare_optional_readers=true; fi
       if [[ "${2:-}" = --installer-stdin ]]; then
         installer=true
         IFS= read -r -u 7 bootstrap_root || abort 'fresh installer authority unavailable'
@@ -606,8 +609,30 @@ except Exception:
       esac
       verify_app
       if [[ "$installer" = true ]]; then
-        printf '%s\n' "$bootstrap_root" | "${compose[@]}" exec -T -u vscode workspace flask --app run:app \
+        reader_manifest=''
+        if [[ "$prepare_optional_readers" = true ]]; then
+          # Only explicitly requested optional identities. Each existing consumer
+          # retains a separate owner-only file outside the checkout. No delivery
+          # or activation of an optional backend occurs at this point.
+          reader_dir="$state/runtime-readers"
+          [[ ! -e "$reader_dir" && ! -L "$reader_dir" ]] || abort 'optional reader custody already exists'
+          mkdir -m 0700 "$reader_dir"
+          for reader in report-web report-worker report-maintenance archive-web archive-maintenance ldap-1-web; do
+            openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$reader_dir/$reader.pem" 2>/dev/null
+            chmod 0600 "$reader_dir/$reader.pem"
+          done
+          reader_manifest=$(python3 -c 'import json,subprocess,sys
+from pathlib import Path
+root=Path(sys.argv[1])
+items=[]
+for name,scope in (("report-web","report"),("report-worker","report"),("report-maintenance","report"),("archive-web","archive"),("archive-maintenance","archive"),("ldap-1-web","ldap-1")):
+    public=subprocess.check_output(["openssl","pkey","-in",str(root/(name+".pem")),"-pubout"],stderr=subprocess.DEVNULL,text=True)
+    items.append({"scope":scope,"public_key":public})
+print(json.dumps(items))' "$reader_dir") || abort 'optional public reader enrollment preparation failed'
+        fi
+        { printf '%s\n' "$bootstrap_root"; printf '%s' "$reader_manifest"; } | "${compose[@]}" exec -T -u vscode workspace flask --app run:app \
           bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin
+        unset reader_manifest
         unset bootstrap_root
       elif ! "${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id"; then
         "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster_id"
