@@ -103,3 +103,20 @@ reviewed apply of the previous value. Ordinary restart is not an ENV apply mecha
 implementation is a source-review candidate pending executable and actual
 functional qualification; server and normal DevContainer contracts are
 unchanged.
+
+## Report S3 database candidate (#5532)
+
+The Reports Storage overview can stage a pending S3 profile with both fields
+protected by the existing EncryptedText keyring. A local fresh administrator
+can request exact-revision verification through the existing storage worker;
+no secret enters job arguments, evidence or the browser readback. The candidate
+never changes the active backend, historical artifact locator, Archive profile,
+readiness cache or existing ENV/native configuration. Activation/migration and
+independent recovery are separate acceptance work. Do not remove existing
+native material or change deployment selectors on the strength of a candidate
+verification alone. Existing verified configurations remain in force.
+
+Candidate network verification is limited to the existing deployment-approved
+`REPORT_S3_ENDPOINT_URL` and `REPORT_S3_BUCKET`. A new target may be saved but
+not contacted until its destination is approved. This interim qualification
+fence does not introduce a new ENV credential or CLI publication procedure.
