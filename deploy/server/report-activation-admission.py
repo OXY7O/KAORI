@@ -21,7 +21,7 @@ def receipt_current(raw: str, expected: str, now: datetime) -> bool:
 
 
 def distinct_readers(paths: list[Path], *, jwt: bool = False) -> bool:
-    if (jwt and not 4 <= len(paths) <= 16) or (not jwt and len(paths) != 4):
+    if (jwt and not 3 <= len(paths) <= 16) or (not jwt and len(paths) != 4):
         return False
     values: list[bytes] = []
     identities: set[tuple[int, int]] = set()

@@ -40,6 +40,8 @@ ldap_candidate_context() {
     [[ -f "$ldap_dir/$file" && ! -L "$ldap_dir/$file" && "$(readlink -f -- "$ldap_dir/$file")" = "$ldap_dir/$file" &&
        "$(stat -c %u:%a:%h "$ldap_dir/$file")" = "$ldap_uid:600:1" ]] || fail 'protected LDAP identity missing'
   done
+  python3 "$SCRIPT_DIR/report-activation-admission.py" distinct-jwt "$ldap_dir/secret-id" "$ldap_dir/web.secret-id" "$ldap_dir/publisher.pem" ||
+    fail 'LDAP reader and publisher identities must be independent'
   # No active LDAP configuration may be superseded by this candidate.
   if grep -Eq "^KAORI_IDP_${ldap_id}_CREDENTIAL_SOURCE=openbao$" "$KAORI_APP_ENV_FILE"; then
     fail 'existing active LDAP source requires separately governed migration'
@@ -47,7 +49,7 @@ ldap_candidate_context() {
   ldap_binding="$binding $cluster $ldap_id $(stat -c '%d:%i:%s:%y:%z' "$ldap_dir/secret-id" "$ldap_dir/web.secret-id" "$ldap_dir/publisher.pem" | paste -sd, -)"
 }
 run_native_ldap_candidate() {
-  local action="$1" ldap_id file original result candidate_compose
+  local action="$1" ldap_id file original result proof expected_proof="" receipt refreshed
   read -r -p 'Committed LDAP provider ID: ' ldap_id
   ldap_candidate_context
   original="$ldap_binding"
@@ -65,11 +67,28 @@ run_native_ldap_candidate() {
   else
     for file in secret-id web.secret-id; do
       export KAORI_LDAP_CANDIDATE_READER="$ldap_dir/$file"
-      "${candidate_compose[@]}" run --rm --no-deps --pull never -T native-ldap-reader \
-        flask --app run:app ldap-credentials-store --action verify-candidate --provider-id "$ldap_id" --cluster-id "$cluster"
+      result=$("${candidate_compose[@]}" run --rm --no-deps --pull never -T native-ldap-reader \
+        flask --app run:app ldap-credentials-store --action verify-candidate --provider-id "$ldap_id" --cluster-id "$cluster") ||
+        fail 'LDAP reader verification failed'
+      proof=$(printf '%s\n' "$result" | grep -Ex "LDAP_NATIVE_VERIFY_CANDIDATE=PASS; provider=$ldap_id; revision=[1-9][0-9]*; store=[1-9][0-9]*; version=1; not activated") ||
+        fail 'LDAP reader evidence missing'
+      [[ "$proof" != *
+}
+\n'* ]] || fail 'duplicate LDAP proof'
+      if [[ -z "$expected_proof" ]]; then expected_proof="$proof"; fi
+      [[ "$proof" = "$expected_proof" ]] || fail 'LDAP committed scope changed between reader probes'
+      printf '%s\n' "$proof"
     done
   fi
   ldap_candidate_context
   [[ "$ldap_binding" = "$original" ]] || fail 'LDAP candidate scope or delivery changed'
+  if [[ "$action" = verify-candidate ]]; then
+    receipt="$KAORI_STATE_DIR/ldap-$ldap_id-candidate-verified"
+    if [[ -e "$receipt" || -L "$receipt" ]]; then private_checkpoint_file "$receipt"; fi
+    refreshed="$(mktemp "$KAORI_STATE_DIR/.ldap-verified.XXXXXXXX")"
+    printf '%s %s %s\n' "$ldap_binding" "$expected_proof" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$refreshed"
+    chmod 0600 "$refreshed"
+    mv -T -- "$refreshed" "$receipt"
+  fi
   echo 'LDAP_NATIVE_CANDIDATE_ONLY; no active profile mutation'
 }

@@ -104,3 +104,10 @@ def test_ldap_candidate_uses_exact_planned_scopes_and_no_runtime_mounts():
     assert 'prepare_native_storage_identities "ldap-$id"' in candidate
     assert 'ldap-1' not in (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     assert 'compose.ldap-candidate.yml' not in (SERVER / 'native-preflight.sh').read_text()
+
+
+def test_ldap_candidate_receipt_requires_both_exact_reader_proofs():
+    source = (SERVER / 'native-ldap-candidate.sh').read_text()
+    assert 'distinct-jwt' in source
+    assert 'for file in secret-id web.secret-id' in source
+    assert source.index('LDAP committed scope changed between reader probes') < source.index('mv -T -- "$refreshed" "$receipt"')

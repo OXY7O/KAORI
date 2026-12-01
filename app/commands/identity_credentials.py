@@ -18,7 +18,6 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
 from app.models import IdentityProvider
-from scripts.report_native_publication import publish_as_native_workload
 
 
 @click.command('ldap-credentials-store')
@@ -31,7 +30,8 @@ def ldap_credentials_store(action: str, provider_id: int, cluster_id: str) -> No
     try:
         mode = os.getenv('KAORI_LDAP_NATIVE_OPERATOR')
         if (mode != action or os.getenv('APP_ENV') != 'production'
-                or not internal_provider_enabled() or str(UUID(cluster_id)) != cluster_id):
+                or not internal_provider_enabled() or str(UUID(cluster_id)) != cluster_id
+                or os.getenv('KAORI_LDAP_CA_BUNDLE')):
             raise ValueError('Unqualified LDAP operator context')
         store_id = verify_registered_internal(cluster_id)
         provider = db.session.get(IdentityProvider, provider_id)
@@ -51,6 +51,10 @@ def ldap_credentials_store(action: str, provider_id: int, cluster_id: str) -> No
                 raise ValueError('Committed scope changed')
             if not click.confirm(f'Publish virgin LDAP credential for committed provider {provider_id}, revision {scope.authentication_revision}?'):
                 raise ValueError('Publication not confirmed')
+            if _current_scope(provider_id) != scope:
+                raise ValueError('Committed scope changed before publication')
+            from scripts.report_native_publication import publish_as_native_workload
+
             transport = KV2HTTPTransport(endpoint=ENDPOINT, provider_label='OpenBao',
                 allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
                 ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
@@ -81,4 +85,4 @@ def ldap_credentials_store(action: str, provider_id: int, cluster_id: str) -> No
         raise click.ClickException(
             'LDAP operator admission failed; inspect committed scope, TLS and native state. Never replay uncertain publication.'
         ) from None
-    click.echo(f'LDAP_NATIVE_{action.upper().replace("-", "_")}=PASS; provider={provider_id}; revision={scope.authentication_revision}; version=1; not activated')
+    click.echo(f'LDAP_NATIVE_{action.upper().replace("-", "_")}=PASS; provider={provider_id}; revision={scope.authentication_revision}; store={store_id}; version=1; not activated')
