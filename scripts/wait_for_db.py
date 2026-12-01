@@ -38,16 +38,18 @@ def _database_url() -> str:
         try:
             from sqlalchemy.engine import make_url
 
-            from app.security.protected_startup_material import parse_version, read_protected_material
-            from app.security.runtime_connection_material import qualify_database_payload
-
             if os.getenv('APP_ENV') == 'production':
                 from app.security.native_server_startup import read_native_startup_material
 
-                read_native_startup_material(os.environ)
-            version = parse_version(os.getenv('DATABASE_OPENBAO_VERSION'))
-            payload = read_protected_material(os.environ['DATABASE_MATERIAL_FILE'], version=version)
-            url = make_url(qualify_database_payload(payload))
+                database_url = read_native_startup_material(os.environ).values['DATABASE_URL']
+            else:
+                from app.security.protected_startup_material import parse_version, read_protected_material
+                from app.security.runtime_connection_material import qualify_database_payload
+
+                version = parse_version(os.getenv('DATABASE_OPENBAO_VERSION'))
+                payload = read_protected_material(os.environ['DATABASE_MATERIAL_FILE'], version=version)
+                database_url = qualify_database_payload(payload)
+            url = make_url(database_url)
             # psycopg2 expects a native PostgreSQL URI, not SQLAlchemy's driver suffix.
             return url.set(drivername='postgresql').render_as_string(hide_password=False)
         except Exception:

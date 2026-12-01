@@ -97,3 +97,30 @@ def test_native_db_wait_reads_protected_dsn(native_env, monkeypatch):
     monkeypatch.setenv('DATABASE_URL', 'postgresql://legacy:legacy@other/other')
     with pytest.raises(RuntimeError):
         _database_url()
+
+
+@pytest.mark.parametrize('driver', ['postgresql', 'postgresql+psycopg2'])
+def test_native_db_wait_consumes_only_admitted_snapshot(native_env, monkeypatch, driver):
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    from app.security import native_server_startup
+    from scripts.wait_for_db import _database_url
+
+    for name, value in native_env.items():
+        monkeypatch.setenv(name, value)
+    path = Path(native_env['DATABASE_MATERIAL_FILE'])
+    envelope = json.loads(path.read_text())
+    envelope['material']['DATABASE_URL'] = f'{driver}://kaori_runtime:synthetic@postgres:5432/kaori'
+    path.write_text(json.dumps(envelope))
+    qualified = read_native_startup_material(native_env)
+
+    def replace_after_admission(_env):
+        envelope['material']['DATABASE_URL'] = 'postgresql://kaori_runtime:replace-me@postgres:5432/kaori'
+        path.write_text(json.dumps(envelope))
+        return qualified
+
+    admission = Mock(side_effect=replace_after_admission)
+    monkeypatch.setattr(native_server_startup, 'read_native_startup_material', admission)
+    assert _database_url() == 'postgresql://kaori_runtime:synthetic@postgres:5432/kaori'
+    admission.assert_called_once()
