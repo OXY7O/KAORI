@@ -1,5 +1,9 @@
 {% set database_candidate = lifecycle.database_candidate %}
 {% set candidate_editable = lifecycle.candidate_editable %}
+{% set candidate_active_backend = config.get('ARCHIVE_STORAGE_BACKEND', 'unknown') %}
+{% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
+{% set candidate_local_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='local') %}
+{% set candidate_s3_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3') %}
 {% set candidate_title_id = 'archive-database-candidate-title' %}
 {% set candidate_title = 'Archive S3 Configuration Candidate' %}
 {% set candidate_description = 'Save an independent encrypted pair and verify synthetic data and manifest from the maintenance worker. Active storage and historical artifacts remain unchanged.' %}

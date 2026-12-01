@@ -50,15 +50,25 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
         rollback.assert_not_called()
 
 
-@pytest.mark.parametrize('candidate,editable,has_form', [
-    (None, True, False),
-    ({'revision': '', 'status': 'Not configured'}, True, True),
-    ({'revision': '', 'status': 'Not configured'}, False, False),
-])
-def test_shared_form_distinguishes_unavailable_empty_and_read_only(candidate, editable, has_form):
+@pytest.mark.parametrize(
+    'candidate,editable,active,selected,has_form',
+    [
+        (None, True, 's3', 's3', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 'local', 's3', True),
+        ({'revision': '', 'status': 'Not configured'}, False, 's3', 's3', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 'local', 'local', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 's3', 'local', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 'local', 'invalid', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 's3', 'invalid', True),
+        ({'revision': '', 'status': 'Not configured'}, True, 'unknown', 'invalid', False),
+    ],
+)
+def test_shared_form_distinguishes_configuration_choice_and_active_backend(candidate, editable, active, selected, has_form):
     env = Environment(loader=DictLoader({
         'form': SHARED.read_text(),
         'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}',
+        'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
+        'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
         'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
         'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes) %}{{ title }} {{ description }}{% endmacro %}',
     }), autoescape=True)
@@ -66,12 +76,22 @@ def test_shared_form_distinguishes_unavailable_empty_and_read_only(candidate, ed
         database_candidate=candidate, candidate_editable=editable,
         candidate_title='S3 Configuration Candidate', candidate_title_id='candidate',
         candidate_description='Inactive candidate', candidate_save_url='/save',
+        candidate_active_backend=active, candidate_selected_backend=selected,
+        candidate_local_url='/storage?configure_backend=local', candidate_s3_url='/storage?configure_backend=s3',
         csrf_token=lambda: 'synthetic-csrf',
     )
     assert ('name="access_key_id"' in html) is has_form
     assert ('name="secret_access_key"' in html) is has_form
     assert ('Configuration unavailable' in html) is (candidate is None)
     assert ('Save Candidate' in html) is has_form
+    assert 'data-storage-configuration-choice="local"' in html
+    assert 'data-storage-configuration-choice="s3"' in html
+    assert 'href="/storage?configure_backend=local"' in html
+    assert 'href="/storage?configure_backend=s3"' in html
+    assert ('Local Transition Required' in html) is (selected == 'local' and active == 's3')
+    assert ('Active: Local' in html) is (active == 'local')
+    assert ('Active: S3-compatible' in html) is (active == 's3')
+    assert ('Sign out from the account menu' in html) is (not editable and selected == 's3')
 
 
 def test_both_storage_templates_include_defined_candidate_even_on_metadata_failure():
@@ -79,3 +99,19 @@ def test_both_storage_templates_include_defined_candidate_even_on_metadata_failu
     archive = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage.html').read_text()
     assert '{% if database_candidate is defined %}' in report
     assert '{% if lifecycle.database_candidate is defined %}' in archive
+
+
+def test_configuration_choice_preserves_domain_routes_and_post_redirects():
+    report = (ROOT / 'app/templates/reports/storage/_database_candidate.html').read_text()
+    archive = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_candidate.html').read_text()
+    for template in (report, archive):
+        assert "request.args.get('configure_backend', candidate_active_backend)" in template
+        assert "configure_backend='local'" in template
+        assert "configure_backend='s3'" in template
+    assert "payload.active_backend" in report
+    assert "config.get('ARCHIVE_STORAGE_BACKEND', 'unknown')" in archive
+    report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
+    archive_routes = ROUTE.read_text()
+    assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
+    assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
+    assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes

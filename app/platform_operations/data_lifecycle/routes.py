@@ -209,7 +209,7 @@ def save_storage_candidate() -> ResponseReturnValue:
     except Exception:
         db.session.rollback()
         return make_response('Candidate configuration or authorization rejected.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage'))
+    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'))
 
 
 @bp.post('/storage/database-candidate/verify')
@@ -248,4 +248,4 @@ def verify_storage_candidate() -> ResponseReturnValue:
     except Exception:
         db.session.rollback()
         return make_response('Candidate verification could not be queued.', 400, {'Cache-Control': 'no-store'})
-    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage'))
+    return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'))

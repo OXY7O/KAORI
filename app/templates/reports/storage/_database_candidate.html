@@ -1,4 +1,8 @@
 {% import "components/operational_callout.html" as operational_callout %}
+{% set candidate_active_backend = payload.active_backend %}
+{% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
+{% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local') %}
+{% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3') %}
 {% set candidate_title_id = 'report-database-candidate-title' %}
 {% set candidate_title = 'S3 Configuration Candidate' %}
 {% set candidate_description = 'Save an encrypted credential pair and verify it from the storage worker. Active storage remains unchanged.' %}
