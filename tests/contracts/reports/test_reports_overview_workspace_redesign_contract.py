@@ -104,7 +104,6 @@ def test_estate_and_contracts_are_distinct_source_owned_cards() -> None:
     assert 'data-reports-overview-block="contracts-automation"' in contracts
     assert 'aria-labelledby="contracts-automation-title"' in contracts
     assert 'data-reports-overview-block="estate-capability"' in source
-    assert 'Report Coverage &amp; Artifact Estate' in source
     assert 'Reporting Domain Coverage' in source
     assert 'Artifact Estate' in source
     assert 'Contracts &amp; Automation' in contracts
@@ -225,13 +224,16 @@ def test_overview_compact_metadata_and_automation_values_have_one_owner() -> Non
     component = read(ROOT / 'app/templates/components/operational_evidence_tile.html')
 
     for source, guide in (
-        (posture, 'reporting-operational-posture-guide'),
         (estate, 'reporting-estate-capability-guide'),
         (contracts, 'reporting-contracts-automation-guide'),
     ):
         Environment().parse(source)
         assert source.count(f"info_tip.render('{guide}'") == 1
         assert 'table_label.count_text(' in source
+    Environment().parse(posture)
+    assert 'reporting-operational-posture-guide' not in posture
+    assert 'info_tip.render(' not in posture
+    assert 'table_label.count_text(' in posture
     Environment().parse(component)
     assert 'macro snapshot(label, value, icon, role, compact=false)' in component
     assert '{% if compact %}' in component
@@ -241,3 +243,23 @@ def test_overview_compact_metadata_and_automation_values_have_one_owner() -> Non
         assert contracts.count(f'payload.automation_summary.{value}') == 1
     assert "'Retained family'" not in estate
     assert "'Output format'" not in estate
+
+
+def test_reporting_landscape_has_independent_scalable_domain_and_artifact_cards() -> None:
+    source = read(OVERVIEW / 'partials' / '_reporting_estate_capability.html')
+    coverage, estate = source.split('aria-labelledby="artifact-estate-title"', 1)
+    assert 'data-reports-overview-block="domain-coverage"' in coverage
+    assert 'data-reports-overview-block="estate-capability"' in estate
+    assert 'sm:grid-cols-2 sm:px-6 xl:grid-cols-3' in coverage
+    assert 'for domain in payload.report_type_coverage.domains' in coverage
+    assert 'for item in domain.items' not in coverage
+    assert 'domain.published_count' in coverage
+    assert 'domain.candidate_count' in coverage
+    assert 'domain.description' in coverage
+    assert 'table_label.status_indicator_label(domain.status' in coverage
+    assert 'lg:grid-cols-2 lg:divide-x' not in source
+    assert 'data-artifact-estate-snapshot' not in coverage
+    assert 'data-artifact-estate-snapshot' in estate
+    assert 'text-base font-semibold leading-6 text-content-primary">Artifact Estate</h2>' in estate
+    assert 'data-report-domain-coverage' not in estate
+    assert 'data-output-contract' in estate

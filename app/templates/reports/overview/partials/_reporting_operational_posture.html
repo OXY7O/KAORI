@@ -1,6 +1,5 @@
 {% import "components/table_label.html" as table_label %}
 {% import "components/operational_callout.html" as operational_callout %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "components/table.html" as table_ui %}
 <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
          aria-labelledby="reporting-operational-posture-title"
@@ -16,12 +15,6 @@
                     <h2 id="reporting-operational-posture-title"
                         class="text-base font-semibold leading-6 text-content-primary">Reporting Operational Posture</h2>
                     {{ table_label.metadata_label(table_label.count_text((payload.reporting_operations|length) + (payload.artifact_statistics[:2]|length), 'Indicator'), icon='layout-grid') }}
-                    {{ info_tip.render('reporting-operational-posture-guide',
-                                       'Reporting Operational Posture',
-                                       'Review runtime dependencies separately from generation demand and resolved completion quality.',
-                                       items=['Storage readiness and worker readiness are independent operational signals.', 'Requests This Month uses UTC; Completion Rate covers all-time resolved requests only.'],
-                                       placement='right',
-                                       variant='guide') }}
                 </div>
                 <p class="mt-1 text-sm leading-6 text-content-secondary">Review worker readiness, recurring automation, storage health, and generation quality before creating or retrieving artifacts.</p>
             </div>
