@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from celery import shared_task
@@ -384,8 +386,9 @@ def _verify_database_candidate(
     try:
         require_candidate_target(revision)
         digest = candidate_digest('report', revision)
-        backend = build_candidate_backend(revision)
-        result = verify_report_storage_backend(backend, 's3', publish_readiness=False, require_readback=True)
+        with TemporaryDirectory(prefix='kaori-report-candidate-ca-') as directory:
+            backend = build_candidate_backend(revision, ca_directory=Path(directory))
+            result = verify_report_storage_backend(backend, 's3', publish_readiness=False, require_readback=True)
         if not result.get('verified') or result.get('readback_verified') is not True:
             raise ReportStorageVerificationIncomplete('Candidate storage verification incomplete.')
         require_candidate_target(revision)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from flask import current_app
@@ -13,7 +14,7 @@ from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile as _profile
 from app.artifact_storage.database_cutover import (
-    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate,
+    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate, materialize_candidate_ca,
 )
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
 from app.extensions.db import db
@@ -144,7 +145,7 @@ def initial_activation_posture(active_backend: object, artifact_summary: object)
     }
 
 
-def build_candidate_backend(revision: str) -> S3ReportStorage:
+def build_candidate_backend(revision: str, *, ca_directory: Path) -> S3ReportStorage:
     """Read one exact row including both encrypted columns in one statement."""
     require_candidate_target(revision)
     row = db.session.execute(
@@ -165,7 +166,8 @@ def build_candidate_backend(revision: str) -> S3ReportStorage:
         bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
         access_key_id=pair.access_key_id, secret_access_key=pair.secret_access_key,
         prefix=row.prefix, force_path_style=row.force_path_style,
-        ca_bundle=current_app.config.get('REPORT_S3_CA_BUNDLE'),
+        ca_bundle=materialize_candidate_ca('report', row, ca_directory),
+        explicit_tls_trust=True,
         connect_timeout_seconds=int(current_app.config.get('REPORT_S3_CONNECT_TIMEOUT_SECONDS', 2) or 2),
         read_timeout_seconds=int(current_app.config.get('REPORT_S3_READ_TIMEOUT_SECONDS', 3) or 3),
         max_attempts=int(current_app.config.get('REPORT_S3_MAX_ATTEMPTS', 1) or 1),

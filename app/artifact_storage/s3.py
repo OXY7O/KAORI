@@ -25,6 +25,7 @@ class S3ArtifactStorage:
         read_timeout_seconds: int = 3,
         max_attempts: int = 1,
         ca_bundle: str | None = None,
+        explicit_tls_trust: bool = False,
     ) -> None:
         if not bucket:
             raise RuntimeError('An S3 bucket is required for S3-compatible artifact storage.')
@@ -45,8 +46,8 @@ class S3ArtifactStorage:
         }
         if endpoint := normalize_optional_string(endpoint_url):
             client_kwargs['endpoint_url'] = endpoint
-        if ca_bundle:
-            client_kwargs['verify'] = ca_bundle
+        if ca_bundle or explicit_tls_trust:
+            client_kwargs['verify'] = ca_bundle or True
 
         normalized_access_key = normalize_optional_string(access_key_id)
         normalized_secret_key = normalize_optional_string(secret_access_key)

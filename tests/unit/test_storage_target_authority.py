@@ -4,6 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from datetime import UTC, datetime, timedelta
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from flask import Flask
 
 from app.artifact_storage import database_cutover as cutover
@@ -19,7 +24,7 @@ def bound_candidate(monkeypatch):
     row = SimpleNamespace(
         revision='a' * 32, endpoint_url='https://storage.example.invalid',
         bucket='report-bucket', region='us-east-1', prefix='reports',
-        force_path_style=True, approved_target_digest=None, verified_target_digest=None,
+        force_path_style=True, approved_target_digest=None, approved_ca_bundle=None, verified_target_digest=None,
     )
     session = Mock()
     session.execute.return_value.all.return_value = []
@@ -129,4 +134,68 @@ def test_unbound_legacy_cannot_reuse_peer_committed_destination(bound_candidate)
     )
     session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
     with app.app_context(), pytest.raises(ValueError, match='independent'):
+        cutover.candidate_qualification_digest('report', row)
+
+
+@pytest.fixture
+def public_ca_pem():
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'KAORI Synthetic Test CA')])
+    now = datetime.now(UTC)
+    return (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+    )
+
+
+def test_private_ca_custody_survives_legacy_file_removal(bound_candidate, tmp_path, public_ca_pem):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'legacy-ca.pem'
+    ca.write_bytes(public_ca_pem)
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_CA_BUNDLE=str(ca),
+    )
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision)
+        assert row.approved_ca_bundle == public_ca_pem
+        proof = row.approved_target_digest
+        app.config.pop('REPORT_S3_CA_BUNDLE')
+        ca.unlink()
+        assert cutover.candidate_qualification_digest('report', row) == proof
+        worker = tmp_path / 'worker'
+        worker.mkdir()
+        path = cutover.materialize_candidate_ca('report', row, worker)
+        assert path == str(worker / 'storage-ca.pem')
+        assert (worker / 'storage-ca.pem').read_bytes() == public_ca_pem
+        assert (worker / 'storage-ca.pem').stat().st_mode & 0o777 == 0o600
+        assert cutover.qualification_digest('report', row) != proof
+
+
+def test_legacy_ca_backfill_denies_mixed_pem(bound_candidate, tmp_path, public_ca_pem):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'mixed.pem'
+    ca.write_bytes(public_ca_pem + b'-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n')
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_CA_BUNDLE=str(ca),
+    )
+    with app.app_context(), pytest.raises(ValueError, match='only PEM certificates'):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None and row.approved_ca_bundle is None
+
+
+def test_committed_ca_does_not_accept_conflicting_legacy_material(bound_candidate, tmp_path, public_ca_pem):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'changed.pem'
+    ca.write_bytes(b'other trust')
+    row.approved_ca_bundle = public_ca_pem
+    row.approved_target_digest = cutover._profile_digest('report', row, cutover._trust_digest(public_ca_pem))
+    app.config['REPORT_S3_CA_BUNDLE'] = str(ca)
+    with app.app_context(), pytest.raises(ValueError, match='differs'):
         cutover.candidate_qualification_digest('report', row)
