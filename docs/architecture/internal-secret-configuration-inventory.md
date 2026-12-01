@@ -1,6 +1,6 @@
 # Internal Secret Store configuration inventory (#5206)
 
-> **Target direction (#5723):** the [consolidated bootstrap architecture](internal-secret-configuration-bootstrap.md#native-first-target-architecture) selects native OpenBao Auto-Auth/Proxy and UI-owned credentials. The historical names-only inventory below is not an effective runtime inventory; retain independent bootstrap roots, declarative deployment settings, PostgreSQL non-secret state and exact KV references. Do not extend custom token lifecycle or planned per-instance enrollment before successor qualification. Existing runtime authority is unchanged.
+> **Refined target direction (#5723):** see the [canonical configuration ownership architecture](internal-secret-configuration-bootstrap.md#native-first-target-architecture). PostgreSQL with the existing encrypted credential boundary is the default for static application credentials, including LDAP/SSO and independent Report/Archive S3 pairs. OpenBao retains platform startup material and governed Secrets & PKI/automation authority. This names-only inventory is historical; current runtime source remains unchanged until qualified migration.
 
 Status: **names-only design proposal**. Baseline `kaori/staging@39d865eacd26b156400ae48159d6b48b451bd373`.
 This inventory records assignments declared in tracked example files, not
