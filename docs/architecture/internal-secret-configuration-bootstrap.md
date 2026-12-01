@@ -737,6 +737,39 @@ must require fresh committed strong verification and matching Redis
 evidence before admitting writers. No governed deployment fence is
 removed in this increment.
 
+### Consolidated Report database and artifact recovery (#5810)
+
+Run the existing four-image disposable qualification command once.
+The fixture now creates a fifth container, an independent fresh
+PostgreSQL 16 target with a different synthetic database password.
+After forward, retained-reader and recurrent-profile readiness checks,
+all fixture workers and broker messages must be drained. A private
+archive of the synthetic Local artifact tree and recovery handoff
+remain inside the disposable application tmpfs. The host runner uses
+the pinned PostgreSQL 16 image's pg_dump and pg_restore, verifies
+the recovery database is empty, restores the custom-format dump
+transactionally, and stops the source PostgreSQL container before
+running a fresh application process.
+
+The recovery process selects the independent restored database,
+original exact credential revision, original synthetic encryption
+keyring and a distinct Local artifact root restored from the archive.
+It must recover the committed proof and exact Local/S3 report references,
+read all historical bytes, write a new Local artifact and deny the
+wrong keyring while preserving Local reads. The same external fixture
+S3 bucket remains available; the fixture removes only its own synthetic
+objects after validation. No dump, key or raw provider output is printed.
+
+The four additional markers are RECOVERY_LOCAL_CHECKPOINT,
+RECOVERY_POSTGRES_RESTORE, RECOVERY_RETAINED_READER and
+RECOVERY_WRONG_KEYRING_DENIED. Together with the 22 readiness/broker
+markers, the expected consolidated result is 26/26 PASS. A PASS is
+bounded Report credential and artifact recovery using a separate
+database container and restored Local directory, not off-host custody,
+OpenBao paired native checkpoint recovery, full server profile
+replacement, production ACL or deployment admission. The governed
+database-selector fence remains intact.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.
