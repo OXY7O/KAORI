@@ -126,6 +126,14 @@ def require_initial_denial(revision: str, reason: str) -> None:
         raise ValueError('Initial activation unexpectedly qualified')
 
 
+def clear_ambient_provider_environment() -> None:
+    for key in tuple(os.environ):
+        if key.startswith('AWS_') or key.lower() in {
+            'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'boto_config',
+        }:
+            os.environ.pop(key, None)
+
+
 def main() -> None:
     stage = 'FIXTURE_INPUT'
     try:
@@ -135,11 +143,7 @@ def main() -> None:
         os.umask(0o077)
         require(all(isinstance(v, str) and v.isalnum() and 16 <= len(v) <= 64 for v in inputs.values()))
         inputs['encryption_key'] = Fernet.generate_key().decode('ascii')
-        for key in tuple(os.environ):
-            if key.startswith('AWS_') or key.lower() in {
-                'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'boto_config',
-            }:
-                os.environ.pop(key, None)
+        clear_ambient_provider_environment()
         require((ROOT / 'ca.crt').is_file())
         stage = 'REAL_PROVIDER_SETUP'
         client = boto3.client(
@@ -336,6 +340,7 @@ def recover() -> None:
     stage = 'RECOVERY_RETAINED_READER'
     try:
         os.umask(0o077)
+        clear_ambient_provider_environment()
         handoff = json.loads((ROOT / 'recovery-handoff.json').read_text(encoding='utf-8'))
         inputs, revision, proof = handoff['inputs'], handoff['revision'], handoff['proof']
         artifacts = [(uri, bytes.fromhex(payload)) for uri, payload in handoff['artifacts']]
