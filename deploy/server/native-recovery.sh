@@ -46,6 +46,9 @@ capture_native_checkpoint() {
   verify_container_identity
   observe || fail 'provider unavailable'
   verify_all
+  if [[ "$report_active" = true ]]; then
+    confirm 'Confirm independent original Report reader identity and S3 CA custody, external S3 artifact protection and fenced external writers'
+  fi
   confirm 'Capture paired checkpoint and stop source; external writers fenced, independent custody ready'
   version_refs
   # Verify exact native material, not merely local selector syntax.
@@ -109,6 +112,9 @@ validate_native_checkpoint() {
   [[ "$source_project" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ && "$source_project" != "$project" &&
      "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
     fail 'invalid or same-target recovery'
+  if [[ "$report_active" = true ]]; then
+    [[ "$(grep -c "^KAORI_REPORT_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'recovered Report profile cluster differs from checkpoint'
+  fi
   version_refs
   [[ "$(printf '%s\n' "${refs[@]}")" = "$(cat "$checkpoint/startup-versions")" ]] || fail 'exact version selectors differ'
   validate_instance_archive "$checkpoint/instance.tar"

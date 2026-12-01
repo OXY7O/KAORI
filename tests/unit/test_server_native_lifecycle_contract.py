@@ -9,7 +9,7 @@ def test_native_install_keeps_pending_before_mutation_and_no_active_release():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
     assert install.index('record "$pending"') < install.index('up -d')
-    for token in ('native-db-roles', 'native-storage prepare', 'operator init', 'native-startup-provision',
+    for token in ('native-db-roles', 'native-storage prepare', 'initialize_native_provider', 'native-startup-provision',
                   'migrate', 'db-bootstrap-admin', 'db-verify', 'bootstrap-secret-store --apply', 'verify_all'):
         assert token in install
     assert install.index('verify_all') < install.index('record "$qualified"') < install.index('rm -- "$pending"')

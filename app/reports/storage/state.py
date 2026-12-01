@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import logging
 from datetime import UTC, datetime
@@ -74,6 +75,8 @@ def get_storage_config_fingerprint(backend_name: str) -> str:
             'REPORT_S3_CREDENTIAL_SOURCE', 'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION',
             'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE', 'REPORT_S3_CA_BUNDLE',
         )))
+    if normalized == 's3' and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
+        parts = (*parts, os.getenv('KAORI_REPORT_NATIVE_S3_CA', ''))
     digest = hashlib.sha256('\x1f'.join(parts).encode('utf-8')).hexdigest()
     return digest[:16]
 

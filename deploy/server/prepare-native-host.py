@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -140,6 +141,41 @@ CHECKPOINT_FILES = (
 )
 
 
+REPORT_READERS = ('web.secret-id', 'maintenance-worker.secret-id', 'reports-worker.secret-id')
+
+
+def report_recovery_custody(custody: Path, checkpoint: Path, application: str) -> dict[str, bytes]:
+    """Import only independent original signing identity custody, not new keys."""
+    active = application.splitlines().count('KAORI_REPORT_NATIVE_ACTIVE=true') == 1
+    expected = {'app.env', 'postgres-runtime.input', 'redis.env'}
+    if active:
+        expected.add('report-active')
+    require(set(p.name for p in custody.iterdir()) == expected, 'Unexpected independent custody file set')
+    if not active:
+        require('REPORT_STORAGE_BACKEND=s3' not in application.splitlines(),
+                'Unadmitted active Report profile in recovery')
+        return {}
+    readers = custody / 'report-active'
+    canonical(readers)
+    info = readers.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
+            'Private independent Report reader custody required')
+    names = set(p.name for p in readers.iterdir())
+    require(names in (set(REPORT_READERS), set(REPORT_READERS) | {'s3-ca.crt'}),
+            'Unexpected Report custody file set')
+    # The checkpoint app-config hash binds the original public identities and
+    # exact KV selectors. The original PEM files must be independently supplied.
+    result = run(sys.executable, str(ROOT / 'deploy/server/report-candidate-settings.py'),
+                 'active-authority', str(custody / 'app.env'), str(readers),
+                 str(readers / 's3-ca.crt'), '0')
+    authority = json.loads(result)
+    require(authority.get('cluster_id') == source_file(checkpoint / 'cluster-id', private=True).decode().strip(),
+            'Report reader custody cluster differs from checkpoint')
+    materials = {name: source_file(readers / name, private=name != 's3-ca.crt') for name in names}
+    materials['intent.json'] = (result + '\n').encode()
+    return materials
+
+
 def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
     """Read independent custody before creating target roots. No provider writes."""
     checkpoint = Path(args.checkpoint)
@@ -151,8 +187,6 @@ def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
                 stat.S_IMODE(info.st_mode) == 0o700, 'Private checkpoint/custody directory required')
     require(set(p.name for p in checkpoint.iterdir()) == set(CHECKPOINT_FILES) | {'SHA256SUMS'},
             'Unexpected checkpoint file set')
-    require(set(p.name for p in custody.iterdir()) == {'app.env', 'postgres-runtime.input', 'redis.env'},
-            'Unexpected independent custody file set')
     hashes = []
     for name in CHECKPOINT_FILES:
         path = checkpoint / name
@@ -249,8 +283,10 @@ def prepare(args: argparse.Namespace) -> None:
     require(not recovering or bool(args.checkpoint and args.custody_dir),
             'Recovery requires both checkpoint and independent custody')
     recovery_hash = ''
+    report_materials: dict[str, bytes] = {}
     if recovering:
         application, runtime, redis, recovery_hash = recovery_inputs(args)
+        report_materials = report_recovery_custody(Path(args.custody_dir), Path(args.checkpoint), application)
     else:
         application = app_config(args.hostname, args.admin_email)
         runtime, redis = (secrets.token_hex(32) for _ in range(2))
@@ -294,6 +330,18 @@ def prepare(args: argparse.Namespace) -> None:
     write(cfg / 'secret-store/openbao.hcl',
           (ROOT / 'deploy/server/secret-store/openbao.hcl.example').read_bytes(), bao_owner)
     write(cfg / 'app.env', application)
+    if report_materials:
+        directory(cfg / 'report-candidate')
+        directory(cfg / 'report-active', 0o755)
+        for name in REPORT_READERS:
+            write(cfg / 'report-candidate' / name, report_materials[name], app_owner)
+        for name in ('intent.json', 's3-ca.crt'):
+            if name in report_materials:
+                write(cfg / 'report-active' / name, report_materials[name], mode=0o644)
+        # Re-prove exact original identity after delivery, before any service start.
+        run(sys.executable, str(ROOT / 'deploy/server/report-candidate-settings.py'),
+            'active-verify', str(cfg / 'app.env'), str(cfg / 'report-candidate'),
+            str(cfg / 'report-active/s3-ca.crt'), str(app_owner[0]), str(cfg / 'report-active/intent.json'))
     write(cfg / 'native-startup.env', native)
     values = {
         'KAORI_SERVER_SECRET_MODE': 'native-candidate',

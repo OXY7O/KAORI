@@ -256,7 +256,6 @@ verify_all() {
   verify_active_report_consumers verify-runtime
 }
 check_virgin() {
-  [[ "$report_active" = false ]] || fail 'virgin install must use Local Report profile'
   [[ ! -e "$pending" && ! -L "$pending" && ! -e "$qualified" && ! -L "$qualified" ]] ||
     fail 'existing qualification or partial attempt; no automatic replay'
   [[ "${KAORI_BUNDLED_FRESH_BOOTSTRAP:-}" = true && "${KAORI_BUNDLED_SCHEMA_CUTOVER:-false}" = false ]] ||
@@ -315,6 +314,7 @@ case "$action" in
   --native-rollback) restore_native_checkpoint ;;
   --native-stop-failed-upgrade) stop_failed_native_upgrade ;;
   --native-install)
+    [[ "$report_active" = false ]] || fail 'virgin install must use Local Report profile'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'

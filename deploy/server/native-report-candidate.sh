@@ -203,7 +203,7 @@ activate_native_report() {
   # after S3 artifacts exist. Record pending before touching runtime state.
   (set -o noclobber; cat "$KAORI_APP_ENV_FILE" > "$previous") || fail 'previous profile custody failed'
   record "$pending_report" "$binding $cluster $candidate_hash $delivery"
-  trap 'echo "Report activation incomplete; preserve pending state, original profile and storage. Never automatically replay or switch to Local." >&2' ERR
+  trap 'rc=$?; if [[ $rc != 0 ]]; then echo "Report activation incomplete; preserve pending state, original profile and storage. Never automatically replay or switch to Local." >&2; fi' EXIT
   local old_cluster="$cluster" old_ids
   old_ids="$(for service in "${infrastructure[@]}"; do "${compose[@]}" ps -a -q "$service"; done)"
   drain
@@ -232,5 +232,6 @@ activate_native_report() {
   mv -T -- "$committed" "$qualified"
   record "$KAORI_STATE_DIR/report-activation-committed" "$binding $cluster"
   rm -- "$pending_report"
+  trap - EXIT
   echo 'NATIVE_REPORT_ACTIVATION=PASS; actual consumer probes complete; functional human UAT and independent recovery remain required'
 }
