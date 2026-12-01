@@ -24,9 +24,11 @@ def test_allocation_tabs_follow_membership_query_backed_navigation_standard() ->
     assert 'tenant-capacity-allocation-tabs' in workspace
     assert 'hx-select="#tenant-capacity-allocation-tabs"' in workspace
     assert "active_allocation_view == 'budget'" in workspace
-    assert "('overview', 'Tenant Allocation Overview'" in workspace
+    assert "('policy', 'Capacity Policy'" in workspace
     assert "('budget', 'Allocation Budget'" in workspace
-    assert '_tenant_allocation_overview.html' in workspace
+    assert workspace.index('_tenant_allocation_overview.html') < workspace.index('workspace_tabs.render_query_tabs(')
+    assert "('policy', 'Capacity Policy'" in workspace
+    assert "table_label.count_text(capacity_pagination.total_items, 'Cluster')" in workspace
     assert '_allocation_budget_registry.html' in workspace
     assert workspace.count('data-tenant-capacity-policy-form') == 1
 
@@ -68,7 +70,7 @@ def test_budget_cluster_registry_expands_reusable_resource_evidence() -> None:
     assert "bar.key == 'storage_bytes'" in detail
     assert 'No Matching Clusters' in registry
     assert 'hx-post' not in registry + detail
-    assert 'name="allocation_view" value="overview"' in overview
+    assert 'name="allocation_view" value="{{ active_allocation_view }}"' in overview
 
 
 def test_budget_how_it_works_uses_existing_native_dialog_beside_contributions() -> None:
@@ -117,7 +119,7 @@ def test_budget_filters_are_server_backed_and_preserved_in_pagination() -> None:
     assert "context['capacity_state_options']" in capacity
     assert "context['capacity_evidence_options']" in capacity
     assert "context['active_allocation_view'] = allocation_view" in capacity
-    assert "allocation_view not in {'overview', 'budget'}" in capacity
+    assert "allocation_view not in {'policy', 'budget'}" in capacity
     assert "capacity_resource not in {'', 'cpu', 'memory_bytes', 'pods', 'storage_bytes'}" in capacity
     assert 'name="allocation_view" value="budget"' in registry
     assert 'name="allocation_cluster_id"' in registry
@@ -126,7 +128,7 @@ def test_budget_filters_are_server_backed_and_preserved_in_pagination() -> None:
     assert "per_page_param='capacity_per_page'" in registry
     assert 'capacity_items, capacity_pagination = paginate_sequence(' in capacity
     assert "capacity_rows = [item for item in capacity_rows if item['state'] == capacity_state]" in capacity
-    assert "allocation_view == 'overview' and selected is not None" in capacity
+    assert "selected is not None" in capacity
     assert "page=args.get('capacity_page', 1, type=int) or 1" in capacity
     assert "per_page=args.get('capacity_per_page', 5, type=int) or 5" in capacity
 

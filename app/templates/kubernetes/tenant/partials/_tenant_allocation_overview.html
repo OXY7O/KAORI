@@ -22,6 +22,9 @@
                     <div class="flex min-h-6 flex-wrap items-center gap-1.5">
                         <h2 id="tenant-allocation-overview-heading"
                             class="text-base font-semibold text-content-primary">Tenant Allocation Overview</h2>
+                        {% if allocation_overview %}
+                            {{ table_label.metadata_label(table_label.count_text(allocation_overview.bars|length, 'Indicator'), icon='layout-grid') }}
+                        {% endif %}
                         {{ info_tip.render('tenant-allocation-overview-guide',
                                                 'Tenant Allocation Overview Guide',
                                                 'Review committed request commitments separately from provider capacity and workload utilization.',
@@ -43,19 +46,24 @@
                   action="{{ url_for('tenant.resource_profiles') }}"
                   hx-get="{{ url_for('tenant.resource_profiles') }}"
                   hx-trigger="change"
-                  hx-target="#{{ overview_id }}"
-                  hx-select="#{{ overview_id }}"
+                  hx-target="#resource-profile-workspace"
+                  hx-select="#resource-profile-workspace"
                   hx-swap="outerHTML"
                   hx-push-url="true"
                   hx-indicator="#{{ overview_loading_id }}"
                   hx-sync="this:replace"
                   class="flex w-full flex-wrap items-end gap-2 sm:w-auto">
                 <input type="hidden" name="view" value="capacity">
-                <input type="hidden" name="allocation_view" value="overview">
-                {% if capacity_filters.search %}
-                    <input type="hidden"
-                           name="capacity_search"
-                           value="{{ capacity_filters.search }}">
+                <input type="hidden" name="allocation_view" value="{{ active_allocation_view }}">
+                {% for field in ('search', 'environment', 'state', 'evidence', 'resource') %}
+                    {% if capacity_filters[field] %}
+                        <input type="hidden" name="capacity_{{ field }}" value="{{ capacity_filters[field] }}">
+                    {% endif %}
+                {% endfor %}
+                <input type="hidden" name="capacity_page" value="{{ capacity_pagination.page }}">
+                <input type="hidden" name="capacity_per_page" value="{{ capacity_pagination.per_page }}">
+                {% if allocation_search %}
+                    <input type="hidden" name="allocation_search" value="{{ allocation_search }}">
                 {% endif %}
                 <label class="min-w-[12rem] flex-1 sm:flex-initial">
                     <span class="{{ table_ui.filter_label_classes() }}">Cluster</span>
@@ -445,7 +453,7 @@
                                   role="search"
                                   class="w-full">
                                 <input type="hidden" name="view" value="capacity">
-                                <input type="hidden" name="allocation_view" value="overview">
+                                <input type="hidden" name="allocation_view" value="{{ active_allocation_view }}">
                                 <input type="hidden"
                                        name="allocation_cluster_id"
                                        value="{{ allocation_cluster_id }}">

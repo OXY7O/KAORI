@@ -1101,3 +1101,7 @@ working deep-link. A blocked/replayed approval must produce no new receipts;
 a third eligible reviewer must see the previous request resolved, not a second
 approval. Verify mobile, dark mode and permission scope. This increment remains
 pending Dev Container verification and official CI/CD admission remains HOLD.
+
+### Tenant workspace presentation refinement (#5841)
+
+Tenant Estate by Cluster uses its paginated total followed by the canonical Guide. Membership and group tabs use their already-loaded registry totals. Access Grant count is available in every access view; provider inspection counts are rendered only for the selected provider because its committed evidence is loaded on demand. Zero is not substituted for unavailable evidence. Adoption Preflight retains the exact provider blocker and fail-closed confirmation controls while separating the warning summary, next step and technical reason; identical control reasons reference the existing disclosure. Capacity Governance now displays Tenant Allocation Overview above Capacity Policy and Allocation Budget tabs. Legacy `allocation_view=overview` URLs open the policy tab with persistent overview. The selected-cluster overview and contributions remain projected from committed evidence on both capacity tabs, and changing the overview cluster refreshes the enclosing workspace while retaining budget filters. No provider mutations or admission logic changes.
