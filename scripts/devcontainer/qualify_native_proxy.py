@@ -156,6 +156,11 @@ def proxy_accessor_matches(data: dict, accessor: str) -> bool:
     return visible is None or visible == '' or visible == accessor
 
 
+def interrupted_replacement_denied(returncode: int, stderr: bytes) -> bool:
+    """Require an HTTP failure, not an unrelated CLI or transport error."""
+    return returncode != 0 and re.search(rb'Code:\s*(400|403|500|503)\b', stderr) is not None
+
+
 def diagnostic_codes(raw: bytes) -> tuple[str, ...]:
     """Only fixed classifications; never forward provider logs or response data."""
     lower = raw.lower()
@@ -208,7 +213,7 @@ def main() -> int:
                        'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE BAO_CLIENT_CERT BAO_CLIENT_KEY; '
                        f'export BAO_CACERT={PRIVATE}/ca.crt; export BAO_MAX_RETRIES=0; ')
             if certificate:
-                require(certificate in ('reader', 'wrong', 'replacement') and not proxy, stage)
+                require(certificate in ('reader', 'wrong') and not proxy, stage)
                 command += f'export BAO_CLIENT_CERT={PRIVATE}/{certificate}.crt BAO_CLIENT_KEY={PRIVATE}/{certificate}.key; '
             return run(['docker', 'exec', '-i', cid, '/bin/sh', '-ec', command + 'exec bao "$@"',
                         'fixture', address, *args], token.encode('ascii') + b'\n' + payload)
@@ -375,8 +380,7 @@ def main() -> int:
         stage = 'CERTIFICATE_REPLACEMENT_FAIL_CLOSED'
         result = bao(['read', '-format=json', 'fixture/data/allowed'], proxy=True)
         last_error = result.stderr
-        require(result.returncode != 0 and re.search(rb'Code:\\s*(400|403|500|503)\\b',
-                                                    result.stderr) is not None, stage)
+        require(interrupted_replacement_denied(result.returncode, result.stderr), stage)
         require(operator_accessors() == baseline, stage)
         exited = run(['docker', 'exec', cid, 'test', '-f', f'{PRIVATE}/proxy.exit'])
         require(exited.returncode != 0, stage)
