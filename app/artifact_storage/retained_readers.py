@@ -21,11 +21,10 @@ from flask import current_app
 from sqlalchemy import or_, select
 
 from app.artifact_storage.database_cutover import (
-    _qualified_pair,
-    materialize_candidate_ca,
     qualification_digest,
     require_verified_committed_generation,
 )
+from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
@@ -174,22 +173,11 @@ def _read_digest(backend: S3ArtifactStorage, key: str, size: int) -> str:
 
 @contextmanager
 def _candidate_reader(domain: str, revision: str, directory: Path) -> Iterator[S3ArtifactStorage]:
-    row = require_verified_committed_generation(domain, revision, secrets=True)
-    access_key, secret_key = _qualified_pair(domain, row)
-    if not access_key or not secret_key:
-        raise _deny()
-    backend = S3ArtifactStorage(
-        bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
-        prefix=row.prefix, force_path_style=row.force_path_style,
-        access_key_id=access_key, secret_access_key=secret_key,
-        cache_dir=directory / 'candidate-cache',
-        ca_bundle=materialize_candidate_ca(domain, row, directory),
-        explicit_tls_trust=True,
-    )
-    try:
+    # Preserve the candidate/deployment fence during migration preflight.
+    # The shared committed adapter additionally requires complete stored CA custody.
+    require_verified_committed_generation(domain, revision)
+    with open_committed_s3(domain, revision, cache_root=directory / 'candidate-cache') as backend:
         yield backend
-    finally:
-        backend.client.close()
 
 
 def _legacy_report_reader(row: Any, directory: Path) -> S3ArtifactStorage:

@@ -14,6 +14,7 @@ from flask import current_app
 from sqlalchemy import select, text
 from sqlalchemy.orm import undefer
 
+from app.artifact_storage.candidate_profile import validate_candidate_profile
 from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
@@ -415,3 +416,57 @@ def require_verified_committed_generation(domain: str, revision: str, *, secrets
         ):
             raise ValueError('Committed storage generation changed.')
     return row
+
+
+def custodied_generation_digest(domain: str, row: Any) -> str:
+    """Qualify stored target and TLS material without legacy own-domain selectors.
+
+    This proves a generation, not that the generation is authorized for
+    current writes or for a particular historical artifact.
+    """
+    if domain not in _MODELS or not _REVISION.fullmatch(row.revision):
+        raise ValueError('Unqualified storage generation.')
+    if os.getenv('AWS_CA_BUNDLE'):
+        raise ValueError('Unexpected ambient AWS trust configuration.')
+    profile = {
+        'endpoint_url': row.endpoint_url, 'bucket': row.bucket, 'region': row.region,
+        'prefix': row.prefix, 'force_path_style': row.force_path_style,
+    }
+    if type(row.force_path_style) is not bool or validate_candidate_profile({
+        **profile, 'force_path_style': 'true' if row.force_path_style else 'false',
+    }) != profile:
+        raise ValueError('Unqualified committed storage profile.')
+    material = row.approved_ca_bundle
+    if material is not None:
+        _validate_ca_material(material)
+    digest = _profile_digest(domain, row, _trust_digest(material))
+    if row.approved_target_digest != digest or row.verified_target_digest != digest:
+        raise ValueError('Committed storage generation or CA custody is unqualified.')
+    _require_independent_committed_target(domain, row)
+    return digest
+
+
+def require_custodied_generation(domain: str, revision: str, *, secrets: bool = False) -> Any:
+    """Resolve an exact independently custodied generation, never the latest."""
+    if domain not in _MODELS:
+        raise ValueError('Unsupported storage domain.')
+    row = _row(domain, revision)
+    digest = custodied_generation_digest(domain, row)
+    if secrets:
+        row = _row(domain, revision, secrets=True)
+        if custodied_generation_digest(domain, row) != digest:
+            raise ValueError('Committed storage generation changed.')
+    return row
+
+
+def materialize_custodied_ca(domain: str, row: Any, directory: Path) -> str | None:
+    """Materialize stored public CA only; never use a legacy file fallback."""
+    custodied_generation_digest(domain, row)
+    material = row.approved_ca_bundle
+    if material is None:
+        return None
+    path = directory / 'storage-ca.pem'
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(material)
+    return str(path)

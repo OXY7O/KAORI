@@ -26,6 +26,7 @@ class S3ArtifactStorage:
         max_attempts: int = 1,
         ca_bundle: str | None = None,
         explicit_tls_trust: bool = False,
+        strict_profile: bool = False,
     ) -> None:
         if not bucket:
             raise RuntimeError('An S3 bucket is required for S3-compatible artifact storage.')
@@ -51,6 +52,12 @@ class S3ArtifactStorage:
 
         normalized_access_key = normalize_optional_string(access_key_id)
         normalized_secret_key = normalize_optional_string(secret_access_key)
+        if strict_profile and (
+            not normalized_access_key or not normalized_secret_key
+            or not endpoint_url or not endpoint_url.startswith('https://')
+            or not explicit_tls_trust
+        ):
+            raise ValueError('Committed S3 profile requires explicit credentials and TLS.')
         if normalized_access_key and normalized_secret_key:
             client_kwargs['aws_access_key_id'] = normalized_access_key
             client_kwargs['aws_secret_access_key'] = normalized_secret_key
@@ -63,8 +70,8 @@ class S3ArtifactStorage:
                 'mode': 'standard',
             },
         }
-        if force_path_style:
-            config_kwargs['s3'] = {'addressing_style': 'path'}
+        if force_path_style or strict_profile:
+            config_kwargs['s3'] = {'addressing_style': 'path' if force_path_style else 'virtual'}
         client_kwargs['config'] = BotoCoreConfig(**config_kwargs)
 
         self.client = boto3.client('s3', **client_kwargs)
