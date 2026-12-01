@@ -162,3 +162,35 @@ def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(
             assert f'&lt;raw_{index}&gt;' in html
             assert f'Support {index}' in html
             assert f'<raw_{index}>' not in html
+
+
+@pytest.mark.parametrize(
+    ('layout', 'preview_index', 'expected_preview'),
+    [
+        ('default', 1, False),
+        ('unified', 1, False),
+        ('target-wide', 1, False),
+        ('balanced', None, False),
+        ('balanced', 1, True),
+    ],
+)
+def test_summary_preview_is_opt_in_and_preserves_legacy_variants(
+    layout: str, preview_index: int | None, expected_preview: bool
+) -> None:
+    environment = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    macro = environment.get_template('components/details/_detail_content.html').module.summary_strip
+    metrics = [
+        ('Actor', 'KAORI System', 'System Runtime'),
+        ('Target', 'Long <target> ' + 'x' * 180, 'Security Control'),
+        ('Recorded', '2026-12-01', 'Recorded'),
+        ('Evidence', 'Activity Register', 'Notification-backed'),
+    ]
+    html = macro(metrics, layout=layout, pinned=False, preview_index=preview_index)
+    assert ('line-clamp-1' in html) is expected_preview
+    assert ('xl:col-span-2' in html) is (layout == 'target-wide')
+    assert ('lg:col-span-2' in html) is (layout == 'unified')
+    assert 'Long &lt;target&gt; ' + 'x' * 180 in html
+    assert '<target>' not in html
