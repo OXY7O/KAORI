@@ -561,3 +561,36 @@ existing lifecycle lock and initial enrollment/exceptional recovery
 boundary. No routine operator interaction is acceptable in the
 eventual successful path. No live mutation or executable checks in
 this increment; consolidated staging validation remains deferred.
+
+### Disposable native JWT qualification (#5605 / #5606)
+
+Run the explicit provider-native fixture from a trusted Docker host with
+Python 3 and OpenSSL, not from an application worker or a mounted Docker
+socket. Use the already qualified local image digest from
+[IMAGE_QUALIFICATION.md](IMAGE_QUALIFICATION.md); the probe never pulls
+an image, connects to an existing deployment, or consumes its secrets.
+
+```bash
+python3 scripts/devcontainer/qualify_runtime_workload_native.py
+```
+
+The fixture creates a fresh non-root OpenBao 2.7.3 container with no
+network, no published ports, in-memory storage, and synthetic private
+keys and root material. It uses loopback HTTP **only** inside that isolated
+fixture; this does not qualify the real HTTPS/PostgreSQL deployment.
+It exercises native JWT enrollment with exact candidate assertion claims,
+batch token lookup, denial of wrong signing key/cluster/expired assertion,
+cross-scope issue and issuer destruction denial, native issuance/accessor
+metadata readback, and fresh login after actual 300-second token expiry.
+Only bounded result labels are printed; no secret values. The fixture
+removes only its own container and temporary synthetic key directory.
+No routine operator credentials are required.
+
+This is a native provider compatibility UAT, not the application
+implementation test suite. It does not qualify real key custody,
+retirement, Docker directory topology, deployment TLS, persistent
+recovery, actual consumer operation, or the integrated lifecycle. A PASS
+must be reviewed and attached to #5605/#5606 before further activation.
+A FAIL remains a blocker; do not bypass restrictions or retry on the
+primary provider. The qualification harness itself is pending execution;
+no native evidence is claimed by the source change.
