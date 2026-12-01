@@ -49,6 +49,9 @@ capture_native_checkpoint() {
   if [[ "$report_active" = true ]]; then
     confirm 'Confirm independent original Report reader identity and S3 CA custody, external S3 artifact protection and fenced external writers'
   fi
+  if [[ "$archive_active" = true ]]; then
+    confirm 'Confirm independent original Archive reader identity and S3 CA custody, external Archive artifact protection and fenced external writers'
+  fi
   confirm 'Capture paired checkpoint and stop source; external writers fenced, independent custody ready'
   version_refs
   # Verify exact native material, not merely local selector syntax.
@@ -115,6 +118,9 @@ validate_native_checkpoint() {
   if [[ "$report_active" = true ]]; then
     [[ "$(grep -c "^KAORI_REPORT_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'recovered Report profile cluster differs from checkpoint'
   fi
+  if [[ "$archive_active" = true ]]; then
+    [[ "$(grep -c "^KAORI_ARCHIVE_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'recovered Archive profile cluster differs from checkpoint'
+  fi
   version_refs
   [[ "$(printf '%s\n' "${refs[@]}")" = "$(cat "$checkpoint/startup-versions")" ]] || fail 'exact version selectors differ'
   validate_instance_archive "$checkpoint/instance.tar"
@@ -129,6 +135,10 @@ validate_native_checkpoint() {
     fail 'same-host source state and lock required'
   exec 9<>"$source_state/native-lifecycle.lock"
   flock -n 9 || fail 'source lifecycle is active'
+  for transition in report archive; do
+    [[ ! -e "$source_state/$transition-activation-pending" && ! -L "$source_state/$transition-activation-pending" ]] ||
+      fail 'source has an incomplete storage activation; independent inspection required'
+  done
   # Ordinary recovery requires a still-current stopped source. Rollback binds
   # the explicitly retained pre-upgrade receipt, even after the new source was admitted.
   source_receipt="$source_state/native-qualified"

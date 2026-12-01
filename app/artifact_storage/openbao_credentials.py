@@ -19,17 +19,19 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     OpenBaoClient,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
-from app.integrations.secrets_management.secrets_pki.providers.openbao.service import REGISTRATION_JWT_MOUNT, local_provider_enabled
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    acquire_reader_token, reader_role,
-)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
     protected_secret_id,
     read_exact_material,
     registered_target,
     runtime_token,
 )
-
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    acquire_reader_token, reader_role,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+    REGISTRATION_JWT_MOUNT,
+    local_provider_enabled,
+)
 from app.models.openbao import OpenBaoInstance
 from app.security.authority_files import read_authority_file
 

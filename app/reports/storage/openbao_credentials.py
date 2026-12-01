@@ -121,7 +121,8 @@ def active_reader_fingerprint(row: OpenBaoInstance) -> str:
         if (os.getenv('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true'
                 or os.getenv('KAORI_ARCHIVE_NATIVE_CLUSTER_ID') != row.cluster_id
                 or os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE') != 'openbao'
-                or current_app.config.get('ARCHIVE_S3_BUCKET') in ('', settings['REPORT_S3_BUCKET'])
+                or not current_app.config.get('ARCHIVE_S3_BUCKET')
+                or current_app.config.get('ARCHIVE_S3_BUCKET') == settings['REPORT_S3_BUCKET']
                 or set(readers.values()) & {os.getenv('KAORI_ARCHIVE_NATIVE_' + name + '_PUBLIC_SHA256')
                                             for name in ('WEB', 'MAINTENANCE_WORKER')}):
             raise _deny()

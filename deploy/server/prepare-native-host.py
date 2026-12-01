@@ -141,39 +141,50 @@ CHECKPOINT_FILES = (
 )
 
 
-REPORT_READERS = ('web.secret-id', 'maintenance-worker.secret-id', 'reports-worker.secret-id')
+STORAGE_READERS = {
+    'report': ('web.secret-id', 'maintenance-worker.secret-id', 'reports-worker.secret-id'),
+    'archive': ('web.secret-id', 'maintenance-worker.secret-id'),
+}
 
 
-def report_recovery_custody(custody: Path, checkpoint: Path, application: str) -> dict[str, bytes]:
-    """Import only independent original signing identity custody, not new keys."""
-    active = application.splitlines().count('KAORI_REPORT_NATIVE_ACTIVE=true') == 1
+def storage_recovery_custody(custody: Path, checkpoint: Path, application: str) -> dict[str, dict[str, bytes]]:
+    """Validate original independent reader identity custody before any target write."""
+    lines = application.splitlines()
     expected = {'app.env', 'postgres-runtime.input', 'redis.env'}
-    if active:
-        expected.add('report-active')
+    active = []
+    for domain in STORAGE_READERS:
+        prefix = domain.upper()
+        enabled = lines.count(f'KAORI_{prefix}_NATIVE_ACTIVE=true') == 1
+        require(enabled == (lines.count(f'{prefix}_STORAGE_BACKEND=s3') == 1),
+                'Unadmitted storage profile in recovery')
+        if enabled:
+            active.append(domain)
+            expected.add(domain + '-active')
     require(set(p.name for p in custody.iterdir()) == expected, 'Unexpected independent custody file set')
-    if not active:
-        require('REPORT_STORAGE_BACKEND=s3' not in application.splitlines(),
-                'Unadmitted active Report profile in recovery')
-        return {}
-    readers = custody / 'report-active'
-    canonical(readers)
-    info = readers.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
-            'Private independent Report reader custody required')
-    names = set(p.name for p in readers.iterdir())
-    require(names in (set(REPORT_READERS), set(REPORT_READERS) | {'s3-ca.crt'}),
-            'Unexpected Report custody file set')
-    # The checkpoint app-config hash binds the original public identities and
-    # exact KV selectors. The original PEM files must be independently supplied.
-    result = run(sys.executable, str(ROOT / 'deploy/server/report-candidate-settings.py'),
-                 'active-authority', str(custody / 'app.env'), str(readers),
-                 str(readers / 's3-ca.crt'), '0')
-    authority = json.loads(result)
-    require(authority.get('cluster_id') == source_file(checkpoint / 'cluster-id', private=True).decode().strip(),
-            'Report reader custody cluster differs from checkpoint')
-    materials = {name: source_file(readers / name, private=name != 's3-ca.crt') for name in names}
-    materials['intent.json'] = (result + '\n').encode()
-    return materials
+    result: dict[str, dict[str, bytes]] = {}
+    public_identities: set[str] = set()
+    for domain in active:
+        readers = custody / (domain + '-active')
+        canonical(readers)
+        info = readers.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
+                'Private independent storage reader custody required')
+        names = set(p.name for p in readers.iterdir())
+        required = set(STORAGE_READERS[domain])
+        require(names in (required, required | {'s3-ca.crt'}), 'Unexpected storage custody file set')
+        action = 'active-authority' if domain == 'report' else 'archive-active-authority'
+        raw = run(sys.executable, str(ROOT / 'deploy/server/report-candidate-settings.py'),
+                  action, str(custody / 'app.env'), str(readers), str(readers / 's3-ca.crt'), '0')
+        authority = json.loads(raw)
+        require(authority.get('cluster_id') == source_file(checkpoint / 'cluster-id', private=True).decode().strip(),
+                'Storage reader custody cluster differs from checkpoint')
+        digests = set(authority['readers'].values())
+        require(not public_identities.intersection(digests), 'Cross-domain storage signing identity reuse')
+        public_identities.update(digests)
+        materials = {name: source_file(readers / name, private=name != 's3-ca.crt') for name in names}
+        materials['intent.json'] = (raw + '\n').encode()
+        result[domain] = materials
+    return result
 
 
 def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
@@ -283,10 +294,10 @@ def prepare(args: argparse.Namespace) -> None:
     require(not recovering or bool(args.checkpoint and args.custody_dir),
             'Recovery requires both checkpoint and independent custody')
     recovery_hash = ''
-    report_materials: dict[str, bytes] = {}
+    storage_materials: dict[str, dict[str, bytes]] = {}
     if recovering:
         application, runtime, redis, recovery_hash = recovery_inputs(args)
-        report_materials = report_recovery_custody(Path(args.custody_dir), Path(args.checkpoint), application)
+        storage_materials = storage_recovery_custody(Path(args.custody_dir), Path(args.checkpoint), application)
     else:
         application = app_config(args.hostname, args.admin_email)
         runtime, redis = (secrets.token_hex(32) for _ in range(2))
@@ -330,18 +341,21 @@ def prepare(args: argparse.Namespace) -> None:
     write(cfg / 'secret-store/openbao.hcl',
           (ROOT / 'deploy/server/secret-store/openbao.hcl.example').read_bytes(), bao_owner)
     write(cfg / 'app.env', application)
-    if report_materials:
-        directory(cfg / 'report-candidate')
-        directory(cfg / 'report-active', 0o755)
-        for name in REPORT_READERS:
-            write(cfg / 'report-candidate' / name, report_materials[name], app_owner)
+    for domain, materials in storage_materials.items():
+        reader_dir = cfg / (domain + '-candidate')
+        authority_dir = cfg / (domain + '-active')
+        directory(reader_dir)
+        directory(authority_dir, 0o755)
+        for name in STORAGE_READERS[domain]:
+            write(reader_dir / name, materials[name], app_owner)
         for name in ('intent.json', 's3-ca.crt'):
-            if name in report_materials:
-                write(cfg / 'report-active' / name, report_materials[name], mode=0o644)
-        # Re-prove exact original identity after delivery, before any service start.
+            if name in materials:
+                write(authority_dir / name, materials[name], mode=0o644)
+        # Re-prove original delivery, before starting a recovered container.
+        action = 'active-verify' if domain == 'report' else 'archive-active-verify'
         run(sys.executable, str(ROOT / 'deploy/server/report-candidate-settings.py'),
-            'active-verify', str(cfg / 'app.env'), str(cfg / 'report-candidate'),
-            str(cfg / 'report-active/s3-ca.crt'), str(app_owner[0]), str(cfg / 'report-active/intent.json'))
+            action, str(cfg / 'app.env'), str(reader_dir), str(authority_dir / 's3-ca.crt'),
+            str(app_owner[0]), str(authority_dir / 'intent.json'))
     write(cfg / 'native-startup.env', native)
     values = {
         'KAORI_SERVER_SECRET_MODE': 'native-candidate',
