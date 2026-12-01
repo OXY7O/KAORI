@@ -252,3 +252,90 @@ commit_native_storage_activation() {
   trap - EXIT
   printf 'NATIVE_%s_ACTIVATION=PASS; actual consumer probes complete; functional human UAT and independent recovery remain required\n' "${domain^^}"
 }
+
+
+# Database successor preparation only. The shared lifecycle lock is held;
+# the original Local profile remains active until the shared checkpoint stop.
+report_database_initial_proof() {
+  local output
+  output=$("$@" flask --app run:app report-credentials-store \
+    --action verify-database-initial --revision "$report_database_revision" 2>/dev/null) ||
+    fail 'Report database initial qualification failed'
+  [[ "$output" =~ ^REPORT_DATABASE_INITIAL=PASS\ revision=$report_database_revision\ proof=([a-f0-9]{64})$ ]] ||
+    fail 'unexpected initial qualification evidence'
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+report_database_stage_binding() {
+  local file
+  [[ -d "$report_database_stage" && ! -L "$report_database_stage" &&
+     "$(readlink -f -- "$report_database_stage")" = "$report_database_stage" &&
+     "$(stat -c %u:%a "$report_database_stage")" = 0:700 &&
+     "$(find "$report_database_stage" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = 2 ]] ||
+    fail 'unqualified paired profile custody'
+  for file in s3-write.env local-write-retain-s3.env; do
+    private_checkpoint_file "$report_database_stage/$file"
+  done
+  sha256sum "$report_database_stage/s3-write.env" "$report_database_stage/local-write-retain-s3.env" |
+    sha256sum | cut -d ' ' -f1
+}
+report_database_check_preparation_binding() {
+  [[ "$profile" = "$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)" &&
+     "$report_database_stage_hash" = "$(report_database_stage_binding)" ]] ||
+    fail 'original profile or paired stage changed'
+}
+report_database_before_checkpoint_drain() {
+  local service observed
+  python3 "$SCRIPT_DIR/report-candidate-settings.py" database-stage \
+    "$KAORI_APP_ENV_FILE" "$report_database_revision" "$report_database_stage" ||
+    fail 'offline paired database profiles rejected'
+  report_database_stage_hash="$(report_database_stage_binding)"
+  for service in web reports-worker maintenance-worker; do
+    observed="$(report_database_initial_proof "${compose[@]}" exec -T "$service")"
+    if [[ -z "$report_database_proof" ]]; then report_database_proof="$observed"; fi
+    [[ "$observed" = "$report_database_proof" ]] || fail 'initial consumer proof differs'
+  done
+  report_database_check_preparation_binding
+  # Preserve previous payloads; stale eligibility must not survive a new drain.
+  invalidate_latest_checkpoint
+  echo 'REPORT_DATABASE_PRE_DRAIN=PASS 3/3'
+}
+report_database_after_checkpoint_drain() {
+  local observed
+  assert_no_writers
+  assert_broker_empty
+  report_database_check_preparation_binding
+  # One-shot CLI uses current Local profile, without publishing service ports.
+  observed="$(report_database_initial_proof "${compose[@]}" run --rm --no-deps --pull never -T web)"
+  [[ "$observed" = "$report_database_proof" ]] || fail 'post-drain candidate proof differs'
+  assert_no_writers
+  assert_broker_empty
+  report_database_check_preparation_binding
+  echo 'REPORT_DATABASE_POST_DRAIN=PASS'
+}
+prepare_report_database_checkpoint() {
+  require_qualified
+  [[ "$report_active" = false && "$archive_active" = false ]] ||
+    fail 'independent Local Report and Archive profile required'
+  local report_database_stage="$KAORI_STATE_DIR/report-database-stage"
+  local report_database_receipt="$KAORI_STATE_DIR/report-database-prepared"
+  local report_database_stage_hash='' report_database_proof='' file checkpoint_hash
+  for file in "$report_database_stage" "$report_database_receipt"; do
+    [[ ! -e "$file" && ! -L "$file" ]] ||
+      fail 'existing database preparation; preserve for independent inspection'
+  done
+  # The shared checkpoint path confirms operator custody, then invokes the
+  # two bounded hooks only for this action. It stops the entire source.
+  capture_native_checkpoint
+  report_database_check_preparation_binding
+  private_checkpoint_file "$KAORI_STATE_DIR/latest-native-checkpoint"
+  [[ "$(cat "$KAORI_STATE_DIR/latest-native-checkpoint")" = "$checkpoint" ]] ||
+    fail 'completed checkpoint is not eligible'
+  private_checkpoint_file "$checkpoint/SHA256SUMS"
+  (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) ||
+    fail 'completed checkpoint manifest differs'
+  checkpoint_hash="$(sha256sum "$checkpoint/SHA256SUMS" | cut -d ' ' -f1)"
+  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
+    fail 'source must remain stopped'
+  record "$report_database_receipt" "$binding $cluster $report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash"
+  echo 'REPORT_DATABASE_PREPARATION=PASS; source stopped; original Local profile unchanged; activation not admitted'
+}
