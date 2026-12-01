@@ -378,8 +378,8 @@ def _verify_database_candidate(
         require_candidate_target(revision)
         digest = candidate_digest('report', revision)
         backend = build_candidate_backend(revision)
-        result = verify_report_storage_backend(backend, 's3', publish_readiness=False)
-        if not result.get('verified'):
+        result = verify_report_storage_backend(backend, 's3', publish_readiness=False, require_readback=True)
+        if not result.get('verified') or result.get('readback_verified') is not True:
             raise ReportStorageVerificationIncomplete('Candidate storage verification incomplete.')
         require_candidate_target(revision)
         if candidate_digest('report', revision) != digest:
