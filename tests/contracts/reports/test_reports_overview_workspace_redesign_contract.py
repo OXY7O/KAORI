@@ -105,7 +105,6 @@ def test_estate_and_contracts_are_distinct_source_owned_cards() -> None:
     assert 'aria-labelledby="contracts-automation-title"' in contracts
     assert 'data-reports-overview-block="estate-capability"' in source
     assert 'Reporting Domain Coverage' in source
-    assert 'Reporting Domain Coverage' in source
     assert 'Artifact Estate' in source
     assert 'Contracts &amp; Automation' in contracts
     assert 'payload.report_type_coverage.domains' in source
@@ -261,5 +260,6 @@ def test_reporting_landscape_has_independent_scalable_domain_and_artifact_cards(
     assert 'lg:grid-cols-2 lg:divide-x' not in source
     assert 'data-artifact-estate-snapshot' not in coverage
     assert 'data-artifact-estate-snapshot' in estate
+    assert 'text-base font-semibold leading-6 text-content-primary">Artifact Estate</h2>' in estate
     assert 'data-report-domain-coverage' not in estate
     assert 'data-output-contract' in estate
