@@ -48,6 +48,17 @@ ldap_candidate_context() {
   fi
   ldap_binding="$binding $cluster $ldap_id $(stat -c '%d:%i:%s:%y:%z' "$ldap_dir/secret-id" "$ldap_dir/web.secret-id" "$ldap_dir/publisher.pem" | paste -sd, -)"
 }
+register_native_ldap_candidate() {
+  require_qualified
+  verify_container_identity
+  observe || fail 'provider status unavailable'
+  [[ "$sealed" = false && "$observed_cluster" = "$cluster" ]] || fail 'provider identity mismatch'
+  verify_registration
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "$registration_result" || fail 'native registration required'
+  confirm 'Test external LDAP service bind and register a disabled provider; no OpenBao enrollment or activation'
+  "${compose[@]}" run --rm --no-deps --pull never -e KAORI_LDAP_NATIVE_OPERATOR=register native-registration \
+    flask --app run:app ldap-credentials-store --action register --cluster-id "$cluster"
+}
 run_native_ldap_candidate() {
   local action="$1" ldap_id file original result proof expected_proof="" receipt refreshed
   read -r -p 'Committed LDAP provider ID: ' ldap_id

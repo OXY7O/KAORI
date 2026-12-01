@@ -14,6 +14,7 @@ from app.access.authentication.identity_provider.credential_material import (
     IdentityServiceCredential,
     qualify_identity_service_credential,
 )
+from app.access.authentication.identity_provider.credential_source import native_ldap_owned
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
@@ -73,16 +74,26 @@ def scope_for_provider(provider: IdentityProvider) -> IdentityCredentialScope:
     )
 
 
+def _disabled_native_candidate_allowed(provider: IdentityProvider) -> bool:
+    mode = os.getenv('KAORI_LDAP_NATIVE_OPERATOR')
+    return (
+        native_ldap_owned(provider)
+        and os.getenv('APP_ENV') == 'production'
+        and os.getenv('KAORI_LDAP_NATIVE_PROVIDER_ID') == str(provider.id)
+        and (
+            mode == 'publish'
+            or (mode == 'verify-candidate' and os.getenv('KAORI_LDAP_NATIVE_CANDIDATE') == 'true')
+        )
+    )
+
+
 def _current_scope(provider_id: int) -> IdentityCredentialScope:
-    """Read committed state in an independent, non-writing session."""
+    """Read committed state; disabled native LDAP is visible only to its exact isolated operator."""
     with Session(db.engine, autoflush=False) as session:
         provider = session.execute(
-            select(IdentityProvider).where(
-                IdentityProvider.id == provider_id,
-                IdentityProvider.enabled.is_(True),
-            )
+            select(IdentityProvider).where(IdentityProvider.id == provider_id)
         ).scalar_one_or_none()
-        if provider is None:
+        if provider is None or (not provider.enabled and not _disabled_native_candidate_allowed(provider)):
             raise _deny()
         return scope_for_provider(provider)
 

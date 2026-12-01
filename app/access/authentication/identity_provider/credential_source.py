@@ -13,7 +13,17 @@ class IdentityCredentialUnavailable(RuntimeError):
     """Sanitized service credential failure."""
 
 
+def native_ldap_owned(provider: IdentityProvider) -> bool:
+    """A committed native LDAP declaration cannot fall back to ENV."""
+    return (
+        getattr(provider, 'adapter_key', None) == 'ldap'
+        and (getattr(provider, 'configuration_json', None) or {}).get('credential_source') == 'openbao'
+    )
+
+
 def credential_source(provider: IdentityProvider) -> str:
+    if native_ldap_owned(provider):
+        return 'openbao'
     provider_id = getattr(provider, 'id', None)
     if type(provider_id) is not int or provider_id <= 0:
         return 'env'

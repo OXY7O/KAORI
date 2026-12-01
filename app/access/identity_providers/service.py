@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.access.authentication.identity_provider.adapters.ldap.client import LdapDirectoryClient
 from app.access.authentication.identity_provider.catalog import (
     AuthProviderFamily,
     configurable_provider_definitions,
@@ -16,8 +17,10 @@ from app.access.authentication.identity_provider.configuration import (
     apply_identity_provider_configuration,
     identity_provider_configuration_complete,
 )
+from app.access.authentication.identity_provider.credential_source import native_ldap_owned
 from app.access.rbac.policy import is_local_break_glass, role_is_access_admin_level, role_is_delegable_by_actor
 from app.access.rbac.service import assignable_roles_for_actor
+from app.common.admin_audit import record_admin_event
 from app.common.pagination import PER_PAGE_OPTIONS, build_pagination_window, normalize_per_page, positive_int
 from app.extensions.db import db
 from app.models import ExternalIdentityLink, IdentityProvider, Role, User
@@ -55,7 +58,7 @@ def present_identity_provider(provider: IdentityProvider, *, identity_links: int
             'label': 'Administrative Projection',
             'description': 'Directory identities are projected into KAORI before authentication.',
         }
-        credential_reference = str(config.get('bind_password_env') or 'Not Configured')
+        credential_reference = 'OpenBao (Native)' if native_ldap_owned(provider) else str(config.get('bind_password_env') or 'Not Configured')
         connection = str(config.get('server_uri') or 'Not Configured')
         projection = 'Directory Provisioning'
     elif provider.jit_enabled:
@@ -246,11 +249,40 @@ def provider_default_role_assignment_error(
     return 'The selected JIT default role exceeds your delegation boundary.'
 
 
-def create_identity_provider(configuration: IdentityProviderConfiguration) -> IdentityProvider:
+def create_identity_provider(
+    configuration: IdentityProviderConfiguration, *, native_ldap_secret: str | None = None
+) -> IdentityProvider:
     provider = IdentityProvider()
     apply_identity_provider_configuration(provider, configuration)
+    native = native_ldap_owned(provider)
+    if native:
+        if (
+            provider.enabled or provider.jit_enabled or not native_ldap_secret
+            or (provider.configuration_json or {}).get('bind_password_env')
+            or not identity_provider_configuration_complete(provider)
+        ):
+            raise ProviderIdentityRebindError('Native LDAP registration requires a disabled, qualified candidate.')
+        # The private operator path performs the real connection proof against
+        # this exact configuration before allocating or committing a registry ID.
+        LdapDirectoryClient(provider, allow_plaintext=False).validate_supplied_service_secret(native_ldap_secret)
+    elif native_ldap_secret is not None:
+        raise ProviderIdentityRebindError('Native LDAP proof cannot be used for a legacy provider.')
     db.session.add(provider)
     try:
+        if native:
+            db.session.flush()
+            record_admin_event(
+                actor=None,
+                action='identity_provider_native_candidate_registered',
+                target=provider,
+                summary='Disabled LDAP candidate registered after secured service bind.',
+                metadata={
+                    'module': 'identity_providers',
+                    'authority': 'native-server-operator',
+                    'provider_id': provider.id,
+                    'authentication_revision': provider.authentication_revision,
+                },
+            )
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
@@ -315,6 +347,11 @@ def update_identity_provider(
         # Refresh the previously loaded ORM record after obtaining the lock;
         # otherwise another request's committed state can remain stale here.
         db.session.refresh(provider)
+        if native_ldap_owned(provider):
+            raise ProviderIdentityRebindError(
+                'Native LDAP configuration is managed by the governed credential lifecycle; '
+                'ordinary edits and activation are not admitted.'
+            )
         ensure_provider_identity_continuity(provider, configuration)
         apply_identity_provider_configuration(provider, configuration)
         # Conservatively invalidate every in-flight proof on a registry update,

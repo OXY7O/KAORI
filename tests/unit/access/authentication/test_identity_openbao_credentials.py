@@ -139,3 +139,35 @@ def test_server_ldap_candidate_is_explicit_and_instance_bound(monkeypatch, nativ
     with pytest.raises(SecretProviderError):
         credentials.resolve_service_credential(scope)
     native.registered_target.assert_not_called()
+
+
+def test_committed_native_ldap_ownership_never_falls_back_to_env(monkeypatch):
+    from app.access.authentication.identity_provider.credential_source import credential_source
+
+    provider = SimpleNamespace(id=17, adapter_key='ldap', configuration_json={'credential_source': 'openbao'})
+    monkeypatch.delenv('KAORI_IDP_17_CREDENTIAL_SOURCE', raising=False)
+    assert credential_source(provider) == 'openbao'
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'env')
+    assert credential_source(provider) == 'openbao'
+    provider.configuration_json = {}
+    assert credential_source(provider) == 'env'
+
+
+def test_disabled_candidate_scope_requires_exact_isolated_operator(monkeypatch):
+    provider = SimpleNamespace(id=17, adapter_key='ldap', configuration_json={'credential_source': 'openbao'})
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_OPERATOR', 'verify-candidate')
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_CANDIDATE', 'true')
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_PROVIDER_ID', '18')
+    assert not credentials._disabled_native_candidate_allowed(provider)
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_PROVIDER_ID', '17')
+    assert credentials._disabled_native_candidate_allowed(provider)
+    monkeypatch.delenv('KAORI_LDAP_NATIVE_CANDIDATE')
+    assert not credentials._disabled_native_candidate_allowed(provider)
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_OPERATOR', 'publish')
+    assert credentials._disabled_native_candidate_allowed(provider)
+    monkeypatch.delenv('KAORI_LDAP_NATIVE_OPERATOR')
+    assert not credentials._disabled_native_candidate_allowed(provider)
+    monkeypatch.setenv('KAORI_LDAP_NATIVE_OPERATOR', 'publish')
+    provider.configuration_json = {}
+    assert not credentials._disabled_native_candidate_allowed(provider)

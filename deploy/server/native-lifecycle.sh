@@ -327,6 +327,7 @@ case "$action" in
   --native-archive-publish) publish_native_archive_candidate ;;
   --native-archive-verify) verify_native_archive_candidate ;;
   --native-archive-activate) activate_native_archive ;;
+  --native-ldap-register) register_native_ldap_candidate ;;
   --native-ldap-publish) run_native_ldap_candidate publish ;;
   --native-ldap-verify) run_native_ldap_candidate verify-candidate ;;
   --native-backup) capture_native_checkpoint ;;
