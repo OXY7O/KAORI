@@ -562,6 +562,66 @@ production prefork/Compose topology, report rendering, deployment profile
 replacement, readiness publication, production ACL or independent
 checkpoint recovery. The production governed deployment fence remains.
 
+### Guarded database activation preparation (#5797)
+
+The accepted disposable broker run (#5795) passed all 19 runtime markers
+at `547a35b8964981f8b5bd23a67c5229df78ddf2c3`. The next increment uses
+the existing native candidate lifecycle and paired checkpoint machinery.
+It is intentionally **preparation, not activation**. The original
+Local application profile remains byte-for-byte unchanged.
+
+On an independently qualified, distinct server candidate target only,
+use the exact clean checkout, immutable image, version and verified
+Report candidate revision. The target must have an independent Local
+Archive profile, explicit approved Report HTTPS destination and system
+trust. Follow the existing native lifecycle host custody requirements.
+
+```bash
+sudo --preserve-env=KAORI_DEPLOY_ENV_FILE bash deploy/server/deploy.sh \
+  --native-report-database-prepare "$IMAGE" "$SOURCE_SHA" "$RELEASE_VERSION" "$REVISION"
+```
+
+This is a **planned downtime** operation. Confirm external writers are
+fenced and independent checkpoint custody is ready before entering the
+existing interactive target confirmation. The action runs under the same
+exclusive lifecycle lock and qualified release/profile identity checks.
+It stages the two existing private database profiles under
+`$KAORI_STATE_DIR/report-database-stage`, compares the exact initial
+qualification proof across web, reports-worker and maintenance-worker,
+and invalidates stale checkpoint eligibility without deleting any old
+checkpoint payloads. The shared drain stops web/Beat, inspects all ten
+workers, checks the broker, and stops workers. A one-shot current Local
+profile CLI rechecks exact proof and database quiescence after drain;
+writer absence, broker state and original/staged profile binding are
+checked again.
+
+The existing checkpoint action then captures PostgreSQL, native provider
+and instance state, checks the manifest and stops infrastructure.
+Only after the eligible checkpoint and staged profile digests match,
+and the entire target is stopped, does it publish a private
+`report-database-prepared` receipt. It binds project, immutable release,
+original profile, provider cluster, candidate revision/proof, staged
+profile hash and checkpoint manifest hash. It is not a recovery receipt
+or activation authorization. Keep the checkpoint and protected staged
+profiles in independent operator custody; never paste them into issues.
+
+Expected markers are `REPORT_DATABASE_PRE_DRAIN=PASS 3/3`,
+`REPORT_DATABASE_POST_DRAIN=PASS`, the existing
+`NATIVE_SERVER_CHECKPOINT=PASS`, and `REPORT_DATABASE_PREPARATION=PASS`.
+Failure leaves original profile, any staged files and checkpoint data
+intact. Inspect actual writer/service state before any explicit
+recovery; never replay or delete partial preparation automatically.
+If the source is fully stopped and its original qualification is
+unchanged, the existing `--native-start` may explicitly resume the
+original Local target; it invalidates checkpoint eligibility. The
+preparation receipt alone is never sufficient to authorize transition.
+
+No profile replacement, S3 write activation, service recreation,
+readiness publication or independent restore is performed here.
+The governed database-selector fence stays intact. The actual isolated
+server preparation, recovery of original/retained-reader state, and
+coordinated transition require separate qualification before admission.
+
 ## Historical architecture and implementation increments
 
 The original #5206 proposal and subsequent candidate history follow.

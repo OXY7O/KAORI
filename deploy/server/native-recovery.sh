@@ -56,7 +56,9 @@ capture_native_checkpoint() {
   version_refs
   # Verify exact native material, not merely local selector syntax.
   compare_startup_material
+  if [[ "$action" = --native-report-database-prepare ]]; then report_database_before_checkpoint_drain; fi
   drain
+  if [[ "$action" = --native-report-database-prepare ]]; then report_database_after_checkpoint_drain; fi
   "${compose[@]}" stop secret-store
   assert_no_writers
   [[ "$(query_db kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster" ]] ||
