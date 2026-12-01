@@ -3,6 +3,7 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/content_tabs.html" as content_tabs %}
 {% import "components/section_intro.html" as section_intro %}
+{% import "components/info_tip.html" as info_tip %}
 {% if workspace_partial | default(false) %}
     <p id="secret-reveal-hero-cluster-name" hx-swap-oob="innerHTML">{{ selected_cluster.name if selected_cluster else 'No cluster selected' }}</p>
 {% endif %}
@@ -131,7 +132,19 @@
                         <div class="min-w-0 px-5 py-5 sm:px-6">
                             <div class="flex flex-wrap items-start justify-between gap-3">
                                 <div class="min-w-0">
-                                    <h3 class="text-sm font-semibold text-content-primary">Readiness Controls</h3>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <h3 class="text-sm font-semibold text-content-primary">Readiness Controls</h3>
+                                        {{ info_tip.render('kubernetes-secret-reveal-readiness-guide',
+                                                           'Readiness Controls',
+                                                           'Configured Secret Reveal readiness is not proof of live Secret access.',
+                                                           [
+                                                           'The global Reveal gate is deployment-managed and read-only in this workspace.',
+                                                           'Credential availability and security attestations record prerequisites, not live authorization.',
+                                                           'Execution rechecks Namespace policy, user authorization, session verification and Kubernetes RBAC.'
+                                                           ],
+                                                           placement='right',
+                                                           variant='guide') }}
+                                    </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Review credential availability and attest to the two security prerequisites for this cluster.</p>
                                 </div>
                                 {{ table_label.status_indicator_label('Prerequisites Configured' if selected_cluster_ready else 'Review Required', 'normal' if selected_cluster_ready else 'warning') }}
