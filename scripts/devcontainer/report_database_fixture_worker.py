@@ -133,7 +133,7 @@ def workers(celery, inputs, backend, revision, queues):
         require_empty_broker()
 
 
-def verify_transition_readiness(app, inputs, backend, revision, proof):
+def verify_transition_readiness(app, inputs, backend, revision, proof, *, previous=None):
     """Run canonical active verification through Redis, then read shared evidence."""
     from app.extensions.db import db
     from app.models.job import JobExecution
@@ -149,10 +149,16 @@ def verify_transition_readiness(app, inputs, backend, revision, proof):
     celery = configure_celery(app)
     fingerprints = {name: get_storage_config_fingerprint(name) for name in ('local', 's3')}
     # Simulate stale readiness from a previously used identical profile.
-    stale = {name: publish_shared_report_storage_status({
-        'backend': name, 'state': 'ready', 'available': True,
-        'read_available': True, 'write_available': True,
-    }, source='manual_verification') for name in fingerprints}
+    stale = {}
+    for name in fingerprints:
+        observed = get_shared_report_storage_status(name, allow_stale=True)
+        if previous is not None and name == backend:
+            require(observed is not None and observed['checked_at'] == previous['checked_at']
+                    and observed['config_fingerprint'] == previous['config_fingerprint'])
+        stale[name] = observed if observed is not None else publish_shared_report_storage_status({
+            'backend': name, 'state': 'ready', 'available': True,
+            'read_available': True, 'write_available': True,
+        }, source='manual_verification')
     require(all(get_shared_report_storage_status(name) is not None for name in fingerprints))
     client = Redis.from_url(app.config['REDIS_URL'], socket_connect_timeout=2, socket_timeout=2)
     unrelated = 'kaori:reports:storage-readiness:unrelated-fixture'
@@ -182,6 +188,7 @@ def verify_transition_readiness(app, inputs, backend, revision, proof):
         require_published_report_storage_status(status, expected_fingerprint=fingerprints[backend])
         require(get_shared_report_storage_status('local' if backend == 's3' else 's3') is None)
         require(client.get(unrelated) == b'preserve')
+        return status
     finally:
         client.delete(unrelated)
         client.close()
