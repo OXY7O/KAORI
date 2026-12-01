@@ -57,7 +57,7 @@ def _storage_form_environment():
         'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
         'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
         'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
-        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes='') %}{{ title }} {{ description }}{% endmacro %}',
+        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes="") %}{{ title }} {{ description }}{% endmacro %}',
     }), autoescape=True)
 
 
@@ -90,6 +90,7 @@ def test_shared_form_distinguishes_configuration_choice_and_active_backend(candi
     assert 'data-storage-configuration-dialog' in html
     assert 'data-kaori-dialog-open' in html
     assert 'data-kaori-dialog-close' in html
+    assert 'data-kaori-dialog-reset-forms' in html
     assert ('Save Configuration' in html) is has_form
     assert 'data-storage-configuration-choice="local"' in html
     assert 'data-storage-configuration-choice="s3"' in html

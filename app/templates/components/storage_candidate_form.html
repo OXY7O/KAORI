@@ -39,6 +39,7 @@
     <dialog id="{{ candidate_title_id }}-dialog"
             data-kaori-native-dialog
             data-storage-configuration-dialog
+            data-kaori-dialog-reset-forms
             {% if candidate_modal_open|default(false) %}data-kaori-dialog-auto-open{% endif %}
             aria-labelledby="{{ candidate_title_id }}-dialog-title"
             class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
