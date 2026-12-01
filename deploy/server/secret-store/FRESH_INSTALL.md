@@ -1,5 +1,7 @@
 # Fresh DevContainer installation with bundled OpenBao (#5574)
 
+> **Target direction (#5723):** see the [consolidated architecture](../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture). Native Auto-Auth/Proxy and UI-managed optional integration credentials are the successor design. Continue using the existing qualified/candidate procedures only within their current admission boundaries; no new identity, Proxy configuration, migration or active deployment is introduced by this documentation update.
+
 Local review/UAT only. This is an explicit isolated fresh target, not a
 migration, upgrade, production installer, or authority to remove existing data.
 Use the same canonical DevContainer, first-run DB/admin and OpenBao profile

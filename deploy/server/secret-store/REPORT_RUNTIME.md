@@ -1,5 +1,7 @@
 # Report S3 native runtime delivery
 
+> **Target direction (#5723):** the [consolidated architecture](../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture) selects native Auto-Auth/Proxy, bounded domain permissions and UI-managed publication. Existing exact-version contracts and candidate procedures below remain applicable to the current source only. Planned LDAP IDs, per-domain manual publication and custom token/SecretID lifecycle are retirement candidates after successor UAT, not a new target operational standard.
+
 DevContainer existing-installation contract (#5532, #5624). OpenBao is authoritative for the exact current Report KV version; no ENV import, dual-write or automatic ENV fallback is an operational procedure. Provision or rotate material through the approved native OpenBao authority, with independently verified provider credentials and exact version admission. Keep Archive independently scoped, including historical artifacts. Keep DB bootstrap, OpenBao storage DSN, CA, encryption and recovery roots independent.
 
 Create a separate `kaori-report-approle` AppRole mount and dedicated role.

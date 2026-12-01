@@ -1,5 +1,7 @@
 # OpenBao — shared Secrets & PKI provider (#5200/#5201)
 
+> **Target direction (#5723):** the [consolidated configuration/bootstrap architecture](../../../../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture) selects native Proxy/Auto-Auth for internal platform consumers, with shared existing KV transport, typed scope/version validation, bounded workload ACLs and UI-owned publication. External registered OpenBao/Vault transport and current operating contracts are unchanged; executable successor qualification is pending.
+
 The accepted direction is one OpenBao provider for both bundled platform-owned
 and optional external managed instances. Ownership is not inferred from an
 endpoint or name. The local Dev Container implementation is registered in the

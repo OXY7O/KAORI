@@ -1,5 +1,7 @@
 # KAORI Internal Secret Store — OpenBao PostgreSQL profile (#5202)
 
+> **Target direction (#5723):** see the [consolidated configuration/bootstrap architecture](../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture) for native Auto-Auth/Proxy, workload-domain ACLs, portable Docker/Kubernetes mapping and UI-managed credentials. This server document records current/historical candidate operations; do not interpret those as the target user workflow. No new Proxy deployment or credential migration is admitted yet.
+
 ## Authority and state
 
 #5200/#5202, #619, #5093, #4786 and integrated #5172. Maintainer selected
