@@ -43,3 +43,10 @@ def test_fixture_requires_actual_broker_and_separate_consumer_evidence():
         'ACTUAL_BROKER_DISPATCH', 'S3_CONSUMER_CONVERGENCE',
         'RETAINED_READER_CONSUMER_CONVERGENCE',
     } <= set(fixture.MARKERS)
+
+
+def test_fixture_requires_fresh_and_recurrent_profile_readiness():
+    assert {
+        'S3_STRICT_READINESS', 'RETAINED_READER_STRICT_READINESS',
+        'S3_RECURRENT_PROFILE_READINESS',
+    } <= set(fixture.MARKERS)
