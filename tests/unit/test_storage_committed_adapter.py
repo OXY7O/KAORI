@@ -1,0 +1,107 @@
+"""Exact committed adapter tests; no provider or production mutation."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from app.artifact_storage import committed_adapter as adapter
+from app.artifact_storage import database_cutover as cutover
+from app.artifact_storage.s3 import S3ArtifactStorage
+
+
+@pytest.mark.parametrize('key', ['outside/key', 'reports/../key', 'reports//key', '/reports/key', 'reports/./key'])
+def test_scoped_read_key_rejected(key):
+    with pytest.raises(ValueError):
+        adapter.require_scoped_key(key, 'reports')
+
+
+def test_scope_accepts_exact_prefix():
+    assert adapter.require_scoped_key('reports/one.pdf', 'reports') == 'reports/one.pdf'
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+def test_adapter_owns_exact_generation_and_closes_client(monkeypatch, tmp_path, domain):
+    revision = 'a' * 32
+    row = SimpleNamespace(
+        revision=revision, bucket=domain + '-bucket', region='us-east-1',
+        endpoint_url='https://objects.example.invalid', prefix=domain, force_path_style=False,
+    )
+    load = Mock(return_value=row)
+    monkeypatch.setattr(adapter, 'require_custodied_generation', load)
+    monkeypatch.setattr(adapter, '_qualified_pair', lambda *_: ('synthetic-access', 'synthetic-secret'))
+    def ca(_domain, _row, directory):
+        path = directory / 'storage-ca.pem'
+        path.write_bytes(b'synthetic')
+        return str(path)
+    monkeypatch.setattr(adapter, 'materialize_custodied_ca', ca)
+    storage = Mock()
+    factory = Mock(return_value=storage)
+    monkeypatch.setattr(adapter, 'CommittedS3Storage', factory)
+    from pathlib import Path
+    with adapter.open_committed_s3(domain, revision, cache_root=tmp_path) as result:
+        assert result is storage
+        kwargs = factory.call_args.kwargs
+        assert kwargs['cache_dir'] == tmp_path / domain / revision
+        assert kwargs['strict_profile'] and kwargs['explicit_tls_trust']
+        assert kwargs['access_key_id'] == 'synthetic-access'
+        ca_path = Path(kwargs['ca_bundle'])
+        assert ca_path.exists()
+    assert not ca_path.exists()
+    storage.client.close.assert_called_once()
+    load.assert_called_once_with(domain, revision, secrets=True)
+
+
+def test_client_cleanup_on_operation_failure(monkeypatch, tmp_path):
+    row = SimpleNamespace(bucket='bucket', region='us-east-1', endpoint_url='https://s3.example.invalid',
+                          prefix='reports', force_path_style=True)
+    monkeypatch.setattr(adapter, 'require_custodied_generation', lambda *a, **k: row)
+    monkeypatch.setattr(adapter, '_qualified_pair', lambda *_: ('access', 'secret'))
+    monkeypatch.setattr(adapter, 'materialize_custodied_ca', lambda *_: None)
+    storage = Mock()
+    monkeypatch.setattr(adapter, 'CommittedS3Storage', Mock(return_value=storage))
+    with pytest.raises(RuntimeError, match='operation failed'):
+        with adapter.open_committed_s3('report', 'a' * 32, cache_root=tmp_path):
+            raise RuntimeError('operation failed')
+    storage.client.close.assert_called_once()
+
+
+def test_missing_custodied_ca_cannot_use_legacy_trust(monkeypatch):
+    from flask import Flask
+    app = Flask(__name__)
+    row = SimpleNamespace(
+        revision='a' * 32, endpoint_url='https://objects.example.invalid', bucket='report-bucket',
+        region='us-east-1', prefix='reports', force_path_style=True, approved_ca_bundle=None,
+    )
+    row.approved_target_digest = row.verified_target_digest = cutover._profile_digest('report', row, 'old-custom-ca')
+    monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
+    legacy = Mock(side_effect=AssertionError('legacy CA must not be read'))
+    monkeypatch.setattr(cutover, '_read_legacy_ca', legacy)
+    monkeypatch.setattr(cutover, '_require_independent_committed_target', Mock())
+    with app.app_context(), pytest.raises(ValueError, match='custody'):
+        cutover.custodied_generation_digest('report', row)
+    legacy.assert_not_called()
+
+
+def test_strict_transport_denies_ambient_credentials(monkeypatch, tmp_path):
+    import boto3
+    client = Mock()
+    monkeypatch.setattr(boto3, 'client', client)
+    with pytest.raises(ValueError, match='explicit credentials'):
+        S3ArtifactStorage(bucket='report-bucket', cache_dir=tmp_path,
+                          endpoint_url='https://objects.example.invalid',
+                          explicit_tls_trust=True, strict_profile=True)
+    client.assert_not_called()
+
+
+def test_strict_transport_sets_virtual_addressing_and_tls(monkeypatch, tmp_path):
+    import boto3
+    client = Mock()
+    monkeypatch.setattr(boto3, 'client', client)
+    S3ArtifactStorage(bucket='report-bucket', cache_dir=tmp_path,
+                      endpoint_url='https://objects.example.invalid',
+                      access_key_id='access', secret_access_key='secret',
+                      explicit_tls_trust=True, strict_profile=True)
+    kwargs = client.call_args.kwargs
+    assert kwargs['verify'] is True
+    assert kwargs['config'].s3['addressing_style'] == 'virtual'
