@@ -12,6 +12,8 @@ _NOW = datetime(2026, 11, 28, 1, tzinfo=UTC)
 _EXPIRY = _NOW + timedelta(minutes=15)
 _WINDOW = service.PlanWindow(_NOW, _NOW + timedelta(hours=1), 'CHG-1234')
 _SUMMARY = {
+    'connection_id': 31,
+    'inventory_store_binding': '1' * 64,
     'plan_fingerprint': 'a' * 64,
     'inventory_fingerprint': 'b' * 64,
     'host_registry_fingerprint': 'c' * 64,
@@ -33,6 +35,7 @@ def _record(window=_WINDOW, checker=9):
 
 def test_exact_window_and_independent_checker_record_never_authorizes_run():
     record = _record()
+    assert record['inventory_store_binding'] == _SUMMARY['inventory_store_binding']
     assert record['requested_by'] == 7
     assert record['approved_by'] == 9
     assert record['approval_expires_at'] == _EXPIRY.isoformat()
@@ -88,6 +91,8 @@ def test_latest_ack_requalified_and_expiry_denies(approval_store):
     {'plan_job_public_id': 'other'},
     {'plan_fingerprint': '9' * 64},
     {'inventory_fingerprint': '9' * 64},
+    {'inventory_store_binding': '9' * 64},
+    {'connection_id': 32},
     {'host_access_fingerprint': '9' * 64},
     {'approved_by': 7},
     {'execution_authorized': True},
@@ -116,3 +121,11 @@ def test_unavailable_current_plan_denies(approval_store, monkeypatch):
 
     monkeypatch.setattr(service, '_current_plan', denied)
     assert _review() is None
+
+
+@pytest.mark.parametrize('change', [{'connection_id': True}, {'connection_id': 32}, {'inventory_store_binding': None}, {'inventory_store_binding': 'invalid'}])
+def test_unbound_plan_cannot_be_acknowledged(change):
+    with pytest.raises(service.PlanApprovalDenied):
+        service._approval_record(
+            _job(), {**_SUMMARY, **change}, checker_id=9, window=_WINDOW, now=_NOW, expiry=_EXPIRY,
+        )

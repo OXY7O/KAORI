@@ -8,7 +8,10 @@ import pytest
 
 from app.infrastructure_automation.kubernetes.inventory_document import digest
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
-from app.infrastructure_automation.kubernetes.inventory_receipt import review_inventory_receipt
+from app.infrastructure_automation.kubernetes.inventory_receipt import (
+    plan_inventory_store_binding,
+    review_inventory_receipt,
+)
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
 
 NOW = datetime(2026, 11, 28, 2, 0, tzinfo=UTC)
@@ -151,3 +154,33 @@ def test_malformed_network_config_fails_closed_without_type_errors():
     receipt, inventory = _evidence()
     inventory['config'] = None
     assert _review(receipt, inventory).state == 'source_changed'
+
+
+def _plan_binding(receipt, inventory):
+    facts = {
+        'repository': inventory['source_repository'], 'source_sha': inventory['source_sha'],
+        'host_registry_fingerprint': inventory['host_registry_fingerprint'], **inventory['config'],
+    }
+    return plan_inventory_store_binding(receipt, connection_id=11, facts=facts, now=NOW)
+
+
+def test_plan_inventory_binding_separates_provider_identity_from_observation_time():
+    receipt, inventory = _evidence()
+    original = _plan_binding(receipt, inventory)
+    assert original is not None
+    receipt['observed_at'] = NOW.isoformat()
+    assert _plan_binding(receipt, inventory) == original
+    receipt['provider_origin_sha256'] = 'c' * 64
+    assert _plan_binding(receipt, inventory) != original
+
+
+@pytest.mark.parametrize('field,value', [
+    ('cluster_id', 'invalid'), ('provider_origin_sha256', 'invalid'),
+    ('host_registry_fingerprint', 'c' * 64), ('source_sha', 'c' * 40),
+    ('pod_cidr', '10.245.0.0/16'), ('service_cidr', '10.97.0.0/16'),
+    ('ansible_inventory_parser', 'not_checked'), ('execution_authorized', True),
+])
+def test_plan_inventory_binding_denies_unqualified_receipt(field, value):
+    receipt, inventory = _evidence()
+    receipt[field] = value
+    assert _plan_binding(receipt, inventory) is None

@@ -43,7 +43,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, *, state: str = 'ready_for_review', 
         lifecycle_status='active',
     )
     source_job = SimpleNamespace(id=55, public_id='preflight-55', integration_instance_id=31)
-    parameters = {'plan_fingerprint': 'f' * 64}
+    parameters = {'plan_fingerprint': 'f' * 64, 'inventory_store_binding': 'e' * 64}
     request_job = SimpleNamespace(
         celery_task_id=str(tasks.materialize_kubespray_plan_review.request.id),
         integration_instance_id=31,
@@ -78,6 +78,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, *, state: str = 'ready_for_review', 
             facts_job_public_id=source_job.public_id,
             host_registry_fingerprint='a' * 64,
             host_access_fingerprint='b' * 64,
+            inventory_store_binding='e' * 64,
         ),
     )
     monkeypatch.setattr(
@@ -88,6 +89,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, *, state: str = 'ready_for_review', 
             plan_fingerprint='f' * 64,
             host_registry_fingerprint='a' * 64,
             host_access_fingerprint='b' * 64,
+            inventory_store_binding='e' * 64,
             dispatch_parameters=lambda: parameters,
             committed_summary=lambda: {
                 'plan_fingerprint': 'f' * 64,

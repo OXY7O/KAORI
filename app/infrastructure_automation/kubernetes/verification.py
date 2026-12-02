@@ -14,7 +14,7 @@ from ipaddress import IPv4Address, IPv4Network
 from typing import Any
 from uuid import UUID
 
-from app.infrastructure_automation.kubernetes.inventory_document import digest
+from app.infrastructure_automation.kubernetes.inventory_document import digest, pilot_networks
 from app.infrastructure_automation.kubernetes.kubespray_preflight import KUBESPRAY_KUBERNETES_MINOR
 from app.infrastructure_automation.kubernetes.verification_target import canonical_pilot_target
 from app.integrations.kernel.registry import get_integration
@@ -46,6 +46,8 @@ class PilotVerificationIntent:
     # Independently pinned identity, not a kube-system UID supplied by Runner.
     namespace_uid: str
     nodes: tuple[ExpectedPilotNode, ...]
+    pod_cidr: str
+    service_cidr: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +72,7 @@ class PilotReadback:
 
     def committed_summary(self) -> dict[str, Any]:
         return {
-            'schema_version': 5,
+            'schema_version': 6,
             'status': 'independent_api_readback_observed',
             'cluster_identity_fingerprint': self.cluster_identity_fingerprint,
             'node_identity_fingerprint': self.node_identity_fingerprint,
@@ -90,6 +92,7 @@ class PilotReadback:
             'node_runtime_reported': True,
             'dns_service_endpoints_ready': True,
             'dns_target_pods_verified': True,
+            'dns_addresses_within_intent': True,
             'canonical_target_binding_verified': True,
             'etcd_quorum_verified': False,
             'cni_cri_verified': False,
@@ -122,6 +125,10 @@ def _qualified_nodes(intent: PilotVerificationIntent) -> dict[str, ExpectedPilot
         or len(intent.nodes) != 3
     ):
         raise _deny()
+    try:
+        pod, service = pilot_networks(intent.pod_cidr, intent.service_cidr)
+    except ValueError:
+        raise _deny() from None
     expected: dict[str, ExpectedPilotNode] = {}
     for node in intent.nodes:
         if (
@@ -137,7 +144,7 @@ def _qualified_nodes(intent: PilotVerificationIntent) -> dict[str, ExpectedPilot
             ip = IPv4Address(node.address)
         except ValueError:
             raise _deny() from None
-        if str(ip) != node.address or not any(ip in network for network in _PRIVATE):
+        if str(ip) != node.address or not any(ip in network for network in _PRIVATE) or ip in pod or ip in service:
             raise _deny()
         expected[node.name] = node
     roles = [node.role for node in expected.values()]
@@ -155,7 +162,9 @@ def verification_intent_fingerprint(intent: PilotVerificationIntent) -> str:
     nodes = _qualified_nodes(intent)
     return digest(
         {
-            'schema': 'kaori.kubespray.verification_intent.v1',
+            'schema': 'kaori.kubespray.verification_intent.v2',
+            'pod_cidr': intent.pod_cidr,
+            'service_cidr': intent.service_cidr,
             'plan_fingerprint': intent.plan_fingerprint,
             'cluster_id': intent.cluster_id,
             'namespace_uid': intent.namespace_uid,
@@ -319,7 +328,7 @@ def _dns_ports(ports: Any) -> bool:
     return {('TCP', 53), ('UDP', 53)}.issubset(values)
 
 
-def _dns_service_identity(core: Any) -> str:
+def _dns_service_identity(core: Any, service_network: IPv4Network) -> tuple[str, str]:
     service = core.read_namespaced_service('kube-dns', 'kube-system', _request_timeout=_TIMEOUT)
     meta, spec = service.metadata, service.spec
     if (
@@ -334,9 +343,9 @@ def _dns_service_identity(core: Any) -> str:
     if not isinstance(spec.cluster_ip, str):
         raise _deny()
     address = IPv4Address(spec.cluster_ip)
-    if str(address) != spec.cluster_ip or not any(address in network for network in _PRIVATE):
+    if str(address) != spec.cluster_ip or address not in service_network:
         raise _deny()
-    return meta.uid
+    return meta.uid, str(address)
 
 
 def _dns_target_pod(core: Any, *, name: str, uid: str, node_name: str, address: str) -> None:
@@ -364,7 +373,7 @@ def _dns_target_pod(core: Any, *, name: str, uid: str, node_name: str, address: 
 
 
 def _dns_slice_endpoints(
-    core: Any, item: Any, service_uid: str, expected: dict[str, ExpectedPilotNode]
+    core: Any, item: Any, service_uid: str, expected: dict[str, ExpectedPilotNode], pod_network: IPv4Network
 ) -> list[dict[str, str]]:
     meta = item.metadata
     if (
@@ -406,7 +415,7 @@ def _dns_slice_endpoints(
         ):
             raise _deny()
         address = IPv4Address(endpoint.addresses[0])
-        if str(address) != endpoint.addresses[0] or not any(address in network for network in _PRIVATE):
+        if str(address) != endpoint.addresses[0] or address not in pod_network:
             raise _deny()
         _dns_target_pod(core, name=target.name, uid=target.uid, node_name=endpoint.node_name, address=str(address))
         records.append(
@@ -420,8 +429,15 @@ def _dns_slice_endpoints(
     return records
 
 
-def _dns_endpoint_identity(core: Any, discovery: Any, expected: dict[str, ExpectedPilotNode], desired: int) -> str:
-    service_uid = _dns_service_identity(core)
+def _dns_endpoint_identity(
+    core: Any,
+    discovery: Any,
+    expected: dict[str, ExpectedPilotNode],
+    desired: int,
+    pod_network: IPv4Network,
+    service_network: IPv4Network,
+) -> str:
+    service_uid, service_address = _dns_service_identity(core, service_network)
     slices = discovery.list_namespaced_endpoint_slice(
         'kube-system',
         label_selector='kubernetes.io/service-name=kube-dns',
@@ -441,7 +457,11 @@ def _dns_endpoint_identity(core: Any, discovery: Any, expected: dict[str, Expect
         raise _deny()
     if sum(len(item.endpoints) for item in slices.items) != desired:
         raise _deny()
-    endpoints = [record for item in slices.items for record in _dns_slice_endpoints(core, item, service_uid, expected)]
+    endpoints = [
+        record
+        for item in slices.items
+        for record in _dns_slice_endpoints(core, item, service_uid, expected, pod_network)
+    ]
     if (
         len(endpoints) != desired
         or len({record['pod_uid'] for record in endpoints}) != desired
@@ -451,8 +471,9 @@ def _dns_endpoint_identity(core: Any, discovery: Any, expected: dict[str, Expect
         raise _deny()
     return digest(
         {
-            'schema': 'kaori.kubespray.dns_endpoints.v2',
+            'schema': 'kaori.kubespray.dns_endpoints.v3',
             'service_uid': service_uid,
+            'service_address': service_address,
             'endpoints': sorted(endpoints, key=lambda record: record['pod_uid']),
         }
     )
@@ -470,6 +491,7 @@ def observe_independent_pilot_api(
     completion writer. No generic kubeconfig or user-selected URL is accepted.
     """
     expected = _qualified_nodes(intent)
+    pod_network, service_network = pilot_networks(intent.pod_cidr, intent.service_cidr)
     clients: list[Any] = []
     try:
         target = canonical_pilot_target(connection, cluster_id=intent.cluster_id)
@@ -481,6 +503,7 @@ def observe_independent_pilot_api(
             or not connection.server.startswith('https://')
         ):
             raise _deny()
+        origin = connection.server
         client = get_integration('container_orchestrator').execute('client.build', connection)
         core = client.core_api()
         clients.append(core.api_client)
@@ -492,7 +515,7 @@ def observe_independent_pilot_api(
         clients.append(discovery.api_client)
         for api in (core, apps, version, discovery):
             config = api.api_client.configuration
-            if config.verify_ssl is not True or config.host != connection.server:
+            if config.verify_ssl is not True or config.host != origin:
                 raise _deny()
         uid = _namespace_uid(core)
         if uid != intent.namespace_uid:
@@ -509,7 +532,7 @@ def observe_independent_pilot_api(
         for component in _CORE_COMPONENTS:
             _core_component(core, component, cp)
         desired_dns = _dns_ready(apps)
-        dns_endpoints = _dns_endpoint_identity(core, discovery, expected, desired_dns)
+        dns_endpoints = _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
         # Re-observe exact identity and runtime, component health and DNS
         # service endpoints, not stale Runner facts or deployment counts alone.
         if _namespace_uid(core) != uid:
@@ -521,12 +544,22 @@ def observe_independent_pilot_api(
             _core_component(core, component, cp)
         if (
             _dns_ready(apps) != desired_dns
-            or _dns_endpoint_identity(core, discovery, expected, desired_dns) != dns_endpoints
+            or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
+            != dns_endpoints
         ):
             raise _deny()
         _require_ready_endpoint(core.api_client, '/readyz')
         _require_ready_endpoint(core.api_client, '/readyz/etcd')
-        if canonical_pilot_target(connection, cluster_id=intent.cluster_id) != target:
+        if (
+            canonical_pilot_target(connection, cluster_id=intent.cluster_id) != target
+            or connection.server != origin
+            or connection.verify_ssl is not True
+            or connection.allow_weak_tls is not False
+            or any(
+                api.api_client.configuration.host != origin or api.api_client.configuration.verify_ssl is not True
+                for api in (core, apps, version, discovery)
+            )
+        ):
             raise _deny()
         cluster_fingerprint = digest(
             {

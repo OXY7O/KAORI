@@ -201,6 +201,8 @@ def _qualify_dispatched_plan(
         or not plan.plan_fingerprint
         or plan.host_registry_fingerprint != latest.host_registry_fingerprint
         or plan.host_access_fingerprint != latest.host_access_fingerprint
+        or not latest.inventory_store_binding
+        or plan.inventory_store_binding != latest.inventory_store_binding
         or request_job.parameter_fingerprint != payload_fingerprint(plan.dispatch_parameters())
     ):
         raise ValueError('Review-only Plan differs from the committed dispatch request')

@@ -15,3 +15,59 @@ Validation: Ruff/format, Pyright, focused pytest, Developer Check, Full Admissio
 The review Plan **binding envelope** must explicitly carry the canonical `connection_id` and `host_access_fingerprint` alongside `inventory_fingerprint`, pinned source SHA, EE digest, Plan fingerprint and expiry. The host access summary must carry both recorded-reference flags. Missing, cross-connection, or cross-snapshot references are `PLAN_EVIDENCE_MISMATCH`; mismatched or absent access state is blocked independently. Strict integer checks prevent boolean IDs or version flags from qualifying.
 
 This is a future-bound contract, **not a claim that today's canonical `plan_dispatch.py` or `JobExecution` already emits these fields**. Until an independently reviewed adapter assembles that envelope from the same authorized, committed connection/job/host records, the review must remain blocked. Do not supply the missing linkage from browser JSON, inferred names, or a caller-chosen hash. The binding checksum is neither a signature nor approval authority, and actual host-to-secret trust still requires #5162/#4799 admission.
+
+## Canonical provider inventory binding
+
+The canonical Plan now requires the #5257 parser-verified immutable KV v2
+inventory receipt. The committed preflight rederives its document from
+registered host intent and exact provider identity using the existing
+historical receipt reader. The receipt's source, host-registry fingerprint
+and both network CIDRs must match the latest qualified preflight. A missing
+or drifted receipt blocks the existing network gate and prevents Plan
+dispatch; the existing 8+2 gate count is unchanged.
+
+The Plan summary and dispatch parameters include a separate sanitized
+`inventory_store_binding` hash of connection, provider identity, origin,
+cluster, mount, immutable document digest, native version and parser
+version. It is deliberately distinct from the static capacity/topology
+inventory fingerprint and the canonical host-registry/access fingerprints.
+The Plan summary also records the canonical connection ID. The worker
+rechecks the binding before and after the checkpoint, and currentness
+rederives the same Plan; old summaries without this binding are no longer
+current. Reobserving the same immutable document does not invalidate a
+Plan solely because the observation timestamp changed. No provider secrets,
+addresses, raw inventory, live provider request or execution permission are
+introduced by this projection. The earlier generic cross-evidence preview
+remains a separate non-authorizing contract. Historical KV alignment does
+not establish live provider currentness or SSH/EE/Run authority.
+
+Validation remains subject to the existing checks and disposable host UAT;
+this source change is not evidence of a provisioned cluster.
+
+Plan acknowledgement explicitly retains the provider inventory binding and
+validates the canonical connection ID; older unbound acknowledgements cannot
+qualify the current Plan. The Plan also hashes the allowlisted static host
+OS, capacity, role and endpoint observations plus observed host networks.
+Changes to those observations invalidate the Plan even if the job public ID
+or registry identity is unchanged. This is a review evidence fingerprint,
+not a signed runtime assertion; no additional raw host data is persisted.
+
+## Independent API network evidence (#5483)
+
+The canonical Plan now records a redacted network-intent fingerprint over
+the exact private IPv4 pod and service CIDRs. Independent API readback
+intent carries these networks and rejects overlapping or noncanonical
+CIDRs and host overlap. The observer checks kube-dns ClusterIP within the
+service network and live CoreDNS endpoint Pod IPs within the pod network;
+the DNS identity includes the actual service address. The existing second
+read rejects address, endpoint or connection origin/TLS drift. Staging
+requires the same network-intent fingerprint in the adopted historical
+Plan, not a browser-provided network or a new Plan lookup.
+
+Readback schema 6 supersedes schema 5 for this candidate; old observations
+cannot be used as current verification. The digest is not a signed
+attestation. This validates observed DNS address membership, not complete
+CNI dataplane connectivity, native CRI, direct etcd quorum or provisioning
+acceptance. Exact patch/runtime selection remains pending independent
+provisioning source approval; no repin of the current compatibility source.
+No Run registration, provider mutation or reservation release is introduced.
