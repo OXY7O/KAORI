@@ -50,7 +50,7 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
     assert 'title_accessory=analytics_controls_guide' in controls
     assert "table_label.metadata_label('Evidence Readiness', size='compact')" in controls
     assert "table_label.metadata_label(health_signals|length ~ ' Health Signals', size='compact')" in controls
-    assert "table_label.metadata_label('9 Views', size='compact')" in overview
+    assert "table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact')" in overview
     assert "variant='guide'" not in overview
     assert "variant='guide'" not in controls
     assert 'Overview' in overview and 'data-analytics-tabset' in overview

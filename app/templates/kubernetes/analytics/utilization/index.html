@@ -1,5 +1,5 @@
-{% import "components/table_label.html" as table_label %}
 {% extends "layouts/app.html" %}
+{% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "kubernetes/analytics/components/_status_notice.html" as status_notice %}
@@ -41,7 +41,7 @@
                     'chart-no-axes-combined',
                     'summary',
                     ['summary', 'trend', 'nodes', 'recommendations'],
-                    title_accessory=table_label.metadata_label('4 Views', size='compact')
+                    title_accessory=table_label.metadata_label(utilization_tabs|length ~ ' Views', size='compact')
                     ) %}
                     <div id="utilization-content-panel-summary"
                          role="tabpanel"

@@ -1,5 +1,5 @@
-{% import "components/table_label.html" as table_label %}
 {% extends "layouts/app.html" %}
+{% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_status_notice.html" as status_notice %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "components/loading_bar.html" as loading_bar %}
@@ -39,7 +39,7 @@
                         'boxes',
                         active_tab,
                         ['quotas', 'mapping', 'recommendations'],
-                        title_accessory=table_label.metadata_label('3 Views', size='compact')
+                        title_accessory=table_label.metadata_label(workload_tabs|length ~ ' Views', size='compact')
                         ) %}
                         <div id="workload-content-panel-quotas"
                              role="tabpanel"

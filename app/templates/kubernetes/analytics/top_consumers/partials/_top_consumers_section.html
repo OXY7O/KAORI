@@ -26,7 +26,7 @@
             'users',
             active_tab,
             ['rankings', 'records', 'recommendations'],
-            title_accessory=table_label.metadata_label('3 Views', size='compact')
+            title_accessory=table_label.metadata_label(consumer_tabs|length ~ ' Views', size='compact')
             ) %}
             <div id="top-consumers-content-panel-rankings"
                  role="tabpanel"

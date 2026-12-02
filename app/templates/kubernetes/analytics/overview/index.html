@@ -51,7 +51,7 @@
                                 <div class="min-w-0">
                                     <div class="flex flex-wrap items-center gap-2">
                                         <h2 class="text-base font-semibold text-content-primary">Analytics Overview Workspace</h2>
-                                        {{ table_label.metadata_label('9 Views', size='compact') }}
+                                        {{ table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact') }}
                                     </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Open one operational domain at a time. KAORI loads its committed snapshot only when the tab is first activated.</p>
                                 </div>

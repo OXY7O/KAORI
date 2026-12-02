@@ -12,7 +12,7 @@
     'database',
     active_tab,
     ['capacity', 'filesystem', 'pvc', 'pv', 'recommendations'],
-    title_accessory=table_label.metadata_label('5 Views', size='compact')
+    title_accessory=table_label.metadata_label(storage_tabs|length ~ ' Views', size='compact')
     ) %}
     <div id="storage-content-panel-capacity"
          role="tabpanel"
