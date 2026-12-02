@@ -418,7 +418,10 @@ def committed_kubespray_preflight(connection: IntegrationInstance) -> KubesprayP
             posture, 'network', 'Committed provider inventory changed or requires readback and parser verification.'
         )
     return replace(
-        posture, host_registry_fingerprint=registry, host_access_fingerprint=access, inventory_store_binding=binding,
+        posture,
+        host_registry_fingerprint=registry,
+        host_access_fingerprint=access,
+        inventory_store_binding=binding,
     )
 
 
