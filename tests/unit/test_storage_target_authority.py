@@ -329,3 +329,93 @@ def test_staged_historical_reader_does_not_reserve_bucket_until_verified(bound_c
                     cutover._require_independent_committed_target(domain, row)
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+def test_dev_report_adopts_private_ca_on_legacy_origin(bound_candidate, monkeypatch, tmp_path, public_ca_pem, explicit):
+    app, row, _ = bound_candidate
+    ambient = tmp_path / 'legacy-ca.pem'
+    ambient.write_bytes(public_ca_pem if not explicit else b'unrelated ambient trust')
+    monkeypatch.setenv('AWS_CA_BUNDLE', str(ambient))
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX='reports',
+        REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    if explicit:
+        ca = tmp_path / 'report-ca.pem'
+        ca.write_bytes(public_ca_pem)
+        app.config['REPORT_S3_CA_BUNDLE'] = str(ca)
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision)
+        assert row.approved_ca_bundle == public_ca_pem
+        proof = row.approved_target_digest
+        row.verified_target_digest = proof
+        # An unrelated ambient path cannot override or deny committed TLS.
+        monkeypatch.setenv('AWS_CA_BUNDLE', str(tmp_path / 'absent.pem'))
+        app.config.pop('REPORT_S3_CA_BUNDLE', None)
+        ambient.unlink()
+        assert cutover.candidate_qualification_digest('report', row) == proof
+        assert cutover.custodied_generation_digest('report', row) == proof
+        directory = tmp_path / 'worker'
+        directory.mkdir()
+        path = cutover.materialize_custodied_ca('report', row, directory)
+        assert path is not None
+        assert (directory / 'storage-ca.pem').read_bytes() == public_ca_pem
+
+
+@pytest.mark.parametrize('invalid', ['missing', 'malformed', 'relative'])
+def test_dev_report_rejects_invalid_legacy_ca(bound_candidate, monkeypatch, tmp_path, invalid):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'legacy-ca.pem'
+    if invalid == 'malformed':
+        ca.write_bytes(b'not a public CA')
+    monkeypatch.setenv('AWS_CA_BUNDLE', 'relative.pem' if invalid == 'relative' else str(ca))
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX='reports',
+        REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    with app.app_context(), pytest.raises((OSError, ValueError)):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None
+    assert row.approved_ca_bundle is None
+
+
+def test_dev_report_ambient_ca_does_not_admit_new_origin(bound_candidate, monkeypatch, tmp_path, public_ca_pem):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'legacy-ca.pem'
+    ca.write_bytes(public_ca_pem)
+    monkeypatch.setenv('AWS_CA_BUNDLE', str(ca))
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL='https://legacy.example.invalid',
+        REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX='reports',
+        REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    admission = Mock(side_effect=ValueError('Independent storage outbound authority is unavailable.'))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context(), pytest.raises(ValueError, match='outbound authority'):
+        cutover.stage_candidate_target('report', row.revision)
+    admission.assert_called_once_with(row.endpoint_url)
+    assert row.approved_target_digest is None
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+def test_non_dev_ambient_ca_fence_unchanged(bound_candidate, monkeypatch, domain):
+    app, row, _ = bound_candidate
+    monkeypatch.setenv('AWS_CA_BUNDLE', '/unrelated/ca.pem')
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda _: False)
+    with app.app_context():
+        with pytest.raises(ValueError, match='Unexpected ambient AWS trust'):
+            cutover._read_legacy_ca(domain)
+        with pytest.raises(ValueError, match='Unexpected ambient AWS trust'):
+            cutover.custodied_generation_digest(domain, row)
