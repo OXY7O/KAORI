@@ -764,6 +764,73 @@ def test_historical_disposition_shows_reviewed_scope_and_explicit_ack(backend):
     assert 'value="retain" checked' in html
     assert 'value="disconnect"' in html
     assert 'name="historical_ack"' in html
+    assert 'data-report-historical-acknowledgement hidden' in html
+    assert 'name="historical_ack" value="true" disabled' in html
+    assert 'Acknowledgement is required before Verify &amp; Save.' in html
     assert 'previous-bucket' in html
     assert '2 report(s)' in html
     assert 'New reports may contain different data.' in html
+
+
+def test_s3_acknowledgement_precedes_candidate_save_and_target_admission():
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    configure = next(
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_configure_development_s3'
+    )
+    calls = {
+        node.func.id: node.lineno
+        for node in ast.walk(configure)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert calls['validate_historical_acknowledgement'] < calls['save_candidate']
+    assert calls['parse_historical_choice'] < calls['stage_candidate_target']
+    assert calls['stage_candidate_target'] < calls['enqueue_report_storage_recovery']
+
+
+def test_local_acknowledgement_precedes_destination_validation():
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    configure = next(
+        node for node in source.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'apply_database_storage_recovery'
+    )
+    calls = {
+        node.func.id: node.lineno
+        for node in ast.walk(configure)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert calls['validate_historical_acknowledgement'] < calls['validate_local_directory_boundary']
+    assert calls['parse_historical_choice'] < calls['enqueue_report_storage_recovery']
+
+
+def test_acknowledgement_failure_uses_specific_redacted_feedback():
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    helper = next(
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_configuration_submit_failure'
+    )
+    logger = Mock()
+    namespace = {
+        'logger': logger,
+        **{
+            name: type(name, (RuntimeError,), {})
+            for name in ('JobWorkerUnavailable', 'JobQuotaExceeded', 'StorageJobDispatchDeferred')
+        },
+    }
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
+    feedback = namespace['_configuration_submit_failure']
+    message = 'Acknowledge the loss of historical download access.'
+    assert feedback('historical_acknowledgement', ValueError(message)) == message
+    assert feedback('candidate_target', ValueError('Unexpected ambient AWS trust configuration.')) == (
+        'Review the deployment AWS TLS trust configuration.'
+    )
+    assert 'synthetic-private-value' not in feedback('historical_acknowledgement', ValueError('synthetic-private-value'))
+
+
+def test_native_dialog_acknowledgement_gate_uses_form_associated_submit_and_reset():
+    script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    assert 'ack.required = disconnect' in script
+    assert 'ack.disabled = !disconnect' in script
+    assert 'if (!disconnect) ack.checked = false' in script
+    assert 'for (const control of form.elements)' in script
+    assert 'control.disabled = disconnect && !ack.checked' in script
+    assert 'ack.reportValidity()' in script
+    assert "['historical_handling', 'historical_ack'].includes(input.name)" in script
