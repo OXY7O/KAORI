@@ -4,8 +4,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from flask import current_app
-
 from app.models.report import Report
 from app.reports.catalog import (
     FORMAT_XLSX,
@@ -14,6 +12,7 @@ from app.reports.catalog import (
     get_report_type_spec,
     validate_report_instance,
 )
+from app.reports.domain_policy import get_report_domain_policy
 from app.reports.export.formatting import format_period
 from app.reports.export.html_pdf.collectors import collect_report_payload
 from app.reports.export.inventory_common import (
@@ -114,7 +113,7 @@ def _build_analytics_export_context(
         namespace_scope='Not Applicable' if non_namespace_scope else (report.namespace or 'All Namespaces'),
         period_label=format_period(report.period or ''),
         data_cutoff=_analytics_data_cutoff(payload, generated_at),
-        classification=str(current_app.config.get('REPORT_PDF_CLASSIFICATION', 'Internal')),
+        classification=get_report_domain_policy()['pdf_classification'],
     )
 
 
