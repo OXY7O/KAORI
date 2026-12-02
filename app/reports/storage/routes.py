@@ -360,6 +360,7 @@ def _configuration_result(job: JobExecution) -> dict[str, str]:
                 'message': 'Configuration was saved but active verification failed. Review readiness before retrying.',
                 'icon': 'triangle-alert', 'tone': 'warning'}
     message = {
+        'report_retained_s3_qualification_required': 'Existing S3 reports need their original reader qualified before activating this destination.',
         'report_local_destination_unmanaged': 'External paths are not allowed. Use KAORI artifact-storage.',
         'report_local_destination_unavailable': 'The folder is unavailable or not writable. Choose an accessible folder.',
         'report_local_relocation_capacity': 'The destination has insufficient free space for retained reports. Choose another location or free capacity.',
