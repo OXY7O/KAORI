@@ -544,7 +544,8 @@ def observe_independent_pilot_api(
             _core_component(core, component, cp)
         if (
             _dns_ready(apps) != desired_dns
-            or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network) != dns_endpoints
+            or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
+            != dns_endpoints
         ):
             raise _deny()
         _require_ready_endpoint(core.api_client, '/readyz')
@@ -554,8 +555,10 @@ def observe_independent_pilot_api(
             or connection.server != origin
             or connection.verify_ssl is not True
             or connection.allow_weak_tls is not False
-            or any(api.api_client.configuration.host != origin or api.api_client.configuration.verify_ssl is not True
-                   for api in (core, apps, version, discovery))
+            or any(
+                api.api_client.configuration.host != origin or api.api_client.configuration.verify_ssl is not True
+                for api in (core, apps, version, discovery)
+            )
         ):
             raise _deny()
         cluster_fingerprint = digest(
