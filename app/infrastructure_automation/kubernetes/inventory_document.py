@@ -39,6 +39,21 @@ def _network(value: str) -> IPv4Network:
     return network
 
 
+def pilot_networks(pod_cidr: str, service_cidr: str) -> tuple[IPv4Network, IPv4Network]:
+    """Qualify the exact private IPv4 network intent shared by Plan and readback."""
+    if not isinstance(pod_cidr, str) or not isinstance(service_cidr, str):
+        raise ValueError('Explicit cluster network intent is required.')
+    pod, service = _network(pod_cidr), _network(service_cidr)
+    if str(pod) != pod_cidr or str(service) != service_cidr or pod.overlaps(service):
+        raise ValueError('Cluster network intent is not canonical or overlaps.')
+    return pod, service
+
+
+def network_intent_fingerprint(pod_cidr: str, service_cidr: str) -> str:
+    pod, service = pilot_networks(pod_cidr, service_cidr)
+    return digest({'schema': 'kaori.kubespray.network_intent.v1', 'pod_cidr': str(pod), 'service_cidr': str(service)})
+
+
 def is_source_only_inventory_preparation(connection: IntegrationInstance) -> bool:
     """Identify the bounded, non-authorizing source-only preparation scope."""
     metadata = connection.metadata_json
@@ -74,9 +89,7 @@ def build_inventory_document(
     preview = preview_inventory_intent(connection, assignments)
     if preview.inventory_fingerprint is None or preview.host_count != 3:
         raise ValueError('A qualified three-host inventory intent is required.')
-    pod, service = _network(pod_cidr), _network(service_cidr)
-    if pod.overlaps(service):
-        raise ValueError('Cluster network intent overlaps.')
+    pod, service = pilot_networks(pod_cidr, service_cidr)
     hosts = [
         {
             'asset_id': assignment.host.id,
