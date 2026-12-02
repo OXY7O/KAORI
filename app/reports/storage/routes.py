@@ -1,6 +1,7 @@
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from flask import current_app, make_response, redirect, render_template, request, session, url_for
 from flask.typing import ResponseReturnValue
@@ -121,10 +122,11 @@ def storage() -> ResponseReturnValue:
     response.headers['Cache-Control'] = 'no-store, max-age=0'
     return response
 
- 
+
+
 def _development_local_recovery_context(
     configuration_job: JobExecution | None, configuration_result: dict[str, str] | None,
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Keep the existing Local form reachable without reading active storage health."""
     if not development_report_storage() or current_user.is_external:
         return None
@@ -136,7 +138,8 @@ def _development_local_recovery_context(
         if (not local_apply or selection is None or selection.source not in {'legacy', 'committed'}
                 or (selection.source == 'committed' and selection.backend != 'local')):
             return None
-        failure = session.pop('report_storage_configuration_failure', None)
+        failure = (session.pop('report_storage_configuration_failure', None)
+                   if request.args.get('configuration_failed') == '1' else None)
         default_root = str(Path(current_app.instance_path) / 'artifact-storage' / 'report')
         return {
             'candidate_title_id': 'report-recovery-storage', 'candidate_simple_flow': True,
