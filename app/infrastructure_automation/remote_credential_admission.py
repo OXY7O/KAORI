@@ -32,9 +32,11 @@ from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDA
 from app.infrastructure_automation.remote_runtime_measurement import (
     _AUTHORITY_DIR,
     RuntimeMeasurementEvidence,
-    _selector as _measurement_selector,
     _time,
     _verify_receipt,
+)
+from app.infrastructure_automation.remote_runtime_measurement import (
+    _selector as _measurement_selector,
 )
 from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
 from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
