@@ -426,6 +426,14 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
                 'Invalid S3 profile.': 'Review bucket, region, prefix and addressing style.',
                 'Exact Report S3 credential material could not be qualified.': 'Enter a complete valid S3 credential pair.',
                 'Enter raw S3 credentials.': 'Enter the original S3 credential pair.',
+                'Enter a separate read-only credential pair for the original Report destination.': 'Enter read-only credentials for the original S3 reports.',
+                'Original Report reader requires separate credentials.': 'Use different credentials for the original reader and new writer.',
+                'Original Report reader is not required for the same target.': 'Leave original reader credentials empty when using the original target.',
+                'Original Report reader is not required.': 'Original reader credentials are not required for this configuration.',
+                'Original Report bucket is reserved for read-only access.': 'Choose a different bucket for new reports.',
+                'Original Report and Archive prefixes are not independent.': 'Original Report and Archive prefixes overlap.',
+                'Original Report reader conflicts with admitted Archive storage.': 'Original reader conflicts with admitted Archive storage.',
+                'Original Report reader requires a dedicated nonempty prefix.': 'The original Report prefix must be nonempty.',
                 'Candidate changed; reload before replacing.': 'The saved configuration changed. Reopen the dialog before retrying.',
                 'Candidate revision changed.': 'The saved configuration changed. Reopen the dialog before retrying.',
             }.get(error.args[0])
@@ -450,6 +458,7 @@ def _configure_development_s3() -> ResponseReturnValue:
     """Save an encrypted candidate and queue its verification and activation in one action."""
     session.pop('report_storage_configuration_failure', None)
     job_id = None
+    retained_reader_revision = None
     stage = 'authorization'
     partial_feedback = (request.headers.get('HX-Request') == 'true'
                         and request.headers.get('HX-Target') == 'report-database-candidate-title-feedback')
@@ -458,7 +467,11 @@ def _configure_development_s3() -> ResponseReturnValue:
         stage = 'input'
         fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
                   'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key'}
-        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+        reader_fields = {'legacy_access_key_id', 'legacy_secret_access_key'}
+        submitted = set(request.form)
+        if submitted not in (fields, fields | reader_fields) or any(
+            len(request.form.getlist(key)) != 1 for key in submitted
+        ):
             raise ValueError('Invalid S3 configuration.')
         stage = 'selection'
         selection = runtime_status_selection('report')
@@ -469,19 +482,26 @@ def _configure_development_s3() -> ResponseReturnValue:
         db.session.flush()
         stage = 'candidate_target'
         stage_candidate_target('report', revision)
+        from app.reports.storage.legacy_reader import stage_original_reader
+
+        retained_reader_revision = stage_original_reader(
+            access_key=request.form.get('legacy_access_key_id', ''),
+            secret_key=request.form.get('legacy_secret_access_key', ''), target_revision=revision,
+        )
         actor_id, generation = actor.id, actor.auth_session_version
         stage = 'audit'
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_database_candidate', status='info',
             title='Report Storage Configuration Requested',
             message='Encrypted S3 configuration saved for worker verification and activation.',
-            metadata={'revision': revision, 'backend': 's3'},
+            metadata={'revision': revision, 'backend': 's3', 'retained_reader_revision': retained_reader_revision},
         )
         db.session.commit()
         stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=selection.epoch, backend='s3',
             requested_by_user_id=actor_id, auth_generation=generation, verify_candidate=True,
+            retained_reader_revision=retained_reader_revision,
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
