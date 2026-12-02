@@ -104,7 +104,7 @@
 
     // A rejected S3 submission swaps feedback only. The browser retains
     // non-secret form values; never round-trip credentials through HTML.
-    document.addEventListener('htmx:beforeRequest', (event) => {
+    document.addEventListener('htmx:confirm', (event) => {
         const choice = event.detail?.elt
         if (!(choice instanceof HTMLElement) || !choice.matches('[data-storage-configuration-choice]')) return
         if (choice.closest('dialog')?.querySelector('[data-report-s3-configuration-submit].htmx-request')) {
