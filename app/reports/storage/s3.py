@@ -26,6 +26,7 @@ class S3ReportStorage(S3ArtifactStorage):
         max_attempts: int = 1,
         ca_bundle: str | None = None,
         explicit_tls_trust: bool = False,
+        strict_profile: bool = False,
     ) -> None:
         super().__init__(
             bucket=bucket,
@@ -41,6 +42,7 @@ class S3ReportStorage(S3ArtifactStorage):
             max_attempts=max_attempts,
             ca_bundle=ca_bundle,
             explicit_tls_trust=explicit_tls_trust,
+            strict_profile=strict_profile,
         )
 
     def save_file(

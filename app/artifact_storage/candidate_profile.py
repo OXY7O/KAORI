@@ -6,6 +6,8 @@ import re
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
+from app.artifact_storage.transport_policy import https_origin
+
 
 def validate_candidate_profile(values: Mapping[str, str]) -> dict[str, str | bool]:
     endpoint = values['endpoint_url'].strip()
@@ -17,7 +19,7 @@ def validate_candidate_profile(values: Mapping[str, str]) -> dict[str, str | boo
         or any(char.isspace() for char in endpoint)
     ):
         raise ValueError('Use an HTTPS S3 endpoint without credentials or path.')
-    _ = parsed.port  # Validate explicit port.
+    https_origin(endpoint, endpoint=True)
     bucket = values['bucket'].strip()
     region = values['region'].strip()
     prefix = values['prefix'].strip().strip('/')
