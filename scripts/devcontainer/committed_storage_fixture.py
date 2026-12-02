@@ -42,7 +42,9 @@ from app.reports.domain_policy import get_report_domain_policy, stage_report_dom
 from app.reports.storage.database_candidate import save_candidate as save_report_candidate
 from app.reports.storage.jobs import enqueue_report_storage_candidate_verification, enqueue_report_storage_verification
 from app.reports.storage.service import build_report_record_download_path
-from app.reports.storage.state import get_storage_config_fingerprint
+from app.reports.storage.state import (
+    get_shared_report_storage_status, get_storage_config_fingerprint, require_published_report_storage_status,
+)
 from scripts.devcontainer.report_database_fixture import (
     ROOT, clear_ambient_provider_environment, create_fixture_schema, mark, require,
 )
@@ -196,8 +198,12 @@ def _verify_worker_convergence(app, inputs, actor, reports, archives, backend):
         result = enqueue_report_storage_verification(requested_by_user_id=actor)
         require(result.created and result.job is not None)
         proof = celery.AsyncResult(result.job.celery_task_id).get(timeout=90)
-        require(all(proof.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')))
-        require((proof.get('readiness') or {}).get('config_fingerprint') == fingerprint)
+        require(proof.get('verified') is True and proof.get('readback_verified') is True)
+        require(proof.get('backend') == backend)
+        readiness = get_shared_report_storage_status(backend)
+        require(readiness is not None and readiness.get('readback_verified') is True
+                and readiness.get('cleanup_confirmed') is True)
+        require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
         pids = set()
         for queue in ('maintenance', 'reports'):
             evidence = celery.send_task(
