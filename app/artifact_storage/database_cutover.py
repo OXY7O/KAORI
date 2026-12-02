@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from flask import current_app
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
@@ -267,19 +267,25 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
             ReportStorageCandidate.retained_read_only.is_(True),
             ReportStorageCandidate.bucket == row.bucket,
             ReportStorageCandidate.approved_target_digest.is_not(None),
+            ReportStorageCandidate.verified_target_digest.is_not(None),
         )).all()
         if any(https_origin(endpoint, endpoint=True) == https_origin(row.endpoint_url, endpoint=True)
                for (endpoint,) in reserved):
             raise ValueError('Historical Report bucket is reserved for read-only access.')
     peer_model = _MODELS[peer]
-    # Preserve separation even when the peer's deployment declarations are
-    # absent. Previously admitted destinations remain protected for recovery.
-    existing = db.session.execute(
-        select(peer_model.endpoint_url, peer_model.bucket).where(
-            peer_model.approved_target_digest.is_not(None),
-            peer_model.bucket == row.bucket,
-        )
-    ).all()
+    # Preserve admitted writer and verified reader reservations. A staged
+    # historical reader has no binding authority and must not permanently
+    # reserve a destination after a failed or undelivered recovery job.
+    statement = select(peer_model.endpoint_url, peer_model.bucket).where(
+        peer_model.approved_target_digest.is_not(None),
+        peer_model.bucket == row.bucket,
+    )
+    if peer == 'report':
+        statement = statement.where(or_(
+            ReportStorageCandidate.retained_read_only.is_(False),
+            ReportStorageCandidate.verified_target_digest.is_not(None),
+        ))
+    existing = db.session.execute(statement).all()
     if any(endpoint.rstrip('/') == row.endpoint_url.rstrip('/') for endpoint, _ in existing):
         raise ValueError('Committed storage targets must be independent.')
 
