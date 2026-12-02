@@ -102,12 +102,10 @@
         window.renderKaoriIcons?.()
     })
 
-    document.addEventListener('change', (event) => {
-        const input = event.target
-        if (!(input instanceof HTMLInputElement) || input.name !== 'historical_handling') return
-        const form = input.form
-        if (!form) return
-        const disconnect = input.value === 'disconnect'
+    const syncHistoricalHandling = (form) => {
+        const ack = form.querySelector('input[name="historical_ack"]')
+        if (!(ack instanceof HTMLInputElement)) return
+        const disconnect = form.querySelector('input[name="historical_handling"]:checked')?.value === 'disconnect'
         const fields = form.querySelector('[data-report-historical-reader-fields]')
         if (fields instanceof HTMLElement) {
             fields.hidden = disconnect
@@ -116,9 +114,38 @@
                 if (disconnect) field.value = ''
             })
         }
-        const ack = form.querySelector('input[name="historical_ack"]')
-        if (ack instanceof HTMLInputElement && !disconnect) ack.checked = false
+        const acknowledgement = form.querySelector('[data-report-historical-acknowledgement]')
+        if (acknowledgement instanceof HTMLElement) acknowledgement.hidden = !disconnect
+        ack.disabled = !disconnect
+        ack.required = disconnect
+        if (!disconnect) ack.checked = false
+        for (const control of form.elements) {
+            if (control instanceof HTMLButtonElement && control.type === 'submit') {
+                control.disabled = disconnect && !ack.checked
+            }
+        }
+    }
+
+    document.addEventListener('change', (event) => {
+        const input = event.target
+        if (!(input instanceof HTMLInputElement) || !['historical_handling', 'historical_ack'].includes(input.name)) return
+        if (input.form && !input.form.classList.contains('htmx-request')) syncHistoricalHandling(input.form)
     })
+
+    // Native form validation also applies to keyboard submission. The server
+    // independently rejects any direct POST without explicit acknowledgement.
+    document.addEventListener('submit', (event) => {
+        const form = event.target
+        if (!(form instanceof HTMLFormElement)) return
+        const ack = form.querySelector('input[name="historical_ack"]')
+        if (ack instanceof HTMLInputElement &&
+            form.querySelector('input[name="historical_handling"]:checked')?.value === 'disconnect' && !ack.checked) {
+            event.preventDefault()
+            event.stopImmediatePropagation()
+            syncHistoricalHandling(form)
+            ack.reportValidity()
+        }
+    }, true)
 
     // A rejected S3 submission swaps feedback only. The browser retains
     // non-secret form values; never round-trip credentials through HTML.
@@ -135,6 +162,7 @@
         form.querySelectorAll('input[type="password"]').forEach((input) => {
             input.value = ''
         })
+        syncHistoricalHandling(form)
         window.renderKaoriIcons?.()
     })
 
