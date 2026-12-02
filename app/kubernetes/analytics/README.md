@@ -537,3 +537,7 @@ control and independent restart/readiness anomaly evidence remains separate.
 Provider transport details stay server-side; committed status contains only
 sanitized operational source errors. Normal UI reads committed snapshots and
 never queries Alertmanager or Metrics Source synchronously.
+
+## Title metadata presentation
+
+Kubernetes Analytics title headers use canonical compact `table_label.metadata_label` accessories instead of title-level Guide buttons (#5845). Counts describe existing view or signal collections; evidence category labels do not imply availability or live verification. Existing body interpretation, source qualification, status, filter and lazy-loading contracts remain authoritative. This is scoped to Kubernetes Analytics, not Object Storage or global Guide components.

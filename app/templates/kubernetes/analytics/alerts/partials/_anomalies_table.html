@@ -1,5 +1,4 @@
 {% import "kubernetes/analytics/components/_evidence_record_list.html" as evidence_list %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "analytics/components/_record_pagination.html" as record_pagination %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% import "components/table_label.html" as table_label %}
@@ -13,10 +12,7 @@
                     <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-base font-semibold text-content-primary">Anomaly Candidates</h3>
                         {{ table_label.status_label((anomalies_pagination.total_items|default(0) ) ~ ' Candidates', 'warning' if anomalies_pagination.total_items|default(0) else 'normal', size='compact') }}
-                        {{ info_tip.render('kubernetes-analytics-alerts-anomalies-table-guide',
-                                                'Anomaly Candidates Guide',
-                                                'Metrics Source anomalies are candidates pending operational correlation, not automatically incidents.',
-                                                placement='right', variant='guide') }}
+                        {{ table_label.metadata_label('Candidate Evidence', size='compact') }}
                     </div>
                     <p class="mt-1 text-sm leading-6 text-content-muted">Metrics Source-derived restart and readiness deviations requiring validation before incident escalation.</p>
                 </div>

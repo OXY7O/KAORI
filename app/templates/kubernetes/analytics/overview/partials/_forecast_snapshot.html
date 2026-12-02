@@ -3,18 +3,9 @@
 {% import "components/resource_series_legend.html" as resource_series_legend %}
 {% import "components/table_label.html" as table_label %}
 {% import "analytics/components/_analysis_surfaces.html" as overview_surface %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "kubernetes/analytics/components/_scoped_link.html" as scoped_link %}
 {% set overview_forecast_guide %}
-    {{ info_tip.render('kubernetes-analytics-overview-forecast-guide',
-        'Forecast & Trend Snapshot Guide',
-        'Interpret historical measurements, projected utilization, and threshold risk from qualified committed forecast evidence.',
-        items=[
-        'Historical observations and dashed projections represent different evidence types.',
-        'Validate coverage, forecast horizon, and nearest threshold timing before capacity changes.',
-        'An absent forecast remains Unknown instead of a normal-risk assertion.'
-        ],
-        placement='right', variant='guide') }}
+    {{ table_label.metadata_label('Projected Risk', size='compact') }}
 {% endset %}
 {% if not payload.forecast_snapshot.available|default(false) %}
     {{ overview_surface.snapshot_unavailable('forecast', 'Forecast & Trend Snapshot', 'The Analytics worker has not committed forecast evidence for the selected cluster and forecast history window.', icon='chart-spline', title_accessory=overview_forecast_guide) }}

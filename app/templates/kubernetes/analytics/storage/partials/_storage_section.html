@@ -1,5 +1,5 @@
+{% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% set storage_tabs = [('capacity', 'Capacity & Utilization', 'hard-drive'), ('filesystem', 'Node Filesystem Usage', 'server'), ('pvc', 'Persistent Volume Claims', 'box'), ('pv', 'Persistent Volumes', 'database'), ('recommendations', 'Storage Recommendations', 'list-checks')] %}
 {% set active_tab = initial_tab|default('capacity') %}
@@ -12,10 +12,7 @@
     'database',
     active_tab,
     ['capacity', 'filesystem', 'pvc', 'pv', 'recommendations'],
-    title_accessory=info_tip.render('kubernetes-analytics-storage-workspace-guide',
-    'Storage Analysis Workspace Guide',
-    'Separate capacity, node filesystem, PVC, PV, and recommendation evidence; tabs retain their own filters.',
-    placement='right', variant='guide')
+    title_accessory=table_label.metadata_label(storage_tabs|length ~ ' Views', size='compact')
     ) %}
     <div id="storage-content-panel-capacity"
          role="tabpanel"
