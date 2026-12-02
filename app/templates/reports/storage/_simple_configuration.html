@@ -38,7 +38,12 @@
     <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-3" aria-label="S3 Storage Configuration">
         <h4 class="text-sm font-semibold text-content-primary">S3-compatible Storage</h4>
         {% if database_candidate is not none and candidate_editable %}
-            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-3">
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}"
+                  data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"
+                  hx-target="#{{ candidate_title_id }}-feedback" hx-swap="innerHTML show:none"
+                  hx-sync="closest dialog:drop" hx-push-url="false"
+                  hx-disabled-elt="#{{ candidate_title_id }}-content button[type='submit'], #{{ candidate_title_id }}-configuration-form input:not([type='hidden']), #{{ candidate_title_id }}-configuration-form select"
+                  autocomplete="off" class="space-y-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="configure_and_verify" value="true">
                 <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
@@ -53,8 +58,9 @@
                     <label class="block min-w-0">
                         {{ form_field.label_row("Addressing Style") }}
                         <select name="force_path_style" class="{{ form_field.select_classes() }}">
-                            <option value="false" {% if not database_candidate.force_path_style %}selected{% endif %}>Virtual-hosted</option>
-                            <option value="true" {% if database_candidate.force_path_style %}selected{% endif %}>Path style</option>
+                            {% set path_style = database_candidate.get('force_path_style', true) %}
+                            <option value="true" {% if path_style %}selected{% endif %}>Path style</option>
+                            <option value="false" {% if not path_style %}selected{% endif %}>Virtual-hosted</option>
                         </select>
                     </label>
                     <label class="block min-w-0">
