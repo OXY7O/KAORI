@@ -100,11 +100,7 @@
                                 {{ operational_callout.render(configuration_result.title, configuration_result.message, icon=configuration_result.icon, tone=configuration_result.tone, variant="semantic", compact_message=true) }}
                             </div>
                         {% else %}
-                            {% if configuration_failed|default(false) %}
-                                <div role="alert" data-storage-configuration-feedback="rejected">
-                                    {{ operational_callout.render("Configuration Not Queued", configuration_failure_message|default("Review the storage settings and retry.", true), icon="triangle-alert", tone="warning", variant="semantic", compact_message=true) }}
-                                </div>
-                            {% endif %}
+                            <div id="{{ candidate_title_id }}-feedback" class="empty:hidden" aria-live="polite">{% if configuration_failed|default(false) %}{% include 'reports/storage/_configuration_rejection.html' %}{% endif %}</div>
                             {% include 'reports/storage/_simple_configuration.html' %}
                         {% endif %}
                     {% elif selected_backend == 'local' %}
