@@ -540,10 +540,11 @@ never queries Alertmanager or Metrics Source synchronously.
 
 ## Title accessory presentation
 
-Kubernetes Analytics analysis headers use the canonical interactive Guide
-(`info_tip.render`, `variant='guide'`) instead of static evidence-category
-accessories (#5845). Existing title-row status and result counts precede the
-Guide; real workspace view counts and health-signal counts remain metadata.
-Detached scope/action groups, source qualification, unavailable states,
-body interpretation, filters and lazy-loading contracts remain authoritative.
-This is scoped to Kubernetes Analytics, not global Guide components.
+Every eligible Kubernetes Analytics title with a contextual Guide pairs it
+with an existing semantic status, grounded count or evidence/scope metadata
+label, in that order (#5845). The Guide uses the existing interactive
+`info_tip.render` macro. Utilization counts the rendered resource types,
+not healthy metrics; missing snapshot evidence remains Unknown. Workspace
+view counts and health-signal counts remain metadata-only where no Guide is
+defined. Detached scope/action groups, timestamps, source qualification,
+body interpretation, filters and lazy-loading contracts are unchanged.

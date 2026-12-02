@@ -187,15 +187,19 @@ brand icon geometry. Shared-role regression tests enforce this contract.
 
 ## Kubernetes Analytics title accessories (#5845)
 
-Analysis headers across Overview and the seven focused Kubernetes Analytics
-menus use the canonical interactive `info_tip.render(..., variant='guide')`
-with contextual guidance. Replace static evidence-category accessories with
-the original Guide; retain meaningful view, signal and result counts.
+Every eligible analysis title with contextual guidance across Overview and
+all seven focused Kubernetes Analytics menus renders a meaningful compact
+label followed by the canonical interactive Guide. Prefer existing semantic
+status or a grounded result count; otherwise use a concise evidence/scope
+metadata label. Resource counts describe rendered resource types, not the
+availability or health of their measurements.
 
-When a title row contains an existing status or result-count label, render
-that label first and the Guide last (for example, Normal followed by Guide).
-Retain workspace view counts and the health-signal count as metadata labels.
-Preserve detached scope/action groups, unavailable-state guidance, body
-interpretation, and responsive wrapping. This correction supersedes the
-earlier static evidence-category substitution in #5846 without altering
-shared Guide components or other domains.
+Reuse `table_label.status_label` or `table_label.metadata_label` and
+`info_tip.render(..., variant='guide')`. The Guide is always last in the
+same wrapping title group. Shared overview/readiness callers combine both
+safe macro results through the existing title accessory. Workspace view
+counts and the health-signal count remain metadata-only where no Guide is
+defined. Unavailable snapshots use the existing Unknown status before Guide,
+never an inferred healthy state. Preserve detached scope/actions, timestamps,
+body interpretation, source semantics and lazy loading. This scoped parity
+rule supersedes the earlier metadata-only or Guide-only substitutions.
