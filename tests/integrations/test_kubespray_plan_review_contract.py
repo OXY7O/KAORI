@@ -261,3 +261,24 @@ def test_provider_inventory_binding_changes_plan_and_dispatch_fingerprint():
     assert changed.dispatch_parameters() != original.dispatch_parameters()
     del connection.metadata_json['local_inventory_store_receipt']
     assert build_kubespray_plan_review(connection, job, now=_NOW).status == 'blocked'
+
+
+def test_same_attempt_changed_capacity_or_network_invalidates_plan():
+    connection, job = _connection(), _job()
+    original = build_kubespray_plan_review(connection, job, now=_NOW)
+    assert original.host_evidence_fingerprint is not None
+    for change in (
+        lambda facts: facts['hosts'][0].update(cpu_count=8),
+        lambda facts: facts['hosts'][0].update(memory_mib=16384),
+        lambda facts: facts['hosts'][0].update(disk_gib=200),
+        lambda facts: facts['host_network_cidrs'].append('192.168.51.0/24'),
+    ):
+        modified = deepcopy(job)
+        change(modified.result_summary_json)
+        updated = build_kubespray_plan_review(connection, modified, now=_NOW)
+        assert updated.status == 'requires_independent_approval'
+        assert updated.host_evidence_fingerprint != original.host_evidence_fingerprint
+        assert updated.plan_fingerprint != original.plan_fingerprint
+    reordered = deepcopy(job)
+    reordered.result_summary_json['hosts'].reverse()
+    assert build_kubespray_plan_review(connection, reordered, now=_NOW) == original
