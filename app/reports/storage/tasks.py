@@ -467,7 +467,9 @@ def _verify_applied_report_storage(receipt: dict[str, Any]) -> bool:
 def recover_report_storage_task(self, *, job_execution_id: int | None = None) -> dict[str, Any]:
     """Apply one explicitly authorized, independently proven same-target migration."""
     from app.reports.storage.local_configuration import ReportLocalRelocationError
-    from app.reports.storage.recovery import RetainedReportQualificationRequired, apply_recovery, require_recovery_job
+    from app.reports.storage.recovery import (
+        HistoricalHandlingReviewRequired, RetainedReportQualificationRequired, apply_recovery, require_recovery_job,
+    )
 
     task_id = str(self.request.id)
     job = require_recovery_job(job_execution_id, task_id)
@@ -475,6 +477,11 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     lifecycle.start(message='Verifying and applying the selected Report storage backend.')
     try:
         receipt = apply_recovery(job.id, task_id)
+    except HistoricalHandlingReviewRequired:
+        db.session.rollback()
+        logger.warning('Report transition rejected: historical scope requires operator review.')
+        lifecycle.fail('Historical handling requires review.', error_code='report_historical_scope_changed')
+        raise ReportStorageVerificationIncomplete('Historical handling requires review.') from None
     except RetainedReportQualificationRequired:
         db.session.rollback()
         logger.warning('Report transition rejected: original retained S3 estate requires qualification.')
@@ -506,6 +513,7 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     lifecycle.succeed(
         result_type='report_storage_recovery', result_reference=receipt['target_revision'],
         result_summary={'backend': receipt['backend'], 'revision': receipt['revision'], 'epoch': receipt['epoch'],
-                        'outcome': 'committed', 'active_verification_required': not readiness_verified},
+                        'outcome': 'committed', 'active_verification_required': not readiness_verified,
+                        'disconnected_count': receipt.get('disconnected_count', 0)},
     )
     return {'status': 'committed', 'revision': receipt['revision'], 'active_verification_required': not readiness_verified}
