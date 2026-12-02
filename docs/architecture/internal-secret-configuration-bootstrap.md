@@ -1365,3 +1365,20 @@ Scheduled Data Lifecycle dispatch reports a bounded transition deferral
 without emitting a retention failure or recording a dispatched occurrence.
 Only failure while acquiring ownership is classified as a pre-publication
 deferral; an uncertain release after a job was committed remains an error.
+
+#### Independent S3 credential rotation qualification (#5821)
+
+The same isolated MinIO Client provisions a distinct scoped non-root replacement
+writer per domain on the disposable providers. Canonical candidate Jobs verify
+the exact new revisions while the old S3 writers remain selected. The internal
+coordinator performs an explicit same-target rotation and atomic historical
+reader repin; the fixture checks the peer selector is unchanged, generates
+new Report and Archive objects under the rotated writers, and verifies retained
+content through separate workers. Explicit rollback to the previous S3 writers
+must preserve the rotated historical bindings; a subsequent explicit Local
+switch must keep both S3 archives available. Offline recovery uses an independent
+read-only Archive identity to recover both S3 archives from the actual catalog
+with PostgreSQL and Redis stopped. Old synthetic writers are retained for
+rollback; credential revocation or live provider rotation is not authorized.
+The committed runner's bounded timeout accommodates the expanded matrix.
+No executed qualification is claimed by these source changes.
