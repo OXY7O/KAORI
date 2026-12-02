@@ -82,7 +82,8 @@ def test_removed_legacy_env_requires_independent_trust(disconnected, monkeypatch
 
 
 @pytest.mark.parametrize('readback_ok', [True, False])
-def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monkeypatch, readback_ok):
+@pytest.mark.parametrize('bound', [True, False])
+def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monkeypatch, readback_ok, bound):
     from app.artifact_storage import runtime_lock, runtime_state
     from app.platform_operations.jobs import service as jobs
     from app.reports.storage import recovery as apply_service
@@ -92,11 +93,11 @@ def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monk
         'revision': 'a' * 32, 'target_digest': 'b' * 64,
         'domain': 'report', 'backend': 's3', 'object_keys': ['reports/old.pdf'],
     }
-    row.storage_disconnect['original_binding'] = binding
+    row.storage_disconnect['original_binding'] = binding if bound else None
     evidence = row.storage_disconnect
     scope = recovery._evidence(row)[4]
     job = SimpleNamespace(status='running', requested_by_user_id=9, payload_json={
-        'reconnect_report_id': 7, 'reconnect_scope': scope, 'reader_revision': None,
+        'reconnect_report_id': 7, 'reconnect_scope': scope, 'reader_revision': None if bound else binding['revision'],
         'epoch': 5, 'auth_generation': 3, '_progress': {},
     })
     actor = SimpleNamespace(is_active=True, is_external=False, auth_session_version=3,
@@ -118,6 +119,8 @@ def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monk
     monkeypatch.setattr(recovery, 'open_committed_s3', lambda *a, **k: nullcontext(backend))
     readback = Mock(return_value='digest') if readback_ok else Mock(side_effect=ValueError('missing object'))
     monkeypatch.setattr(recovery, '_read_digest', readback)
+    qualify_new = Mock(return_value=binding) if readback_ok else Mock(side_effect=ValueError('missing object'))
+    monkeypatch.setattr(recovery, '_qualify_new_reader', qualify_new)
     audit = Mock()
     monkeypatch.setattr(recovery, 'stage_operational_activity', audit)
     succeed = Mock()
@@ -137,7 +140,105 @@ def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monk
         session.rollback.assert_called_once()
         succeed.assert_not_called()
         audit.assert_not_called()
-    readback.assert_called_once_with(backend, 'reports/old.pdf', 42)
+    if bound:
+        readback.assert_called_once_with(backend, 'reports/old.pdf', 42)
+        qualify_new.assert_not_called()
+    else:
+        qualify_new.assert_called_once_with(binding['revision'], profile, 'reports/old.pdf', 42)
+        readback.assert_not_called()
     session.delete.assert_not_called()
     session.commit.assert_not_called()
     assert authority.active_backend == 'local' and authority.epoch == 5
+
+
+@pytest.mark.parametrize(
+    'changed, message',
+    [
+        ('inactive_actor', 'actor is unqualified'),
+        ('external_actor', 'actor is unqualified'),
+        ('revoked_permission', 'actor is unqualified'),
+        ('stale_auth_generation', 'actor is unqualified'),
+        ('stale_epoch', 'Active storage changed'),
+        ('transition_in_progress', 'Active storage changed'),
+        ('stale_scope', 'Disconnected report changed'),
+    ],
+)
+def test_reconnect_rejects_changed_authority_before_reader_access(disconnected, monkeypatch, changed, message):
+    from app.artifact_storage import runtime_lock, runtime_state
+    from app.platform_operations.jobs import service as jobs
+    from app.reports.storage import recovery as apply_service
+
+    row, _ = disconnected
+    evidence = row.storage_disconnect
+    scope = recovery._evidence(row)[4]
+    job = SimpleNamespace(
+        status='running',
+        requested_by_user_id=9,
+        payload_json={
+            'reconnect_report_id': 7,
+            'reconnect_scope': scope,
+            'reader_revision': 'a' * 32,
+            'epoch': 5,
+            'auth_generation': 3,
+        },
+    )
+    actor = SimpleNamespace(
+        is_active=True,
+        is_external=False,
+        auth_session_version=3,
+        has_permission=lambda _: True,
+    )
+    authority = SimpleNamespace(
+        active_source='committed',
+        phase='idle',
+        epoch=5,
+        active_backend='local',
+        active_revision=None,
+        active_receipt={},
+    )
+    if changed == 'inactive_actor':
+        actor.is_active = False
+    elif changed == 'external_actor':
+        actor.is_external = True
+    elif changed == 'revoked_permission':
+        actor.has_permission = lambda _: False
+    elif changed == 'stale_auth_generation':
+        actor.auth_session_version += 1
+    elif changed == 'stale_epoch':
+        authority.epoch += 1
+    elif changed == 'transition_in_progress':
+        authority.phase = 'transitioning'
+    elif changed == 'stale_scope':
+        job.payload_json['reconnect_scope'] = 'stale'
+
+    session = Mock()
+    session.get.side_effect = [actor, authority]
+    monkeypatch.setattr(recovery, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(runtime_lock, 'storage_runtime_lock', lambda *a, **k: nullcontext())
+    monkeypatch.setattr(recovery, 'require_exclusive_runtime_lock', Mock())
+    monkeypatch.setattr(
+        runtime_state, 'require_committed_selection', lambda *a: RuntimeSelection('committed', 'local', None, 5)
+    )
+    monkeypatch.setattr(apply_service, 'require_recovery_job', Mock(return_value=job))
+    new_reader = Mock()
+    bound_reader = Mock()
+    audit = Mock()
+    succeed = Mock()
+    monkeypatch.setattr(recovery, '_qualify_new_reader', new_reader)
+    monkeypatch.setattr(recovery, 'open_committed_s3', bound_reader)
+    monkeypatch.setattr(recovery, 'stage_operational_activity', audit)
+    monkeypatch.setattr(jobs, 'mark_job_succeeded', succeed)
+
+    with pytest.raises(ValueError, match=message):
+        recovery.apply_reconnect(10, 'task')
+
+    assert row.file_path is None
+    assert row.storage_binding is None
+    assert row.storage_disconnect == evidence
+    new_reader.assert_not_called()
+    bound_reader.assert_not_called()
+    audit.assert_not_called()
+    succeed.assert_not_called()
+    session.rollback.assert_called_once()
+    session.commit.assert_not_called()
+    session.delete.assert_not_called()
