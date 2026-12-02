@@ -551,7 +551,42 @@ def test_invalid_local_path_is_checked_before_dispatch_and_rechecked_in_worker()
 def test_degraded_storage_keeps_permission_guarded_existing_modal():
     source = (ROOT / 'app/reports/storage/routes.py').read_text()
     template = (ROOT / 'app/templates/reports/_unavailable.html').read_text()
-    assert 'recovery_context = _development_local_recovery_context(' in source
+    assert 'recovery_context = _development_storage_recovery_context(' in source
     assert 'recovery_context=recovery_context' in source
     assert "recovery_context and current_user.has_permission('reports.manage_storage')" in template
     assert "{% include 'components/storage_candidate_form.html' %}" in template
+
+
+@pytest.mark.parametrize('active', ['local', 's3'])
+@pytest.mark.parametrize('selected', ['local', 's3'])
+def test_degraded_report_configuration_keeps_both_backend_choices(active, selected):
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    html = env.get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='recovery', candidate_simple_flow=True,
+        candidate_active_backend=active, candidate_selected_backend=selected,
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0},
+        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+    )
+    assert 'data-storage-configuration-choice="local"' in html
+    assert 'data-storage-configuration-choice="s3"' in html
+    assert ('action="/save"' in html) is (selected == 's3')
+    assert ('action="/apply"' in html) is (selected == 'local')
+    assert ('name="secret_access_key"' in html) is (selected == 's3')
+    assert 'Verify &amp; Save' in html
+
+
+def test_degraded_backend_choice_uses_metadata_and_existing_save_route():
+    source = (ROOT / 'app/reports/storage/routes.py').read_text()
+    helper = source.split('def _development_storage_recovery_context(', 1)[1].split('@permission_required', 1)[0]
+    assert 'candidate_presentation()' in helper
+    assert "request.args.get('configure_backend', active_backend)" in helper
+    assert "url_for('reports.save_database_storage_candidate')" in helper
+    assert 'get_report_storage_payload(' not in helper
+    template = (ROOT / 'app/templates/reports/_unavailable.html').read_text()
+    assert 'database_candidate=recovery_context.database_candidate' in template
+    assert 'candidate_local_recovery_only' not in template
