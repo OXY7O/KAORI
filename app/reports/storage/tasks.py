@@ -474,6 +474,21 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     task_id = str(self.request.id)
     job = require_recovery_job(job_execution_id, task_id)
     lifecycle = JobExecutionContext(task_id, job_execution_id)
+    if 'reconnect_report_id' in (job.payload_json or {}):
+        from app.reports.storage.historical_recovery import apply_reconnect
+
+        lifecycle.start(message='Verifying the original historical Report object.')
+        try:
+            restored = apply_reconnect(job.id, task_id)
+        except Exception:
+            db.session.rollback()
+            logger.warning('Historical Report reconnect failed; original reference remains disconnected.')
+            lifecycle.fail('Original object or reader could not be qualified. Review credentials and storage policy.',
+                           error_code='report_historical_reconnect_failed')
+            raise ReportStorageVerificationIncomplete('Historical Report recovery failed.') from None
+        lifecycle.succeed(result_type='report_storage_recovery', result_reference=restored['reader_revision'],
+                          result_summary=restored)
+        return restored
     lifecycle.start(message='Verifying and applying the selected Report storage backend.')
     try:
         receipt = apply_recovery(job.id, task_id)
