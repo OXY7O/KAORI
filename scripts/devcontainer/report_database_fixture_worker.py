@@ -60,9 +60,10 @@ def main():
     celery = configure_celery(app)
     celery.task(name=PROBE)(probe)
     if spec['backend'] == 'fixture-committed':
-        from scripts.devcontainer.committed_storage_fixture import consumer_probe
+        from scripts.devcontainer.committed_storage_fixture import consumer_probe, lock_probe
 
         celery.task(name='kaori.disposable.committed_storage_probe')(consumer_probe)
+        celery.task(name='kaori.disposable.storage_lock_probe')(lock_probe)
     celery.loader.import_default_modules()
     celery.worker_main([
         'worker', '--pool=solo', '--concurrency=1', '--loglevel=WARNING',
@@ -118,7 +119,9 @@ def workers(celery, inputs, backend, revision, queues):
                     and all(PROBE in registered[name]
                             and 'app.reports.storage.tasks.verify_report_storage_task' in registered[name]
                             and (backend != 'fixture-committed'
-                                 or 'app.reports.jobs.tasks.generate_report_job' in registered[name])
+                                 or {'app.reports.jobs.tasks.generate_report_job',
+                                     'app.platform_operations.data_lifecycle.retention.tasks.run_domain_retention',
+                                     'kaori.disposable.storage_lock_probe'} <= set(registered[name]))
                             and {q['name'] for q in active_queues[name]} == {queue}
                             for queue in queues for name in ['fixture-' + queue + '@localhost'])):
                 break
