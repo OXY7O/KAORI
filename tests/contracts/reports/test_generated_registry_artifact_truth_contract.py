@@ -15,8 +15,8 @@ def test_registry_is_metadata_first_and_does_not_claim_existence() -> None:
     assert 'get_report_storage_backend_status(backend_name)' in src
     assert 'verify_artifact=False' in src
     assert "artifact_access.get('state') == 'referenced'" in src
-    assert "report.artifact_access.state == 'referenced'" in page
-    assert 'Reference Not Verified' in page
+    assert "report.artifact_access.state in ['referenced', 'retained_reference']" in page
+    assert 'Reference Not Verified' not in page
 
 
 def test_detail_keeps_exact_per_artifact_probe_and_authoritative_download() -> None:
@@ -28,7 +28,8 @@ def test_detail_keeps_exact_per_artifact_probe_and_authoritative_download() -> N
 
 @pytest.mark.parametrize('state, exists, status, expected', [
     ('unavailable', False, 'ready', 'Storage Unavailable'),
-    ('referenced', False, 'ready', 'Reference Not Verified'),
+    ('referenced', False, 'ready', 'S3-Compatible Storage'),
+    ('retained_reference', False, 'ready', 'S3-Compatible Storage'),
     ('not_generated', False, 'ready', 'No Retained Artifact'),
     ('not_generated', False, 'queued', 'Artifact Pending'),
     ('available', True, 'ready', 'S3-Compatible Storage'),
@@ -56,6 +57,9 @@ def test_registry_artifact_cell_distinguishes_unavailable_from_absent(state, exi
         assert '128 KB' in html
         assert 'S3-Compatible Storage' in html
         assert 'No Retained Artifact' not in html
+        assert 'Reference Not Verified' not in html
+    if state in {'referenced', 'retained_reference'}:
+        assert '128 KB · S3-Compatible Storage' in html
         assert 'Reference Not Verified' not in html
     assert 'status_indicator_label(report.status, report.status_tone' in page
     assert 'if report.can_download_artifact' in page
