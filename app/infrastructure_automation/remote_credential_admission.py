@@ -66,11 +66,15 @@ def _selector(
         or len(review.members) != 3
         or len({member.assignment_id for member in review.members}) != 3
         or len({member.asset_id for member in review.members}) != 3
-        or len({identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)})
+        or len(
+            {identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)}
+        )
         != 6
         or not all(_actor(value) for value in (connection_id, maker_id, checker_id))
         or maker_id == checker_id
-        or not all(_digest(value) for value in (request_fingerprint, review.fingerprint, review.preparation_fingerprint))
+        or not all(
+            _digest(value) for value in (request_fingerprint, review.fingerprint, review.preparation_fingerprint)
+        )
         or any(not _digest(member.fingerprint) for member in review.members)
         or any(
             not isinstance(value, str) or _IDENTITY.fullmatch(value) is None

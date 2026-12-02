@@ -93,6 +93,7 @@ def _rehearse(
         )
         if review is None or len(review.members) != 3 or review.execution_authorized or review.mutation_authorized:
             raise _deny()
+
         def read_admission():
             return read_transition_admission(
                 review,
