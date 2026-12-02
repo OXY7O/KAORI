@@ -1,7 +1,7 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
 {% import "components/action_button.html" as action_button %}
-<section class="rounded-xl border border-outline-subtle bg-surface-card p-4 sm:p-5"
+<section class="{{ table_ui.block_classes() }} p-4 sm:p-5"
          aria-labelledby="storage-ownership-title" data-storage-configuration-ownership>
     <div class="flex items-start gap-3">
         <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="shield-check" class="h-5 w-5"></i></span>

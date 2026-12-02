@@ -1122,11 +1122,14 @@ An explicit internal recovery transaction can reopen only the last exact committ
 
 ### Reports configuration ownership (#5822, #5856)
 
-The Reports Storage workspace follows the Reports Overview and Schedules
-Hero/section-introduction/framed navigation pattern. Overview reports current
-authority and readiness; Configuration owns inactive Local/S3 inspection and
-credential candidate operations; Integrity & Verification owns worker evidence;
-Lifecycle Governance delegates retention to the existing Data Lifecycle policy.
+The Reports Storage workspace preserves the existing top page navigation
+(Storage Overview, Integrity & Verification, Lifecycle Governance).
+Its content follows the Generated Reports layout: canonical Hero, independent
+four-indicator posture panel, section introduction, then standalone operational
+cards. Storage Overview owns inactive Local/S3 inspection and credential
+candidate operations through the existing configuration modal, while Integrity
+& Verification owns worker evidence and Lifecycle Governance delegates
+retention to the existing Data Lifecycle policy.
 The Local configuration displays the planned managed destination
 `instance/artifact-storage/report`, separately from any active legacy root.
 A planned path is not a qualification or activation receipt.

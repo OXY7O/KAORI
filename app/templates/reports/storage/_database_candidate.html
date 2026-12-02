@@ -1,8 +1,8 @@
 {% import "components/operational_callout.html" as operational_callout %}
 {% set candidate_active_backend = payload.active_backend %}
 {% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
-{% set candidate_local_url = url_for('reports.storage', workspace='configuration', configure_backend='local', open_configuration='1') %}
-{% set candidate_s3_url = url_for('reports.storage', workspace='configuration', configure_backend='s3', open_configuration='1') %}
+{% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local', open_configuration='1') %}
+{% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1') %}
 {% set candidate_domain_label = 'Report Storage' %}
 {% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
 {% set candidate_title_id = 'report-database-candidate-title' %}
