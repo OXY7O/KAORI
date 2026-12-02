@@ -28,6 +28,7 @@ def test_detail_keeps_exact_per_artifact_probe_and_authoritative_download() -> N
 
 @pytest.mark.parametrize('state, exists, status, expected', [
     ('unavailable', False, 'ready', 'Storage Unavailable'),
+    ('disconnected', False, 'ready', 'Storage Disconnected'),
     ('referenced', False, 'ready', 'S3-Compatible Storage'),
     ('retained_reference', False, 'ready', 'S3-Compatible Storage'),
     ('not_generated', False, 'ready', 'No Retained Artifact'),
@@ -44,7 +45,8 @@ def test_registry_artifact_cell_distinguishes_unavailable_from_absent(state, exi
     html = template.render(report={
         'output_format': 'PDF',
         'artifact_access': {'state': state},
-        'file_state': {'label': 'Storage Unavailable', 'tone': 'amber'},
+        'file_state': {'label': 'Storage Disconnected' if state == 'disconnected' else 'Storage Unavailable',
+                       'tone': 'gray' if state == 'disconnected' else 'amber'},
         'file_exists': exists,
         'raw_status': status,
         'file_size': '128 KB',
@@ -52,6 +54,10 @@ def test_registry_artifact_cell_distinguishes_unavailable_from_absent(state, exi
     })
     assert expected in html
     assert ('data-generated-artifact-unavailable' in html) is (state == 'unavailable')
+    if state == 'disconnected':
+        assert 'data-generated-artifact-disconnected' in html
+        assert 'Previous S3 Storage' in html
+        assert 'No Retained Artifact' not in html
     if state == 'unavailable':
         assert 'bg-status-warning-soft' in html
         assert '128 KB' in html
