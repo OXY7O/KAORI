@@ -328,6 +328,7 @@
                                                     <div class="flex flex-wrap items-center gap-2">
                                                         <p class="break-words text-sm font-semibold leading-5 text-content-primary">{{ report.name }}</p>
                                                         {% if report.is_focused %}{{ table_label.metadata_label('Just Queued', 'send') }}{% endif %}
+                                                        {% if report.has_revision_series %}{{ table_label.metadata_label('Revision ' ~ report.revision_number, 'history') }}{% endif %}
                                                     </div>
                                                     <p class="mt-1 text-xs font-medium leading-5 text-content-secondary">{{ report.report_type }}</p>
                                                     <p class="mt-0.5 text-xs leading-5 text-content-muted">{{ report.period }}</p>

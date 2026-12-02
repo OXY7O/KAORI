@@ -85,7 +85,7 @@ def generated_reports() -> ResponseReturnValue:
 def generated_report_detail(report_id: int) -> ResponseReturnValue:
     registry_return_url = _generated_registry_return_url(request.args.get('next'))
     try:
-        payload = get_report_detail_payload(report_id)
+        payload = get_report_detail_payload(report_id, revision_page=request.args.get('revision_page', 1))
         payload['registry_return_url'] = registry_return_url
         payload['historical_reconnect_job'] = None
         historical_job_id = request.args.get('historical_job', type=int)

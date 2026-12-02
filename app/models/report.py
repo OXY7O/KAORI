@@ -18,11 +18,18 @@ def utc_now() -> datetime:
 
 class Report(db.Model):
     __tablename__ = 'reports'
-    __table_args__ = (Index('ix_reports_retention_boundary', 'status', 'updated_at', 'id'),)
+    __table_args__ = (
+        Index('ix_reports_retention_boundary', 'status', 'updated_at', 'id'),
+        db.UniqueConstraint('revision_series', 'revision_number', name='uq_reports_revision_series_number'),
+        CheckConstraint('revision_number >= 1', name='ck_reports_revision_number'),
+    )
 
     id: Mapped[int] = mapped_column(
         primary_key=True,
     )
+
+    revision_series: Mapped[str | None] = mapped_column(db.String(32), nullable=True)
+    revision_number: Mapped[int] = mapped_column(nullable=False, default=1, server_default='1')
 
     name: Mapped[str] = mapped_column(
         db.String(255),

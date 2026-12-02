@@ -54,10 +54,10 @@ def test_generated_detail_regeneration_state_keeps_artifact_and_attempt_separate
 
     assert 'data-generated-detail-regeneration-state="active-retained"' in template
     assert 'data-generated-detail-regeneration-state="failed-retained"' in template
-    assert 'Regeneration In Progress' in template
-    assert 'Latest Regeneration Failed' in template
+    assert 'Generation In Progress' in template
+    assert 'Latest Generation Failed' in template
     assert 'Verified Artifact Available' in template
-    assert 'The verified artifact remains available while the latest regeneration attempt is running.' in template
+    assert 'The verified artifact remains available while the latest generation attempt is running.' in template
     assert (
         'The latest attempt failed, but the previously verified artifact is still available for download.' in template
     )
@@ -115,7 +115,10 @@ def test_generated_detail_generation_evidence_actions_use_single_desktop_row() -
     assert 'data-generated-detail-status-placement="identity"' in template
     assert 'Manage report execution, evidence, lifecycle, and operator actions.' in template
     assert '>Registry<' in template.replace('\n', '').replace('    ', '')
-    assert "'Regenerate' if payload.report.can_download_artifact" in template
+    assert '{{ payload.report.generate_artifact_label }}' in template
+    assert 'Generate New Revision' in read(SERVICE)
+    assert 'Retry with Latest Data' in read(SERVICE)
+    assert 'It does not reproduce the original data.' in template
     assert '<span data-operation-submit-label>Archive</span>' in template
     assert '<span data-operation-submit-label>Restore</span>' in template
     assert 'xl:flex-nowrap' in template

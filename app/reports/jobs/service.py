@@ -44,6 +44,8 @@ def enqueue_report_generation(
             db.session.refresh(report)
             if getattr(report, 'storage_disconnect', None) is not None:
                 raise ValueError('Disconnected historical records cannot be regenerated.')
+            if getattr(report, 'file_path', None):
+                raise ValueError('Published reports require a new publication revision.')
             parameters = build_report_job_parameters(
                 report,
                 trigger_type=trigger_type,

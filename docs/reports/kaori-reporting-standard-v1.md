@@ -44,7 +44,7 @@ All formats use the same high-level pipeline:
 4. `app/reports/export/artifacts.py` resolves the renderer from the output format registry.
 5. The renderer writes a staging artifact and performs format-specific validity checks.
 6. Storage persists the artifact using `app/reports/storage/naming.py`.
-7. The report record is updated to `ready`; a failed regeneration retains an already-ready artifact.
+7. The publication record is updated to `ready`. Regeneration of a published report creates a new linked record; the earlier report and artifact are unchanged on success or failure.
 
 Renderers must not silently substitute another format, report type, asset scope, or source.
 
@@ -269,3 +269,11 @@ Before merge:
 ## Analytics PDF publication contract
 
 All Analytics PDF artifacts must follow `docs/reports/kaori-analytics-pdf-publication-standard-v3.md`. The v3 contract owns typography, vertical rhythm, concise table plus reference-register behavior, chart label collision handling, source-unavailable publication, and the public report reference convention.
+
+## Linked publication revisions (#5914)
+
+A Report row is the existing artifact, storage binding and lifecycle authority for one publication revision. A logical series uses a server-assigned stable `revision_series` and ordered `revision_number`; unlinked pre-existing rows are not fabricated into historical versions. The first successor adopts its original row into the series without changing its artifact, original actor, job, or retention timestamp. Generate New Revision from the latest eligible publication creates a separate requested Report row with the same persisted definition and current requester identity. Retry an unpublished request in place with a fresh manual evidence request. Old detail URLs remain valid. History is metadata-only, five rows per page; each revision opens its normal detail/download, permission, disconnect and archive paths. A recorded reference is not proof of provider availability. No new reader or download bypass. Series rows are explicitly held from destructive archive/cleanup admission until #5916 qualifies whole-series lifecycle and archive recovery. There is no automatic reconstruction of previously untracked objects. Exact requested/observed data windows and checksum evidence remain #5915 scope. No schema downgrade may discard existing series identity.
+
+### Operator action semantics
+
+Use **Generate New Report** for an independent report, **Generate New Revision** for a new publication using the same definition with a fresh requested evidence window, and **Retry with Latest Data** for a manual retry of an unpublished failed request (the existing manual dispatch builds a fresh job boundary). Download retrieves the selected stored artifact; Restore Historical Access reconnects the original object without rendering or changing active storage. Do not present an ambiguous Regenerate action or imply recovery through new collection. Reproduce Original Report is not an available operation: it would require immutable source evidence, exact renderer/contract version and explicit reproducibility qualification. A historical date range alone does not prove identical input data. Actual collector cutoff enforcement remains #5915.

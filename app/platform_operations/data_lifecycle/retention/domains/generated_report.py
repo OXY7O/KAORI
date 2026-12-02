@@ -208,7 +208,7 @@ class GeneratedReportArchiveDomain:
                 report = Report.query.filter(
                     Report.id == int(record_id),
                     self._eligible_filter(policy, now=now),
-                ).first()
+                ).with_for_update().populate_existing().first()
                 if report is None:
                     continue
 
@@ -236,6 +236,7 @@ class GeneratedReportArchiveDomain:
         return and_(
             status_filter,
             Report.storage_disconnect.is_(None),
+            Report.revision_series.is_(None),
             or_(Report.job_execution_id.is_(None), Report.job_execution_id.notin_(active_jobs)),
         )
 
@@ -247,7 +248,9 @@ class GeneratedReportArchiveDomain:
             or_(Report.file_path.is_(None), Report.file_path == ''),
         )
         active_generation = and_(Report.job_execution_id.is_not(None), Report.job_execution_id.in_(active_jobs))
-        return and_(aged_terminal, or_(missing_artifact, active_generation, Report.storage_disconnect.is_not(None)))
+        return and_(aged_terminal, or_(
+            missing_artifact, active_generation, Report.storage_disconnect.is_not(None), Report.revision_series.is_not(None),
+        ))
 
     def _status_age_filter(
         self,

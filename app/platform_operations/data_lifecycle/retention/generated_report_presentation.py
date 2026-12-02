@@ -23,4 +23,5 @@ GENERATED_REPORT_COVERAGE_NOTE = (
 )
 GENERATED_REPORT_EXCLUSION_NOTE = (
     'Pending, generating, and artifact-unsafe reports remain excluded from archive and cleanup until eligible.'
+    ' Linked publication revisions are held until revision-aware retention is qualified.'
 )
