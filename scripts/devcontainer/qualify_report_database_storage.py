@@ -183,15 +183,19 @@ def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, input
     # All keys are disposable; the deletion target is deliberately nonexistent.
     probe = """
 import json
+import os
 import sys
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 reader = json.load(sys.stdin)
+for key in tuple(os.environ):
+    if key.startswith('AWS_') or key.lower() in {'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'boto_config'}:
+        os.environ.pop(key, None)
 client = boto3.client(
     's3', endpoint_url=reader['endpoint_url'], region_name=reader['region'],
     aws_access_key_id=reader['access_key_id'], aws_secret_access_key=reader['secret_access_key'],
-    verify=sys.argv[1], config=Config(s3={'addressing_style': 'path'}, connect_timeout=2,
+    verify=sys.argv[1], config=Config(s3={'addressing_style': 'path'}, proxies={}, connect_timeout=2,
                                     read_timeout=3, retries={'total_max_attempts': 1}),
 )
 try:
