@@ -1,5 +1,5 @@
 {% import "components/operational_callout.html" as operational_callout %}
-{% set candidate_active_backend = payload.active_backend %}
+{% set candidate_active_backend = 'unknown' if payload.configuration_authority == 'fenced' else payload.active_backend %}
 {% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
 {% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local', open_configuration='1') %}
 {% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1') %}
@@ -18,10 +18,12 @@
 {% set candidate_bucket_placeholder = 'kaori-reports' %}
 {% set candidate_prefix_placeholder = 'reports' %}
 {% set candidate_approval_message = 'Verification requires an independently admitted destination and TLS trust. Existing deployment settings remain authoritative until migration is accepted.' %}
+{% set candidate_embedded = true %}
 {% include 'components/storage_candidate_form.html' %}
 
 {% if database_candidate is not none and database_candidate.initial_activation is defined %}
     {% set posture = database_candidate.initial_activation %}
+    <div class="px-5 py-3 sm:px-6" data-storage-historical-review>
     {% if posture.state == 'local_estate_only' %}
         {{ operational_callout.render("Initial Activation Preflight", "No retained S3 or unclassified references. Local artifacts remain on Local storage. Activation and recovery approval are still required.", icon="shield-check", tone="info") }}
     {% elif posture.state == 'historical_review_required' %}
@@ -31,4 +33,5 @@
     {% else %}
         {{ operational_callout.render("Activation Preflight Unavailable", "Retained artifact counts are unavailable or inconsistent. Activation remains unqualified.", icon="triangle-alert", tone="warning") }}
     {% endif %}
+    </div>
 {% endif %}
