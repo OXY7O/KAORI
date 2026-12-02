@@ -81,7 +81,9 @@ from app.models.registry import (
     RegistryWebhookEvent,
     RegistryWorkloadBinding,
 )
-from app.models.report import Report, ReportSchedule, ReportScheduleRun, ReportStorageCandidate, ReportTemplate
+from app.models.report import (
+    Report, ReportDomainPolicy, ReportSchedule, ReportScheduleRun, ReportStorageCandidate, ReportTemplate,
+)
 from app.models.resolver import (
     ResolverDeploymentPolicy,
     ResolverOperationalControl,
@@ -320,6 +322,7 @@ __all__ = [
     'ReportSchedule',
     'ReportScheduleRun',
     'ReportStorageCandidate',
+    'ReportDomainPolicy',
     'StorageLocalProfile',
     'StorageRuntimeAuthority',
     'PKIStoredCertificateCollectionState',
