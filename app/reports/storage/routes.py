@@ -13,12 +13,16 @@ from app.access.authentication.mfa.service import require_personal_factor_assura
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
-from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
+from app.artifact_storage.runtime_lock import (
+    StorageJobDispatchDeferred, development_report_storage, runtime_status_selection,
+)
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.user import User
 from app.models.job import JobExecution
 from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
+from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
+from app.platform_operations.jobs.service import JobQuotaExceeded
 from app.platform_operations.notifications.feedback import OperationalFeedbackSpec, build_operational_feedback
 from app.platform_operations.notifications.feedback import queue_operational_feedback
 from app.platform_operations.notifications.service import stage_operational_activity
@@ -322,22 +326,46 @@ def storage_configuration_status() -> ResponseReturnValue:
     return response
 
 
+def _configuration_submit_failure(stage: str, error: Exception) -> str:
+    """Expose a bounded failure reason without disclosing submitted credentials."""
+    logger.warning('REPORT_STORAGE_SUBMIT=FAIL stage=%s error=%s', stage, type(error).__name__)
+    if isinstance(error, JobWorkerUnavailable):
+        return 'Report storage worker is unavailable or has not loaded the configuration task. Restart the maintenance worker and retry.'
+    if isinstance(error, JobQuotaExceeded):
+        return 'The active job limit has been reached. Retry when an active job finishes.'
+    if isinstance(error, StorageJobDispatchDeferred):
+        return 'Storage is busy. Retry after the current storage operation finishes.'
+    return {
+        'authorization': 'Your session cannot authorize this storage change.',
+        'input': 'The submitted storage settings are invalid. Check the fields and retry.',
+        'selection': 'The storage configuration changed or another configuration job is active. Refresh and retry.',
+        'candidate': 'The S3 configuration could not be saved or qualified.',
+        'audit': 'The configuration request could not be recorded in PostgreSQL.',
+        'dispatch': 'The configuration job could not be queued. Check the maintenance worker and job dispatcher.',
+    }.get(stage, 'The configuration request could not be completed.')
+
+
 def _configure_development_s3() -> ResponseReturnValue:
     """Save an encrypted candidate and queue its verification and activation in one action."""
     job_id = None
+    stage = 'authorization'
     try:
         actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=True)
+        stage = 'input'
         fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
                   'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key'}
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid S3 configuration.')
+        stage = 'selection'
         selection = runtime_status_selection('report')
         if selection is None or selection.source not in {'legacy', 'committed'}:
             raise ValueError('Storage configuration is busy.')
+        stage = 'candidate'
         revision = save_candidate(request.form)
         db.session.flush()
         stage_candidate_target('report', revision)
         actor_id, generation = actor.id, actor.auth_session_version
+        stage = 'audit'
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_database_candidate', status='info',
             title='Report Storage Configuration Requested',
@@ -345,6 +373,7 @@ def _configure_development_s3() -> ResponseReturnValue:
             metadata={'revision': revision, 'backend': 's3'},
         )
         db.session.commit()
+        stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=selection.epoch, backend='s3',
             requested_by_user_id=actor_id, auth_generation=generation, verify_candidate=True,
@@ -352,12 +381,12 @@ def _configure_development_s3() -> ResponseReturnValue:
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
         job_id = outcome.job.id
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_storage_database_candidate', status='error',
             title='Report Storage Configuration Failed',
-            message='Check the destination, credentials and worker availability. Active storage was not changed.',
+            message=_configuration_submit_failure(stage, exc),
             metadata={'outcome': 'configuration_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
         )
     else:
@@ -537,14 +566,13 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
 
     job_id = None
     simple = False
+    stage = 'authorization'
     try:
         simple = development_report_storage() and request.form.get('simple_configuration') == 'true'
         actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=simple)
+        stage = 'input'
         revision = request.form['revision']
         backend = request.form.get('backend', 's3')
-        posture = recovery_presentation(revision, backend=backend)
-        if not posture or posture.get('job_active'):
-            raise ValueError('Storage apply is not available.')
         fields = {'csrf_token', 'revision', 'epoch', 'backend'}
         fields.add('simple_configuration' if simple else 'current_password')
         if simple:
@@ -553,13 +581,16 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             raise ValueError('Use the S3 configuration form.')
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid recovery input.')
-        if request.form['epoch'] != str(posture['epoch']):
-            raise ValueError('Recovery authority changed.')
-        actor_id, generation = actor.id, actor.auth_session_version
-        epoch = int(posture['epoch'])
         local_path = request.form['local_path'].strip() if simple else None
         if simple and (not local_path or len(local_path) > 1024 or not Path(local_path).is_absolute()):
             raise ValueError('Enter an absolute Local storage path.')
+        stage = 'selection'
+        posture = recovery_presentation(revision, backend=backend)
+        if not posture or posture.get('job_active') or request.form['epoch'] != str(posture['epoch']):
+            raise ValueError('Storage configuration changed or is busy.')
+        actor_id, generation = actor.id, actor.auth_session_version
+        epoch = int(posture['epoch'])
+        stage = 'audit'
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
             title='Report Storage Apply Requested',
@@ -567,6 +598,7 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             metadata={'backend': backend, 'revision': revision, 'epoch': epoch, 'reference_count': len(posture['references'])},
         )
         db.session.commit()
+        stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=epoch, backend=backend,
             requested_by_user_id=actor_id, auth_generation=generation, local_path=local_path,
@@ -574,12 +606,12 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
         job_id = outcome.job.id
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_storage_transition', status='error',
-            title='Report Storage Apply Not Queued',
-            message='Review the saved revision and authorization before retrying.',
+            title='Report Storage Configuration Not Queued',
+            message=_configuration_submit_failure(stage, exc),
             metadata={'outcome': 'recovery_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
         )
     else:
