@@ -90,13 +90,20 @@
                                     <dd class="mt-1 text-sm font-semibold text-content-primary">KAORI-managed</dd>
                                 </div>
                                 <div class="min-w-0">
-                                    <dt class="text-xs text-content-muted">Persistent Location</dt>
+                                    <dt class="text-xs text-content-muted">{{ candidate_local_location_label|default("Persistent Location") }}</dt>
                                     <dd class="mt-1 break-all text-sm font-semibold text-content-primary">{{ candidate_local_location|default('Managed deployment volume', true) }}</dd>
                                 </div>
                                 <div class="min-w-0">
                                     <dt class="text-xs text-content-muted">External Credentials</dt>
                                     <dd class="mt-1 text-sm font-semibold text-content-primary">Not required</dd>
                                 </div>
+                                {% if candidate_local_active_location is defined and candidate_local_active_location and candidate_local_active_location != candidate_local_location %}
+                                    <div class="min-w-0 sm:col-span-2 xl:col-span-3">
+                                        <dt class="text-xs text-content-muted">Current Active Local Location</dt>
+                                        <dd class="mt-1 break-all text-sm font-semibold text-content-primary">{{ candidate_local_active_location }}</dd>
+                                        <p class="mt-1 text-xs leading-5 text-content-muted">The existing root remains authoritative until managed migration is accepted.</p>
+                                    </div>
+                                {% endif %}
                             </dl>
                             <div class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle px-4 py-3">
                                 <div class="min-w-0">

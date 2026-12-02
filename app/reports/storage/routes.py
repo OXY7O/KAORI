@@ -1,5 +1,6 @@
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 from flask import current_app, make_response, redirect, render_template, request, session, url_for
 from flask.typing import ResponseReturnValue
@@ -45,6 +46,9 @@ logger = logging.getLogger(__name__)
 @permission_required('reports.manage_storage')
 def storage() -> ResponseReturnValue:
     workspace = normalize_storage_workspace(request.args.get('workspace'))
+    # Preserve previously bookmarked configuration modal links.
+    if workspace == 'overview' and request.args.get('configure_backend') in {'local', 's3'}:
+        workspace = 'configuration'
     try:
         payload = get_report_storage_payload(workspace=workspace)
     except HTTPException:
@@ -63,7 +67,7 @@ def storage() -> ResponseReturnValue:
         and not current_user.is_external and handoff.socket_ready(approved)
     )
     candidate = None
-    if workspace == 'overview':
+    if workspace == 'configuration':
         try:
             candidate = candidate_presentation()
             candidate['initial_activation'] = initial_activation_posture(
@@ -75,6 +79,7 @@ def storage() -> ResponseReturnValue:
     response = make_response(render_template(
         'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
         database_candidate=candidate, candidate_editable=login_fresh() and not current_user.is_external,
+        managed_local_root=str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
     ))
     response.headers['Cache-Control'] = 'no-store, max-age=0'
     return response
@@ -229,7 +234,7 @@ def publish_storage_candidate() -> ResponseReturnValue:
                 'Inspect native state before retrying. Storage remains unchanged.',
         metadata={'operation': approved.operation, 'cluster_id': approved.cluster,
                   'outcome': 'published' if published else 'uncertain'}, queue_feedback=True)
-    response = redirect(url_for('reports.storage', workspace='overview'))
+    response = redirect(url_for('reports.storage', workspace='configuration'))
     response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -290,7 +295,7 @@ def save_database_storage_candidate() -> ResponseReturnValue:
         )
     else:
         queue_operational_feedback(feedback)
-    return make_response(redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'), code=303),
+    return make_response(redirect(url_for('reports.storage', workspace='configuration', configure_backend='s3'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
 
 
@@ -335,5 +340,5 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
                       'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
             queue_feedback=True,
         )
-    return make_response(redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'), code=303),
+    return make_response(redirect(url_for('reports.storage', workspace='configuration', configure_backend='s3'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})

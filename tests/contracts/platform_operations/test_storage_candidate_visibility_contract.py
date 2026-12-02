@@ -110,7 +110,8 @@ def test_shared_form_distinguishes_configuration_choice_and_active_backend(candi
 def test_both_storage_templates_include_defined_candidate_even_on_metadata_failure():
     report = (ROOT / 'app/templates/reports/storage/index.html').read_text()
     archive = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage.html').read_text()
-    assert '{% if database_candidate is defined %}' in report
+    assert "{% elif payload.workspace == 'configuration' %}" in report
+    assert "{% include 'reports/storage/_database_candidate.html' %}" in report
     assert '{% if lifecycle.database_candidate is defined %}' in archive
 
 
@@ -125,7 +126,7 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
     assert "config.get('ARCHIVE_STORAGE_BACKEND', 'unknown')" in archive
     report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive_routes = ROUTE.read_text()
-    assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
+    assert report_routes.count("workspace='configuration', configure_backend='s3'") == 2
     assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
     assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
 
@@ -212,3 +213,22 @@ def test_legacy_adoption_is_explicit_and_uses_existing_atomic_save():
         source = (ROOT / route).read_text()
         assert "revision = save_candidate(legacy_adoption_values(" in source
         assert "'legacy_adopted' if adopting else 'saved'" in source
+
+
+@pytest.mark.parametrize('active', ['local', 's3'])
+def test_report_managed_destination_is_visible_without_claiming_activation(active):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='candidate',
+        candidate_active_backend=active, candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_local_location='/instance/artifact-storage/report',
+        candidate_local_location_label='Managed Destination (Planned)',
+        candidate_local_active_location='/legacy' if active == 'local' else None,
+    )
+    assert '/instance/artifact-storage/report' in html
+    assert 'Managed Destination (Planned)' in html
+    assert ('Current Active Local Location' in html) is (active == 'local')
+    assert ('/legacy' in html) is (active == 'local')
+    assert 'Apply Backend' not in html
+    assert 'name="access_key_id"' not in html

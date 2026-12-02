@@ -1,12 +1,14 @@
 {% import "components/operational_callout.html" as operational_callout %}
 {% set candidate_active_backend = payload.active_backend %}
 {% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
-{% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local', open_configuration='1') %}
-{% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1') %}
+{% set candidate_local_url = url_for('reports.storage', workspace='configuration', configure_backend='local', open_configuration='1') %}
+{% set candidate_s3_url = url_for('reports.storage', workspace='configuration', configure_backend='s3', open_configuration='1') %}
 {% set candidate_domain_label = 'Report Storage' %}
 {% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
 {% set candidate_title_id = 'report-database-candidate-title' %}
-{% set candidate_local_location = payload.local.root_path if payload.active_backend == 'local' and payload.local else none %}
+{% set candidate_local_location = managed_local_root %}
+{% set candidate_local_active_location = payload.local.root_path if payload.active_backend == 'local' and payload.local else none %}
+{% set candidate_local_location_label = 'Managed Destination (Planned)' if candidate_local_active_location != managed_local_root else 'Managed Destination' %}
 {% set candidate_local_readiness = payload.storage_posture.status_label if payload.active_backend == 'local' else 'Local is not active; verification requires a separate transition.' %}
 {% set candidate_local_verify_href = url_for('reports.storage', workspace='integrity') %}
 {% set candidate_local_verify_label = 'Open Verification' %}
@@ -15,7 +17,7 @@
 {% set candidate_verify_url = url_for('reports.verify_database_storage_candidate') %}
 {% set candidate_bucket_placeholder = 'kaori-reports' %}
 {% set candidate_prefix_placeholder = 'reports' %}
-{% set candidate_approval_message = 'Verification requires the exact deployment-approved S3 target and trust configuration.' %}
+{% set candidate_approval_message = 'Verification requires an independently admitted destination and TLS trust. Existing deployment settings remain authoritative until migration is accepted.' %}
 {% include 'components/storage_candidate_form.html' %}
 
 {% if database_candidate is not none and database_candidate.initial_activation is defined %}
