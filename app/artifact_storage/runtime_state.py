@@ -45,3 +45,29 @@ def require_legacy_runtime_open(connection: Connection, domain: str) -> RuntimeS
     if type(epoch) is not int or epoch < 0:
         raise StorageRuntimeFenced('Storage runtime authority epoch is unqualified.')
     return RuntimeSelection('legacy', None, None, epoch)
+
+
+def read_runtime_status(connection: Connection, domain: str) -> RuntimeSelection:
+    """Metadata-only selector; never permits provider I/O or changes the guard."""
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    row = connection.execute(text(
+        'SELECT active_source, active_backend, active_revision, phase, epoch '
+        'FROM storage_runtime_authority WHERE domain = :domain',
+    ), {'domain': domain}).mappings().one_or_none()
+    if row is None:
+        raise StorageRuntimeFenced('Storage runtime authority is missing.')
+    epoch = row['epoch']
+    if type(epoch) is not int or epoch < 0:
+        raise StorageRuntimeFenced('Storage runtime epoch is unqualified.')
+    source, backend, revision = row['active_source'], row['active_backend'], row['active_revision']
+    if row['phase'] != 'idle':
+        return RuntimeSelection('fenced', backend, revision, epoch)
+    if (source, backend, revision) == ('legacy', None, None):
+        return RuntimeSelection(source, backend, revision, epoch)
+    if source == 'committed' and (
+        (backend == 'local' and revision is None)
+        or (backend == 's3' and isinstance(revision, str) and len(revision) == 32)
+    ):
+        return RuntimeSelection(source, backend, revision, epoch)
+    raise StorageRuntimeFenced('Storage runtime authority is unqualified.')

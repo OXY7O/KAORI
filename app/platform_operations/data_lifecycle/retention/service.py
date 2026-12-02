@@ -303,7 +303,9 @@ def get_archive_download_path(
 
 
 @contextmanager
-def _open_archive_reader(artifact: ArchiveArtifact) -> Iterator[ArtifactStorageBackend]:
+def _open_archive_reader(
+    artifact: ArchiveArtifact, *, cache_root: Path | None = None,
+) -> Iterator[ArtifactStorageBackend]:
     if not artifact.storage_backend:
         raise ArchiveVerificationError('Archive storage backend is missing.')
     if artifact.storage_binding is None:
@@ -328,7 +330,7 @@ def _open_archive_reader(artifact: ArchiveArtifact) -> Iterator[ArtifactStorageB
         raise ArchiveVerificationError('Archive bound URI metadata differs.')
     with open_bound_reader(
         'archive', backend_name, artifact.storage_binding, object_keys=cast(list[str], keys),
-        cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
+        cache_root=cache_root if cache_root is not None else Path(current_app.instance_path) / 'committed-artifact-cache',
     ) as reader:
         yield reader
 
@@ -691,7 +693,12 @@ def _complete_archive_cleanup(
 ) -> tuple[ArchiveArtifact, int]:
     artifact.status = ARCHIVE_STATUS_CLEANING
     db.session.commit()
-    deleted_count = domain.cleanup_records(_iter_archive_record_ids(verified_data_path), policy)
+    if domain.name == 'generated_report' and runtime_selection('report').source == 'committed':
+        from app.platform_operations.data_lifecycle.retention.report_source_cleanup import cleanup_committed_reports
+
+        deleted_count = cleanup_committed_reports(artifact_id, domain, policy)
+    else:
+        deleted_count = domain.cleanup_records(_iter_archive_record_ids(verified_data_path), policy)
     artifact = _require_archive(artifact_id)
     artifact.cleanup_deleted_count = deleted_count
     artifact.cleanup_completed_at = datetime.now(UTC)

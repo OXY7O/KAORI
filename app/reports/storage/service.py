@@ -12,7 +12,9 @@ from sqlalchemy import func, select
 
 from app.artifact_storage.artifact_binding import open_bound_reader
 from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
-from app.artifact_storage.runtime_lock import storage_operation, storage_runtime_lock
+from app.artifact_storage.runtime_lock import (
+    runtime_selection, runtime_status_selection, storage_operation, storage_runtime_lock,
+)
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.storage import verification as storage_check
@@ -332,7 +334,12 @@ def get_report_storage_backend_status(
     report pages so they all degrade in the same way.
     """
 
+    selection = runtime_status_selection('report')
     normalized_backend = str(backend_name or get_configured_storage_backend_name()).lower().strip()
+    if selection is not None and selection.source != 'legacy':
+        from app.artifact_storage.active_readiness import committed_report_status
+
+        return committed_report_status(selection, normalized_backend, expected_fingerprint=expected_fingerprint)
     fingerprint = get_storage_config_fingerprint(normalized_backend)
     if expected_fingerprint is not None and fingerprint != expected_fingerprint:
         raise RuntimeError('Storage readiness profile changed.')
@@ -715,6 +722,9 @@ def build_report_record_download_path(report: Report) -> Path:
 
 
 def get_configured_storage_backend_name() -> str:
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source != 'legacy':
+        return selection.backend or 'fenced'
     backend_name = (
         str(
             current_app.config.get(
@@ -779,6 +789,8 @@ def save_report_file(
     *,
     content_type: str = 'application/pdf',
 ) -> StoredArtifact:
+    if runtime_selection('report').source != 'legacy':
+        raise ReportStorageUnavailable('Committed report writes require the registry binding writer.')
     backend_name = get_configured_storage_backend_name()
     backend = get_active_report_storage_backend()
     try:
@@ -926,6 +938,10 @@ def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str,
     """Worker-owned write, confirm and delete probe with a unique object key."""
     from app.artifact_storage.service import storage_credential_source
 
+    if runtime_selection('report').source == 'committed':
+        from app.artifact_storage.active_readiness import verify_committed_report_readiness
+
+        return verify_committed_report_readiness(publish_readiness=publish_readiness)
     if publish_readiness and storage_credential_source('report') == 'database':
         return verify_database_active_readiness()
     backend = get_active_report_storage_backend()
