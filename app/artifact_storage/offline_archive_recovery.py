@@ -102,6 +102,8 @@ def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any
     prefix = target['prefix']
     if prefix and _key(prefix, '') != prefix:
         raise ValueError('Recovery prefix is unqualified.')
+    if row.get('data_uri') != f"s3:{row.get('data_key')}" or row.get('manifest_uri') != f"s3:{row.get('manifest_key')}":
+        raise ValueError('Recovery object URI differs from catalog.')
     objects = [
         _object(row.get('data_key'), row.get('data_size'), row.get('data_checksum'), prefix),
         _object(row.get('manifest_key'), row.get('manifest_size'), row.get('manifest_checksum'), prefix),
@@ -125,6 +127,16 @@ def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any
         or not isinstance(binding.get('target_digest'), str) or not re.fullmatch(r'[a-f0-9]{64}', binding['target_digest'])
     ):
         raise ValueError('Recovery binding is unqualified.')
+    if binding is not None:
+        trust = row.get('ca_sha256')
+        if not isinstance(trust, str) or trust != reader['ca_sha256']:
+            raise ValueError('Recovery trust differs from committed custody.')
+        digest = hashlib.sha256(json.dumps([
+            'archive', binding['revision'], target['endpoint_url'], target['bucket'], target['region'],
+            target['prefix'], target['force_path_style'], trust,
+        ], separators=(',', ':')).encode()).hexdigest()
+        if digest != binding['target_digest']:
+            raise ValueError('Recovery target differs from committed binding.')
     return target, objects
 
 
@@ -203,6 +215,8 @@ def recover(catalog_path: Path, reader_path: Path, archive_id: str, output: Path
             or manifest.get('supplemental_artifacts') != row['supplements']
             or not isinstance(manifest.get('archive'), dict)
             or manifest['archive'].get('object_key') != row['data_key']
+            or manifest['archive'].get('size_bytes') != row['data_size']
+            or manifest['archive'].get('checksum') != {'algorithm': 'sha256', 'value': row['data_checksum']}
         ):
             raise ValueError('Recovered Archive manifest differs from the catalog.')
         # Parent is private; no provider credentials or CA are copied to output.

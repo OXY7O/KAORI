@@ -226,10 +226,35 @@ def materialize_candidate_ca(domain: str, row: Any, directory: Path) -> str | No
     return str(path)
 
 
+def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
+    """Inherit trust only from a previously verified identical destination.
+
+    A new credential revision cannot approve a new endpoint/bucket/prefix,
+    addressing style or trust. No arbitrary endpoint approval or latest-row
+    credential fallback is permitted.
+    """
+    model = _MODELS[domain]
+    previous = db.session.scalars(select(model).where(
+        model.id < row.id,
+        model.endpoint_url == row.endpoint_url,
+        model.bucket == row.bucket,
+        model.region == row.region,
+        model.prefix == row.prefix,
+        model.force_path_style == row.force_path_style,
+        model.approved_target_digest.is_not(None),
+        model.verified_target_digest == model.approved_target_digest,
+    ).order_by(model.id.desc()).limit(1).execution_options(populate_existing=True)).first()
+    if previous is None:
+        raise ValueError('No verified identical storage destination is available for rotation.')
+    custodied_generation_digest(domain, previous)
+    return previous.approved_ca_bundle
+
+
 def stage_candidate_target(domain: str, revision: str) -> bool:
     """Bind an exact legacy-approved target and trust in the audited transaction.
 
-    No arbitrary endpoint authorization. This is a candidate-only authority,
+    Legacy exact target or previously verified identical destination only.
+    This is a candidate-only authority,
     never an active backend selector or a credential read.
     """
     if not _REVISION.fullmatch(revision):
@@ -252,8 +277,11 @@ def stage_candidate_target(domain: str, revision: str) -> bool:
             row.approved_ca_bundle = material
             return True
         return False
-    _require_legacy_destination(domain, row)
-    material = _read_legacy_ca(domain)
+    if _legacy_destination_declared(domain):
+        _require_legacy_destination(domain, row)
+        material = _read_legacy_ca(domain)
+    else:
+        material = _prior_custodied_target(domain, row)
     if material is not None:
         _validate_ca_material(material)
     _require_independent_committed_target(domain, row)
