@@ -17,7 +17,7 @@ from typing import ParamSpec, TypeVar
 from flask import current_app
 from sqlalchemy import text
 
-from app.artifact_storage.runtime_state import RuntimeSelection, read_runtime_status, require_runtime_open
+from app.artifact_storage.runtime_state import RuntimeSelection, StorageRuntimeFenced, read_runtime_status, require_runtime_open
 from app.extensions.db import db
 
 _P = ParamSpec('_P')
@@ -31,6 +31,10 @@ _LOCAL_LOCKS = {domain: Lock() for domain in _DOMAINS}
 
 class StorageRuntimeBusy(RuntimeError):
     """The requested operation cannot safely enter the storage runtime."""
+
+
+class StorageJobDispatchDeferred(RuntimeError):
+    """Storage admission denied before canonical job creation or publication."""
 
 
 @contextmanager
@@ -158,8 +162,11 @@ def storage_job_dispatch_guard(job_type: str, scope_key: str | None) -> Iterator
     else:
         domains = ()
     with ExitStack() as stack:
-        for domain in domains:
-            stack.enter_context(storage_runtime_lock(domain))
+        try:
+            for domain in domains:
+                stack.enter_context(storage_runtime_lock(domain))
+        except (StorageRuntimeBusy, StorageRuntimeFenced) as exc:
+            raise StorageJobDispatchDeferred('Storage transition in progress; dispatch deferred.') from exc
         yield
 
 
