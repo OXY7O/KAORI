@@ -1439,3 +1439,25 @@ DEV Report configuration rejects a missing or invalid Disconnect acknowledgement
 ### Existing DEV private CA trust adoption (#5911)
 
 Reuse the persistent provider trust convention from #4775 and #5686. DEV PostgreSQL Report target admission can explicitly capture the existing deployment-owned `AWS_CA_BUNDLE` public CA bytes when qualifying the declared legacy HTTPS destination (including the existing same-origin path-style bucket admission) or the exact original historical destination. An explicit `REPORT_S3_CA_BUNDLE` takes precedence. The legacy path must be absolute when adopting ambient trust; the bounded PEM validator rejects invalid/mixed material. No CA bytes or private key are committed to Git. The admitted revision stores and digests its own public CA; subsequent candidate/committed and retained-reader connections explicitly use that CA or explicit SDK default verification. The unrelated process-wide AWS path is not a runtime authority for those DEV Report connections and cannot override the stored proof. New origins/addressing changes still require independent outbound admission; the legacy CA is never an automatic grant for another origin. Existing Archive and non-DEV/native ambient-trust fences remain unchanged. No environment removal or global trust-store change is required. Verify actual private-CA hostname/chain, worker readback, historical restore and restart in the operator runtime before acceptance.
+
+
+### Provider-neutral storage TLS selection (#5920)
+
+Artifact Storage is independent from Object Storage Integration. DEV Report configuration explicitly selects System CA Trust or Custom CA Trust. The operator selects the expected trust mode; the server resolves material through the existing exact legacy admission, prior qualified identical target, or independent outbound authority. The selection must agree with that material before candidate approval, audit and dispatch. Existing qualified candidate metadata shows the mode only. No arbitrary CA upload/path, integration-specific CA fallback, certificate verification bypass or new trust store is introduced. Immutable generation proof continues to digest exact public CA bytes (or explicit system trust). A mode change cannot silently replace existing target trust; independently governed trust rotation remains separate. The UI change is limited to admitted DEV Report activation; Archive/native activation is not expanded.
+
+For ENV-independent new destination and previously unbound historical recovery, provision the existing `/run/kaori/storage-egress` authority in the deployment, not a Report/Archive ENV selector. Each admitted HTTPS origin is provider-neutral. For example, the manifest shape is:
+
+```json
+{
+  "schema_version": 1,
+  "origins": [
+    {"origin": "https://s3.example.com", "trust": "system"},
+    {
+      "origin": "https://private-s3.example.invalid:9000",
+      "trust": {"file": "private-s3-ca.pem", "sha256": "<exact SHA-256 of the approved public PEM>"}
+    }
+  ]
+}
+```
+
+The example is illustrative only; use independently approved actual origins and actual SHA-256, not placeholders. The manifest and public CA files must be root-owned regular files, not symlinks, not group/other writable, within the existing authority reader's 16 KiB per-file limit. Mount the directory actually read-only using the existing site-specific Compose host override for the web process (DevContainer workspace) and maintenance worker, which rechecks original trust during historical recovery. A provider integration certificate can be reused only if independently approved for that exact storage endpoint; neither its filename nor its integration registration grants storage trust. System trust does not require a custom CA file. Preserve existing authority entries when adding an origin; do not overwrite another provider's policy. Actual DNS/egress enforcement is a separate deployment boundary. Qualify both consumers and the exact original read-only credential, restore/download the retained artifact, and prove ENV-free restart before retirement under #5919. No live authority provisioning or removal is inferred from this source change.
