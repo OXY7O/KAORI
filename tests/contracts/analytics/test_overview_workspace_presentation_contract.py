@@ -40,6 +40,12 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
             assert source.index('{{ overview_' + key + '_guide }}') < source.index(
                 'overview_surface.metric_grid_classes('
             )
+        accessory = '{{ overview_' + key + '_guide }}'
+        accessory_index = source.index(accessory)
+        title_group = source[source.rindex('</h2>', 0, accessory_index) : accessory_index]
+        result_macro = 'metadata_label' if key in {'consumers', 'guidance'} else 'status_label'
+        assert 'table_label.' + result_macro + '(' in title_group, filename
+        assert source[accessory_index : source.index('</div>', accessory_index)].strip() == accessory
         if key not in {'actions', 'guidance'}:
             assert 'title_accessory=overview_' + key + '_guide' in source
 
