@@ -1,7 +1,9 @@
 {% if selected_backend == 'local' %}
-    <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="Local Storage Configuration">
-        <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
-        <p class="text-xs text-content-secondary">KAORI-managed persistent filesystem. No external credentials required.</p>
+    <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-3" aria-label="Local Storage Configuration">
+        <div>
+            <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
+            <p class="mt-0.5 text-xs leading-5 text-content-muted">No external credentials required.</p>
+        </div>
         {% if candidate_local_apply.job_active %}
             <p class="text-xs text-content-muted">Verifying the selected storage location.</p>
             <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
@@ -15,9 +17,10 @@
                 <label class="block min-w-0">
                     {{ form_field.label_row("Storage Location") }}
                     <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
-                           placeholder="{{ managed_local_root|default(candidate_local_location, true) }}" class="{{ form_field.input_classes() }}">
+                           placeholder="{{ managed_local_root|default(candidate_local_location, true) }}"
+                           aria-describedby="{{ candidate_title_id }}-local-path-help" class="{{ form_field.input_classes() }}">
                 </label>
-                <p class="my-2 text-xs text-content-muted">Use a dedicated directory under KAORI's built-in artifact-storage location. External storage paths are not supported.</p>
+                <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
             </form>
         {% elif active_backend == 'local' %}
             <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_local_verify_url }}">
@@ -32,10 +35,10 @@
         {% endif %}
     </section>
 {% elif selected_backend == 's3' %}
-    <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="S3 Storage Configuration">
+    <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-3" aria-label="S3 Storage Configuration">
         <h4 class="text-sm font-semibold text-content-primary">S3-compatible Storage</h4>
         {% if database_candidate is not none and candidate_editable %}
-            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-4">
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="configure_and_verify" value="true">
                 <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
@@ -67,7 +70,7 @@
                     <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
                 {% endif %}
             </form>
-            <p class="text-xs text-content-muted">The verified configuration becomes active automatically. Credentials are encrypted and never displayed.</p>
+            <p class="text-xs text-content-muted">Verified settings activate automatically. Credentials are encrypted and never displayed.</p>
         {% else %}
             <p class="text-xs text-content-secondary">Configuration is unavailable for this session.</p>
         {% endif %}

@@ -57,7 +57,7 @@ def _storage_form_environment():
         'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
         'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
         'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
-        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes="") %}{{ title }} {{ description }}{% endmacro %}',
+        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes="", variant="neutral", compact_message=false) %}<article data-callout-variant="{{ variant }}" data-callout-compact="{{ compact_message|lower }}">{{ title }} {{ description }}</article>{% endmacro %}',
     }), autoescape=True)
 
 
@@ -590,3 +590,33 @@ def test_degraded_backend_choice_uses_metadata_and_existing_save_route():
     template = (ROOT / 'app/templates/reports/_unavailable.html').read_text()
     assert 'database_candidate=recovery_context.database_candidate' in template
     assert 'candidate_local_recovery_only' not in template
+
+
+@pytest.mark.parametrize('backend', ['local', 's3'])
+def test_storage_modal_rejection_keeps_compact_feedback_and_editable_form(backend):
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    html = env.get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='recovery', candidate_simple_flow=True,
+        candidate_active_backend='local', candidate_selected_backend=backend,
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0},
+        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+        configuration_failed=True, configuration_failure_message='Review the destination.',
+    )
+    assert 'data-storage-configuration-feedback="rejected"' in html
+    assert 'role="alert"' in html
+    assert 'data-callout-variant="semantic"' in html
+    assert 'data-callout-compact="true"' in html
+    assert html.index('data-storage-configuration-feedback="rejected"') < html.index('id="recovery-configuration-form"')
+    assert 'data-storage-configuration-choice="local"' in html
+    assert 'data-storage-configuration-choice="s3"' in html
+    assert 'Verify &amp; Save' in html
+    if backend == 'local':
+        assert 'aria-describedby="recovery-local-path-help"' in html
+        assert 'id="recovery-local-path-help"' in html
+    else:
+        assert 'name="secret_access_key"' in html

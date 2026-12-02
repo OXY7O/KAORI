@@ -49,12 +49,12 @@
             aria-labelledby="{{ candidate_title_id }}-dialog-title"
             class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
         <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden" role="document">
-            <header class="flex shrink-0 items-start justify-between gap-3 border-b border-outline-subtle px-5 py-4 sm:px-6">
+            <header class="flex shrink-0 items-start justify-between gap-3 border-b border-outline-subtle px-4 py-3 sm:px-5">
                 <div class="flex min-w-0 items-start gap-3">
                     {{ integration_ui.palette_icon('database-cog', 'brand', size='lg') }}
                     <div class="min-w-0">
                         <h2 id="{{ candidate_title_id }}-dialog-title" class="text-lg font-semibold text-content-primary">Configure {{ candidate_domain_label|default('Storage') }}</h2>
-                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ 'Select and verify the report storage destination.' if candidate_simple_flow|default(false) else 'Manage the backend configuration and committed verification evidence.' }}</p>
+                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ 'Choose and verify a storage destination.' if candidate_simple_flow|default(false) else 'Manage storage configuration and verification.' }}</p>
                     </div>
                 </div>
                 <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}" aria-label="Close Storage Configuration">
@@ -62,23 +62,23 @@
                 </button>
             </header>
             <div class="min-h-0 overflow-y-auto overscroll-contain bg-surface-page">
-                <div class="space-y-4 p-4 sm:p-5">
-                    <nav class="grid gap-3 sm:grid-cols-2" aria-label="Storage configuration backend">
-                        {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'KAORI-managed persistent storage.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'External object storage endpoint.', candidate_s3_url)] %}
+                <div class="space-y-3 p-4" data-storage-configuration-body>
+                    <nav class="grid gap-2 sm:grid-cols-2" aria-label="Storage configuration backend">
+                        {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'Persistent filesystem.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'External object storage.', candidate_s3_url)] %}
                             <a {% if candidate_simple_flow|default(false) and (configuration_job|default(none) or configuration_result|default(none)) %}aria-disabled="true"{% else %}href="{{ href }}"{% endif %}
                                {% if selected_backend == key %}aria-current="true"{% endif %}
                                data-storage-configuration-choice="{{ key }}"
-                               class="flex min-w-0 items-start gap-3 rounded-xl border p-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus {{ 'border-kaori-primary bg-kaori-soft' if selected_backend == key else 'border-outline-default bg-surface-card hover:border-outline-strong hover:bg-surface-hover' }}">
-                                {{ integration_ui.palette_icon(icon, 'brand', size='lg') }}
+                               class="flex min-w-0 items-center gap-2.5 rounded-xl border p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus {{ 'border-kaori-primary bg-kaori-soft' if selected_backend == key else 'border-outline-default bg-surface-card hover:border-outline-strong hover:bg-surface-hover' }}">
+                                {{ integration_ui.palette_icon(icon, 'brand', size='sm') }}
                                 <div class="min-w-0 flex-1">
-                                    <span class="flex flex-wrap items-center gap-2">
+                                    <span class="flex flex-wrap items-center gap-1.5">
                                         <span class="text-sm font-semibold text-content-primary">{{ label }}</span>
                                         {% if active_backend == key %}{{ table_label.status_label('Active', 'normal') }}{% endif %}
                                     </span>
-                                    <span class="mt-1 block text-xs leading-5 text-content-secondary">{{ description }}</span>
+                                    <span class="block text-xs leading-5 text-content-secondary">{{ description }}</span>
                                 </div>
                                 <i data-lucide="{{ 'circle-check' if selected_backend == key else 'circle' }}"
-                                   class="mt-0.5 h-5 w-5 shrink-0 {{ 'text-kaori-primary dark:text-kaori-accent' if selected_backend == key else 'text-content-muted' }}"
+                                   class="h-4 w-4 shrink-0 {{ 'text-kaori-primary dark:text-kaori-accent' if selected_backend == key else 'text-content-muted' }}"
                                    aria-hidden="true"></i>
                             </a>
                         {% endfor %}
@@ -86,15 +86,14 @@
                     {% if candidate_simple_flow|default(false) %}
                         {% if configuration_job|default(none) %}
                             {% include 'reports/storage/_configuration_status.html' %}
-                            <p class="text-xs text-content-muted">Closing this dialog does not cancel the job. Follow its outcome in Jobs.</p>
                         {% elif configuration_result|default(none) %}
-                            <div role="status" aria-live="polite">
-                                {{ operational_callout.render(configuration_result.title, configuration_result.message, icon=configuration_result.icon, tone=configuration_result.tone) }}
+                            <div role="status" aria-live="polite" data-storage-configuration-feedback="terminal">
+                                {{ operational_callout.render(configuration_result.title, configuration_result.message, icon=configuration_result.icon, tone=configuration_result.tone, variant="semantic", compact_message=true) }}
                             </div>
                         {% else %}
                             {% if configuration_failed|default(false) %}
-                                <div role="alert">
-                                    {{ operational_callout.render('Configuration Not Queued', configuration_failure_message|default('Review the storage settings and readiness, then retry.', true), icon='triangle-alert', tone='warning') }}
+                                <div role="alert" data-storage-configuration-feedback="rejected">
+                                    {{ operational_callout.render("Configuration Not Queued", configuration_failure_message|default("Review the storage settings and retry.", true), icon="triangle-alert", tone="warning", variant="semantic", compact_message=true) }}
                                 </div>
                             {% endif %}
                             {% include 'reports/storage/_simple_configuration.html' %}
@@ -360,8 +359,8 @@
                     {% endif %}
                 </div>
             </div>
-            <footer class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
-                <p class="text-xs leading-5 text-content-muted">Configuration and verification actions are audited.</p>
+            <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-outline-subtle bg-surface-card px-4 py-3 sm:px-5">
+                <p class="text-xs leading-5 text-content-muted">Storage changes and verification are audited.</p>
                 {% if candidate_simple_flow|default(false) %}
                     <div class="flex flex-wrap items-center justify-end gap-2">
                         {% if configuration_result|default(none) %}

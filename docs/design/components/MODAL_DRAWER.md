@@ -24,3 +24,7 @@ The UI confirmation never replaces server-side lifecycle checks. Binding blocker
 ## Reduced motion
 
 Shared modal/drawer geometry and focus behavior remain identical when `prefers-reduced-motion: reduce` is active. Slide/fade transitions are suppressed and JavaScript must not retain transition-only close delays. The surface still opens, closes, restores focus where its accessibility contract requires it, and preserves all state/evidence semantics.
+
+## Shared storage configuration dialog
+
+Report and Archive storage use `components/storage_candidate_form.html` as the shared shell and backend selector. Preserve two equal desktop choice cards, natural stacking on small screens, and distinct active-backend badge versus selected navigation state. Keep the header, scrollable body and footer compact and use existing Violet palette, form fields and action buttons. The DEV Report simple flow owns its feedback immediately below the selector and before editable fields; rejected input remains editable and terminal evidence replaces the form. Use compact semantic operational callouts and concise actionable copy. This presentation contract does not grant Archive the DEV Report activation behavior or change credential, recovery or authorization rules.
