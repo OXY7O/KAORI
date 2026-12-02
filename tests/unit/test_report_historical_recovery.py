@@ -242,3 +242,21 @@ def test_reconnect_rejects_changed_authority_before_reader_access(disconnected, 
     session.rollback.assert_called_once()
     session.commit.assert_not_called()
     session.delete.assert_not_called()
+
+
+def test_unbound_recovery_rechecks_writer_reservation_before_provider_read(disconnected, monkeypatch):
+    _, profile = disconnected
+    row = SimpleNamespace(**profile, verified_target_digest=None)
+    monkeypatch.setattr(recovery.cutover, '_row', Mock(return_value=row))
+    monkeypatch.setattr(recovery, 'retained_reader_digest', Mock(return_value='a' * 64))
+    guard = Mock(side_effect=ValueError('Original reader conflicts with an admitted Report writer.'))
+    monkeypatch.setattr(recovery, 'require_original_reader_reservation', guard)
+    reader = Mock()
+    monkeypatch.setattr(recovery, 'CommittedS3Storage', reader)
+
+    with pytest.raises(ValueError, match='admitted Report writer'):
+        recovery._qualify_new_reader('a' * 32, profile, 'reports/old.pdf', 42)
+
+    guard.assert_called_once_with(profile)
+    reader.assert_not_called()
+    assert row.verified_target_digest is None
