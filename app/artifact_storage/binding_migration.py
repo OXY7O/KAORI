@@ -89,23 +89,37 @@ def _read_local_digest(storage: CommittedLocalStorage, key: str, size: int) -> s
     return digest.hexdigest()
 
 
-def _verify_local_inventory(domain: str, target: Any, inventory: list[dict[str, Any]]) -> int:
+def _verify_local_inventory(
+    domain: str, target: Any, inventory: list[dict[str, Any]], *, relocation_source: Path | None = None,
+) -> int:
     legacy_root = resolve_app_path(
         current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
     )
-    if legacy_root != Path(target.root_dir):
-        raise ValueError('Historical Local root differs from the qualified managed root.')
+    if relocation_source is None:
+        if legacy_root != Path(target.root_dir):
+            raise ValueError('Historical Local root differs from the qualified managed root.')
+    else:
+        require_exclusive_runtime_lock('report')
+        require_exclusive_runtime_lock('archive')
+        if relocation_source != legacy_root or relocation_source == Path(target.root_dir):
+            raise ValueError('Historical Local relocation source differs.')
     storage = CommittedLocalStorage(Path(target.root_dir))
+    source = CommittedLocalStorage(relocation_source) if relocation_source is not None else None
     count = 0
     for item in inventory:
         if domain == 'report':
             # Legacy Reports store size but not a content digest. The exact
             # unchanged managed root is read in full; do not claim old SHA proof.
-            _read_local_digest(storage, item['key'], item['size'])
+            observed = _read_local_digest(storage, item['key'], item['size'])
+            if source is not None and _read_local_digest(source, item['key'], item['size']) != observed:
+                raise ValueError('Relocated Local Report content differs.')
             count += 1
         else:
             for key, size, checksum in item['objects']:
-                if _read_local_digest(storage, key, size) != checksum:
+                if (
+                    _read_local_digest(storage, key, size) != checksum
+                    or (source is not None and _read_local_digest(source, key, size) != checksum)
+                ):
                     raise ValueError('Historical Local Archive checksum differs.')
                 count += 1
     return count
@@ -123,7 +137,7 @@ def _snapshot(domain: str, rows: list[Any], targets: dict[str, Any]) -> dict[str
 
 def stage_initial_artifact_bindings(
     domain: str, *, transition_id: str, expected_epoch: int,
-    retained_s3_revision: str | None, actor_id: int,
+    retained_s3_revision: str | None, actor_id: int, relocation_source: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage exact bindings and audit, with no provider writes or implicit commit.
 
@@ -171,7 +185,7 @@ def stage_initial_artifact_bindings(
         target = targets[backend]
         revision, digest = identities[backend]
         counts[backend] = (
-            _verify_local_inventory(domain, target, inventory) if backend == 'local'
+            _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source) if backend == 'local'
             else retained._verify_s3_inventory(domain, revision, target, inventory)
         )
         fingerprints[backend] = retained._fingerprint(domain, revision, digest, inventory)

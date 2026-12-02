@@ -199,3 +199,39 @@ def test_committed_ca_does_not_accept_conflicting_legacy_material(bound_candidat
     app.config['REPORT_S3_CA_BUNDLE'] = str(ca)
     with app.app_context(), pytest.raises(ValueError, match='differs'):
         cutover.candidate_qualification_digest('report', row)
+
+
+def test_committed_runtime_uses_admitted_destination_not_stale_env(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL='https://obsolete.example.invalid',
+        REPORT_S3_BUCKET='obsolete-bucket',
+        REPORT_S3_CA_BUNDLE='/unavailable/legacy-ca.pem',
+    )
+    monkeypatch.setattr(cutover, '_has_committed_runtime_authority', lambda domain: domain == 'report')
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
+    admission = Mock(return_value=None)
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision)
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+    admission.assert_called_once_with(row.endpoint_url)
+
+
+def test_committed_runtime_rejects_unapproved_candidate(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    monkeypatch.setattr(cutover, '_has_committed_runtime_authority', lambda domain: domain == 'report')
+    with app.app_context(), pytest.raises(ValueError, match='independently admitted'):
+        cutover.candidate_qualification_digest('report', row)
+
+
+def test_stale_peer_env_does_not_override_committed_peer_custody(bound_candidate, monkeypatch):
+    app, row, session = bound_candidate
+    app.config.update(ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET=row.bucket)
+    monkeypatch.setattr(cutover, '_has_committed_runtime_authority', lambda domain: True)
+    row.approved_target_digest = cutover._profile_digest('report', row, 'system')
+    with app.app_context():
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+        session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
+        with pytest.raises(ValueError, match='independent'):
+            cutover.candidate_qualification_digest('report', row)

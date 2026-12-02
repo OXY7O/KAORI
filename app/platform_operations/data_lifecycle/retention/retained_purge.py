@@ -22,9 +22,9 @@ from app.artifact_storage.artifact_binding import require_exact_binding
 from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.database_cutover import require_custodied_generation
-from app.artifact_storage.local_profile import CommittedLocalStorage, require_local_profile
+from app.artifact_storage.local_profile import CommittedLocalStorage, _roots_overlap, require_local_profile
 from app.artifact_storage.retained_readers import _checksum, _key, _locator, _match_locator, _size
-from app.artifact_storage.runtime_lock import runtime_selection
+from app.artifact_storage.runtime_lock import runtime_selection, runtime_status_selection
 from app.artifact_storage.service import resolve_app_path
 from app.extensions.db import db
 from app.models.archive import (
@@ -141,7 +141,7 @@ def _require_no_other_references(
             other_root = Path(locator['local_root'])
             if not other_root.is_absolute() or other_root.resolve() != other_root:
                 raise _deny()
-            if other_root != local_root and (local_root in other_root.parents or other_root in local_root.parents):
+            if other_root != local_root and _roots_overlap(local_root, other_root):
                 raise _deny()
             if any((other_root / key).resolve() != other_root / key for key in other_keys):
                 raise _deny()
@@ -149,12 +149,17 @@ def _require_no_other_references(
 
 def _require_independent_local_root(root: Path) -> None:
     peer = db.session.get(StorageLocalProfile, 'report', populate_existing=True)
-    roots = [resolve_app_path(
-        current_app.config.get('REPORT_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
-    )]
+    selection = runtime_status_selection('report')
+    roots: list[Path] = []
+    if selection is None or selection.source != 'committed':
+        roots.append(resolve_app_path(
+            current_app.config.get('REPORT_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
+        ))
     if peer is not None:
         roots.append(Path(require_local_profile('report').root_dir))
-    if any(root == other or root in other.parents or other in root.parents for other in roots):
+    elif selection is not None and selection.source == 'committed' and selection.backend == 'local':
+        raise _deny()
+    if any(_roots_overlap(root, other) for other in roots):
         raise _deny()
 
 

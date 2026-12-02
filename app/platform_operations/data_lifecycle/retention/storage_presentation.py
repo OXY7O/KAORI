@@ -24,7 +24,16 @@ def build_storage_context(
     status_tone = 'blue'
     detail = 'Archive target is configured and will be verified during every lifecycle run.'
 
-    if profile.backend == 'local':
+    if profile.runtime_source == 'fenced':
+        status, status_label, status_tone = 'unavailable', 'Transition Fenced', 'amber'
+        detail = 'Archive runtime requires coordinated recovery; no legacy backend is selected.'
+    elif profile.runtime_source == 'committed':
+        if verified_artifact is not None:
+            status, status_label, status_tone = 'verified', 'Verified', 'emerald'
+            detail = 'A retained archive was checksum-verified with this exact committed generation.'
+        else:
+            detail = 'Committed target selected. Exact worker archive verification is still required.'
+    elif profile.backend == 'local':
         root = Path(profile.local_root)
         try:
             root.mkdir(parents=True, exist_ok=True)
@@ -98,15 +107,35 @@ def artifact_matches_storage_profile(
     artifact: ArchiveArtifact | None,
     profile: StorageProfile,
 ) -> bool:
-    if artifact is None or artifact.storage_backend != profile.backend:
+    if artifact is None or artifact.storage_backend != profile.backend or profile.runtime_source == 'fenced':
         return False
+    if profile.runtime_source == 'committed':
+        binding = artifact.storage_binding
+        if not isinstance(binding, dict) or any(
+            binding.get(key) != expected for key, expected in {
+                'domain': 'archive', 'backend': profile.backend, 'revision': profile.revision,
+                'target_digest': profile.target_digest,
+            }.items()
+        ):
+            return False
     metadata = artifact.metadata_json or {}
     locator = metadata.get('storage_locator') if isinstance(metadata, dict) else None
     if not isinstance(locator, dict):
         return False
     if profile.backend == 'local':
         archived_root = str(locator.get('local_root') or '').strip()
+        if profile.runtime_source == 'committed':
+            return (
+                locator.get('profile_name') == 'archive' and locator.get('backend') == 'local'
+                and locator.get('local_root') == str(profile.local_root)
+            )
         return bool(archived_root) and Path(archived_root).resolve() == profile.local_root.resolve()
+    if profile.runtime_source == 'committed':
+        return all(type(locator.get(key)) is type(value) and locator.get(key) == value for key, value in {
+            'profile_name': 'archive', 'backend': 's3', 's3_bucket': profile.s3_bucket,
+            's3_endpoint_url': profile.s3_endpoint_url, 's3_region': profile.s3_region,
+            's3_prefix': profile.s3_prefix, 's3_force_path_style': profile.s3_force_path_style,
+        }.items())
     return (
         str(locator.get('s3_bucket') or '').strip() == profile.s3_bucket
         and str(locator.get('s3_endpoint_url') or '').strip().rstrip('/')
@@ -164,6 +193,8 @@ def _cached_status(
 
 
 def _storage_provider_label(backend: str, endpoint_url: str | None) -> str:
+    if backend == 'fenced':
+        return 'Transition fenced'
     if backend == 'local':
         return 'Local filesystem'
     endpoint = str(endpoint_url or '').strip()
@@ -193,7 +224,7 @@ def _storage_provider_label(backend: str, endpoint_url: str | None) -> str:
 
 
 def _storage_endpoint_label(profile: StorageProfile) -> str | None:
-    if profile.backend == 'local':
+    if profile.backend != 's3':
         return None
     endpoint = str(profile.s3_endpoint_url or '').strip()
     if not endpoint:
@@ -203,6 +234,8 @@ def _storage_endpoint_label(profile: StorageProfile) -> str | None:
 
 
 def _storage_location(profile: StorageProfile) -> str:
+    if profile.backend == 'fenced':
+        return 'Not available during transition'
     if profile.backend == 'local':
         return str(profile.local_root)
     prefix = f'/{profile.s3_prefix}' if profile.s3_prefix else ''
