@@ -235,3 +235,53 @@ def test_stale_peer_env_does_not_override_committed_peer_custody(bound_candidate
         session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
         with pytest.raises(ValueError, match='independent'):
             cutover.candidate_qualification_digest('report', row)
+
+
+def test_dev_report_new_bucket_reuses_exact_deployment_origin_and_not_legacy_destination(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX='reports', REPORT_S3_FORCE_PATH_STYLE=True,
+        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET='legacy',
+    )
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    admission = Mock(side_effect=AssertionError('unexpected new origin'))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision)
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+        assert not cutover.matches_legacy_report_destination(row)
+        row.bucket = 'legacy'
+        with pytest.raises(ValueError):
+            cutover.candidate_qualification_digest('report', row)
+    admission.assert_not_called()
+
+
+@pytest.mark.parametrize('changed', ['endpoint_url', 'force_path_style'])
+def test_dev_report_changed_origin_or_virtual_host_requires_independent_policy(bound_candidate, monkeypatch, changed):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    setattr(row, changed, 'https://other.example.invalid' if changed == 'endpoint_url' else False)
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    admission = Mock(side_effect=ValueError('Independent storage outbound authority is unavailable.'))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context(), pytest.raises(ValueError, match='outbound authority'):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None
+    admission.assert_called_once_with(row.endpoint_url)
+
+
+def test_dev_report_new_candidate_cannot_use_peer_bucket(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET=row.bucket,
+    )
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    with app.app_context(), pytest.raises(ValueError, match='independent'):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None
