@@ -300,7 +300,7 @@ def _configuration_result(job: JobExecution) -> dict[str, str]:
     message = {
         'report_local_relocation_capacity': 'The destination has insufficient free space for retained reports. Choose another location or free capacity.',
         'report_local_relocation_conflict': 'The destination conflicts with retained report files or filesystem identity. Select a dedicated location.',
-        'report_local_relocation_source': 'A retained Local report is missing, unreadable or differs in size. Restore the source before retrying.',
+        'report_local_relocation_source': 'A retained Local report is missing, unreadable or differs in size. Restore the affected file before retrying.',
     }.get(job.error_code, 'Review the current storage configuration and job evidence before retrying.')
     return {'state': 'failed', 'title': 'Report Storage Configuration Failed',
             'message': message,
