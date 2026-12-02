@@ -347,8 +347,42 @@ def test_development_report_storage_single_action(backend):
         candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
     )
     assert 'Verify &amp; Save' in html
+    assert 'data-storage-configuration-clean-url' in html
+    assert 'id="candidate-configuration-form"' in html
+    footer = html.split('<footer', 1)[1].split('</footer>', 1)[0]
+    assert 'form="candidate-configuration-form"' in footer
+    assert 'Verify &amp; Save' in footer
+    assert 'Cancel' in footer
     assert 'Current KAORI Password' not in html
     assert 'Apply Configuration' not in html
     assert 'Saved Revision' not in html
     assert ('name="access_key_id"' in html) is (backend == 's3')
     assert ('name="local_path"' in html) is (backend == 'local')
+
+def test_report_storage_modal_close_cleans_navigation_parameters():
+    source = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    assert "dialog.matches('[data-storage-configuration-clean-url]')" in source
+    assert "['open_configuration', 'configure_backend', 'configuration_job', 'configuration_failed']" in source
+    assert 'window.history.replaceState(window.history.state' in source
+    assert "dialog.removeAttribute('data-kaori-dialog-auto-open')" in source
+    assert "'htmx:abort'" in source
+
+
+def test_report_storage_modal_waits_for_actual_worker_outcome():
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_configuration_status.html'] = (
+        ROOT / 'app/templates/reports/storage/_configuration_status.html'
+    ).read_text()
+    html = env.get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
+        candidate_active_backend='local', candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_local_apply={'epoch': 0},
+        configuration_job=SimpleNamespace(id=12, status='running'),
+        url_for=lambda *_a, **_kw: '/status?job_id=12',
+    )
+    assert 'data-report-storage-configuration-poll' in html
+    assert 'hx-get="/status?job_id=12"' in html
+    assert 'Verifying Storage' in html
+    assert 'Verify &amp; Save' not in html
+    assert 'name="local_path"' not in html

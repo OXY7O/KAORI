@@ -1,0 +1,11 @@
+<div id="report-storage-configuration-status" data-report-storage-configuration-poll
+     hx-get="{{ url_for('reports.storage_configuration_status', job_id=configuration_job.id) }}"
+     hx-trigger="load delay:2s" hx-swap="outerHTML"
+     class="flex items-center gap-3 rounded-lg border border-outline-subtle bg-surface-card p-4"
+     role="status" aria-live="polite">
+    <i data-lucide="loader-circle" class="h-5 w-5 shrink-0 animate-spin text-kaori-primary" aria-hidden="true"></i>
+    <div>
+        <p class="text-sm font-semibold text-content-primary">Verifying Storage</p>
+        <p class="mt-1 text-xs text-content-muted">KAORI is verifying and saving the configuration. {{ configuration_job.status|capitalize }}.</p>
+    </div>
+</div>

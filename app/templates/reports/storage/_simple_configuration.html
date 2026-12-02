@@ -6,7 +6,7 @@
             <p class="text-xs text-content-muted">Verifying the selected storage location.</p>
             <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
         {% elif candidate_local_apply and candidate_editable %}
-            <form method="post" action="{{ candidate_recovery_url }}">
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_recovery_url }}" class="space-y-2">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="simple_configuration" value="true">
                 <input type="hidden" name="backend" value="local">
@@ -18,13 +18,11 @@
                            placeholder="/mnt/kaori/reports" class="{{ form_field.input_classes() }}">
                 </label>
                 <p class="my-2 text-xs text-content-muted">Use an absolute directory accessible to the web and worker containers.</p>
-                <button type="submit" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
             </form>
         {% elif active_backend == 'local' %}
-            <form method="post" action="{{ candidate_local_verify_url }}">
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_local_verify_url }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="workspace" value="overview">
-                <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Storage</button>
             </form>
         {% else %}
             <p class="text-xs text-content-muted">Configuration is unavailable.</p>
@@ -37,7 +35,7 @@
     <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="S3 Storage Configuration">
         <h4 class="text-sm font-semibold text-content-primary">S3-compatible Storage</h4>
         {% if database_candidate is not none and candidate_editable %}
-            <form method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-4">
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-4">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="configure_and_verify" value="true">
                 <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
@@ -67,8 +65,6 @@
                 </div>
                 {% if candidate_local_apply.job_active %}
                     <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
-                {% else %}
-                    <button type="submit" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
                 {% endif %}
             </form>
             <p class="text-xs text-content-muted">The verified configuration becomes active automatically. Credentials are encrypted and never displayed.</p>

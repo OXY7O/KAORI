@@ -93,6 +93,20 @@
     document.addEventListener('close', (event) => {
         const dialog = event.target
         if (!(dialog instanceof HTMLDialogElement) || !dialog.matches('[data-kaori-dialog-reset-forms]')) return
+        if (dialog.matches('[data-storage-configuration-clean-url]')) {
+            const url = new URL(window.location.href)
+            const poll = dialog.querySelector('[data-report-storage-configuration-poll]')
+            for (const name of ['open_configuration', 'configure_backend', 'configuration_job', 'configuration_failed']) {
+                url.searchParams.delete(name)
+            }
+            dialog.removeAttribute('data-kaori-dialog-auto-open')
+            window.history.replaceState(window.history.state, '', url)
+            if (poll) {
+                window.htmx?.trigger(poll, 'htmx:abort')
+                poll.remove()
+                window.location.replace(url.href)
+            }
+        }
         dialog.querySelectorAll('form').forEach((form) => form.reset())
         dialog.querySelectorAll('input[type="password"]').forEach((input) => {
             input.value = ''

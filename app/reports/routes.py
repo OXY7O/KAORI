@@ -45,6 +45,7 @@ from app.reports.storage.routes import (
     scan_storage_integrity,
     storage,
     storage_verification_status,
+    storage_configuration_status,
     verify_storage,
 )
 from app.reports.web import render_reports_unavailable
@@ -367,4 +368,11 @@ reports_bp.add_url_rule(
     endpoint='apply_database_storage_recovery',
     view_func=apply_database_storage_recovery,
     methods=['POST'],
+)
+
+reports_bp.add_url_rule(
+    '/storage/configuration/status',
+    endpoint='storage_configuration_status',
+    view_func=storage_configuration_status,
+    methods=['GET'],
 )
