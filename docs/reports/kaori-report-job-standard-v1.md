@@ -62,3 +62,5 @@ The Generate Report page therefore creates and queues generation in one submissi
 ### Publication revision dispatch (#5914)
 
 Regeneration of a published artifact is a new Report record in the same logical series, a fresh canonical job and fresh requested evidence window. The previous Report record, execution reference and artifact binding are not replaced. An unpublished failed request may retry on its own record. Both canonical enqueue and worker reject in-place replacement of a published locator. Requested-window evidence is not proof that every collector honored that window; #5915 qualifies the actual collector boundary.
+
+Operator action terminology: Generate New Revision requests a fresh publication window. A manual Retry with Latest Data on an unpublished request also builds a fresh job boundary; it must not claim to replay the prior evidence. Automatic retry/redelivery of the same canonical job is a distinct execution concern under #5915. Download and Restore Historical Access do not generate or collect evidence. Exact original reproduction is not supported by this workstream.
