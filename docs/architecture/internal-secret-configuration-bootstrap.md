@@ -1280,10 +1280,11 @@ render staging path. The legacy configured path is preserved until migration.
 PDF, analytical CSV and analytical XLSX classification consume the same
 persisted Report domain policy instead of consulting the obsolete PDF ENV
 setting independently. Inventory tabular classification retains its existing
-contract. Committed Report readiness uses the code-owned 120-second freshness
-bound and 600-second Redis TTL regardless of legacy overrides; legacy readiness
-retains its existing configurable bounds. These changes do not retire scheduler
-routing, policy migration fallbacks, or deployment ENV ahead of qualification.
+contract. Readiness timing and scheduler routing remain unchanged until cadence,
+freshness and TTL can be admitted together. Generated Report retention settings
+must be explicitly persisted and qualified before removing migration fallbacks;
+changing destructive retention thresholds implicitly is not authorized. These
+changes do not retire deployment ENV ahead of qualification.
 
 #### Canonical generated Report lifecycle qualification (#5821)
 
