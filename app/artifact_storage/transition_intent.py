@@ -70,8 +70,8 @@ def stage_pre_activation_abort(
     Caller owns the same transaction and exclusive lock contract.
     """
     row = _locked_legacy_state(domain, expected_epoch)
-    if row.phase != 'draining' or row.transition_id != transition_id:
-        raise ValueError('Storage transition cannot be aborted.')
+    if row.phase != 'draining' or row.transition_id != transition_id or row.target_readiness is not None:
+        raise ValueError('Storage transition cannot be aborted after target preparation.')
     row.target_readiness = None
     row.phase = 'idle'
     row.epoch += 1

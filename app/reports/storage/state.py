@@ -84,6 +84,15 @@ def _database_profile_parts() -> tuple[str, ...]:
 
 def get_storage_config_fingerprint(backend_name: str) -> str:
     normalized = str(backend_name or '').strip().lower()
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source != 'legacy':
+        if selection.source == 'fenced':
+            return hashlib.sha256(f'report:fenced:{selection.epoch}'.encode()).hexdigest()[:16]
+        from app.artifact_storage.active_readiness import committed_fingerprint
+
+        return committed_fingerprint('report', selection, normalized)
     if normalized == 's3':
         parts = (
             normalized,

@@ -14,9 +14,10 @@ from functools import wraps
 from threading import Lock
 from typing import ParamSpec, TypeVar
 
+from flask import current_app
 from sqlalchemy import text
 
-from app.artifact_storage.runtime_state import RuntimeSelection, require_legacy_runtime_open
+from app.artifact_storage.runtime_state import RuntimeSelection, read_runtime_status, require_legacy_runtime_open
 from app.extensions.db import db
 
 _P = ParamSpec('_P')
@@ -136,6 +137,24 @@ def runtime_selection(domain: str) -> RuntimeSelection:
     if selection is None:
         raise StorageRuntimeBusy('Storage runtime selection is unavailable.')
     return selection
+
+
+def runtime_status_selection(domain: str) -> RuntimeSelection | None:
+    """Read metadata for presentation/queue identity only; not operation admission."""
+    if domain not in _DOMAINS:
+        raise ValueError('Unsupported storage domain.')
+    selected = dict(_SELECTIONS.get()).get(domain)
+    if selected is not None:
+        return selected
+    if domain in _HELD.get():
+        raise StorageRuntimeBusy('Runtime status is unavailable during exclusive ownership.')
+    # Bare Flask and SQLite unit/development contexts have no committed authority.
+    if 'sqlalchemy' not in current_app.extensions or db.engine.dialect.name == 'sqlite':
+        return None
+    if db.engine.dialect.name != 'postgresql':
+        raise StorageRuntimeBusy('Storage runtime status requires PostgreSQL.')
+    with db.engine.connect() as connection:
+        return read_runtime_status(connection, domain)
 
 
 def require_exclusive_runtime_lock(domain: str) -> None:

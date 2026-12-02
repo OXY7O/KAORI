@@ -105,6 +105,14 @@ def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageL
         current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
         Path(current_app.instance_path),
     ))
+    peer = 'archive' if domain == 'report' else 'report'
+    peer_root = resolve_app_path(
+        current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
+    )
+    peer_profile = db.session.get(StorageLocalProfile, peer, populate_existing=True)
+    peer_roots = [peer_root] if peer_profile is None else [peer_root, Path(peer_profile.root_dir)]
+    if any(root == other or root in other.parents or other in root.parents for other in peer_roots):
+        raise ValueError('Managed Local storage roots overlap; explicit relocation qualification is required.')
     row = db.session.scalars(select(StorageLocalProfile).where(
         StorageLocalProfile.domain == domain,
     ).with_for_update().execution_options(populate_existing=True)).one_or_none()
