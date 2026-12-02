@@ -35,7 +35,7 @@ _FIELDS = ('endpoint_url', 'bucket', 'region', 'prefix', 'force_path_style')
 
 def _evidence(report: Report) -> tuple[dict[str, Any], dict[str, Any], str, int, str]:
     evidence = report.storage_disconnect
-    if (not isinstance(evidence, dict) or evidence.get('schema_version') != 1
+    if (not isinstance(evidence, dict) or 'original_binding' not in evidence or evidence.get('schema_version') != 1
             or evidence.get('mode') != 'disconnect' or report.file_path is not None
             or report.storage_binding is not None or report.status not in {'ready', 'archived', 'failed'}):
         raise ValueError('Disconnected report evidence is unqualified.')
@@ -63,8 +63,13 @@ def presentation(report: Report) -> dict[str, Any]:
     if not development_report_storage() or report.storage_disconnect is None:
         return {}
     try:
+        from app.artifact_storage.runtime_lock import runtime_status_selection
+
+        selection = runtime_status_selection('report')
+        if selection is None or selection.source != 'committed':
+            return {}
         evidence, profile, _, _, fingerprint = _evidence(report)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RuntimeError, OSError):
         return {}
     return {'scope': fingerprint, 'bucket': profile['bucket'], 'prefix': profile['prefix'],
             'endpoint_url': profile['endpoint_url'], 'needs_credentials': evidence['original_binding'] is None}
@@ -199,8 +204,11 @@ def apply_reconnect(job_id: int, task_id: str) -> dict[str, Any]:
         try:
             require_exclusive_runtime_lock('report')
             job = require_recovery_job(job_id, task_id, lock=True)
-            payload = job.payload_json or {}
-            if set(payload) != {'reconnect_report_id', 'reconnect_scope', 'reader_revision', 'epoch', 'auth_generation'}:
+            payload = dict(job.payload_json or {})
+            payload.pop('_progress', None)
+            if job.status != 'running' or set(payload) != {
+                'reconnect_report_id', 'reconnect_scope', 'reader_revision', 'epoch', 'auth_generation',
+            }:
                 raise ValueError('Historical recovery request is unqualified.')
             report_id = payload['reconnect_report_id']
             actor_id = job.requested_by_user_id
@@ -254,8 +262,13 @@ def apply_reconnect(job_id: int, task_id: str) -> dict[str, Any]:
                 metadata={'report_id': report_id, 'disconnect_evidence': evidence, 'restored_binding': binding,
                           'active_epoch': selection.epoch, 'verification': 'exact_key_size_readback'},
             )
-            db.session.commit()
-            return {'report_id': report_id, 'reader_revision': binding['revision'], 'outcome': 'reconnected'}
+            from app.platform_operations.jobs.service import mark_job_succeeded
+
+            receipt = {'report_id': report_id, 'reader_revision': binding['revision'], 'outcome': 'reconnected'}
+            # The locked running job and source record commit together through the canonical writer.
+            mark_job_succeeded(task_id, result_type='report_storage_recovery',
+                               result_reference=binding['revision'], result_summary=receipt)
+            return receipt
         except Exception:
             db.session.rollback()
             raise
