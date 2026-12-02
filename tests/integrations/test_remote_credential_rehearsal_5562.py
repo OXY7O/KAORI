@@ -19,6 +19,7 @@ from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
     _ReplacementMember,
 )
+from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.notification import Notification
@@ -253,13 +254,20 @@ def test_independent_transition_receipt_exact_scope(signed_admission, drift):
         assert result is None
 
 
-@pytest.mark.parametrize('failure', ['none', 'missing', 'revoked'])
+@pytest.mark.parametrize('failure', ['none', 'missing', 'revoked', 'measurement_revoked'])
 def test_postgres_independent_receipt_rehearsal_rolls_back(postgres_rehearsal, signed_admission, monkeypatch, failure):
     session, review, kwargs = postgres_rehearsal
     checker = kwargs['checker_id']
     with session.begin():
         before = _snapshot(session, review, checker)
     fixture = signed_admission(review, kwargs, datetime.now(UTC))
+    deadline = datetime.now(UTC) + timedelta(seconds=30)
+    snapshot = SimpleNamespace(
+        deadline=deadline,
+        measurement=SimpleNamespace(expires_at=deadline),
+    )
+    monkeypatch.setattr(service, '_capture_transition_measurement', lambda *args, **kw: snapshot)
+    monkeypatch.setattr(service, '_transition_measurement_current', lambda *args: failure != 'measurement_revoked')
     if failure == 'missing':
         fixture.files.pop(fixture.name)
     calls = []
@@ -283,3 +291,46 @@ def test_postgres_independent_receipt_rehearsal_rolls_back(postgres_rehearsal, s
     assert not session.in_transaction()
     with session.begin():
         assert _snapshot(session, review, checker) == before
+
+
+@pytest.mark.parametrize(
+    'drift', ['none', 'request', 'ack_revoked', 'actor', 'permission', 'measurement', 'expired', 'late_revocation']
+)
+def test_post_replacement_measurement_keeps_exact_ledger(monkeypatch, drift):
+    now = datetime.now(UTC)
+    deadline = now + timedelta(seconds=30)
+    request = SimpleNamespace(action=admission._ACTION, actor_user_id=7, metadata_json={'request': 'a' * 64})
+    ack = SimpleNamespace(
+        action=admission._ACK_ACTION,
+        actor_user_id=9,
+        metadata_json={'expires_at': deadline.isoformat()},
+    )
+    measurement = RuntimeMeasurementEvidence('b' * 64, now, deadline)
+    snapshot = admission._TransitionMeasurementSnapshot(
+        canonical_statement(request.metadata_json),
+        canonical_statement(ack.metadata_json),
+        canonical_statement({'fixture': 'selector'}),
+        measurement,
+        31,
+        7,
+        9,
+        now,
+        deadline if drift != 'expired' else now,
+    )
+    monkeypatch.setattr(admission, 'lock_explicit_permissions', lambda *args: drift != 'permission')
+    monkeypatch.setattr(admission, '_latest_request', lambda *args: request)
+    monkeypatch.setattr(admission, '_latest_ack', lambda *args: ack)
+    if drift == 'request':
+        request.metadata_json['request'] = 'c' * 64
+    elif drift == 'ack_revoked':
+        ack.action = 'automation.remote.activation_acknowledgement_revoked'
+    elif drift == 'actor':
+        ack.actor_user_id = 7
+
+    def verify(*args, **kwargs):
+        if drift == 'late_revocation':
+            ack.action = 'automation.remote.activation_acknowledgement_revoked'
+        return None if drift == 'measurement' else measurement
+
+    monkeypatch.setattr(admission, '_verify_receipt', verify)
+    assert admission._transition_measurement_current(snapshot) is (drift == 'none')

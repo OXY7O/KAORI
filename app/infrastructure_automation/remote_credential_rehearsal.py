@@ -9,7 +9,11 @@ from datetime import UTC, datetime
 
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import _latest_revision
-from app.infrastructure_automation.remote_credential_admission import read_transition_admission
+from app.infrastructure_automation.remote_credential_admission import (
+    _capture_transition_measurement,
+    _transition_measurement_current,
+    read_transition_admission,
+)
 from app.infrastructure_automation.remote_credential_readback import _review_replacement_readback
 from app.infrastructure_automation.remote_credential_transition import review_remote_credential_transition
 from app.infrastructure_automation.security_review import begin_security_review_transaction
@@ -107,8 +111,21 @@ def _rehearse(
             )
 
         admission = read_admission() if independent_admission else None
-        if independent_admission and admission is None:
-            raise _deny()
+        measurement = None
+        if independent_admission:
+            if admission is None:
+                raise _deny()
+            measurement = _capture_transition_measurement(
+                review,
+                connection_id=connection_id,
+                maker_id=maker_id,
+                checker_id=checker_id,
+                request_fingerprint=request_fingerprint,
+                worker_identity=worker_identity,
+                runtime_identity=runtime_identity,
+            )
+            if measurement is None:
+                raise _deny()
         now = datetime.now(UTC)
         if now >= review.expires_at:
             raise _deny()
@@ -194,7 +211,11 @@ def _rehearse(
         if result is None or result.execution_authorized or result.mutation_authorized:
             raise _deny()
         if independent_admission and (
-            admission is None or read_admission() != admission or datetime.now(UTC) >= admission.expires_at
+            admission is None
+            or measurement is None
+            or not _transition_measurement_current(measurement)
+            or read_admission() != admission
+            or datetime.now(UTC) >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
         ):
             raise _deny()
         return result.fingerprint

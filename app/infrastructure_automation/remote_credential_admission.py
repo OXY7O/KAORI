@@ -10,16 +10,33 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from app.access.scope_policy import lock_explicit_permissions
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_activation_request import (
+    _ACK_ACTION,
+    _ACTION,
+    _PERMISSIONS,
+    _latest_ack,
+    _latest_request,
+    review_current_activation_acknowledgement,
+    review_current_activation_request,
+)
 from app.infrastructure_automation.remote_credential_transition import RemoteCredentialTransitionReview
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_OPERATION
-from app.infrastructure_automation.remote_runtime_measurement import _AUTHORITY_DIR, _time
+from app.infrastructure_automation.remote_runtime_measurement import (
+    _AUTHORITY_DIR,
+    RuntimeMeasurementEvidence,
+    _selector as _measurement_selector,
+    _time,
+    _verify_receipt,
+)
+from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
 from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
     canonical_statement,
     verify_statement,
@@ -196,3 +213,129 @@ def read_transition_admission(
         return TransitionAdmissionReceipt(sha256(raw.strip()).hexdigest(), issued, expires)
     except (AttributeError, TypeError, UnicodeError, ValueError, RecursionError):
         return None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _TransitionMeasurementSnapshot:
+    """Exact immutable predecessor evidence, valid only within its locked transaction."""
+
+    request_wire: bytes
+    acknowledgement_wire: bytes
+    selector_wire: bytes
+    measurement: RuntimeMeasurementEvidence
+    connection_id: int
+    maker_id: int
+    checker_id: int
+    acknowledged_at: datetime
+    deadline: datetime
+
+
+def _capture_transition_measurement(
+    review: RemoteCredentialTransitionReview,
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    worker_identity: str,
+    runtime_identity: str,
+) -> _TransitionMeasurementSnapshot | None:
+    """Re-derive the same preparation before changing the predecessor grants."""
+    preparation = resolve_current_runtime_preparation(
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+    )
+    if preparation is None or preparation.fingerprint != review.preparation_fingerprint:
+        return None
+    now = datetime.now(UTC)
+    ack = review_current_activation_acknowledgement(
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        now=now,
+    )
+    request = review_current_activation_request(connection_id=connection_id, actor_id=maker_id, now=now)
+    if ack is None or request is None:
+        return None
+    selector = _measurement_selector(
+        request,
+        ack,
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+    )
+    acknowledged_at, deadline = _time(ack.get('acknowledged_at')), _time(ack.get('expires_at'))
+    if selector is None or acknowledged_at is None or deadline is None:
+        return None
+    snapshot = _TransitionMeasurementSnapshot(
+        canonical_statement(request),
+        canonical_statement(ack),
+        canonical_statement(selector),
+        preparation.measurement,
+        connection_id,
+        maker_id,
+        checker_id,
+        acknowledged_at,
+        min(deadline, review.expires_at),
+    )
+    return snapshot if _transition_measurement_current(snapshot) else None
+
+
+def _transition_measurement_current(snapshot: _TransitionMeasurementSnapshot) -> bool:
+    """Recheck exact ledger and signed measurement after the grant replacement.
+
+    The prior local-active/remote-draft predicate is deliberately not called
+    after staging. This only works within the original locked transaction;
+    it does not establish ongoing admitted authority in a new transaction.
+    """
+    try:
+        if type(snapshot) is not _TransitionMeasurementSnapshot:
+            return False
+        now = datetime.now(UTC)
+        if now >= min(snapshot.deadline, snapshot.measurement.expires_at):
+            return False
+        for actor_id in sorted((snapshot.maker_id, snapshot.checker_id)):
+            if not lock_explicit_permissions(actor_id, _PERMISSIONS):
+                return False
+
+        def ledger_current() -> bool:
+            request = _latest_request(snapshot.connection_id)
+            ack = _latest_ack(snapshot.connection_id)
+            return (
+                request is not None
+                and ack is not None
+                and request.action == _ACTION
+                and ack.action == _ACK_ACTION
+                and request.actor_user_id == snapshot.maker_id
+                and ack.actor_user_id == snapshot.checker_id
+                and isinstance(request.metadata_json, dict)
+                and isinstance(ack.metadata_json, dict)
+                and canonical_statement(request.metadata_json) == snapshot.request_wire
+                and canonical_statement(ack.metadata_json) == snapshot.acknowledgement_wire
+            )
+
+        if not ledger_current():
+            return False
+        selector = json.loads(snapshot.selector_wire)
+        ack = json.loads(snapshot.acknowledgement_wire)
+        deadline = _time(ack.get('expires_at'))
+        if deadline is None:
+            return False
+        measured = _verify_receipt(
+            selector, acknowledged_at=snapshot.acknowledged_at, deadline=deadline, now=datetime.now(UTC)
+        )
+        return (
+            measured == snapshot.measurement
+            and ledger_current()
+            and datetime.now(UTC) < min(snapshot.deadline, snapshot.measurement.expires_at)
+        )
+    except Exception:
+        return False

@@ -919,3 +919,22 @@ runtime dispatch, or mutation is introduced. A signed receipt is not
 continuing runtime currentness or one-time consumption; those remain
 mandatory before any committed transition. The new schema requires
 independent architecture/security review.
+
+### Post-replacement measurement continuity rehearsal (#5562)
+
+Capture immutable exact request/acknowledgement/measurement evidence from
+the freshly rederived predecessor preparation before staging. Recheck
+the locked latest canonical ledgers, both actors' current permissions,
+the original signed measurement receipt and earliest deadline after
+replacement readback, without reinterpreting the former local-active /
+remote-draft predicate as admitted currentness. Revoked acknowledgement,
+changed actor or request, missing/changed measurement, and expiry deny
+and roll back all six revisions and audit events. The 60-second
+measurement policy is unchanged.
+
+This snapshot is transaction-local, not persistent continuing authority.
+Actual admitted runtime lifecycle, durable revocation and one-time
+consumption across transaction boundaries, and the independent authority
+issuer remain unimplemented. Tests exercise synthetic ledger and
+measurement drift and PostgreSQL rollback; actual remote host execution
+remains prohibited until separately admitted.
