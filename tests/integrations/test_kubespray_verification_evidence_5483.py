@@ -11,7 +11,7 @@ from sqlalchemy import Column, Integer, MetaData, Table, create_engine, insert
 from sqlalchemy.orm import Session
 
 from app.infrastructure_automation.kubernetes import verification_evidence as service
-from app.infrastructure_automation.kubernetes.inventory_document import digest
+from app.infrastructure_automation.kubernetes.inventory_document import digest, network_intent_fingerprint
 from app.infrastructure_automation.kubernetes.verification import (
     ExpectedPilotNode,
     PilotReadback,
@@ -28,7 +28,7 @@ _NODES = tuple(
     ExpectedPilotNode(str(uuid4()), f'node-{i}', f'10.0.0.{i}', 'control_plane' if i == 1 else 'worker')
     for i in (1, 2, 3)
 )
-_INTENT = PilotVerificationIntent(_PLAN, _CLUSTER, _NAMESPACE, _NODES)
+_INTENT = PilotVerificationIntent(_PLAN, _CLUSTER, _NAMESPACE, _NODES, '10.244.0.0/16', '10.96.0.0/16')
 
 
 @pytest.fixture
@@ -46,6 +46,7 @@ def readback():
 def test_intent_fingerprint_is_order_independent_and_exact(readback):
     assert verification_intent_fingerprint(replace(_INTENT, nodes=_NODES[::-1])) == readback.intent_fingerprint
     assert verification_intent_fingerprint(replace(_INTENT, namespace_uid=_CLUSTER)) != readback.intent_fingerprint
+    assert verification_intent_fingerprint(replace(_INTENT, service_cidr='10.97.0.0/16')) != readback.intent_fingerprint
     changed = (replace(_NODES[0], name='other'), *_NODES[1:])
     assert verification_intent_fingerprint(replace(_INTENT, nodes=changed)) != readback.intent_fingerprint
 
@@ -80,7 +81,10 @@ def test_stale_or_future_observation_denied(readback, offset):
 @pytest.fixture
 def staging(monkeypatch, readback):
     plan = Obj(public_id=str(uuid4()), integration_instance_id=31,
-               result_summary_json={'host_registry_fingerprint': 'e' * 64})
+               result_summary_json={
+                   'host_registry_fingerprint': 'e' * 64,
+                   'network_intent_fingerprint': network_intent_fingerprint(_INTENT.pod_cidr, _INTENT.service_cidr),
+               })
     run = Obj(public_id=str(uuid4()), status='running', attempt_count=1, cancel_requested_at=None,
               started_at=readback.observed_at - timedelta(seconds=30), result_summary_json=None)
     ansible = Obj(id=31, enabled=True, environment='laboratory')
@@ -314,3 +318,15 @@ def test_candidate_audit_lookup_is_scoped_and_bounded(monkeypatch):
             assert service._candidate_audits(str(uuid4())) == []
     finally:
         engine.dispose()
+
+
+def test_observation_for_different_network_cannot_be_staged_even_with_matching_intent_digest(staging):
+    intent = replace(_INTENT, service_cidr='10.97.0.0/16')
+    staging.kwargs['intent'] = intent
+    staging.kwargs['readback'] = replace(
+        staging.kwargs['readback'], intent_fingerprint=verification_intent_fingerprint(intent),
+    )
+    with pytest.raises(service.VerificationEvidenceDenied):
+        service.stage_partial_verification_evidence(**staging.kwargs)
+    assert staging.run.result_summary_json is None
+    assert staging.audits == []
