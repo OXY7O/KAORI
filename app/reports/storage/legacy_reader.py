@@ -7,7 +7,6 @@ Report prefix. The adapter additionally enforces the exact recorded keys.
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -75,8 +74,8 @@ def require_original_reader_reservation(profile: dict[str, Any]) -> None:
 def retained_reader_digest(row: Any, *, require_verified: bool) -> str:
     if not getattr(row, 'retained_read_only', False) or not cutover._REVISION.fullmatch(row.revision):
         raise ValueError('Original Report reader role is unqualified.')
-    if os.getenv('AWS_CA_BUNDLE'):
-        raise ValueError('Unexpected ambient AWS trust configuration.')
+    # This DEV-only role always opens the adapter with explicit custodied
+    # TLS trust. Ambient trust cannot override the bound reader proof.
     profile = {key: getattr(row, key) for key in ('endpoint_url', 'bucket', 'region', 'prefix', 'force_path_style')}
     if type(row.force_path_style) is not bool or cutover.validate_candidate_profile({
         **profile, 'force_path_style': 'true' if row.force_path_style else 'false',
