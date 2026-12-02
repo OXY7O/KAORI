@@ -93,3 +93,8 @@ User-triggered, non-persisted browser observations (such as **Settings → Time 
 - The global stack keeps at most four visible toasts and deduplicates the same feedback ID.
 - Both authenticated and authentication layouts load `operational_toasts.js`; domain layouts do not own close handlers.
 - Background progress remains in Activity Center unless a domain explicitly selects toast delivery for a user-initiated synchronous result.
+
+
+## DEV Report Storage modal feedback
+
+The Report Storage simple Local/S3 Verify & Save workflow is a scoped exception to the provider-workspace toast rule above. Its native configuration dialog owns queued/running feedback, submission rejection, and the persisted terminal result. Use the shared operational callout and native dialog actions. Terminal polling stops and the overview is refreshed with the result still open; Done closes the dialog. Closing a running dialog does not cancel its job. Do not emit duplicate global toasts for this flow. Preserve Activity Audit, Jobs and existing Notification Deck delivery; no changes to provider-workspace toast contracts. A committed configuration with incomplete active readiness is a warning, not verified success. Never display submitted secrets or synthetic worker progress.
