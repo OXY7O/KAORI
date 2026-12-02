@@ -35,6 +35,12 @@ class StorageRuntimeBusy(RuntimeError):
 
 @contextmanager
 def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[None]:
+    with _storage_runtime_lock(domain, exclusive=exclusive):
+        yield
+
+
+@contextmanager
+def _storage_runtime_lock(domain: str, *, exclusive: bool, paired: bool = False) -> Iterator[None]:
     """Hold a shared operation lock or an exclusive transition lock.
 
     No upgrades or nested exclusive transactions. Nested shared calls in
@@ -44,7 +50,9 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
     if domain not in _DOMAINS:
         raise ValueError('Unsupported storage domain.')
     held = _HELD.get()
-    if _EXCLUSIVE.get() or (exclusive and held):
+    if (_EXCLUSIVE.get() or (exclusive and held)) and not (
+        paired and exclusive and _EXCLUSIVE.get() and held == frozenset({'archive'}) and domain == 'report'
+    ):
         raise StorageRuntimeBusy('Nested storage transition ownership is not permitted.')
     if domain in held:
         yield
@@ -126,6 +134,14 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
         local.release()
 
 
+@contextmanager
+def storage_runtime_pair_lock() -> Iterator[None]:
+    """Acquire both domains in fixed order for explicit cross-domain reconciliation."""
+    with storage_runtime_lock('archive', exclusive=True):
+        with _storage_runtime_lock('report', exclusive=True, paired=True):
+            yield
+
+
 def require_runtime_lock(domain: str) -> None:
     if domain not in _HELD.get():
         raise StorageRuntimeBusy('Storage operation ownership is required.')
@@ -169,7 +185,7 @@ def require_legacy_adapter_allowed(domain: str) -> None:
 
 
 def require_exclusive_runtime_lock(domain: str) -> None:
-    if not _EXCLUSIVE.get() or _HELD.get() != frozenset({domain}):
+    if not _EXCLUSIVE.get() or domain not in _HELD.get():
         raise StorageRuntimeBusy('Exclusive storage transition ownership is required.')
 
 

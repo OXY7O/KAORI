@@ -178,6 +178,7 @@ def renew_prepared_transition(
 
 def _stage_prepared_selection(
     domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+    repin_from_revision: str | None = None,
 ) -> dict[str, Any]:
     """Atomically stage the exact committed selector; caller owns transaction.
 
@@ -206,6 +207,28 @@ def _stage_prepared_selection(
     backend, revision = row.requested_backend, row.requested_revision
     if backend != proof['backend'] or (backend == 's3' and revision != proof['revision']):
         raise ValueError('Prepared storage selector differs.')
+    estate_fingerprint = proof['estate_fingerprint']
+    if repin_from_revision is not None:
+        if backend != 's3' or revision is None or row.active_source != 'committed':
+            raise ValueError('Historical credential repin requires a committed S3 transition.')
+        from app.artifact_storage.credential_repin import stage_historical_credential_repin
+
+        repin = stage_historical_credential_repin(
+            domain, transition_id=transition_id, expected_epoch=expected_epoch,
+            from_revision=repin_from_revision, to_revision=revision,
+            expected_estate=estate_fingerprint, actor_id=actor_id,
+        )
+        estate_fingerprint = repin['estate_fingerprint']
+        # Bind the final selection to a freshly qualified target and the new estate.
+        row.target_readiness = None
+        renewed, _ = stage_requested_target_readiness(
+            domain, transition_id=transition_id, expected_epoch=expected_epoch, actor_id=actor_id,
+        )
+        if any(renewed[key] != proof[key] for key in (
+            'domain', 'transition_id', 'epoch', 'backend', 'revision', 'target_digest', 'fingerprint',
+        )) or renewed['estate_fingerprint'] != estate_fingerprint:
+            raise ValueError('Target changed during historical credential repin.')
+        proof = require_requested_target_readiness(domain, transition_id=transition_id, expected_epoch=expected_epoch)
     receipt = {
         'schema_version': 1, 'domain': domain, 'backend': backend, 'revision': revision,
         'target_revision': proof['revision'], 'target_digest': proof['target_digest'],
@@ -228,7 +251,11 @@ def _stage_prepared_selection(
     stage_operational_activity(
         user_id=actor_id, event_type=f'{domain}_storage_transition', status='success',
         title='Storage Backend Selected',
-        message='Exact committed backend selection staged. Historical bindings remain unchanged.',
+        message=(
+            'Exact committed selection and historical credential repin staged.'
+            if repin_from_revision is not None
+            else 'Exact committed backend selection staged. Historical bindings remain unchanged.'
+        ),
         metadata=receipt,
     )
     return receipt
@@ -236,6 +263,7 @@ def _stage_prepared_selection(
 
 def commit_prepared_selection(
     domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+    repin_from_revision: str | None = None,
 ) -> dict[str, Any]:
     """Internal transaction owner; do not expose before operational admission."""
     if db.session.new or db.session.dirty or db.session.deleted:
@@ -244,6 +272,7 @@ def commit_prepared_selection(
         try:
             receipt = _stage_prepared_selection(
                 domain, transition_id=transition_id, expected_epoch=expected_epoch, actor_id=actor_id,
+                repin_from_revision=repin_from_revision,
             )
             db.session.commit()
             return receipt

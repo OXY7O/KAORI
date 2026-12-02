@@ -151,3 +151,30 @@ def test_selection_snapshot_is_scoped_to_operation(postgres):
             assert runtime_lock.runtime_selection('report').source == 'legacy'
     with pytest.raises(runtime_lock.StorageRuntimeBusy):
         runtime_lock.runtime_selection('report')
+
+
+def test_explicit_pair_lock_holds_both_domains(postgres):
+    _, connection = postgres
+    with runtime_lock.storage_runtime_pair_lock():
+        runtime_lock.require_exclusive_runtime_lock('report')
+        runtime_lock.require_exclusive_runtime_lock('archive')
+        with pytest.raises(runtime_lock.StorageRuntimeBusy):
+            with runtime_lock.storage_runtime_lock('report'):
+                pytest.fail('Shared operation entered paired drain')
+    assert [call.args[1]['key'] for call in connection.execute.call_args_list] == [
+        'kaori:storage-runtime:archive', 'kaori:storage-runtime:report',
+        'kaori:storage-runtime:report', 'kaori:storage-runtime:archive',
+    ]
+    with pytest.raises(runtime_lock.StorageRuntimeBusy):
+        runtime_lock.require_exclusive_runtime_lock('report')
+
+
+def test_pair_contention_releases_first_domain(postgres):
+    _, connection = postgres
+    connection.execute.return_value.scalar.side_effect = [True, False, True]
+    with pytest.raises(runtime_lock.StorageRuntimeBusy):
+        with runtime_lock.storage_runtime_pair_lock():
+            pytest.fail('Partial pair entered')
+    assert [call.args[1]['key'] for call in connection.execute.call_args_list] == [
+        'kaori:storage-runtime:archive', 'kaori:storage-runtime:report', 'kaori:storage-runtime:archive',
+    ]

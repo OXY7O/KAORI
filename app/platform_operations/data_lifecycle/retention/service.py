@@ -669,8 +669,14 @@ def _execute_archive(
         logger.exception('Retention archive %s failed.', artifact_id)
         artifact = db.session.get(ArchiveArtifact, artifact_id)
         if artifact is not None:
+            pending_source = (artifact.metadata_json or {}).get('report_source_cleanup_pending') is not None
+            if domain.name == 'generated_report' and artifact.storage_binding is not None:
+                # Per-record cleanup commits are authoritative even if the
+                # worker lost its response after committing a deletion.
+                deleted_count = max(deleted_count, artifact.cleanup_deleted_count)
             artifact.status = (
-                ARCHIVE_STATUS_CLEANUP_PARTIAL if cleanup_started and deleted_count > 0 else ARCHIVE_STATUS_FAILED
+                ARCHIVE_STATUS_CLEANUP_PARTIAL
+                if cleanup_started and (deleted_count > 0 or pending_source) else ARCHIVE_STATUS_FAILED
             )
             artifact.cleanup_deleted_count = deleted_count
             artifact.error_message = archive_support.error_text(exc)
