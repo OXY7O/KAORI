@@ -14,6 +14,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h2 class="text-base font-semibold text-content-primary">Cluster Signal Overview</h2>
+                    {{ table_label.metadata_label('Signal Evidence', size='compact') }}
                     {{ info_tip.render('kubernetes-analytics-alerts-cluster-signal-overview-guide',
                                         'Cluster Signal Overview Guide',
                                         'Correlate committed alert counts, anomaly candidates, routing, and ownership; fallback sources require explicit qualification.',
