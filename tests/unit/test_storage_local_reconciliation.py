@@ -64,6 +64,7 @@ def test_pair_intent_commits_before_copy_and_failure_keeps_drain(monkeypatch):
     session = Mock(new=[], dirty=[], deleted=[])
     monkeypatch.setattr(reconciliation, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(reconciliation, 'storage_runtime_pair_lock', nullcontext)
+    monkeypatch.setattr(reconciliation, 'require_transition_quiescence', Mock())
     monkeypatch.setattr(reconciliation, 'stage_transition_intent', Mock(side_effect=[('a', {}), ('r', {})]))
 
     def interrupted(*args, **kwargs):
@@ -84,6 +85,7 @@ def test_pair_selection_rolls_back_both_on_second_failure(monkeypatch, tmp_path)
     session = Mock(new=[], dirty=[], deleted=[])
     monkeypatch.setattr(reconciliation, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(reconciliation, 'storage_runtime_pair_lock', nullcontext)
+    monkeypatch.setattr(reconciliation, 'require_transition_quiescence', Mock())
     monkeypatch.setattr(reconciliation, '_locked_authority', Mock(
         return_value=SimpleNamespace(active_source='legacy', requested_backend='local'),
     ))
