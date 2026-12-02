@@ -167,7 +167,7 @@ def build_candidate_backend(revision: str, *, ca_directory: Path) -> S3ReportSto
         access_key_id=pair.access_key_id, secret_access_key=pair.secret_access_key,
         prefix=row.prefix, force_path_style=row.force_path_style,
         ca_bundle=materialize_candidate_ca('report', row, ca_directory),
-        explicit_tls_trust=True,
+        explicit_tls_trust=True, strict_profile=True,
         connect_timeout_seconds=int(current_app.config.get('REPORT_S3_CONNECT_TIMEOUT_SECONDS', 2) or 2),
         read_timeout_seconds=int(current_app.config.get('REPORT_S3_READ_TIMEOUT_SECONDS', 3) or 3),
         max_attempts=int(current_app.config.get('REPORT_S3_MAX_ATTEMPTS', 1) or 1),

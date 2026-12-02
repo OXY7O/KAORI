@@ -106,6 +106,8 @@ def test_strict_transport_sets_virtual_addressing_and_tls(monkeypatch, tmp_path)
     kwargs = client.call_args.kwargs
     assert kwargs['verify'] is True
     assert kwargs['config'].s3['addressing_style'] == 'virtual'
+    assert kwargs['config'].proxies == {}
+    assert kwargs['config'].ignore_configured_endpoint_urls is True
 
 
 @pytest.mark.parametrize('operation', ['exists', 'stat', 'build_download_path', 'delete'])
@@ -122,7 +124,7 @@ def test_committed_object_scope_denies_transport(monkeypatch, tmp_path, operatio
     )
     with pytest.raises(ValueError):
         getattr(storage, operation)('outside/key')
-    assert client.mock_calls == []
+    assert [call[0] for call in client.mock_calls] == ['meta.events.register_first']
 
 
 def test_read_only_adapter_denies_provider_mutation(monkeypatch, tmp_path):
@@ -140,7 +142,7 @@ def test_read_only_adapter_denies_provider_mutation(monkeypatch, tmp_path):
         storage.save_file(tmp_path / 'source', 'archives/key')
     with pytest.raises(RuntimeError, match='read-only'):
         storage.delete('archives/key')
-    assert client.mock_calls == []
+    assert [call[0] for call in client.mock_calls] == ['meta.events.register_first']
 
 
 def test_custodied_generation_does_not_read_own_legacy_destination(monkeypatch):

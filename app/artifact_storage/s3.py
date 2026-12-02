@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.artifact_storage.base import ArtifactStat, StoredArtifact
+from app.artifact_storage.transport_policy import ExactS3Origin
 
 
 class S3ArtifactStorage:
@@ -70,12 +71,26 @@ class S3ArtifactStorage:
                 'mode': 'standard',
             },
         }
+        origin_guard = None
+        if strict_profile:
+            if endpoint_url is None:
+                raise ValueError('Committed S3 endpoint is required.')
+            origin_guard = ExactS3Origin(endpoint_url, bucket, path_style=force_path_style)
+            # Do not inherit HTTP(S)_PROXY or provider endpoint overrides.
+            config_kwargs['proxies'] = {}
+            config_kwargs['ignore_configured_endpoint_urls'] = True
         if force_path_style or strict_profile:
             config_kwargs['s3'] = {'addressing_style': 'path' if force_path_style else 'virtual'}
         client_kwargs['config'] = BotoCoreConfig(**config_kwargs)
 
         self.client = boto3.client('s3', **client_kwargs)
         self._client_error = ClientError
+        if origin_guard is not None:
+            try:
+                self.client.meta.events.register_first('before-send.s3.*', origin_guard.before_send)
+            except Exception:
+                self.client.close()
+                raise
 
     def save_file(
         self,

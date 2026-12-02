@@ -132,7 +132,7 @@ def verify_candidate(revision: str) -> str:
             access_key_id=pair.access_key_id, secret_access_key=pair.secret_access_key,
             prefix=row.prefix, force_path_style=row.force_path_style,
             cache_dir=root / 'download', ca_bundle=materialize_candidate_ca('archive', row, root),
-            explicit_tls_trust=True,
+            explicit_tls_trust=True, strict_profile=True,
         )
         try:
             verify_archive_synthetic_backend(backend, root)

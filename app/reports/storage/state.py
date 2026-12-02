@@ -265,14 +265,15 @@ def invalidate_database_profile_readiness() -> None:
 
 
 def require_published_report_storage_status(
-    status: dict[str, Any], *, expected_fingerprint: str,
+    status: dict[str, Any], *, expected_fingerprint: str, expected_source: str = 'manual_verification',
 ) -> None:
-    """Require the exact fresh, healthy manual snapshot to exist in shared Redis."""
+    """Require the exact fresh, healthy worker snapshot to exist in shared Redis."""
     backend = str(status.get('backend') or '')
     if (
         backend not in {'local', 's3'}
         or status.get('config_fingerprint') != expected_fingerprint
-        or status.get('source') != 'manual_verification'
+        or expected_source not in {'manual_verification', 'periodic'}
+        or status.get('source') != expected_source
         or status.get('state') != 'ready'
         or status.get('available') is not True
         or status.get('read_available') is not True
