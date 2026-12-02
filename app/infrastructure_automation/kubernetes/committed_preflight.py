@@ -15,6 +15,10 @@ from sqlalchemy.orm import joinedload
 
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.committed_host_access import committed_pilot_access_fingerprint
+from app.infrastructure_automation.kubernetes.inventory_receipt import (
+    committed_inventory_receipt_review,
+    plan_inventory_store_binding,
+)
 from app.infrastructure_automation.kubernetes.kubespray_preflight import (
     KUBESPRAY_COMMIT,
     KUBESPRAY_KUBERNETES_MINOR,
@@ -56,6 +60,7 @@ class KubesprayPreflight:
     gates: tuple[KubesprayGate, ...]
     host_registry_fingerprint: str | None = None
     host_access_fingerprint: str | None = None
+    inventory_store_binding: str | None = None
 
     def presentation(self) -> dict[str, Any]:
         """Distinguish qualified review evidence from independent Run governance."""
@@ -396,7 +401,25 @@ def committed_kubespray_preflight(connection: IntegrationInstance) -> KubesprayP
         or not isinstance(registry, str)
     ):
         return _blocked_current_evidence(posture, 'source_and_ee_admission', 'Source or execution environment changed.')
-    return replace(posture, host_registry_fingerprint=registry, host_access_fingerprint=access)
+    receipt = metadata.get('local_inventory_store_receipt')
+    binding = plan_inventory_store_binding(receipt, connection_id=connection.id, facts=facts, now=datetime.now(UTC))
+    if binding is None:
+        return _blocked_current_evidence(
+            posture, 'network', 'Exact parser-verified provider inventory and preflight networks must match.'
+        )
+    inventory_review = committed_inventory_receipt_review(connection)
+    if (
+        inventory_review.state != 'historical_aligned'
+        or inventory_review.parser_verified is not True
+        or not isinstance(receipt, dict)
+        or inventory_review.fingerprint != receipt.get('fingerprint')
+    ):
+        return _blocked_current_evidence(
+            posture, 'network', 'Committed provider inventory changed or requires readback and parser verification.'
+        )
+    return replace(
+        posture, host_registry_fingerprint=registry, host_access_fingerprint=access, inventory_store_binding=binding,
+    )
 
 
 def _blocked_current_evidence(posture: KubesprayPreflight, key: str, reason: str) -> KubesprayPreflight:
@@ -410,4 +433,5 @@ def _blocked_current_evidence(posture: KubesprayPreflight, key: str, reason: str
         gates=gates,
         host_registry_fingerprint=None,
         host_access_fingerprint=None,
+        inventory_store_binding=None,
     )
