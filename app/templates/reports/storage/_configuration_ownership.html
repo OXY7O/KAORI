@@ -1,63 +1,43 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
-{% import "components/action_button.html" as action_button %}
-<section class="{{ table_ui.block_classes() }} p-4 sm:p-5"
-         aria-labelledby="storage-ownership-title" data-storage-configuration-ownership>
+<section class="px-5 py-4 sm:px-6" aria-labelledby="storage-ownership-title" data-storage-configuration-ownership>
     <div class="flex items-start gap-3">
         <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="shield-check" class="h-5 w-5"></i></span>
         <div class="min-w-0">
-            <h3 id="storage-ownership-title" class="text-sm font-semibold text-content-primary">Configuration Ownership</h3>
-            <p class="mt-1 text-xs leading-5 text-content-muted">KAORI owns storage selection and destination configuration. Deployment owns persistent mounts, service connectivity and runtime topology.</p>
+            <div class="flex flex-wrap items-center gap-2">
+                <h3 id="storage-ownership-title" class="text-sm font-semibold text-content-primary">Configuration Ownership</h3>
+                {{ table_label.status_label('Committed' if payload.configuration_authority == 'committed' else ('Fenced' if payload.configuration_authority == 'fenced' else 'Legacy adoption required'), 'normal' if payload.configuration_authority == 'committed' else 'warning') }}
+            </div>
+            <p class="mt-1 text-xs leading-5 text-content-muted">Current authority and the boundary between domain settings and platform runtime.</p>
         </div>
     </div>
-    <div class="mt-4 grid gap-3 md:grid-cols-2">
-        <article class="min-w-0 rounded-lg border border-outline-subtle p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <h4 class="text-sm font-semibold text-content-primary">Active Storage</h4>
-                {{ table_label.status_indicator_label(payload.backend_status.status, payload.backend_status.tone) }}
-            </div>
-            <dl class="mt-2 space-y-2 text-xs">
-                <div class="flex flex-wrap items-baseline justify-between gap-2"><dt class="text-content-muted">Backend</dt><dd class="font-semibold text-content-primary">{{ payload.storage_posture.backend_label }}</dd></div>
-                <div class="border-t border-outline-subtle pt-2"><dt class="text-content-muted">Current Authority</dt><dd class="mt-1 break-words font-semibold text-content-primary">{{ payload.configuration_source }}</dd></div>
-                {% if payload.active_backend == 's3' and payload.s3 %}
-                    <div class="border-t border-outline-subtle pt-2"><dt class="text-content-muted">Endpoint</dt><dd class="mt-1 break-all font-semibold text-content-primary">{{ payload.s3.endpoint_url }}</dd></div>
-                    <div class="grid gap-2 border-t border-outline-subtle pt-2 sm:grid-cols-2">
-                        <div class="min-w-0"><dt class="text-content-muted">Bucket</dt><dd class="mt-1 break-all font-semibold text-content-primary">{{ payload.s3.bucket }}</dd></div>
-                        <div class="min-w-0"><dt class="text-content-muted">Region</dt><dd class="mt-1 break-words font-semibold text-content-primary">{{ payload.s3.region }}</dd></div>
-                        <div class="min-w-0"><dt class="text-content-muted">Prefix</dt><dd class="mt-1 break-all font-semibold text-content-primary">{{ payload.s3.prefix }}</dd></div>
-                        <div><dt class="text-content-muted">Addressing</dt><dd class="mt-1 font-semibold text-content-primary">{{ 'Path style' if payload.s3.force_path_style else 'Virtual-hosted' }}</dd></div>
-                    </div>
-                {% elif payload.active_backend == 'local' and payload.local %}
-                    <div class="border-t border-outline-subtle pt-2"><dt class="text-content-muted">Active Root</dt><dd class="mt-1 break-all font-semibold text-content-primary">{{ payload.local.root_path }}</dd></div>
+    <dl class="mt-3 divide-y divide-outline-subtle border-y border-outline-subtle">
+        <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-4">
+            <dt class="text-xs font-semibold text-content-primary">Storage Authority</dt>
+            <dd class="text-xs leading-5 text-content-secondary">
+                {% if payload.configuration_authority == 'committed' %}
+                    Active selection and exact target are committed in KAORI. A saved S3 candidate remains independent.
+                {% elif payload.configuration_authority == 'fenced' %}
+                    Runtime transition is fenced. No legacy fallback is permitted.
+                {% else %}
+                    Existing deployment configuration is still active. Adopt, verify and admit a committed selection before retiring legacy settings.
                 {% endif %}
-            </dl>
-        </article>
-        <article class="min-w-0 rounded-lg border border-outline-subtle p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <h4 class="text-sm font-semibold text-content-primary">Managed Local Destination</h4>
-                {{ table_label.status_label('Managed runtime', 'info') }}
-            </div>
-            <dl class="mt-2 space-y-2 text-xs">
-                <div><dt class="text-content-muted">Planned Persistent Root</dt><dd class="mt-1 break-all font-mono font-semibold text-content-primary">{{ managed_local_root }}</dd></div>
-                <div class="border-t border-outline-subtle pt-2"><dt class="text-content-muted">External Credentials</dt><dd class="mt-1 font-semibold text-content-primary">Not required</dd></div>
-                <div class="border-t border-outline-subtle pt-2"><dt class="text-content-muted">Root Selection</dt><dd class="mt-1 text-content-secondary">KAORI-managed, read-only. No arbitrary filesystem path.</dd></div>
-            </dl>
-            <p class="mt-3 text-xs leading-5 text-content-muted">This destination does not imply that migration, verification or activation has completed.</p>
-        </article>
-    </div>
-    <div class="mt-4 grid gap-3 lg:grid-cols-3">
-        <article class="min-w-0 rounded-lg border border-outline-subtle p-3">
-            <h4 class="text-xs font-semibold text-content-primary">Storage Configuration</h4>
-            <p class="mt-1 text-xs leading-5 text-content-muted">Backend, endpoint, bucket, region, object prefix, addressing, credentials and trust belong to the storage domain. Candidate save and worker verification are available; Apply and migration admission are separate.</p>
-        </article>
-        <article class="min-w-0 rounded-lg border border-outline-subtle p-3">
-            <h4 class="text-xs font-semibold text-content-primary">Report & Lifecycle Policy</h4>
-            <p class="mt-1 text-xs leading-5 text-content-muted">Schedule timezone belongs to each schedule. Hot and archive retention are governed by Data Lifecycle. PDF classification, schedule defaults and orphan policy still require migration review.</p>
-            <a href="{{ url_for('reports.storage', workspace='retention') }}" class="mt-2 {{ action_button.classes('secondary') }}">Lifecycle Governance</a>
-        </article>
-        <article class="min-w-0 rounded-lg border border-outline-subtle p-3">
-            <h4 class="text-xs font-semibold text-content-primary">Platform Runtime</h4>
-            <p class="mt-1 text-xs leading-5 text-content-muted">Persistent volume, render staging, download cache, transport limits, health polling and worker queues are system-managed; they are not storage destination fields.</p>
-        </article>
-    </div>
+            </dd>
+        </div>
+        <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-4">
+            <dt class="text-xs font-semibold text-content-primary">Managed Local Destination</dt>
+            <dd class="min-w-0 text-xs leading-5 text-content-secondary">
+                <span class="block break-all font-mono font-semibold text-content-primary">{{ managed_local_root }}</span>
+                <span>{{ 'Active managed root.' if payload.configuration_authority == 'committed' and payload.active_backend == 'local' and payload.local and payload.local.root_path == managed_local_root else 'Planned destination; not an activation receipt.' }} No external credentials.</span>
+            </dd>
+        </div>
+        <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-4">
+            <dt class="text-xs font-semibold text-content-primary">Domain Settings</dt>
+            <dd class="text-xs leading-5 text-content-secondary">Configure backend and S3 candidate here. Schedule timezone is owned by Reports Schedules; retention by Data Lifecycle. Default timezone, publication classification and orphan policy migration remain pending.</dd>
+        </div>
+        <div class="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-4">
+            <dt class="text-xs font-semibold text-content-primary">Platform Runtime</dt>
+            <dd class="text-xs leading-5 text-content-secondary">Persistent mounts, render staging, download cache, transport limits, readiness cadence and worker topology remain system-managed.</dd>
+        </div>
+    </dl>
 </section>

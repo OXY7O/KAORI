@@ -1,0 +1,69 @@
+"""Report storage UI uses actual active authority without leaking legacy targets."""
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from flask import Flask
+
+from app.artifact_storage import database_cutover, local_profile, runtime_lock
+from app.artifact_storage.runtime_state import RuntimeSelection
+from app.reports.storage import health
+
+
+def test_committed_s3_presentation_never_reads_legacy_target(monkeypatch):
+    app = Flask(__name__)
+    app.config['REPORT_S3_BUCKET'] = 'legacy'
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('committed', 's3', 'revision', 4, 'digest'),
+    ))
+    monkeypatch.setattr(database_cutover, 'require_custodied_generation', Mock(return_value=SimpleNamespace(
+        approved_target_digest='digest', endpoint_url='https://storage.example.test',
+        bucket='committed', region='us-east-1', prefix='reports', force_path_style=True,
+    )))
+    legacy = Mock()
+    monkeypatch.setattr(health, 'build_s3_storage_health', legacy)
+    with app.app_context():
+        result = health.build_report_storage_configuration('s3')
+    assert result['configuration_authority'] == 'committed'
+    assert result['s3']['bucket'] == 'committed'
+    assert result['s3']['credential_mode'] == 'Encrypted PostgreSQL'
+    legacy.assert_not_called()
+
+
+def test_fenced_presentation_has_no_target(monkeypatch):
+    app = Flask(__name__)
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('fenced', 's3', 'revision', 4),
+    ))
+    legacy = Mock()
+    monkeypatch.setattr(health, 'build_s3_storage_health', legacy)
+    with app.app_context():
+        result = health.build_report_storage_configuration('s3')
+    assert result['configuration_authority'] == 'fenced'
+    assert result['local'] is None and result['s3'] is None
+    legacy.assert_not_called()
+
+
+def test_committed_local_root_uses_exact_profile(monkeypatch, tmp_path):
+    app = Flask(__name__)
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('committed', 'local', None, 4, 'digest'),
+    ))
+    monkeypatch.setattr(local_profile, 'require_local_profile', Mock(return_value=SimpleNamespace(
+        verified_digest='digest', root_dir=str(tmp_path),
+    )))
+    with app.app_context():
+        result = health.build_report_storage_configuration('local')
+    assert result['local']['root_path'] == str(tmp_path)
+
+
+def test_committed_digest_mismatch_denies_presentation(monkeypatch):
+    app = Flask(__name__)
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('committed', 's3', 'revision', 4, 'digest'),
+    ))
+    monkeypatch.setattr(database_cutover, 'require_custodied_generation', Mock(return_value=SimpleNamespace(
+        approved_target_digest='wrong',
+    )))
+    with app.app_context(), pytest.raises(ValueError, match='target differs'):
+        health.build_report_storage_configuration('s3')

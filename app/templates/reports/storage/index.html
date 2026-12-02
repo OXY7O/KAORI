@@ -84,14 +84,44 @@
                 </aside>
             </div>
         </section>
-        {% set storage_indicators = [
+        {% if payload.workspace == 'integrity' %}
+            {% set panel_title = 'Storage Integrity Posture' %}
+            {% set panel_description = 'Review worker verification and retained reference scan evidence.' %}
+            {% set panel_status = payload.verification_execution.status %}
+            {% set panel_tone = payload.verification_execution.tone %}
+            {% set scan = payload.integrity_result if payload.integrity_execution.result_is_current else none %}
+            {% set storage_indicators = [
+                ('shield-check', 'Strong Verification', payload.verification_execution.status, payload.verification_execution.checked_label),
+                ('scan-search', 'Integrity Scan', payload.integrity_execution.status|replace('_', ' ')|title, 'Latest worker execution'),
+                ('file-check-2', 'Checked References', scan.checked if scan else 'Not available', 'Current completed scan'),
+                ('triangle-alert', 'Exceptions', scan.missing + scan.errors if scan else 'Not available', 'Missing artifacts and read errors')
+            ] %}
+        {% elif payload.workspace == 'retention' %}
+            {% set panel_title = 'Report Lifecycle Posture' %}
+            {% set panel_description = 'Review the effective generated report retention and archive policy.' %}
+            {% set panel_status = payload.retention_policy.status %}
+            {% set panel_tone = payload.retention_policy.status_tone %}
+            {% set storage_indicators = [
+                ('calendar-clock', 'Hot Retention', payload.retention_policy.retention_days ~ ' Days', 'Ready report records'),
+                ('archive', 'Archive Retention', payload.retention_policy.archive_retention_days ~ ' Days', 'Verified lifecycle archives'),
+                ('list-checks', 'Lifecycle Mode', payload.retention_policy.mode, 'Effective policy'),
+                ('clock-3', 'Execution', payload.retention_policy.schedule_label, 'Policy scheduling')
+            ] %}
+        {% else %}
+            {% set panel_title = 'Report Storage Posture' %}
+            {% set panel_description = 'Review retained artifacts, tracked capacity, and active storage readiness.' %}
+            {% set panel_status = backend_status.status %}
+            {% set panel_tone = backend_status.tone %}
+            {% set storage_indicators = [
             ('file-check-2', 'Ready Reports', payload.artifact_summary.ready_reports, 'Ready report records'),
             ('files', 'References', payload.artifact_summary.reports_with_files, 'Retained artifact references'),
             ('database', 'Tracked Size', payload.artifact_summary.total_size, 'Registered artifact size'),
             ('radio-tower', 'Last Readiness', payload.readiness_monitor.checked_label, 'Worker readiness evidence')
         ] %}
+        {% endif %}
         <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
-                 data-storage-posture="summary" data-report-storage-posture="{{ posture.status_tone }}">
+                 data-storage-posture="summary" data-storage-posture-workspace="{{ payload.workspace }}" data-report-storage-posture="{{ panel_tone }}"
+                 {% if payload.workspace == 'integrity' and (payload.integrity_execution.is_active or payload.verification_execution.is_active) %}hx-get="{{ integrity_href }}" hx-select='[data-storage-posture="summary"]' hx-target="this" hx-swap="outerHTML" hx-trigger="every 5s"{% endif %}>
             <header class="flex flex-col gap-3 border-b border-outline-subtle px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
                 <div class="flex min-w-0 items-start gap-3">
                     <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true">
@@ -99,13 +129,13 @@
                     </span>
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
-                            <h2 class="text-base font-semibold leading-6 text-content-primary">Report Storage Posture</h2>
+                            <h2 class="text-base font-semibold leading-6 text-content-primary">{{ panel_title }}</h2>
                             {{ table_label.metadata_label(table_label.count_text(storage_indicators|length, 'Indicator'), icon='layout-grid') }}
                         </div>
-                        <p class="mt-1 text-sm leading-6 text-content-secondary">Review retained artifacts, tracked capacity, and active storage readiness.</p>
+                        <p class="mt-1 text-sm leading-6 text-content-secondary">{{ panel_description }}</p>
                     </div>
                 </div>
-                {{ table_label.status_indicator_label(backend_status.status, backend_status.tone) }}
+                {{ table_label.status_indicator_label(panel_status, panel_tone) }}
             </header>
             <div class="grid grid-cols-1 gap-px bg-outline-subtle sm:grid-cols-2 lg:grid-cols-4"
                  data-storage-posture-summary="compact-cards">
@@ -126,7 +156,7 @@
             <footer class="flex flex-col gap-2 border-t border-outline-subtle bg-surface-subtle/60 px-5 py-3 text-xs text-content-muted sm:flex-row sm:items-center sm:justify-between">
                 <div class="flex min-w-0 items-center gap-2">
                     <i data-lucide="shield-check" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
-                    <span>Metadata-first storage overview; strong verification remains worker-owned.</span>
+                    <span>{{ 'Strong verification and reference scans are worker-owned.' if payload.workspace == 'integrity' else ('Policy and execution are owned by Data Lifecycle.' if payload.workspace == 'retention' else 'Metadata-first storage overview; strong verification remains worker-owned.') }}</span>
                 </div>
                 {% if current_user.has_permission('platform_operations.view_data_lifecycle') %}
                     <a href="{{ url_for('platform_operations.data_lifecycle.index', tab='policies', domain='generated_report') }}" class="{{ table_ui.action_classes() }} shrink-0">
@@ -136,18 +166,29 @@
                 {% endif %}
             </footer>
         </section>
-        {{ section_intro.render('Storage Operations',
-                        'Review storage targets, configuration, integrity evidence, and lifecycle ownership.',
+        {{ section_intro.render(
+                        'Integrity Operations' if payload.workspace == 'integrity' else ('Lifecycle Governance' if payload.workspace == 'retention' else 'Storage Operations'),
+                        'Review verification actions and retained artifact evidence.' if payload.workspace == 'integrity' else ('Review retention policy and lifecycle guardrails.' if payload.workspace == 'retention' else 'Manage the storage destination, readiness, and configuration authority.'),
                         'report-storage-workspace-heading') }}
         <div id="report-storage-workspace"
-             class="scroll-mt-4 {% if payload.workspace != 'overview' %}{{ table_ui.block_classes() }}{% endif %}"
+             class="scroll-mt-4 {{ table_ui.block_classes() }}"
              aria-labelledby="report-storage-workspace-heading"
              data-storage-workspace-shell="true"
              data-storage-workspace="{{ payload.workspace }}">
             {% if payload.workspace == 'overview' %}
-                <div class="space-y-4" data-storage-overview-layout="dense-posture-grid">
+                <div class="divide-y divide-outline-subtle" data-storage-overview-layout="dense-posture-grid" data-storage-unified-panel="true">
+                    <header class="flex flex-wrap items-start justify-between gap-3 px-5 py-4 sm:px-6">
+                        <div class="flex min-w-0 items-start gap-3">
+                            <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="database-cog" class="h-5 w-5"></i></span>
+                            <div class="min-w-0">
+                                <h2 class="{{ table_ui.block_title_classes() }}">Storage Configuration</h2>
+                                <p class="{{ table_ui.block_description_classes() }}">Active destination, access readiness, and governed configuration.</p>
+                            </div>
+                        </div>
+                        {{ table_label.status_indicator_label(backend_status.status, backend_status.tone) }}
+                    </header>
                     {% if backend_status.backend == 's3' and not backend_status.reachable %}
-                        <section class="rounded-xl border {{ operational_callout.semantic_border_classes('warning') }} bg-status-warning-soft p-4"
+                        <section class="bg-status-warning-soft px-5 py-4 sm:px-6"
                                  aria-labelledby="report-storage-connectivity-title"
                                  data-report-storage-connectivity="disconnected">
                             <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -184,7 +225,7 @@
                         {% include 'reports/storage/_database_candidate.html' %}
                     {% endif %}
                     {% if publication_ready %}
-                        <section class="rounded-xl border border-outline-subtle bg-surface-elevated p-4"
+                        <section class="px-5 py-4 sm:px-6"
                                  aria-labelledby="report-publication-title">
                             <h3 id="report-publication-title" class="text-sm font-semibold text-content-primary">Prepare S3 Credentials</h3>
                             <p class="mt-1 text-xs leading-5 text-content-muted">Publish once through the independently authorized writer. Local storage remains active until separate verification and acceptance.</p>
@@ -212,9 +253,9 @@
                             </form>
                         </section>
                     {% endif %}
-                    <div class="grid items-start gap-4 xl:grid-cols-2"
+                    <div class="grid xl:grid-cols-2 xl:divide-x xl:divide-outline-subtle"
                          data-storage-overview-main-grid="target-readiness">
-                        <section class="{{ table_ui.block_classes() }} p-4 sm:p-5"
+                        <section class="min-w-0 px-5 py-4 sm:px-6"
                                  data-storage-backend-connection="{{ payload.active_backend }}">
                             <div class="flex items-center gap-3">
                                 <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="server" class="h-5 w-5"></i></span>
@@ -223,7 +264,7 @@
                                     <p class="mt-0.5 text-xs leading-5 text-content-muted">Where report artifacts are published.</p>
                                 </div>
                             </div>
-                            {% if payload.active_backend == 's3' %}
+                            {% if payload.active_backend == 's3' and payload.s3 %}
                                 <dl class="mt-3 grid gap-x-5 gap-y-0 sm:grid-cols-2">
                                     <div class="border-t border-outline-subtle py-2.5 sm:col-span-2 sm:grid sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3">
                                         <dt class="text-xs font-medium text-content-muted">Endpoint</dt>
@@ -250,7 +291,7 @@
                                         </dd>
                                     </div>
                                 </dl>
-                            {% elif payload.active_backend == 'local' %}
+                            {% elif payload.active_backend == 'local' and payload.local %}
                                 <dl class="mt-3 divide-y divide-outline-subtle border-t border-outline-subtle">
                                     <div class="grid gap-1 py-2.5 sm:grid-cols-[7rem_minmax(0,1fr)]">
                                         <dt class="text-xs font-medium text-content-muted">Root Path</dt>
@@ -266,10 +307,10 @@
                                     </div>
                                 </dl>
                             {% else %}
-                                <p class="mt-3 text-sm text-status-warning-text" role="status">Unsupported configured backend. Artifact publication is paused until configuration is corrected.</p>
+                                <p class="mt-3 text-sm text-status-warning-text" role="status">Active destination unavailable. Publication remains paused until storage authority is qualified.</p>
                             {% endif %}
                         </section>
-                        <section class="{{ table_ui.block_classes() }} p-4 sm:p-5"
+                        <section class="min-w-0 border-t border-outline-subtle px-5 py-4 sm:px-6 xl:border-t-0"
                                  data-storage-backend-access="{{ payload.active_backend }}"
                                  data-report-storage-readiness-monitor="true">
                             <div class="flex items-center justify-between gap-3">
@@ -295,7 +336,7 @@
                                         {{ table_label.status_indicator_label(posture.write_label, posture.write_tone) }}
                                     </dd>
                                 </div>
-                                {% if payload.active_backend == 's3' %}
+                                {% if payload.active_backend == 's3' and payload.s3 %}
                                     <div class="border-t border-outline-subtle py-2.5">
                                         <dt class="text-xs font-medium text-content-muted">Credentials</dt>
                                         <dd class="mt-0.5 text-xs font-semibold leading-5 text-content-primary">
@@ -308,7 +349,7 @@
                                             {{ 'Path style' if payload.s3.force_path_style else 'Virtual-host' }}
                                         </dd>
                                     </div>
-                                {% elif payload.active_backend == 'local' %}
+                                {% elif payload.active_backend == 'local' and payload.local %}
                                     <div class="border-t border-outline-subtle py-2.5">
                                         <dt class="text-xs font-medium text-content-muted">Root Writable</dt>
                                         <dd class="mt-0.5 text-xs font-semibold text-content-primary">
@@ -331,49 +372,49 @@
                             </dl>
                         </section>
                     </div>
-                    <div class="grid items-stretch gap-4 xl:grid-cols-2"
+                    <div class="grid xl:grid-cols-2 xl:divide-x xl:divide-outline-subtle"
                          data-storage-overview-bottom-grid="coverage-governance">
-                        <section class="{{ table_ui.block_classes() }} p-4 sm:p-5"
+                        <section class="min-w-0 px-5 py-4 sm:px-6"
                                  data-storage-artifact-evidence="coverage-contract">
                             <div class="flex items-center gap-3">
                                 <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="files" class="h-5 w-5"></i></span>
                                 <div>
                                     <h3 class="text-sm font-semibold leading-5 text-content-primary">Artifact Coverage</h3>
-                                    <p class="mt-0.5 text-xs leading-5 text-content-muted">How coverage is derived for this workspace.</p>
+                                    <p class="mt-0.5 text-xs leading-5 text-content-muted">Retained artifact counts from the report registry.</p>
                                 </div>
                             </div>
                             <dl class="mt-3 grid gap-x-5 gap-y-0 sm:grid-cols-2">
                                 <div class="border-t border-outline-subtle py-2.5">
-                                    <dt class="text-xs font-medium text-content-muted">Coverage Source</dt>
+                                    <dt class="text-xs font-medium text-content-muted">Local References</dt>
                                     <dd class="mt-0.5 text-xs font-semibold text-content-primary">
-                                        Reports metadata
+                                        {{ payload.artifact_summary.local_reports }}
                                     </dd>
                                 </div>
                                 <div class="border-t border-outline-subtle py-2.5">
-                                    <dt class="text-xs font-medium text-content-muted">Reference Scope</dt>
+                                    <dt class="text-xs font-medium text-content-muted">S3 References</dt>
                                     <dd class="mt-0.5 text-xs font-semibold text-content-primary">
-                                        {{ payload.artifact_summary.reports_with_files }} retained references
+                                        {{ payload.artifact_summary.s3_reports }}
                                     </dd>
                                 </div>
                                 <div class="border-t border-outline-subtle py-2.5 sm:col-span-2 sm:grid sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
-                                    <dt class="text-xs font-medium text-content-muted">Backend Enumeration</dt>
+                                    <dt class="text-xs font-medium text-content-muted">Reference Coverage</dt>
                                     <dd class="text-xs font-semibold text-content-primary">
-                                        Not required for page rendering
+                                        Registry metadata only; use Integrity &amp; Verification to confirm availability.
                                     </dd>
                                 </div>
                             </dl>
                         </section>
-                        <aside class="rounded-xl border border-kaori-primary/20 bg-kaori-soft/45 p-4"
+                        <aside class="min-w-0 border-t border-outline-subtle px-5 py-4 sm:px-6 xl:border-t-0"
                                data-storage-configuration-boundary="true"
                                data-storage-governance-contract="compact">
                             <div class="flex items-center gap-3">
                                 <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="lock-keyhole" class="h-5 w-5"></i></span>
                                 <div>
                                     <h3 class="text-sm font-semibold leading-5 text-content-primary">Governance Boundary</h3>
-                                    <p class="mt-0.5 text-xs leading-5 text-content-secondary">Protected storage ownership and key contract.</p>
+                                    <p class="mt-0.5 text-xs leading-5 text-content-secondary">Current selection authority and artifact key convention.</p>
                                 </div>
                             </div>
-                            <dl class="mt-3 border-t border-kaori-primary/15">
+                            <dl class="mt-3 border-t border-outline-subtle">
                                 <div class="grid gap-1 py-2.5 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
                                     <dt class="text-xs font-medium text-content-muted">Configuration Source</dt>
                                     <dd class="text-xs font-semibold leading-5 text-content-primary">
@@ -381,7 +422,7 @@
                                     </dd>
                                 </div>
                             </dl>
-                            <div class="border-t border-kaori-primary/15 pt-2.5">
+                            <div class="border-t border-outline-subtle pt-2.5">
                                 <div class="flex items-center gap-2">
                                     <i data-lucide="route"
                                        class="h-4 w-4 text-kaori-primary"
@@ -413,46 +454,6 @@
                 {% set integrity = payload.integrity_result if payload.integrity_result else none %}
                 <div class="space-y-5 p-5 sm:p-6"
                      data-storage-integrity-layout="posture-actions-results">
-                    <section data-storage-integrity-posture="true">
-                        <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                            <div class="flex min-w-0 items-start gap-3">
-                                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary"
-                                      aria-hidden="true"><i data-lucide="shield-check" class="h-5 w-5"></i></span>
-                                <div class="min-w-0">
-                                    <p class="text-xs font-semibold text-kaori-primary">Integrity Posture</p>
-                                    <h3 class="mt-1 text-lg font-semibold leading-7 text-content-primary">Backend and retained references</h3>
-                                    <p class="mt-1 text-sm leading-6 text-content-muted">Worker-owned backend verification and read-only reference integrity.</p>
-                                </div>
-                            </div>
-                            {{ table_label.status_indicator_label(posture.status_label, posture.status_tone) }}
-                        </div>
-                        <dl class="mt-5 grid border-y border-outline-subtle sm:grid-cols-2 xl:grid-cols-4 xl:divide-x xl:divide-outline-subtle">
-                            <div class="py-3 sm:pr-4 xl:px-4 xl:first:pl-0">
-                                <dt class="text-xs text-content-muted">Backend</dt>
-                                <dd class="mt-1 text-sm font-semibold text-content-primary">
-                                    {{ payload.active_backend|upper }}
-                                </dd>
-                            </div>
-                            <div class="py-3 sm:pl-4 xl:px-4">
-                                <dt class="text-xs text-content-muted">References</dt>
-                                <dd class="mt-1 text-sm font-semibold text-content-primary">
-                                    {{ payload.artifact_summary.reports_with_files }}
-                                </dd>
-                            </div>
-                            <div class="py-3 sm:pr-4 xl:px-4">
-                                <dt class="text-xs text-content-muted">Strong Verification</dt>
-                                <dd class="mt-1">
-                                    {{ table_label.status_indicator_label(posture.verification_label, posture.verification_tone) }}
-                                </dd>
-                            </div>
-                            <div class="py-3 sm:pl-4 xl:px-4 xl:last:pr-0">
-                                <dt class="text-xs text-content-muted">Last Readiness</dt>
-                                <dd class="mt-1 text-sm font-semibold text-content-primary">
-                                    {{ payload.readiness_monitor.checked_label }}
-                                </dd>
-                            </div>
-                        </dl>
-                    </section>
                     <section data-storage-integrity-actions="action-cards">
                         <div class="flex items-center gap-2">
                             <i data-lucide="scan-line"
@@ -662,33 +663,6 @@
                                 {% endif %}
                             </div>
                         </div>
-                        <dl class="mt-5 grid border-y border-outline-subtle sm:grid-cols-2 xl:grid-cols-4 xl:divide-x xl:divide-outline-subtle"
-                            data-storage-retention-summary="policy-strip">
-                            <div class="py-3 sm:pr-4 xl:px-4 xl:first:pl-0">
-                                <dt class="text-xs text-content-muted">Lifecycle Mode</dt>
-                                <dd class="mt-1 text-sm font-semibold leading-5 text-content-primary">
-                                    {{ payload.retention_policy.mode }}
-                                </dd>
-                            </div>
-                            <div class="py-3 sm:pl-4 xl:px-4">
-                                <dt class="text-xs text-content-muted">Ready Hot Retention</dt>
-                                <dd class="mt-1 text-sm font-semibold leading-5 text-content-primary">
-                                    {{ payload.retention_policy.retention_days }} Days
-                                </dd>
-                            </div>
-                            <div class="py-3 sm:pr-4 xl:px-4">
-                                <dt class="text-xs text-content-muted">Archive Retention</dt>
-                                <dd class="mt-1 text-sm font-semibold leading-5 text-content-primary">
-                                    {{ payload.retention_policy.archive_retention_days }} Days
-                                </dd>
-                            </div>
-                            <div class="py-3 sm:pl-4 xl:px-4 xl:last:pr-0">
-                                <dt class="text-xs text-content-muted">Execution</dt>
-                                <dd class="mt-1 text-sm font-semibold leading-5 text-content-primary">
-                                    {{ payload.retention_policy.schedule_label }}
-                                </dd>
-                            </div>
-                        </dl>
                         <div class="mt-5 grid gap-6 lg:grid-cols-2 lg:divide-x lg:divide-outline-subtle"
                              data-storage-retention-governance="split-boundary">
                             <section class="lg:pr-6">

@@ -73,9 +73,18 @@ def require_candidate_target(revision: str) -> None:
 
 def candidate_presentation() -> dict[str, object]:
     """Metadata only; deferred credential columns are never loaded for presentation."""
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+
+    selection = runtime_status_selection('report')
+    selected_revision = ''
+    if selection is not None and selection.source != 'legacy':
+        if selection.source == 'committed' and selection.backend == 's3':
+            selected_revision = selection.revision or ''
+    elif current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
+        selected_revision = str(current_app.config.get('REPORT_S3_DATABASE_REVISION') or '')
     row = latest_candidate(ReportStorageCandidate)
     if row is None:
-        return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1',
+        return {'revision': '', 'selected_revision': selected_revision, 'status': 'Not configured', 'region': 'us-east-1',
                 **legacy_adoption_presentation('report')}
     jobs = db.session.scalars(
         select(JobExecution).where(
@@ -104,7 +113,7 @@ def candidate_presentation() -> dict[str, object]:
     if not target_approved:
         status = 'Target approval required'
     return {
-        'selected_revision': current_app.config.get('REPORT_S3_DATABASE_REVISION', '') if current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database' else '',
+        'selected_revision': selected_revision,
         'revision': row.revision, 'status': status, 'target_approved': target_approved,
         'endpoint_url': row.endpoint_url,
         'bucket': row.bucket, 'region': row.region, 'prefix': row.prefix,

@@ -1178,3 +1178,5 @@ worker consumers remain in #5822 scope. The existing values must not be
 deleted from a running deployment before #5820/#5821 acceptance. This
 presentation workstream does not activate a target, relocate files, edit
 local ENV or claim ENV-independent operation.
+
+Reports Storage uses a distinct evidence posture per workspace: active storage registry/readiness, worker verification and current completed integrity scan, or effective lifecycle policy. The Overview groups candidate configuration, incidents, retained reference coverage, target, access and ownership in one divided panel. Committed Report presentation resolves exact custodied S3 metadata or the qualified Local root against the active receipt digest; fenced authority exposes no target details and never falls back to legacy. Legacy deployment and credential source remain explicitly labelled until adoption is admitted. Candidate active revision follows the selected runtime authority. These presentation changes neither activate storage nor retire ENV values.

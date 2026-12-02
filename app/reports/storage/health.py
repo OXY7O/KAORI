@@ -93,9 +93,11 @@ def get_download_cache_path() -> Path:
     )
 
 
-def build_local_storage_health(*, include_artifact_inventory: bool = True) -> dict[str, Any]:
+def build_local_storage_health(
+    *, include_artifact_inventory: bool = True, root_override: Path | None = None,
+) -> dict[str, Any]:
     """Check local readiness without recursive artifact census on hot read paths."""
-    root_path = get_local_storage_root_path()
+    root_path = root_override if root_override is not None else get_local_storage_root_path()
     reports_path = root_path / 'reports'
     staging_path = get_render_staging_path()
     cache_path = get_download_cache_path()
@@ -224,6 +226,62 @@ def build_s3_storage_health() -> dict[str, Any]:
         ),
         'bucket_reachability': 'Use Test Storage to verify bucket access.',
     }
+
+
+def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
+    """Present active authority, not the latest candidate or a legacy fallback."""
+    from app.artifact_storage.database_cutover import require_custodied_generation
+    from app.artifact_storage.local_profile import require_local_profile
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+    from app.artifact_storage.service import storage_credential_source
+
+    selection = runtime_status_selection('report')
+    source = selection.source if selection is not None else 'legacy'
+    result: dict[str, Any] = {
+        'configuration_authority': source, 'configuration_source': 'Transition fenced',
+        'local': None, 's3': None,
+    }
+    if source == 'fenced':
+        return result
+    if selection is not None and source == 'committed':
+        if selection.backend != backend_name:
+            raise ValueError('Active storage selection changed during presentation.')
+        result['configuration_source'] = 'Committed KAORI configuration'
+        if backend_name == 'local':
+            profile = require_local_profile('report')
+            if profile.verified_digest != selection.target_digest:
+                raise ValueError('Committed Local target differs.')
+            result['local'] = build_local_storage_health(
+                include_artifact_inventory=False, root_override=Path(profile.root_dir),
+            )
+        elif backend_name == 's3' and selection.revision is not None:
+            target = require_custodied_generation('report', selection.revision)
+            if target.approved_target_digest != selection.target_digest:
+                raise ValueError('Committed S3 target differs.')
+            result['s3'] = {
+                'endpoint_url': target.endpoint_url, 'bucket': target.bucket,
+                'region': target.region, 'prefix': target.prefix or 'No prefix',
+                'force_path_style': target.force_path_style,
+                'credential_mode': 'Encrypted PostgreSQL',
+                'configuration_complete': True,
+            }
+        else:
+            raise ValueError('Unsupported committed storage target.')
+        return result
+    result['configuration_source'] = 'Legacy deployment configuration'
+    if backend_name == 'local':
+        result['local'] = build_local_storage_health(include_artifact_inventory=False)
+    elif backend_name == 's3':
+        details = build_s3_storage_health()
+        # Distinguish how the current credentials are resolved from whether
+        # the worker has verified connectivity. No key material is displayed.
+        details['credential_mode'] = {
+            'openbao': 'Internal OpenBao (legacy)',
+            'database': 'Encrypted PostgreSQL (legacy selector)',
+            'env': 'Deployment credentials' if details.get('access_key_configured') else 'Ambient AWS identity',
+        }.get(storage_credential_source('report'), 'Unqualified credential source')
+        result['s3'] = details
+    return result
 
 
 def get_generated_report_hot_retention_days() -> int:

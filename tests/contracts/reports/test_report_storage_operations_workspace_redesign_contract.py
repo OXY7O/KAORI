@@ -44,8 +44,8 @@ def test_storage_page_uses_balanced_hero_and_contract_first_workspace() -> None:
     assert 'data-storage-artifact-evidence="coverage-contract"' in template
     assert "('files', 'References'" in template
     assert 'Tracked Size' in template
-    assert 'Coverage Source' in template
-    assert 'Backend Enumeration' in template
+    assert 'Local References' in template and 'S3 References' in template
+    assert 'Reference Coverage' in template
     assert 'reports/components/_summary_strip.html' not in template
     assert 'xl:grid-cols-[minmax(0,1fr)_380px]' not in template
     for raw_palette in ('emerald-', 'amber-', 'rose-', 'slate-'):
@@ -212,7 +212,7 @@ def test_storage_integrity_and_retention_have_single_authoritative_ownership_bou
     assert "url_for('reports.scan_storage_integrity')" in template
 
     assert 'data-storage-retention-layout="lifecycle-governance"' in template
-    assert 'data-storage-retention-summary="policy-strip"' in template
+    assert "'Report Lifecycle Posture'" in template and "'Hot Retention'" in template
     assert 'data-storage-retention-governance="split-boundary"' in template
     assert 'data-storage-lifecycle-handoff="authoritative"' in template
     assert 'Lifecycle Actions Live in Data Lifecycle' in template
@@ -273,10 +273,10 @@ def test_storage_payload_avoids_inactive_backend_walks_and_duplicate_summary_que
     health = read('app/reports/storage/health.py')
 
     payload = service.split('def get_report_storage_payload(', 1)[1].split('def verify_active_report_storage(', 1)[0]
-    assert (
-        "build_local_storage_health(include_artifact_inventory=False) if backend_name == 'local' else None" in payload
-    )
-    assert "build_s3_storage_health() if backend_name == 's3' else None" in payload
+    assert 'build_report_storage_configuration(backend_name)' in payload
+    assert 'build_local_storage_health(include_artifact_inventory=False)' in health
+    assert 'require_custodied_generation' in health
+    assert 'require_local_profile' in health
     assert 'build_storage_summary_cards' not in service
     assert 'func.sum(case(' in health
     assert 'def count_reports_with_file_path' not in health
