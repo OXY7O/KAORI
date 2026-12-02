@@ -279,7 +279,12 @@
                             <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="Recover Existing Report Storage">
                                 <h4 class="text-sm font-semibold text-content-primary">Apply Existing S3 Target</h4>
                                 <p class="text-xs leading-5 text-content-muted">Replace the legacy credential source with this verified encrypted PostgreSQL revision. The destination stays unchanged. Supply independently observed SHA-256 checksums from the original S3 objects; do not derive them from the candidate verification. All retained references must match. After activation, run Verify Storage.</p>
-                                {% if candidate_editable %}
+                                {% if recovery.job_status %}
+                                    <p class="text-xs text-content-secondary" role="status">Recovery job: {{ recovery.job_status }}</p>
+                                {% endif %}
+                                {% if recovery.job_active %}
+                                    <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Recovery</a>
+                                {% elif candidate_editable %}
                                     <form method="post" action="{{ candidate_recovery_url }}" autocomplete="off" class="space-y-3">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
@@ -303,6 +308,8 @@
                                     </form>
                                 {% endif %}
                             </section>
+                        {% elif candidate_configuration_committed|default(false) %}
+                            {{ operational_callout.render("Committed Storage", "The active revision is committed in KAORI. Verify Storage checks active runtime readiness. Saving a different candidate does not replace it.", icon="shield-check", tone="info") }}
                         {% else %}
                             {{ operational_callout.render("Backend Activation", "Saving or verifying configuration does not activate it. Backend transition is not available from this workspace yet.", icon="shield-check", tone="info") }}
                         {% endif %}
