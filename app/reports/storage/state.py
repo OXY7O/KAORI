@@ -36,16 +36,7 @@ def _redis_client() -> Redis | None:
         return client
 
 
-def _committed_readiness_policy() -> bool:
-    from app.artifact_storage.runtime_lock import runtime_status_selection
-
-    selection = runtime_status_selection('report')
-    return selection is not None and selection.source != 'legacy'
-
-
 def _stale_after_seconds() -> int:
-    if _committed_readiness_policy():
-        return 120
     try:
         value = int(current_app.config.get('REPORT_STORAGE_HEALTH_STALE_SECONDS', 120) or 120)
     except (TypeError, ValueError):
@@ -54,8 +45,6 @@ def _stale_after_seconds() -> int:
 
 
 def _state_ttl_seconds() -> int:
-    if _committed_readiness_policy():
-        return 600
     try:
         value = int(current_app.config.get('REPORT_STORAGE_HEALTH_STATE_TTL_SECONDS', 600) or 600)
     except (TypeError, ValueError):
