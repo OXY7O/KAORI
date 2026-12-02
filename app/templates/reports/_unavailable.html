@@ -105,7 +105,7 @@
                     <ol class="mt-3 space-y-3 text-xs leading-5 text-content-secondary">
                         <li class="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-2.5">
                             <span class="text-xs font-semibold tracking-wide text-kaori-primary">01</span>
-                            <span><strong class="font-semibold text-content-primary">Storage backend</strong> — verify the active S3/MinIO endpoint, bucket, and credential readiness.</span>
+                            <span><strong class="font-semibold text-content-primary">Storage backend</strong> — verify the active Local directory or S3 endpoint, bucket, and credential readiness.</span>
                         </li>
                         <li class="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-2.5">
                             <span class="text-xs font-semibold tracking-wide text-kaori-primary">02</span>
@@ -150,5 +150,13 @@
                 </div>
             </footer>
         </section>
+        {% if recovery_context and current_user.has_permission('reports.manage_storage') %}
+            <section class="rounded-xl border border-outline-default bg-surface-card p-4" aria-label="Storage configuration recovery">
+                {{ operational_callout.render('Review Storage Configuration', 'Correct the Local storage location using the existing verification process. If retained files are unavailable, restore access to them before changing the location.', icon='wrench', tone='warning') }}
+                {% with candidate_title_id=recovery_context.candidate_title_id, candidate_simple_flow=true, candidate_local_recovery_only=true, candidate_domain_label=recovery_context.candidate_domain_label, candidate_embedded=true, candidate_active_backend='local', candidate_selected_backend='local', candidate_local_apply=recovery_context.candidate_local_apply, candidate_editable=true, candidate_local_location=recovery_context.candidate_local_location, candidate_recovery_url=recovery_context.candidate_recovery_url, candidate_local_url=recovery_context.candidate_local_url, candidate_s3_url=recovery_context.candidate_s3_url, candidate_modal_open=recovery_context.candidate_modal_open, configuration_job=recovery_context.configuration_job, configuration_result=recovery_context.configuration_result, configuration_failed=recovery_context.configuration_failed, configuration_failure_message=recovery_context.configuration_failure_message, database_candidate=none, managed_local_root=recovery_context.managed_local_root %}
+                    {% include 'components/storage_candidate_form.html' %}
+                {% endwith %}
+            </section>
+        {% endif %}
     </div>
 {% endblock dashboard_content %}

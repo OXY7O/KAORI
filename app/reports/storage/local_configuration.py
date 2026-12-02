@@ -23,8 +23,8 @@ from app.platform_operations.notifications.service import stage_operational_acti
 from app.reports.storage.local import report_local_root
 
 
-def prepare_local_directory(value: str) -> Path:
-    """Admit only dedicated descendants of the built-in artifact volume."""
+def validate_local_directory_boundary(value: str) -> Path:
+    """Check the built-in storage boundary without creating a directory."""
     try:
         if not isinstance(value, str) or not value or len(value) > 1024:
             raise ValueError('Invalid storage directory.')
@@ -47,6 +47,18 @@ def prepare_local_directory(value: str) -> Path:
                 or parent.stat().st_dev != instance.stat().st_dev
             ):
                 raise ValueError('Storage directory is not on the managed filesystem.')
+        return root
+    except OSError as exc:
+        raise ReportLocalRelocationError('report_local_destination_unavailable') from exc
+    except (ValueError, RuntimeError) as exc:
+        raise ReportLocalRelocationError('report_local_destination_unmanaged') from exc
+
+
+def prepare_local_directory(value: str) -> Path:
+    """Recheck the boundary in the worker before creating a dedicated root."""
+    root = validate_local_directory_boundary(value)
+    instance = Path(current_app.instance_path).resolve(strict=True)
+    try:
         peer = db.session.get(StorageLocalProfile, 'archive')
         if peer is not None and _roots_overlap(root, Path(peer.root_dir)):
             raise ValueError('Report and Archive storage directories overlap.')

@@ -1,6 +1,7 @@
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from flask import current_app, make_response, redirect, render_template, request, session, url_for
 from flask.typing import ResponseReturnValue
@@ -71,11 +72,13 @@ def storage() -> ResponseReturnValue:
         raise
     except Exception:
         logger.exception('Reports Storage could not be loaded.')
+        db.session.rollback()
+        recovery_context = _development_local_recovery_context(configuration_job, configuration_result)
         return render_reports_unavailable(
             page_title='Reports Storage',
             description='Review artifact storage, integrity, lifecycle, and recovery.',
             reason='KAORI could not inspect the active report storage backend. Configuration remains unchanged while connectivity is restored.',
-            retry_url=url_for('reports.storage'),
+            retry_url=url_for('reports.storage'), recovery_context=recovery_context,
         )
     approved = handoff.intent() if payload.get('active_backend') == 'local' else None
     publication_ready = bool(
@@ -118,6 +121,44 @@ def storage() -> ResponseReturnValue:
     ))
     response.headers['Cache-Control'] = 'no-store, max-age=0'
     return response
+
+
+
+def _development_local_recovery_context(
+    configuration_job: JobExecution | None, configuration_result: dict[str, str] | None,
+) -> dict[str, Any] | None:
+    """Keep the existing Local form reachable without reading active storage health."""
+    if not development_report_storage() or current_user.is_external:
+        return None
+    try:
+        from app.reports.storage.recovery import recovery_presentation
+
+        local_apply = recovery_presentation('', backend='local')
+        selection = runtime_status_selection('report')
+        if (not local_apply or selection is None or selection.source not in {'legacy', 'committed'}
+                or (selection.source == 'committed' and selection.backend != 'local')):
+            return None
+        failure = (session.pop('report_storage_configuration_failure', None)
+                   if request.args.get('configuration_failed') == '1' else None)
+        default_root = str(Path(current_app.instance_path) / 'artifact-storage' / 'report')
+        return {
+            'candidate_title_id': 'report-recovery-storage', 'candidate_simple_flow': True,
+            'candidate_domain_label': 'Report Storage', 'candidate_embedded': True,
+            'candidate_active_backend': 'local', 'candidate_selected_backend': 'local',
+            'candidate_local_apply': local_apply, 'candidate_editable': True,
+            'candidate_local_location': local_apply.get('root_dir', default_root),
+            'candidate_recovery_url': url_for('reports.apply_database_storage_recovery'),
+            'candidate_local_url': url_for('reports.storage', workspace='overview', open_configuration='1'),
+            'candidate_s3_url': url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1'),
+            'candidate_modal_open': bool(configuration_job or configuration_result or failure or request.args.get('open_configuration') == '1'),
+            'configuration_job': configuration_job, 'configuration_result': configuration_result,
+            'configuration_failed': bool(failure), 'configuration_failure_message': failure,
+            'database_candidate': None, 'managed_local_root': default_root,
+        }
+    except Exception:
+        db.session.rollback()
+        logger.exception('Report Local recovery controls could not be loaded.')
+        return None
 
 
 @permission_required('reports.manage_storage')
@@ -340,6 +381,7 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
     return {
         'authorization': 'Your session cannot authorize this storage change.',
         'input': 'The submitted storage settings are invalid. Check the fields and retry.',
+        'local_destination': 'Choose an accessible dedicated Report directory under KAORI built-in artifact-storage. External paths are not supported.',
         'selection': 'The storage configuration changed or another configuration job is active. Refresh and retry.',
         'candidate': 'The S3 configuration could not be saved or qualified.',
         'audit': 'The configuration request could not be recorded in PostgreSQL.',
@@ -590,8 +632,11 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid recovery input.')
         local_path = request.form['local_path'].strip() if simple else None
-        if simple and (not local_path or len(local_path) > 1024 or not Path(local_path).is_absolute()):
-            raise ValueError('Enter an absolute Local storage path.')
+        if simple:
+            from app.reports.storage.local_configuration import validate_local_directory_boundary
+
+            stage = 'local_destination'
+            validate_local_directory_boundary(local_path or '')
         stage = 'selection'
         posture = recovery_presentation(revision, backend=backend)
         if not posture or posture.get('job_active') or request.form['epoch'] != str(posture['epoch']):
