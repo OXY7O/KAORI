@@ -23,7 +23,6 @@ from app.models.job import JobExecution
 from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.jobs.service import JobQuotaExceeded
-from app.platform_operations.notifications.feedback import OperationalFeedbackSpec, build_operational_feedback
 from app.platform_operations.notifications.feedback import queue_operational_feedback
 from app.platform_operations.notifications.service import stage_operational_activity
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA, qualify_report_s3_credential_payload
@@ -301,6 +300,7 @@ def _configuration_result(job: JobExecution) -> dict[str, str]:
     return {'state': 'failed', 'title': 'Report Storage Configuration Failed',
             'message': 'Review the current storage configuration and job evidence before retrying.',
             'icon': 'circle-x', 'tone': 'critical'}
+
 
 @permission_required('reports.manage_storage')
 def storage_configuration_status() -> ResponseReturnValue:
