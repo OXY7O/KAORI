@@ -544,7 +544,12 @@ Every eligible Kubernetes Analytics title with a contextual Guide pairs it
 with an existing semantic status, grounded count or evidence/scope metadata
 label, in that order (#5845). The Guide uses the existing interactive
 `info_tip.render` macro. Utilization counts the rendered resource types,
-not healthy metrics; missing snapshot evidence remains Unknown. Workspace
-view counts and health-signal counts remain metadata-only where no Guide is
-defined. Detached scope/action groups, timestamps, source qualification,
+not healthy metrics; missing snapshot evidence remains Unknown. All eight
+workspace view counts and the health-signal count pair with a Guide. Primary
+record headers use their filtered pagination totals where available; ranked
+panels count displayed rows. Nested metrics and transient states retain their
+own contracts. Detached scope/action groups, timestamps, source qualification,
 body interpretation, filters and lazy-loading contracts are unchanged.
+
+The scoped readiness adapter renders the description of structured source
+warnings rather than their raw mapping; legacy plain-text warnings remain supported.

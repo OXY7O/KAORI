@@ -65,7 +65,13 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
     )
     assert "table_label.metadata_label(health_signals|length ~ ' Health Signals', size='compact')" in controls
     assert "table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact')" in overview
-    assert "variant='guide'" not in overview
+    assert "variant='guide'" in overview
+    assert overview.index("table_label.metadata_label(overview_tabs|length ~ ' Views'") < overview.index(
+        "info_tip.render('kubernetes-analytics-overview-workspace-guide'"
+    )
+    assert controls.index("table_label.metadata_label(health_signals|length ~ ' Health Signals'") < controls.index(
+        "info_tip.render('kubernetes-analytics-overview-health-guide'"
+    )
     assert "variant='guide'" in controls
     assert 'Overview' in overview and 'data-analytics-tabset' in overview
     assert 'hx-get="{{ url_for(' in overview

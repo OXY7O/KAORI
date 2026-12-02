@@ -80,7 +80,14 @@
             <div class="flex min-w-0 items-start gap-3">
                 <span class="{{ analysis_surface.snapshot_header_icon_classes() }}"><i data-lucide="list-filter" class="h-4 w-4"></i></span>
                 <div class="min-w-0">
-                    <h3 class="text-base font-semibold text-content-primary">Persistent Volume Claim Records</h3>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="text-base font-semibold text-content-primary">Persistent Volume Claim Records</h3>
+                        {{ table_label.metadata_label((storage_summary.persistent_storage.pvc_pagination.total_items ~ ' Records') if storage_summary.persistent_storage.pvc_pagination.total_items is defined else 'Record Evidence', size='compact') }}
+                        {{ info_tip.render('kubernetes-analytics-pvc-records-guide',
+                            'Persistent Volume Claim Records Guide',
+                            'Review binding, requested capacity, observed usage and risk within the selected filters; unavailable usage remains Unknown.',
+                            placement='right', variant='guide') }}
+                    </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Filter and inspect claim identity, binding, requested capacity, observed utilization, and risk in one Inventory-aligned record card.</p>
                 </div>
             </div>

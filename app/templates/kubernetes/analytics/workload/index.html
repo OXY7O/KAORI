@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {% extends "layouts/app.html" %}
 {% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_status_notice.html" as status_notice %}
@@ -39,7 +40,10 @@
                         'boxes',
                         active_tab,
                         ['quotas', 'mapping', 'recommendations'],
-                        title_accessory=table_label.metadata_label(workload_tabs|length ~ ' Views', size='compact')
+                        title_accessory=table_label.metadata_label(workload_tabs|length ~ ' Views', size='compact') ~ info_tip.render('kubernetes-analytics-workload-workspace-guide',
+                        'Workload Analysis Workspace Guide',
+                        'Review quota governance, resource mapping, and evidence-qualified workload actions independently.',
+                        placement='right', variant='guide')
                         ) %}
                         <div id="workload-content-panel-quotas"
                              role="tabpanel"

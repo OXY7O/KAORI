@@ -98,6 +98,7 @@ def test_all_focused_analytics_routes_have_contextual_guides_and_workspace_count
             assert 'title_accessory=table_label.metadata_label(' in overview
         assert 'title_accessory=table_label.metadata_label(' in workspace
         assert "~ ' Views'" in workspace
+        assert re.search(r"title_accessory=table_label\.metadata_label\([^\n]+\) ~ info_tip\.render\(", workspace)
 
     for domain, parts in CONTENT.items():
         for name in parts:
@@ -180,6 +181,7 @@ def test_focused_title_result_labels_precede_guides() -> None:
 def test_every_focused_guide_has_a_label_in_the_same_title_group() -> None:
     paths = {ROOT / domain / name for domain, names in FOCUS.items() for name in names}
     paths.update(ROOT / domain / 'partials' / name for domain, names in CONTENT.items() for name in names)
+    paths.add(ROOT / 'components/_ranked_evidence_panel.html')
     checked = 0
     for path in sorted(paths):
         source = read(path)
@@ -197,7 +199,7 @@ def test_every_focused_guide_has_a_label_in_the_same_title_group() -> None:
                 assert re.search(r'table_label\.(?:metadata_label|status_label|status_indicator_label)\(', group), path
                 assert group.index('table_label.') < group.index('info_tip.render('), path
                 assert re.search(r"variant='guide'\)\s*\}\}\s*$", group), path
-    assert checked == 45
+    assert checked == 58
 
 
 def test_utilization_labels_count_the_rendered_resource_rows() -> None:
@@ -217,3 +219,35 @@ def test_combined_title_accessory_preserves_interactive_markup() -> None:
     assert rendered.index('4 Resources') < rendered.index('data-kaori-info-tip-trigger')
     assert 'data-kaori-info-tip-variant="guide"' in rendered
     assert '&lt;button' not in rendered
+
+
+def test_primary_filtered_record_headers_have_count_and_guide() -> None:
+    cases = (
+        ('storage/partials/_filesystem_panel.html', 'Node Filesystem Records'),
+        ('storage/partials/_persistent_volume_claims_panel.html', 'Persistent Volume Claim Records'),
+        ('storage/partials/_persistent_volumes_panel.html', 'Persistent Volume Records'),
+        ('workload/partials/_workload_mapping_section.html', 'Workload Resource Mapping Records'),
+        ('top_consumers/partials/_consumer_detail_section.html', 'Consumer Records'),
+    )
+    for relative, title in cases:
+        source = read(ROOT / relative)
+        start = source.index(title + '</h3>')
+        group = source[start : source.index('</div>', start)]
+        assert ".total_items ~ ' Records'" in group
+        assert group.index('table_label.metadata_label(') < group.index('info_tip.render(')
+
+
+def test_structured_source_warning_renders_description_not_dictionary() -> None:
+    source = read(SHARED)
+    expression = next(line.strip() for line in source.splitlines() if 'snapshot.source_warning.description' in line)
+    template = Environment(autoescape=True).from_string(expression)
+    assert '{{ snapshot.source_warning }}' not in source
+    warning = {'description': 'Review Storage Filesystem Contract.', 'kind': 'internal', 'permission': 'private'}
+    result = template.render(snapshot={'source_warning': warning})
+    assert 'Review Storage Filesystem Contract.' in result
+    assert 'permission' not in result
+    assert 'internal' not in result
+    result = template.render(snapshot={'source_warning': {'kind': 'internal'}})
+    assert 'Source evidence is incomplete.' in result
+    assert 'internal' not in result
+    assert 'Legacy warning' in template.render(snapshot={'source_warning': 'Legacy warning'})
