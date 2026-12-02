@@ -14,7 +14,7 @@ def has_jinja_assignment(source: str, variable: str, value: str) -> bool:
 
 
 def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states() -> None:
-    """#5845: title-owned metadata remains visible with and without worker snapshots."""
+    """#5845: title-owned Guides remain visible with and without worker snapshots."""
     from jinja2 import Environment, FileSystemLoader
 
     environment = Environment(loader=FileSystemLoader('app/templates'), autoescape=True)
@@ -33,8 +33,10 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
         source = read(filename)
         environment.parse(source)
         assert 'components/table_label.html' in source
-        assert "variant='guide'" not in source
-        assert 'table_label.metadata_label(' in source
+        assert 'components/info_tip.html' in source
+        assert source.count('info_tip.render(') == 1
+        assert "variant='guide'" in source
+        assert f'kubernetes-analytics-overview-{key}-guide' in source
         assert 'overview_surface.snapshot_header_classes()' in source
         if 'overview_surface.metric_grid_classes(' in source:
             assert source.index('{{ overview_' + key + '_guide }}') < source.index(
@@ -54,11 +56,11 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
     environment.parse(controls)
     environment.parse(overview)
     assert 'title_accessory=analytics_controls_guide' in controls
-    assert "table_label.metadata_label('Evidence Readiness', size='compact')" in controls
+    assert "info_tip.render('kubernetes-analytics-overview-controls-guide'" in controls
     assert "table_label.metadata_label(health_signals|length ~ ' Health Signals', size='compact')" in controls
     assert "table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact')" in overview
     assert "variant='guide'" not in overview
-    assert "variant='guide'" not in controls
+    assert "variant='guide'" in controls
     assert 'Overview' in overview and 'data-analytics-tabset' in overview
     assert 'hx-get="{{ url_for(' in overview
     assert 'Review headroom, forecasts, and alerts before scheduling remediation.' in controls

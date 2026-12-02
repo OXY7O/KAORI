@@ -1,4 +1,4 @@
-"""#5845: Focused Kubernetes Analytics metadata labels and concise Overview review text."""
+"""#5845: Focused Kubernetes Analytics contextual Guides and concise Overview review text."""
 
 from pathlib import Path
 
@@ -81,47 +81,44 @@ def test_shared_focus_macros_accept_optional_title_accessory_without_changing_ta
     assert 'data-analytics-tabset-id="{{ tabset_id }}"' in source
 
 
-def test_all_focused_analytics_routes_have_title_owned_metadata() -> None:
+def test_all_focused_analytics_routes_have_contextual_guides_and_workspace_counts() -> None:
     environment = Environment(autoescape=True)
     for domain, locations in FOCUS.items():
-        for location in locations:
-            path = ROOT / domain / location
-            source = read(path)
-            environment.parse(source)
-            assert 'components/table_label.html' in source, path
-            assert 'table_label.metadata_label(' in source, path
-            assert "variant='guide'" not in source, path
         controls, overview, workspace = (read(ROOT / domain / p) for p in locations)
+        for source in (controls, overview, workspace):
+            environment.parse(source)
+        for source in (controls, overview):
+            assert 'components/info_tip.html' in source, domain
+            assert 'info_tip.render(' in source, domain
+            assert "variant='guide'" in source, domain
         if domain != 'alerts':
-            assert 'title_accessory=table_label.metadata_label(' in controls
+            assert 'title_accessory=info_tip.render(' in controls
         if domain not in {'alerts', 'top_consumers'}:
-            assert 'title_accessory=table_label.metadata_label(' in overview
+            assert 'title_accessory=info_tip.render(' in overview
         assert 'title_accessory=table_label.metadata_label(' in workspace
+        assert "~ ' Views'" in workspace
 
     for domain, parts in CONTENT.items():
         for name in parts:
             path = ROOT / domain / 'partials' / name
             source = read(path)
             environment.parse(source)
-            assert 'components/table_label.html' in source, path
-            assert 'table_label.metadata_label(' in source, path
-            assert "variant='guide'" not in source, path
+            assert 'components/info_tip.html' in source, path
+            assert 'info_tip.render(' in source, path
+            assert "variant='guide'" in source, path
 
 
 def test_forecast_resources_are_scoped_per_tab() -> None:
     forecast = read(ROOT / 'forecast/partials/_forecast_section.html')
-    assert "table_label.metadata_label('Projected Utilization', size='compact')" in forecast
+    assert "info_tip.render('kubernetes-analytics-forecast-resource-' ~ resource_key ~ '-guide'" in forecast
     for key in ('cpu', 'memory', 'storage', 'pods', 'trend', 'recommendations'):
         assert f"('{key}'," in forecast
 
 
-def test_kubernetes_analytics_has_no_title_guide_badges() -> None:
+def test_kubernetes_analytics_templates_parse() -> None:
     environment = Environment(autoescape=True)
     for path in ROOT.rglob('*.html'):
-        source = read(path)
-        environment.parse(source)
-        assert "variant='guide'" not in source, path
-        assert 'variant="guide"' not in source, path
+        environment.parse(read(path))
 
 
 def test_overview_compact_copy_preserves_risk_and_source_semantics() -> None:
@@ -160,18 +157,20 @@ def test_focus_labels_do_not_change_lazy_loading_or_filter_ownership() -> None:
     assert 'resource_tabs[:4]' in forecast
 
 
-def test_focused_title_result_labels_precede_evidence_metadata() -> None:
+def test_focused_title_result_labels_precede_guides() -> None:
     cases = (
-        ('alerts/partials/_alerts_table.html', 'Active Alert Records', 'Alert Evidence'),
-        ('alerts/partials/_anomalies_table.html', 'Anomaly Candidates', 'Candidate Evidence'),
-        ('alerts/partials/_incident_readiness.html', 'Incident Readiness', 'Readiness Checks'),
-        ('alerts/partials/_ownership_summary.html', 'Ownership &amp; Runbook Coverage', 'Ownership Evidence'),
-        ('utilization/partials/_trend.html', 'Resource Utilization Trend', 'Historical Trend'),
+        ('alerts/partials/_alerts_table.html', 'Active Alert Records'),
+        ('alerts/partials/_anomalies_table.html', 'Anomaly Candidates'),
+        ('alerts/partials/_incident_readiness.html', 'Incident Readiness'),
+        ('alerts/partials/_ownership_summary.html', 'Ownership &amp; Runbook Coverage'),
+        ('utilization/partials/_trend.html', 'Resource Utilization Trend'),
     )
-    for relative, title, metadata in cases:
+    for relative, title in cases:
         source = read(ROOT / relative)
         start = source.index(title + '</h')
         group = source[start : source.index('</div>', start)]
         result_index = group.index('table_label.status_label(')
-        metadata_index = group.index(f"table_label.metadata_label('{metadata}'")
-        assert result_index < metadata_index, relative
+        guide_index = group.index('info_tip.render(')
+        assert result_index < guide_index, relative
+        assert "variant='guide'" in group[guide_index:]
+        assert group.rstrip().endswith('}}'), relative

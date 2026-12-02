@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
@@ -22,7 +23,11 @@
         metrics_source_status,
         analytics_materialization,
         eyebrow='Resource Utilization',
-        title_accessory=table_label.metadata_label('Analysis Scope', size='compact')
+        title_accessory=info_tip.render('kubernetes-analytics-utilization-controls-guide',
+        'Utilization Controls Guide',
+        'Cluster and trend-window selection govern committed utilization evidence.',
+        items=['Query-ready Metrics Source is not proof that the worker snapshot is current.'],
+        placement='right', variant='guide')
         ) %}
         <div class="grid gap-4 sm:grid-cols-2">
             <label for="utilization-cluster-filter" class="block">

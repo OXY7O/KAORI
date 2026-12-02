@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "components/resource_lens_tabs.html" as resource_lens_tabs %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
@@ -39,7 +40,10 @@
                         <p class="text-xs font-semibold uppercase tracking-wide text-kaori-primary">Resource Footprint</p>
                         <div class="flex flex-wrap items-center gap-2">
                             <h3 class="mt-1 text-base font-semibold text-content-primary">Find the consumers that matter</h3>
-                            {{ table_label.metadata_label('Consumer Rankings', size='compact') }}
+                            {{ info_tip.render('kubernetes-analytics-top_consumers-rankings-guide',
+                                                        'Find the consumers that matter Guide',
+                                                        'Resource lenses are independent; compare ranked CPU, memory, pod, and PVC demand with the correct units.',
+                                                        placement='right', variant='guide') }}
                         </div>
                         <p class="mt-1 text-sm leading-6 text-content-secondary">Choose a resource below to inspect its largest consumers. Each resource keeps its own unit and denominator.</p>
                     </div>
@@ -177,7 +181,10 @@
                         <div class="min-w-0">
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="text-base font-semibold text-content-primary">Consumer Recommendations</h2>
-                                {{ table_label.metadata_label('Evidence-Based', size='compact') }}
+                                {{ info_tip.render('kubernetes-analytics-top_consumers-recommendations-guide',
+                                                                'Consumer Recommendations Guide',
+                                                                'Validate sustained demand, workload ownership, and resource configuration before resizing consumers.',
+                                                                placement='right', variant='guide') }}
                             </div>
                             <p class="mt-1 text-sm leading-6 text-content-secondary">Prioritized actions derived from request coverage, memory-limit policy, resource pressure, scope contribution, PVC utilization, and evidence completeness.</p>
                         </div>

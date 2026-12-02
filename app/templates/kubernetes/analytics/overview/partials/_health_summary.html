@@ -1,10 +1,19 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% import "components/section_intro.html" as section_intro %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "analytics/components/_controls_readiness.html" as shared_readiness %}
 {% import "analytics/components/_analysis_surfaces.html" as overview_surface %}
 {% set analytics_controls_guide %}
-    {{ table_label.metadata_label('Evidence Readiness', size='compact') }}
+    {{ info_tip.render('kubernetes-analytics-overview-controls-guide',
+        'Analytics Controls & Data Readiness Guide',
+        'Confirm analysis scope, live Metrics Source eligibility, and committed worker dataset freshness independently.',
+        items=[
+        'Cluster and Time Range control the selected analytical scope; changing either refreshes the Overview.',
+        'Metrics Source Query Ready confirms query eligibility, not that every committed worker dataset is current.',
+        'Review committed snapshot coverage and refresh warnings before drawing cross-domain conclusions.'
+        ],
+        placement='right', variant='guide') }}
 {% endset %}
 {% set snapshot = payload.snapshot_summary|default({}) %}
 {% set snapshot_tone = snapshot.tone|default('unknown') %}

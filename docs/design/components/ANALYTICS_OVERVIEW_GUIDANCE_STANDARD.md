@@ -187,11 +187,15 @@ brand icon geometry. Shared-role regression tests enforce this contract.
 
 ## Kubernetes Analytics title accessories (#5845)
 
-Title-level Guide buttons are superseded by compact, noninteractive metadata labels across the Overview and seven focused Kubernetes Analytics menus. Use existing view/signal counts or concise evidence categories, without duplicate labels or extra data requests. Preserve body interpretation callouts, evidence limitations and status indicators. This exception does not change the shared Guide component or other domains.
+Analysis headers across Overview and the seven focused Kubernetes Analytics
+menus use the canonical interactive `info_tip.render(..., variant='guide')`
+with contextual guidance. Replace static evidence-category accessories with
+the original Guide; retain meaningful view, signal and result counts.
 
-When a title row contains both an existing semantic status or result count and
-the metadata replacing the Guide, render the status/result first and the
-evidence metadata last (for example, Normal followed by Committed Snapshot).
-Keep single-accessory headers, detached scope/action groups, and unavailable
-state presentation unchanged. Apply this order to Overview and all focused
-Kubernetes Analytics menus; use the existing wrapping title layout.
+When a title row contains an existing status or result-count label, render
+that label first and the Guide last (for example, Normal followed by Guide).
+Retain workspace view counts and the health-signal count as metadata labels.
+Preserve detached scope/action groups, unavailable-state guidance, body
+interpretation, and responsive wrapping. This correction supersedes the
+earlier static evidence-category substitution in #5846 without altering
+shared Guide components or other domains.

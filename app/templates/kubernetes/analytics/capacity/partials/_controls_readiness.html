@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 <form id="capacity-filter"
@@ -20,7 +21,11 @@
         metrics_source_status,
         analytics_materialization,
         eyebrow='Capacity Analysis',
-        title_accessory=table_label.metadata_label('Analysis Scope', size='compact')
+        title_accessory=info_tip.render('kubernetes-analytics-capacity-controls-guide',
+        'Capacity Controls Guide',
+        'Cluster and selected time range govern worker allocatable headroom.',
+        items=['Confirm source reachability and worker snapshot freshness before scheduling capacity changes.'],
+        placement='right', variant='guide')
         ) %}
         <div class="grid gap-4 sm:grid-cols-2">
             <label for="capacity-cluster-filter" class="block">
