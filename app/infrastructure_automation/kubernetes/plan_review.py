@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
+from app.infrastructure_automation.kubernetes.inventory_document import network_intent_fingerprint
 from app.infrastructure_automation.kubernetes.inventory_receipt import plan_inventory_store_binding
 from app.infrastructure_automation.kubernetes.kubespray_preflight import (
     KUBESPRAY_COMMIT,
@@ -48,6 +49,7 @@ class KubesprayPlanReview:
     inventory_store_binding: str | None = None
     connection_id: int | None = None
     host_evidence_fingerprint: str | None = None
+    network_intent_fingerprint: str | None = None
 
     def committed_summary(self) -> dict[str, Any]:
         """Store no raw inventory, host names/IPs, SSH material or approval claims."""
@@ -56,6 +58,7 @@ class KubesprayPlanReview:
             'connection_id': self.connection_id,
             'inventory_store_binding': self.inventory_store_binding,
             'host_evidence_fingerprint': self.host_evidence_fingerprint,
+            'network_intent_fingerprint': self.network_intent_fingerprint,
             'status': self.status,
             'reason_code': self.reason_code,
             'plan_fingerprint': self.plan_fingerprint,
@@ -159,6 +162,11 @@ def build_kubespray_plan_review(
     if static.status != 'requires_provider_evidence' or not static.inventory_fingerprint:
         return KubesprayPlanReview('blocked', 'STATIC_TARGET_UNQUALIFIED')
 
+    try:
+        network_fingerprint = network_intent_fingerprint(facts['pod_cidr'], facts['service_cidr'])
+    except (KeyError, ValueError, TypeError):
+        return KubesprayPlanReview('blocked', 'NETWORK_INTENT_UNQUALIFIED')
+
     observed_at = host_preflight_job.completed_at
     if observed_at is None or observed_at.tzinfo is None:
         return KubesprayPlanReview('blocked', 'HOST_PREFLIGHT_EXPIRED')
@@ -191,6 +199,7 @@ def build_kubespray_plan_review(
         'inventory_fingerprint': static.inventory_fingerprint,
         'inventory_store_binding': inventory_binding,
         'host_evidence_fingerprint': host_evidence_fingerprint,
+        'network_intent_fingerprint': network_fingerprint,
         'host_registry_fingerprint': registry,
         'host_access_fingerprint': access,
         'host_preflight_job_public_id': host_preflight_job.public_id,
@@ -214,6 +223,7 @@ def build_kubespray_plan_review(
         inventory_store_binding=inventory_binding,
         connection_id=connection.id,
         host_evidence_fingerprint=host_evidence_fingerprint,
+        network_intent_fingerprint=network_fingerprint,
     )
 
 
