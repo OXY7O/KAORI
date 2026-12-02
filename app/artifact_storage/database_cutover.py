@@ -107,10 +107,16 @@ def _require_legacy_destination(domain: str, row: Any) -> None:
     style = config.get(f'{prefix}_S3_FORCE_PATH_STYLE', False)
     if type(style) is not bool or not endpoint.startswith('https://'):
         raise ValueError('Storage target is unqualified.')
-    if (row.endpoint_url, row.bucket, row.region, row.prefix, row.force_path_style) != (
-        endpoint, bucket, region, key_prefix, style,
-    ):
-        raise ValueError('Storage target differs from the deployment target.')
+    if row.endpoint_url != endpoint:
+        raise ValueError('Storage endpoint differs from the deployment target.')
+    if row.bucket != bucket:
+        raise ValueError('Storage bucket differs from the deployment target.')
+    if row.region != region:
+        raise ValueError('Storage region differs from the deployment target.')
+    if row.prefix != key_prefix:
+        raise ValueError('Storage prefix differs from the deployment target.')
+    if row.force_path_style != style:
+        raise ValueError('Storage addressing style differs from the deployment target.')
     if domain == 'archive':
         # All destination fields must be independently declared; no Report defaults.
         for suffix in ('ENDPOINT_URL', 'BUCKET', 'REGION', 'PREFIX', 'FORCE_PATH_STYLE'):
