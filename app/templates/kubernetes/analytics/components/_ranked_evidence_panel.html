@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {# Canonical committed Kubernetes ranking. The parent analytics workspace owns outer framing. #}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "components/progress_bar.html" as progress_bar %}
@@ -13,14 +14,18 @@
                     <i data-lucide="{{ panel.icon }}" class="h-4 w-4"></i>
                 </span>
                 <div class="min-w-0">
-                    <h3 id="ranked-evidence-{{ panel.key }}-title"
-                        class="text-sm font-semibold text-content-primary">{{ panel.title }}</h3>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 id="ranked-evidence-{{ panel.key }}-title"
+                            class="text-sm font-semibold text-content-primary">{{ panel.title }}</h3>
+                        {{ table_label.metadata_label(panel.rows|length ~ ' Ranked', size='compact') }}
+                        {{ info_tip.render('kubernetes-analytics-ranking-' ~ panel.key ~ '-guide',
+                        panel.title ~ ' Guide',
+                        'Review the ranked committed consumer records in the selected scope. Rank indicates contribution, not incident causation.',
+                        placement='right', variant='guide') }}
+                    </div>
                     <p class="mt-1 text-xs leading-5 text-content-muted">{{ panel.description }}</p>
                 </div>
             </div>
-            <span class="rounded-lg border border-outline-subtle bg-surface-hover px-3 py-1.5 text-xs font-medium tabular-nums text-content-secondary">
-                Top {{ panel.rows|length }} {{ 'consumer' if panel.rows|length == 1 else 'consumers' }}
-            </span>
         </header>
         {% if show_metrics %}
             <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2"

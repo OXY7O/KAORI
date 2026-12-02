@@ -62,7 +62,14 @@
                 <div class="flex min-w-0 items-start gap-3">
                     <span class="{{ analysis_surface.snapshot_header_icon_classes() }}"><i data-lucide="table-properties" class="h-4 w-4"></i></span>
                     <div class="min-w-0">
-                        <h3 class="text-base font-semibold text-content-primary">Consumer Records</h3>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h3 class="text-base font-semibold text-content-primary">Consumer Records</h3>
+                            {{ table_label.metadata_label((pagination.total_items ~ ' Records') if pagination.total_items is defined else 'Record Evidence', size='compact') }}
+                            {{ info_tip.render('kubernetes-analytics-consumer-records-guide',
+                                'Consumer Records Guide',
+                                'Inspect filtered committed consumption and configuration evidence; ranking does not establish causation.',
+                                placement='right', variant='guide') }}
+                        </div>
                         <p class="mt-1 text-sm leading-6 text-content-secondary">Inspect factual identity, consumption, scope contribution, request and limit boundaries, resource pressure, and recommended action.</p>
                     </div>
                 </div>
