@@ -467,7 +467,7 @@ def _verify_applied_report_storage(receipt: dict[str, Any]) -> bool:
 def recover_report_storage_task(self, *, job_execution_id: int | None = None) -> dict[str, Any]:
     """Apply one explicitly authorized, independently proven same-target migration."""
     from app.reports.storage.local_configuration import ReportLocalRelocationError
-    from app.reports.storage.recovery import apply_recovery, require_recovery_job
+    from app.reports.storage.recovery import RetainedReportQualificationRequired, apply_recovery, require_recovery_job
 
     task_id = str(self.request.id)
     job = require_recovery_job(job_execution_id, task_id)
@@ -475,6 +475,12 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     lifecycle.start(message='Verifying and applying the selected Report storage backend.')
     try:
         receipt = apply_recovery(job.id, task_id)
+    except RetainedReportQualificationRequired:
+        db.session.rollback()
+        logger.warning('Report transition rejected: original retained S3 estate requires qualification.')
+        lifecycle.fail('Original retained S3 reader requires qualification.',
+                       error_code='report_retained_s3_qualification_required')
+        raise ReportStorageVerificationIncomplete('Original retained S3 reader requires qualification.') from None
     except ReportLocalRelocationError as exc:
         db.session.rollback()
         logger.warning('Report Local relocation preflight rejected: %s', exc.code)
