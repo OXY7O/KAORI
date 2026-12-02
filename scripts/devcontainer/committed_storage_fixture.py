@@ -42,6 +42,7 @@ from app.reports.domain_policy import get_report_domain_policy, stage_report_dom
 from app.reports.storage.database_candidate import save_candidate as save_report_candidate
 from app.reports.storage.jobs import enqueue_report_storage_candidate_verification, enqueue_report_storage_verification
 from app.reports.storage.service import build_report_record_download_path
+from app.reports.storage.state import get_storage_config_fingerprint
 from scripts.devcontainer.report_database_fixture import (
     ROOT, clear_ambient_provider_environment, create_fixture_schema, mark, require,
 )
@@ -162,16 +163,59 @@ def _archive(backend, actor):
 
 
 def consumer_probe(report_ids, archive_ids):
+    selections = {domain: _active(domain) for domain in _DOMAINS}
+    # Exercise the canonical Archive verification consumer, including data and
+    # supplemental objects, instead of treating a manifest download as proof.
+    verified_archives = [
+        verify_archive_artifact(identity)['status'] == 'verified' for identity in archive_ids
+    ]
     return {
         'pid': os.getpid(),
-        'report_backend': _active('report').backend,
-        'archive_backend': _active('archive').backend,
+        'selections': {
+            domain: {'backend': selection.backend, 'revision': selection.revision, 'epoch': selection.epoch}
+            for domain, selection in selections.items()
+        },
+        'verified_archives': verified_archives,
         'reports': [hashlib.sha256(build_report_record_download_path(db.session.get(Report, i)).read_bytes()).hexdigest()
                     for i in report_ids],
         'archives': [hashlib.sha256(get_archive_download_path(i, kind='manifest')[1].read_bytes()).hexdigest()
                      for i in archive_ids],
         'domain_env_absent': not any(k.startswith(('REPORT_', 'ARCHIVE_', 'GENERATED_REPORT_')) for k in os.environ),
     }
+
+
+def _verify_worker_convergence(app, inputs, actor, reports, archives, backend):
+    selections = {}
+    for domain in _DOMAINS:
+        selection = _active(domain)
+        require(selection.backend == backend)
+        selections[domain] = {'backend': backend, 'revision': selection.revision, 'epoch': selection.epoch}
+    fingerprint = get_storage_config_fingerprint(backend)
+    celery = configure_celery(app)
+    with workers(celery, inputs, 'fixture-committed', '', ('maintenance', 'reports')):
+        result = enqueue_report_storage_verification(requested_by_user_id=actor)
+        require(result.created and result.job is not None)
+        proof = celery.AsyncResult(result.job.celery_task_id).get(timeout=90)
+        require(all(proof.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')))
+        require((proof.get('readiness') or {}).get('config_fingerprint') == fingerprint)
+        pids = set()
+        for queue in ('maintenance', 'reports'):
+            evidence = celery.send_task(
+                'kaori.disposable.committed_storage_probe',
+                args=[[i for i, _ in reports], [i for i, _ in archives]], queue=queue,
+            ).get(timeout=90)
+            require(evidence['domain_env_absent'] is True)
+            require(evidence['selections'] == selections)
+            require(evidence['reports'] == [digest for _, digest in reports])
+            require(evidence['archives'] == [digest for _, digest in archives])
+            require(evidence['verified_archives'] == [True] * len(archives))
+            pids.add(evidence['pid'])
+        require(len(pids) == 2)
+    db.session.remove()
+    for domain in _DOMAINS:
+        selection = _active(domain)
+        require({'backend': selection.backend, 'revision': selection.revision, 'epoch': selection.epoch}
+                == selections[domain])
 
 
 def main():
@@ -258,6 +302,9 @@ def main():
             reports.append(_publish_report('local'))
             archives.append(_archive('local', actor))
             mark(stage)
+            stage = 'ENV_FREE_LOCAL_WORKER_CONVERGENCE'
+            _verify_worker_convergence(ctx.app, inputs, actor, reports, archives, 'local')
+            mark(stage)
             stage = 'COMMITTED_S3_REPORT_ARCHIVE_READBACK'
             for domain in _DOMAINS:
                 _switch(domain, 's3', revisions[domain], actor)
@@ -270,6 +317,9 @@ def main():
             evidence = consumer_probe([i for i, _ in reports], [i for i, _ in archives])
             require(evidence['reports'] == expected_reports and evidence['archives'] == expected_archives)
             mark(stage)
+            stage = 'ENV_FREE_S3_WORKER_CONVERGENCE'
+            _verify_worker_convergence(ctx.app, inputs, actor, reports, archives, 's3')
+            mark(stage)
             stage = 'COMMITTED_ROLLBACK'
             for domain in _DOMAINS:
                 _rollback(domain, actor)
@@ -277,23 +327,7 @@ def main():
             archives.append(_archive('local', actor))
             mark(stage)
             stage = 'ENV_FREE_WORKER_CONVERGENCE'
-            celery = configure_celery(ctx.app)
-            with workers(celery, inputs, 'fixture-committed', '', ('maintenance', 'reports')):
-                result = enqueue_report_storage_verification(requested_by_user_id=actor)
-                require(result.created and result.job is not None)
-                require(celery.AsyncResult(result.job.celery_task_id).get(timeout=90).get('verified') is True)
-                pids = set()
-                for queue in ('maintenance', 'reports'):
-                    evidence = celery.send_task(
-                        'kaori.disposable.committed_storage_probe',
-                        args=[[i for i, _ in reports], [i for i, _ in archives]], queue=queue,
-                    ).get(timeout=90)
-                    require(evidence['domain_env_absent'] is True)
-                    require(evidence['report_backend'] == evidence['archive_backend'] == 'local')
-                    require(evidence['reports'] == [digest for _, digest in reports])
-                    require(evidence['archives'] == [digest for _, digest in archives])
-                    pids.add(evidence['pid'])
-                require(len(pids) == 2)
+            _verify_worker_convergence(ctx.app, inputs, actor, reports, archives, 'local')
             mark(stage)
             stage = 'COMMITTED_DOMAIN_POLICY'
             policy = get_report_domain_policy()
