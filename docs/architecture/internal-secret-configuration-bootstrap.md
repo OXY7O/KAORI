@@ -1331,3 +1331,13 @@ durable fence. This is defense in depth for the existing drained-deployment
 contract, not a broker drain, a producer freeze or an operator admission
 receipt. Explicit recovery of an interrupted fence remains independently
 qualified and is not silently changed into automatic activation.
+
+The disposable matrix also persists a fixture-only queued JobExecution to
+prove that an idle advisory lock does not authorize a transition with a
+non-quiescent job estate. Preparation must deny without changing active
+authority; selection must deny while preserving the exact drain. For each
+domain a fixture-only timestamp injection expires its persisted target
+receipt: selection must reject that exact stale-proof error, and explicit
+renewal must retain the same target and estate fingerprints. The additional
+`STALE_STORAGE_PROOF_AND_ACTIVE_ESTATE_DENIED` marker is mandatory; real
+provider fault injection and scheduler/producer freeze remain separate.
