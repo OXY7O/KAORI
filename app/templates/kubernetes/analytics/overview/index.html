@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {% extends "layouts/app.html" %}
 {% import "components/content_tabs.html" as content_tabs %}
 {% import "components/section_intro.html" as section_intro %}
@@ -52,6 +53,15 @@
                                     <div class="flex flex-wrap items-center gap-2">
                                         <h2 class="text-base font-semibold text-content-primary">Analytics Overview Workspace</h2>
                                         {{ table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact') }}
+                                        {{ info_tip.render('kubernetes-analytics-overview-workspace-guide',
+                                                                                'Kubernetes Analytics Overview Guide',
+                                                                                'Switch between committed operational snapshots without implying live provider reads.',
+                                                                                items=[
+                                                                                'Usage, Capacity, Workload, Storage, and Consumers expose source-qualified resource and governance evidence.',
+                                                                                'Forecast and Alerts qualify trend risk and alert pressure; missing worker datasets remain unavailable.',
+                                                                                'Actions and Guidance provide committed recommendations for explicit operator review, not automatic remediation.'
+                                                                                ],
+                                                                                placement='right', variant='guide') }}
                                     </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Open one operational domain at a time. KAORI loads its committed snapshot only when the tab is first activated.</p>
                                 </div>

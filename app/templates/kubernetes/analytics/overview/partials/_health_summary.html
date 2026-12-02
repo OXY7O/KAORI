@@ -117,6 +117,15 @@
                         <div class="flex flex-wrap items-center gap-2">
                             <h2 class="text-base font-semibold text-content-primary">Operational Health Summary</h2>
                             {{ table_label.metadata_label(health_signals|length ~ ' Health Signals', size='compact') }}
+                            {{ info_tip.render('kubernetes-analytics-overview-health-guide',
+                                                        'Operational Health Summary Guide',
+                                                        'Read the six committed operational signals together, while preserving evidence and source freshness limits.',
+                                                        items=[
+                                                        'Cluster health, resource pressure, capacity risk, active alerts, forecast risk, and top-risk Namespace are distinct signals.',
+                                                        'Warning or Critical posture requires source verification and scoped operational review.',
+                                                        'Unknown or incomplete snapshots must never be interpreted as healthy zero values.'
+                                                        ],
+                                                        placement='right', variant='guide') }}
                         </div>
                         <p class="mt-1 text-xs leading-5 text-content-secondary">Current cluster, resource, capacity, alert, forecast, and namespace risk posture.</p>
                     </div>
