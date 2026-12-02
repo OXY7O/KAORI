@@ -58,3 +58,7 @@ Manual and scheduled paths use the same execution boundary:
 6. Persist terminal Activity Audit and Notification Deck evidence.
 
 The Generate Report page therefore creates and queues generation in one submission. It does not require a second Generate action from Generated Reports.
+
+### Publication revision dispatch (#5914)
+
+Regeneration of a published artifact is a new Report record in the same logical series, a fresh canonical job and fresh requested evidence window. The previous Report record, execution reference and artifact binding are not replaced. An unpublished failed request may retry on its own record. Both canonical enqueue and worker reject in-place replacement of a published locator. Requested-window evidence is not proof that every collector honored that window; #5915 qualifies the actual collector boundary.
