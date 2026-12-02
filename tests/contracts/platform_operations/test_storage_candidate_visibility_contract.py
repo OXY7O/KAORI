@@ -53,6 +53,9 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
 def _storage_form_environment():
     return Environment(loader=DictLoader({
         'form': SHARED.read_text(),
+        'reports/storage/_configuration_rejection.html': (
+            ROOT / 'app/templates/reports/storage/_configuration_rejection.html'
+        ).read_text(),
         'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}{% macro select_classes() %}{% endmacro %}',
         'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
         'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
@@ -657,3 +660,60 @@ def test_degraded_storage_htmx_selection_preserves_fragment_identity():
     script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
     assert "[data-storage-configuration-choice][hx-get]" in script
     assert "window.htmx?.trigger(choice, 'htmx:abort')" in script
+
+
+@pytest.mark.parametrize('style, expected', [(None, 'true'), (True, 'true'), (False, 'false')])
+def test_simple_s3_form_defaults_path_style_without_overriding_saved_style(style, expected):
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    candidate = {'revision': '', 'status': 'Not configured'}
+    if style is not None:
+        candidate['force_path_style'] = style
+    html = env.get_template('form').render(
+        database_candidate=candidate, candidate_editable=True, candidate_title_id='candidate',
+        candidate_simple_flow=True, candidate_active_backend='local', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
+    )
+    assert f'<option value="{expected}" selected>' in html
+    assert 'hx-post="/save"' in html
+    assert 'hx-target="#candidate-feedback"' in html
+    assert 'id="candidate-feedback"' in html
+    assert 'data-report-s3-configuration-submit' in html
+
+
+@pytest.mark.parametrize('reason, expected', [
+    ('Storage addressing style differs from the deployment target.', 'Addressing Style differs'),
+    ('Storage bucket differs from the deployment target.', 'Bucket differs'),
+    ('Storage endpoint is outside approved outbound origins.', 'approved outbound origin'),
+    ('Archive and Report targets must be independent.', 'separate buckets'),
+    ('synthetic-private-value', 'could not be qualified'),
+])
+def test_s3_target_rejection_uses_allowlisted_public_reason(reason, expected):
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
+                  and node.name == '_configuration_submit_failure')
+    logger = Mock()
+    namespace = {'logger': logger, **{name: type(name, (RuntimeError,), {}) for name in (
+        'JobWorkerUnavailable', 'JobQuotaExceeded', 'StorageJobDispatchDeferred',
+    )}}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
+    message = namespace['_configuration_submit_failure']('candidate_target', ValueError(reason))
+    assert expected in message
+    assert 'synthetic-private-value' not in message
+    assert reason not in repr(logger.warning.call_args)
+
+
+def test_s3_precommit_rejection_swaps_feedback_without_echoing_form():
+    source = (ROOT / 'app/reports/storage/routes.py').read_text()
+    helper = source.split('def _configure_development_s3()', 1)[1].split('def _candidate_actor', 1)[0]
+    assert "stage = 'candidate_save'" in helper
+    assert "stage = 'candidate_target'" in helper
+    assert "if partial_feedback and stage not in {'audit', 'dispatch'}:" in helper
+    assert "'reports/storage/_configuration_rejection.html', configuration_failure_message=message" in helper
+    assert "'HX-Redirect': destination" in helper
+    script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    assert "[data-report-s3-configuration-submit].htmx-request" in script
+    assert "form.querySelectorAll('input[type=\"password\"]')" in script
