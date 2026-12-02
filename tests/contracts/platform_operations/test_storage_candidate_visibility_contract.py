@@ -495,5 +495,19 @@ def test_report_storage_terminal_result_requires_committed_evidence(status, summ
                   and node.name == '_configuration_result')
     namespace = {'JobExecution': object}
     exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
-    result = namespace['_configuration_result'](SimpleNamespace(status=status, result_summary_json=summary))
+    result = namespace['_configuration_result'](SimpleNamespace(status=status, result_summary_json=summary, error_code=None))
     assert result['state'] == expected
+
+
+def test_report_storage_capacity_feedback_uses_bounded_job_code():
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
+                  and node.name == '_configuration_result')
+    namespace = {'JobExecution': object}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
+    result = namespace['_configuration_result'](SimpleNamespace(
+        status='failed', result_summary_json={}, error_code='report_local_relocation_capacity',
+        error_message='synthetic-private-value',
+    ))
+    assert 'insufficient free space' in result['message']
+    assert 'synthetic-private-value' not in repr(result)
