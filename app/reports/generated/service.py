@@ -225,6 +225,9 @@ def get_report_detail_payload(
         active_generation_report_ids=_get_active_report_generation_ids([report]),
     )
     artifact_access = report_detail['artifact_access']
+    from app.reports.storage.historical_recovery import presentation as historical_recovery_presentation
+
+    reconnect = historical_recovery_presentation(report) if getattr(report, 'storage_disconnect', None) else {}
     job = db.session.get(JobExecution, report.job_execution_id) if report.job_execution_id else None
     job_execution = present_job_execution(job) if job else None
     should_poll = report.status in PENDING_STATUSES or bool(job_execution and job_execution['is_active'])
@@ -234,6 +237,7 @@ def get_report_detail_payload(
         'page_subtitle': 'Review report request metadata, selected sections, lifecycle status, retained artifact evidence, and export readiness from one record.',
         'report': report_detail,
         'job_execution': job_execution,
+        'historical_reconnect': reconnect,
         'artifact_access_notice': get_report_artifact_access_notice(
             report,
             artifact_access,
