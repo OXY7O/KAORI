@@ -107,3 +107,27 @@ def test_legacy_record_does_not_invent_revision_history(source_report):
     assert revisions.revision_history(source) == {}
     session.scalar.assert_not_called()
     session.scalars.assert_not_called()
+
+
+def test_history_projects_only_metadata_for_selected_page(source_report, monkeypatch):
+    source, session = source_report
+    source.revision_series = 'a' * 32
+    newer = SimpleNamespace(
+        id=12, revision_number=2, status='failed', storage_disconnect=None, file_path=None, created_at=None,
+    )
+    older = SimpleNamespace(
+        id=11, revision_number=1, status='ready', storage_disconnect=None,
+        file_path=source.file_path, created_at=None,
+    )
+    session.scalar.side_effect = [12]
+    pagination = Mock(return_value=([newer, older], {'page': 1, 'total_items': 2, 'per_page': 5}))
+    monkeypatch.setattr(revisions, 'paginate_select', pagination)
+    result = revisions.revision_history(source, page=1)
+    assert result['latest_id'] == 12
+    assert result['items'][0]['is_latest']
+    assert result['items'][0]['status'] == 'Failed'
+    assert not result['items'][0]['has_reference']
+    assert result['items'][1]['is_viewing']
+    assert result['items'][1]['has_reference']
+    assert 'file_path' not in result['items'][1]
+    assert pagination.call_args.kwargs['allowed_per_page'] == (5,)
