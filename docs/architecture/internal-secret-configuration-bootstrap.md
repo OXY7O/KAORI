@@ -1356,3 +1356,12 @@ broker publication. Other job types retain their existing dispatcher behavior.
 This closes the cooperating canonical producer race, but does not prove
 external producer shutdown, existing broker drain, delivery convergence or
 live activation admission.
+
+Report schedule occurrences now acquire the shared producer guard before
+creating the run or changing its next due time, and keep it through dispatch
+and final association. A transition admission denial skips scheduled
+occurrences without advancing their due time and rejects a manual request.
+Scheduled Data Lifecycle dispatch reports a bounded transition deferral
+without emitting a retention failure or recording a dispatched occurrence.
+Only failure while acquiring ownership is classified as a pre-publication
+deferral; an uncertain release after a job was committed remains an error.
