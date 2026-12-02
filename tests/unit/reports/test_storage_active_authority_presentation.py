@@ -7,7 +7,8 @@ from flask import Flask
 
 from app.artifact_storage import database_cutover, local_profile, runtime_lock
 from app.artifact_storage.runtime_state import RuntimeSelection
-from app.reports.storage import health
+from app.reports.export.service import get_report_staging_dir
+from app.reports.storage import health, state
 
 
 def test_committed_s3_presentation_never_reads_legacy_target(monkeypatch):
@@ -78,4 +79,39 @@ def test_committed_scratch_paths_ignore_domain_env(monkeypatch, tmp_path, backen
     ))
     with app.app_context():
         assert health.get_render_staging_path() == tmp_path / 'report-render-staging'
+        assert get_report_staging_dir() == tmp_path / 'report-render-staging'
         assert health.get_download_cache_path() == tmp_path / 'committed-artifact-cache'
+
+
+def test_legacy_report_render_path_preserved(monkeypatch, tmp_path):
+    app = Flask(__name__, instance_path=str(tmp_path))
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('legacy', None, None, 0),
+    ))
+    with app.app_context():
+        assert get_report_staging_dir() == tmp_path / 'report-render-staging'
+        app.config['REPORT_RENDER_STAGING_DIR'] = str(tmp_path / 'legacy')
+        assert get_report_staging_dir() == tmp_path / 'legacy'
+
+
+@pytest.mark.parametrize('backend,revision', [('local', None), ('s3', 'revision')])
+def test_committed_readiness_expiry_ignores_legacy_env(monkeypatch, backend, revision):
+    app = Flask(__name__)
+    app.config.update(REPORT_STORAGE_HEALTH_STALE_SECONDS=3600, REPORT_STORAGE_HEALTH_STATE_TTL_SECONDS=86400)
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('committed', backend, revision, 4, 'digest'),
+    ))
+    with app.app_context():
+        assert state._stale_after_seconds() == 120
+        assert state._state_ttl_seconds() == 600
+
+
+def test_legacy_readiness_expiry_preserves_config(monkeypatch):
+    app = Flask(__name__)
+    app.config.update(REPORT_STORAGE_HEALTH_STALE_SECONDS=180, REPORT_STORAGE_HEALTH_STATE_TTL_SECONDS=900)
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('legacy', None, None, 0),
+    ))
+    with app.app_context():
+        assert state._stale_after_seconds() == 180
+        assert state._state_ttl_seconds() == 900
