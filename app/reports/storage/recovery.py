@@ -131,6 +131,11 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                     db.session.commit()
                     return receipt
             retained_revision = None
+            retained_read_only = False
+            original_reader_revision = payload.get('retained_reader_revision')
+            if original_reader_revision is not None and (source != 'legacy' or backend != 's3'
+                    or not isinstance(original_reader_revision, str)):
+                raise RetainedReportQualificationRequired('Original Report reader request is unqualified.')
             local = []
             if backend == 's3' or source == 'legacy':
                 candidate = latest_candidate(ReportStorageCandidate, lock=True)
@@ -154,12 +159,26 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 if source == 'legacy':
                     local = _report_inventory('', 'local')
                     if _report_inventory(''):
-                        if candidate is None or not matches_legacy_report_destination(candidate):
-                            raise RetainedReportQualificationRequired(
-                                'Qualify the original retained S3 reports before activating a new destination.',
-                            )
-                        retained_revision = candidate.revision
-                        _references(retained_revision)
+                        if original_reader_revision is not None:
+                            from app.reports.storage.legacy_reader import verify_original_reader
+
+                            try:
+                                verify_original_reader(original_reader_revision)
+                            except Exception as exc:
+                                raise RetainedReportQualificationRequired(
+                                    'Original Report reader could not qualify all retained objects.',
+                                ) from exc
+                            retained_revision = original_reader_revision
+                            retained_read_only = True
+                        else:
+                            if candidate is None or not matches_legacy_report_destination(candidate):
+                                raise RetainedReportQualificationRequired(
+                                    'Qualify the original retained S3 reports before activating a new destination.',
+                                )
+                            retained_revision = candidate.revision
+                            _references(retained_revision)
+                    elif original_reader_revision is not None:
+                        raise RetainedReportQualificationRequired('Original Report estate changed before activation.')
             token, _ = stage_transition_intent(
                 'report', backend=backend, revision=revision if backend == 's3' else None,
                 expected_epoch=epoch, actor_id=actor.id, expected_source=source,
@@ -180,7 +199,8 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 stage_initial_artifact_bindings(
                     'report', transition_id=token, expected_epoch=epoch + 1,
                     retained_s3_revision=retained_revision, actor_id=actor.id,
-                    development_same_target=retained_revision is not None,
+                    development_same_target=retained_revision is not None and not retained_read_only,
+                    **({'development_retained_reader': True} if retained_read_only else {}),
                 )
                 db.session.flush()
             stage_requested_target_readiness(
