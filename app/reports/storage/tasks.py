@@ -151,6 +151,13 @@ def _record_storage_verification_completion(
 def refresh_report_storage_readiness_task() -> dict[str, Any]:
     """Refresh the shared report-storage readiness snapshot from a worker."""
 
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source == 'committed':
+        from app.artifact_storage.active_readiness import renew_committed_report_readiness
+
+        return renew_committed_report_readiness()
     return refresh_report_storage_readiness(source='periodic')
 
 

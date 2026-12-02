@@ -1,7 +1,7 @@
 # Shared server candidate checkpoint/recovery actions (#5659).
 # Loaded only by native-lifecycle.sh after target preflight and lock.
 checkpoint_manifest=(kaori.dump openbao.dump instance.tar source-project source-sha app-image
-  provider-image postgres-image redis-image cluster-id startup-versions app-config.sha256 checkpoint-format)
+  provider-image postgres-image redis-image cluster-id startup-versions app-config.sha256 checkpoint-format archive-recovery-catalog.json)
 private_checkpoint_file() {
   [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&
      "$(stat -c %a "$1")" = 600 ]] || fail 'checkpoint file is incomplete or not private'
@@ -77,11 +77,13 @@ capture_native_checkpoint() {
   printf '%s\n' "$cluster" > "$checkpoint/cluster-id"
   printf '%s\n' "${refs[@]}" > "$checkpoint/startup-versions"
   sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1 > "$checkpoint/app-config.sha256"
-  printf '%s\n' native-server-v1 > "$checkpoint/checkpoint-format"
+  printf '%s\n' native-server-v2 > "$checkpoint/checkpoint-format"
   "${compose[@]}" exec -T postgres sh -ec 'pg_dump -U "$POSTGRES_USER" -d kaori --format=custom --no-owner --no-acl' > "$checkpoint/kaori.dump"
   "${compose[@]}" exec -T postgres sh -ec 'pg_dump -U "$POSTGRES_USER" -d kaori_secret_store --format=custom --data-only --table=public.openbao_kv_store --no-owner --no-acl' > "$checkpoint/openbao.dump"
   "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/kaori.dump" >/dev/null
   "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/openbao.dump" >/dev/null
+  # Independent catalog: retain only non-secret exact object evidence, no runtime credential columns.
+  query_db kaori "SELECT json_build_object('schema_version', 1, 'archives', COALESCE(json_agg(json_build_object('id', id, 'domain', domain, 'backend', storage_backend, 'binding', storage_binding, 'locator', metadata_json->'storage_locator', 'data_key', data_object_key, 'data_size', size_bytes, 'data_checksum', checksum_sha256, 'manifest_key', manifest_object_key, 'manifest_size', manifest_size_bytes, 'manifest_checksum', manifest_checksum_sha256, 'supplements', COALESCE(metadata_json->'supplemental_artifacts', '[]'::json)) ORDER BY id), '[]'::json)) FROM archive_artifacts WHERE status IN ('ready','cleanup_partial') AND verified_at IS NOT NULL AND purged_at IS NULL AND metadata_json->>'retained_purge_v1' IS NULL" > "$checkpoint/archive-recovery-catalog.json"
   instance_archive > "$checkpoint/instance.tar"
   validate_instance_archive "$checkpoint/instance.tar"
   assert_no_writers
@@ -105,7 +107,7 @@ validate_native_checkpoint() {
   [[ "$(find "$checkpoint" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = "$((${#checkpoint_manifest[@]}+1))" ]] ||
     fail 'unexpected checkpoint files'
   (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" | cmp -s - SHA256SUMS) || fail 'checkpoint checksum mismatch'
-  [[ "$(cat "$checkpoint/checkpoint-format")" = native-server-v1 &&
+  [[ "$(cat "$checkpoint/checkpoint-format")" = native-server-v2 &&
      "$(cat "$checkpoint/source-sha")" = "$sha" && "$(cat "$checkpoint/app-image")" = "$image" &&
      "$(cat "$checkpoint/provider-image")" = "$KAORI_SECRET_STORE_IMAGE" &&
      "$(cat "$checkpoint/postgres-image")" = "$KAORI_POSTGRES_IMAGE" &&

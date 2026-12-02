@@ -81,7 +81,7 @@ def committed_report_status(
         status = get_shared_report_storage_status(backend_name)
         if (
             status is not None and status.get('config_fingerprint') == fingerprint
-            and status.get('source') == 'manual_verification'
+            and status.get('source') in {'manual_verification', 'periodic'}
             and status.get('readback_verified') is True
             and status.get('cleanup_confirmed') is True
             and status.get('write_available') is True
@@ -110,7 +110,7 @@ def _open_probe(selection: RuntimeSelection, cache_root: Path) -> Iterator[Artif
             yield storage
 
 
-def verify_committed_report_readiness(*, publish_readiness: bool = True) -> dict[str, Any]:
+def verify_committed_report_readiness(*, publish_readiness: bool = True, source: str = 'manual_verification') -> dict[str, Any]:
     """Reuse strong Report verification and existing shared evidence publication."""
     from app.reports.storage.service import verify_report_storage_backend
     from app.reports.storage.state import (
@@ -118,6 +118,8 @@ def verify_committed_report_readiness(*, publish_readiness: bool = True) -> dict
         require_published_report_storage_status,
     )
 
+    if source not in {'manual_verification', 'periodic'}:
+        raise ValueError('Committed readiness source is unqualified.')
     selection = runtime_selection('report')
     backend, _, _ = _profile('report', selection)
     fingerprint = committed_fingerprint('report', selection, backend)
@@ -136,9 +138,9 @@ def verify_committed_report_readiness(*, publish_readiness: bool = True) -> dict
                 **_status(backend, True), 'readback_verified': True, 'cleanup_confirmed': True,
             }
             readiness = publish_shared_report_storage_status(
-                status, source='manual_verification', expected_fingerprint=fingerprint,
+                status, source=source, expected_fingerprint=fingerprint,
             )
-            require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
+            require_published_report_storage_status(readiness, expected_fingerprint=fingerprint, expected_source=source)
             return {**result, 'readiness': readiness}
         return result
     except Exception:
@@ -147,3 +149,24 @@ def verify_committed_report_readiness(*, publish_readiness: bool = True) -> dict
                 _status(backend, False), source='manual_verification_failure', expected_fingerprint=fingerprint,
             )
         raise
+
+
+def renew_committed_report_readiness() -> dict[str, Any]:
+    """Canonical worker-only renewal; an absent or failed proof needs manual recovery."""
+    from app.artifact_storage.runtime_lock import storage_runtime_lock
+    from app.reports.storage.state import get_shared_report_storage_status
+
+    with storage_runtime_lock('report'):
+        selection = runtime_selection('report')
+        backend, _, _ = _profile('report', selection)
+        fingerprint = committed_fingerprint('report', selection, backend)
+        previous = get_shared_report_storage_status(backend, allow_stale=True)
+        if (
+            previous is None or previous.get('config_fingerprint') != fingerprint
+            or previous.get('source') not in {'manual_verification', 'periodic'}
+            or previous.get('write_available') is not True or previous.get('readback_verified') is not True
+            or previous.get('cleanup_confirmed') is not True
+        ):
+            return _status(backend, False)
+        # The existing worker monitor owns this probe; no web request writes.
+        return verify_committed_report_readiness(source='periodic')['readiness']
