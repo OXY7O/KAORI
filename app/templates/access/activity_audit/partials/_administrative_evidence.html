@@ -3,6 +3,7 @@
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/loading_bar.html" as loading_bar %}
+{% set audit_sync = '#activity-audit-records:replace' if embedded|default(false) else 'closest section:replace' %}
 <section id="activity-administrative-evidence"
          class="{{ '' if embedded|default(false) else table_ui.block_classes(allow_overflow=true) }}"
          data-activity-evidence-source="administrative-audit-events">
@@ -46,7 +47,7 @@
                     select='#activity-administrative-evidence',
                     indicator='#administrative-activity-loading',
                     push_url='true',
-                    sync='closest section:replace',
+                    sync=audit_sync,
                     marker='activity-administrative-evidence'
                     ) }}
                 {% endif %}
@@ -65,7 +66,7 @@
             form_id='administrative-evidence-filter-form',
             aria_label='Administrative source filters',
             page_param='admin_page',
-            per_page_param='admin_per_page'
+            per_page_param='admin_per_page', sync=audit_sync
             ) %}
             <input type="hidden" name="view" value="administrative">
             <div class="min-w-0 sm:min-w-80">
@@ -213,5 +214,5 @@
         rows_aria_label='Administrative Events per page',
         control_name='administrative-evidence',
         page_param='admin_page',
-        per_page_param='admin_per_page', noscript_submit=true) }}
+        per_page_param='admin_per_page', noscript_submit=true, sync=audit_sync) }}
 </section>
