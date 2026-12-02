@@ -44,6 +44,17 @@ def _connection() -> SimpleNamespace:
             'ansible_core_version': ANSIBLE_CORE_VERSION,
             'ansible_runner_version': ANSIBLE_RUNNER_VERSION,
             'kubespray_release': KUBESPRAY_RELEASE,
+            'local_inventory_store_receipt': {
+                'schema_version': 1, 'version': 1, 'execution_authorized': False,
+                'provider_id': 22, 'provider_key': 'openbao',
+                'provider_origin_sha256': 'e' * 64,
+                'cluster_id': '123e4567-e89b-42d3-a456-426614174000', 'mount': 'approved-kv',
+                'fingerprint': 'd' * 64, 'source_repository': REPOSITORY,
+                'source_sha': SOURCE_CANDIDATE_SHA, 'host_registry_fingerprint': 'b' * 64,
+                'pod_cidr': '10.233.0.0/18', 'service_cidr': '10.233.64.0/18',
+                'observed_at': (_NOW - timedelta(minutes=5)).isoformat(),
+                'ansible_inventory_parser': 'verified', 'ansible_core_version': ANSIBLE_CORE_VERSION,
+            },
             'source_validation': {
                 'status': 'source_checked',
                 'repository': REPOSITORY,
@@ -128,6 +139,10 @@ def test_plan_result_is_deterministic_review_only_and_excludes_raw_inventory() -
     assert first.host_preflight_job_public_id == job.public_id
     summary = first.committed_summary()
     assert summary['schema_version'] == 1
+    assert summary['connection_id'] == connection.id
+    assert summary['inventory_store_binding'] == first.inventory_store_binding
+    assert first.inventory_store_binding and len(first.inventory_store_binding) == 64
+    assert 'approved-kv' not in repr(summary)
     assert summary['host_registry_fingerprint'] == 'b' * 64
     assert summary['host_access_fingerprint'] == 'c' * 64
     assert summary['execution_environment_digest'] == 'sha256:' + 'a' * 64
@@ -209,9 +224,40 @@ def test_plan_requires_current_attested_binding_fingerprints(field):
     connection, job = _connection(), _job()
     first = build_kubespray_plan_review(connection, job, now=_NOW)
     job.result_summary_json[field] = 'f' * 64
+    if field == 'host_registry_fingerprint':
+        connection.metadata_json['local_inventory_store_receipt'][field] = 'f' * 64
     updated = build_kubespray_plan_review(connection, job, now=_NOW)
     assert updated.plan_fingerprint != first.plan_fingerprint
     job.result_summary_json.pop(field)
     assert build_kubespray_plan_review(connection, job, now=_NOW).status == 'blocked'
     job.result_summary_json[field] = 'not-a-digest'
+    assert build_kubespray_plan_review(connection, job, now=_NOW).status == 'blocked'
+
+@pytest.mark.parametrize('change', [
+    {'ansible_inventory_parser': 'not_checked'},
+    {'pod_cidr': '10.240.0.0/16'},
+    {'service_cidr': '10.241.0.0/16'},
+    {'host_registry_fingerprint': '0' * 64},
+    {'source_sha': '0' * 40},
+    {'version': 2},
+    {'execution_authorized': True},
+])
+def test_unqualified_provider_inventory_blocks_plan(change):
+    connection, job = _connection(), _job()
+    connection.metadata_json['local_inventory_store_receipt'].update(change)
+    assert build_kubespray_plan_review(connection, job, now=_NOW).reason_code == 'PROVIDER_INVENTORY_UNQUALIFIED'
+
+
+def test_provider_inventory_binding_changes_plan_and_dispatch_fingerprint():
+    connection, job = _connection(), _job()
+    original = build_kubespray_plan_review(connection, job, now=_NOW)
+    receipt = connection.metadata_json['local_inventory_store_receipt']
+    receipt['observed_at'] = _NOW.isoformat()
+    assert build_kubespray_plan_review(connection, job, now=_NOW) == original
+    receipt['fingerprint'] = '1' * 64
+    changed = build_kubespray_plan_review(connection, job, now=_NOW)
+    assert changed.inventory_store_binding != original.inventory_store_binding
+    assert changed.plan_fingerprint != original.plan_fingerprint
+    assert changed.dispatch_parameters() != original.dispatch_parameters()
+    del connection.metadata_json['local_inventory_store_receipt']
     assert build_kubespray_plan_review(connection, job, now=_NOW).status == 'blocked'
