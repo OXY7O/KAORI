@@ -96,7 +96,9 @@
         const content = document.getElementById(target.id)
         const dialog = content?.closest('dialog[data-storage-configuration-dialog]')
         if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return
-        content.querySelector('[data-storage-configuration-choice][aria-current="true"]')?.focus?.({ preventScroll: true })
+        content
+            .querySelector('[data-storage-configuration-choice][aria-current="true"]')
+            ?.focus?.({ preventScroll: true })
         window.renderKaoriIcons?.()
     })
 
