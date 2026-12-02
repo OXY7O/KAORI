@@ -41,6 +41,7 @@ COMMITTED_MARKERS = (
     'STALE_STORAGE_PROOF_AND_ACTIVE_ESTATE_DENIED',
     'RETAINED_LOCAL_READBACK', 'ENV_FREE_S3_WORKER_CONVERGENCE', 'COMMITTED_ROLLBACK',
     'ENV_FREE_WORKER_CONVERGENCE', 'CANONICAL_REPORT_GENERATION_DOWNLOAD', 'COMMITTED_DOMAIN_POLICY',
+    'INDEPENDENT_CREDENTIAL_ROTATION_AND_REPIN', 'ROTATED_CREDENTIAL_ROLLBACK',
     'COMMITTED_STORAGE_FIXTURE',
 )
 
@@ -104,6 +105,39 @@ def await_ready(args):
         time.sleep(1)
 
 
+def provision_fixture_identities(mc, ca, inputs):
+    """Provision separate scoped writers only on the two disposable providers."""
+    config = '/tmp/mc'
+    checked(['docker', 'exec', mc, 'mkdir', '-p', config + '/certs/CAs'])
+    checked(['docker', 'exec', '-i', mc, '/bin/sh', '-ec', 'umask 077; cat > "$1"',
+             'fixture', config + '/certs/CAs/fixture.crt'], data=ca.read_bytes())
+    command = ['docker', 'exec', mc, 'mc', '--config-dir', config]
+    for domain, endpoint, bucket, prefix, access, secret in (
+        ('report', 'https://fixture-s3:9000', 'fixture-reports', 'reports',
+         inputs['access_key'], inputs['secret_key']),
+        ('archive', 'https://fixture-archive-s3:9000', 'fixture-archives', 'archives',
+         inputs['archive_access_key'], inputs['archive_secret_key']),
+    ):
+        checked([*command, 'alias', 'set', domain, endpoint, access, secret, '--api', 'S3v4', '--path', 'on'])
+        policy = json.dumps({
+            'Version': '2012-10-17',
+            'Statement': [
+                {'Effect': 'Allow', 'Action': ['s3:ListBucket', 's3:GetBucketLocation'],
+                 'Resource': ['arn:aws:s3:::' + bucket]},
+                {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
+                 'Resource': ['arn:aws:s3:::' + bucket + '/' + prefix + '/*']},
+            ],
+        }).encode()
+        policy_path = '/tmp/' + domain + '-rotation-policy.json'
+        checked(['docker', 'exec', '-i', mc, '/bin/sh', '-ec', 'umask 077; cat > "$1"',
+                 'fixture', policy_path], data=policy)
+        policy_name = 'fixture-' + domain + '-rotation'
+        user = inputs[domain + '_rotated_access_key']
+        checked([*command, 'admin', 'policy', 'create', domain, policy_name, policy_path])
+        checked([*command, 'admin', 'user', 'add', domain, user, inputs[domain + '_rotated_secret_key']])
+        checked([*command, 'admin', 'policy', 'attach', domain, policy_name, '--user', user])
+
+
 def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, inputs):
     """Use canonical catalog query, independent provider identity and stopped DB/broker."""
     query = checked(['git', '-C', str(ROOT), 'show',
@@ -112,32 +146,27 @@ def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, input
                    '-U', 'fixture', '-d', 'fixture', '-c', query])
     catalog = json.loads(raw)
     rows = [row for row in catalog['archives'] if row['backend'] == 's3']
-    require(catalog['schema_version'] == 1 and len(rows) == 1)
-    row = rows[0]
-    require(row['binding']['domain'] == 'archive' and row['supplements'])
-    require(re.fullmatch(r'[a-f0-9-]{36}', row['id']) is not None)
+    require(catalog['schema_version'] == 1 and len(rows) == 2)
     ca_bytes = ca.read_bytes()
     ca_digest = hashlib.sha256(ca_bytes).hexdigest()
-    require(row['ca_sha256'] == ca_digest)
+    for row in rows:
+        require(row['binding']['domain'] == 'archive' and row['supplements'])
+        require(re.fullmatch(r'[a-f0-9-]{36}', row['id']) is not None)
+        require(row['ca_sha256'] == ca_digest)
+    require(len({row['binding']['revision'] for row in rows}) == 1)
     target = {
         'endpoint_url': 'https://fixture-archive-s3:9000', 'bucket': 'fixture-archives',
         'region': 'us-east-1', 'prefix': 'archives', 'force_path_style': True,
     }
-    require(all(row['locator'].get('s3_' + key) == value for key, value in target.items()))
+    require(all(row['locator'].get('s3_' + key) == value for row in rows for key, value in target.items()))
     reader = {
         **target, 'schema_version': 1, 'domain': 'archive', 'ca_sha256': ca_digest,
         'access_key_id': secrets.token_hex(16), 'secret_access_key': secrets.token_hex(24),
     }
     require(len({*inputs.values(), reader['access_key_id'], reader['secret_access_key']}) == len(inputs) + 2)
 
-    # This client is pinned, confined to the disposable network and has no host mount.
-    config = '/tmp/mc'
-    checked(['docker', 'exec', mc, 'mkdir', '-p', config + '/certs/CAs'])
-    checked(['docker', 'exec', '-i', mc, '/bin/sh', '-ec', 'umask 077; cat > "$1"',
-             'fixture', config + '/certs/CAs/fixture.crt'], data=ca_bytes)
-    command = ['docker', 'exec', mc, 'mc', '--config-dir', config]
-    checked([*command, 'alias', 'set', 'fixture', target['endpoint_url'],
-             inputs['archive_access_key'], inputs['archive_secret_key'], '--api', 'S3v4', '--path', 'on'])
+    # Reuse the isolated client and the Archive admin alias; no runtime pair is exported.
+    command = ['docker', 'exec', mc, 'mc', '--config-dir', '/tmp/mc']
     policy = json.dumps({
         'Version': '2012-10-17',
         'Statement': [{'Effect': 'Allow', 'Action': ['s3:GetObject'],
@@ -145,10 +174,10 @@ def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, input
     }).encode()
     checked(['docker', 'exec', '-i', mc, '/bin/sh', '-ec', 'umask 077; cat > "$1"',
              'fixture', '/tmp/archive-reader-policy.json'], data=policy)
-    checked([*command, 'admin', 'policy', 'create', 'fixture', 'fixture-recovery',
+    checked([*command, 'admin', 'policy', 'create', 'archive', 'fixture-recovery',
              '/tmp/archive-reader-policy.json'])
-    checked([*command, 'admin', 'user', 'add', 'fixture', reader['access_key_id'], reader['secret_access_key']])
-    checked([*command, 'admin', 'policy', 'attach', 'fixture', 'fixture-recovery',
+    checked([*command, 'admin', 'user', 'add', 'archive', reader['access_key_id'], reader['secret_access_key']])
+    checked([*command, 'admin', 'policy', 'attach', 'archive', 'fixture-recovery',
              '--user', reader['access_key_id']])
 
     custody = PRIVATE + '/offline-recovery'
@@ -172,14 +201,16 @@ def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, input
     checked(['docker', 'stop', pg, recovery_pg, redis], timeout=90)
     for cid in (pg, recovery_pg, redis):
         require(checked(['docker', 'inspect', '--format', '{{.State.Running}}', cid]).strip() == b'false')
-    result = checked(['docker', 'exec', '-w', PRIVATE + '/source', app,
-                      'python', '-m', 'app.artifact_storage.offline_archive_recovery',
-                      '--catalog', custody + '/archive-recovery-catalog.json',
-                      '--reader', custody + '/reader.json', '--archive-id', row['id'],
-                      '--output', custody + '/recovered', '--ca', custody + '/ca.crt'], timeout=180)
-    count = 2 + len(row['supplements'])
-    require(result.decode().strip() ==
-            f'ARCHIVE_OFFLINE_RECOVERY=PASS; verified_objects={count}; database_unchanged=true')
+    for row in rows:
+        result = checked(['docker', 'exec', '-w', PRIVATE + '/source', app,
+                          'python', '-m', 'app.artifact_storage.offline_archive_recovery',
+                          '--catalog', custody + '/archive-recovery-catalog.json',
+                          '--reader', custody + '/reader.json', '--archive-id', row['id'],
+                          '--output', custody + '/recovered-' + row['id'],
+                          '--ca', custody + '/ca.crt'], timeout=180)
+        count = 2 + len(row['supplements'])
+        require(result.decode().strip() ==
+                f'ARCHIVE_OFFLINE_RECOVERY=PASS; verified_objects={count}; database_unchanged=true')
 
     # Prove provider authorization, not merely that the CLI avoids mutation.
     # All keys are disposable; the deletion target is deliberately nonexistent.
@@ -265,6 +296,9 @@ def main():
                   'access_key': secrets.token_hex(16), 'secret_key': secrets.token_hex(24)}
         if args.committed:
             inputs.update(archive_access_key=secrets.token_hex(16), archive_secret_key=secrets.token_hex(24))
+            for domain in ('report', 'archive'):
+                inputs[domain + '_rotated_access_key'] = secrets.token_hex(16)
+                inputs[domain + '_rotated_secret_key'] = secrets.token_hex(24)
         stage = 'INTERNAL_NETWORK'
         network_id = checked(['docker', 'network', 'create', '--internal', '--driver', 'bridge',
                               '--label', 'kaori.disposable=' + suffix, name]).decode().strip()
@@ -381,11 +415,16 @@ def main():
                         and all(m['Type'] == 'tmpfs' for m in info['Mounts'])
                         and not any((info['NetworkSettings'].get('Ports') or {}).values()))
             print('DISPOSABLE_PROVIDER_ISOLATION=PASS', flush=True)
+            if args.committed:
+                stage = 'DISPOSABLE_SCOPED_WRITER_IDENTITIES'
+                require(mc is not None)
+                provision_fixture_identities(mc, ca, inputs)
+
             def run_phase(arguments, data=b''):
                 result = run(['docker', 'exec', '-i', '-w', PRIVATE + '/source', app,
                               'python', '-m', ('scripts.devcontainer.committed_storage_fixture' if args.committed
                                                else 'scripts.devcontainer.report_database_fixture'), *arguments],
-                             data=data, timeout=720)
+                             data=data, timeout=1500 if args.committed else 720)
                 lines = result.stdout.decode('utf-8', errors='replace').splitlines()
                 for marker in markers:
                     if marker + '=PASS' in lines:
