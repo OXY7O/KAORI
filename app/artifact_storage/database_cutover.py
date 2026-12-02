@@ -147,8 +147,37 @@ def _profile_digest(domain: str, row: Any, trust: str) -> str:
     ], separators=(',', ':')).encode()).hexdigest()
 
 
+def _has_committed_runtime_authority(domain: str) -> bool:
+    """Only an exact durable active receipt can retire the legacy target fence."""
+    from app.artifact_storage.runtime_state import require_committed_selection
+    from app.models.storage_runtime import StorageRuntimeAuthority
+
+    if domain not in _MODELS:
+        raise ValueError('Unsupported storage domain.')
+    if 'sqlalchemy' not in current_app.extensions or db.engine.dialect.name == 'sqlite':
+        return False
+    if db.engine.dialect.name != 'postgresql':
+        raise ValueError('Storage runtime authority requires PostgreSQL.')
+    row = db.session.get(StorageRuntimeAuthority, domain, populate_existing=True)
+    if row is None:
+        raise ValueError('Storage runtime authority is missing.')
+    if row.active_source == 'legacy':
+        if row.active_backend is not None or row.active_revision is not None or row.active_receipt is not None:
+            raise ValueError('Legacy storage authority is inconsistent.')
+        return False
+    phase_delta = {'idle': 0, 'draining': 1, 'failed': 2}.get(row.phase)
+    if row.active_source != 'committed' or phase_delta is None:
+        raise ValueError('Storage runtime authority is unqualified.')
+    require_committed_selection(
+        domain, row.active_backend, row.active_revision, row.epoch - phase_delta, row.active_receipt,
+    )
+    return True
+
+
 def _legacy_destination_declared(domain: str) -> bool:
     prefix = domain.upper()
+    if _has_committed_runtime_authority(domain):
+        return False
     # Nonempty deployment destination or explicit partial declarations must
     # continue to qualify through the legacy exact-target fence.
     return bool(
@@ -166,7 +195,8 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
     peer_prefix = peer.upper()
     config = current_app.config
     if (
-        row.bucket == str(config.get(f'{peer_prefix}_S3_BUCKET') or '')
+        not _has_committed_runtime_authority(peer)
+        and row.bucket == str(config.get(f'{peer_prefix}_S3_BUCKET') or '')
         and row.endpoint_url.rstrip('/') == str(config.get(f'{peer_prefix}_S3_ENDPOINT_URL') or '').rstrip('/')
     ):
         raise ValueError('Storage targets must be independent.')
@@ -184,8 +214,16 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
 
 
 def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
-    legacy = _read_legacy_ca(domain)
     stored = row.approved_ca_bundle
+    if _has_committed_runtime_authority(domain):
+        if os.getenv('AWS_CA_BUNDLE'):
+            raise ValueError('Unexpected ambient AWS trust configuration.')
+        if row.approved_target_digest is None:
+            raise ValueError('Committed runtime requires independently admitted candidate trust.')
+        if stored is not None:
+            _validate_ca_material(stored)
+        return stored
+    legacy = _read_legacy_ca(domain)
     if stored is None:
         return legacy
     if row.approved_target_digest is None:
@@ -198,8 +236,11 @@ def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
 
 def _qualify_candidate_with_trust(domain: str, row: Any, material: bytes | None) -> str:
     approved = row.approved_target_digest
+    if approved is None and _has_committed_runtime_authority(domain):
+        raise ValueError('Committed runtime requires an admitted candidate.')
     if approved is None or _legacy_destination_declared(domain):
-        # Legacy declarations, including partial declarations, remain fenced.
+        # Legacy declarations, including partial declarations, remain fenced
+        # until the exact active receipt proves a committed migration.
         _require_legacy_destination(domain, row)
     digest = _profile_digest(domain, row, _trust_digest(material))
     if approved is not None and approved != digest:

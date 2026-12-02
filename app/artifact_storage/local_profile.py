@@ -134,18 +134,17 @@ def stage_managed_local_profile(
             Path(current_app.instance_path),
         ))
     peer = 'archive' if domain == 'report' else 'report'
-    peer_root = resolve_app_path(
-        current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
-    )
     peer_profile = db.session.get(StorageLocalProfile, peer, populate_existing=True)
     peer_authority = db.session.get(StorageRuntimeAuthority, peer, populate_existing=True) if managed_only else None
     peer_committed = peer_authority is not None and peer_authority.active_source == 'committed'
     # A peer still on legacy authority may own historical files at its old
     # root, even when its current backend is S3. Do not bypass that boundary.
-    peer_roots = [] if peer_committed else [peer_root]
+    peer_roots = [] if peer_committed else [resolve_app_path(
+        current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
+    )]
     if peer_profile is not None:
         peer_roots.append(_canonical_root(peer_profile.root_dir))
-    if managed_only and peer_committed and peer_profile is None:
+    if managed_only and peer_authority is not None and peer_committed and peer_profile is None:
         from app.models.archive import ArchiveArtifact
         from app.models.report import Report
 
