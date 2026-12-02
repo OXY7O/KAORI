@@ -350,17 +350,22 @@ def _get_configuration_job(job_id: int | None) -> JobExecution | None:
 def _configuration_result(job: JobExecution) -> dict[str, str]:
     """Present only persisted terminal evidence, without a duplicate toast."""
     summary = job.result_summary_json or {}
+    disconnected = summary.get('disconnected_count', 0)
+    disconnected_note = (f' {disconnected} historical report(s) disconnected; original files preserved.'
+                         if type(disconnected) is int and disconnected > 0 else '')
     if (job.status == 'succeeded' and summary.get('outcome') == 'committed'
             and summary.get('active_verification_required') is False):
         return {'state': 'success', 'title': 'Report Storage Saved',
-                'message': 'The storage configuration was saved and verified.',
+                'message': 'The storage configuration was saved and verified.' + disconnected_note,
                 'icon': 'circle-check', 'tone': 'normal'}
     if job.status == 'succeeded' and summary.get('outcome') == 'committed':
         return {'state': 'warning', 'title': 'Report Storage Verification Incomplete',
-                'message': 'Configuration was saved but active verification failed. Review readiness before retrying.',
+                'message': 'Configuration was saved but active verification failed. Review readiness before retrying.'
+                           + disconnected_note,
                 'icon': 'triangle-alert', 'tone': 'warning'}
     message = {
         'report_retained_s3_qualification_required': 'Existing S3 reports need their original reader qualified before activating this destination.',
+        'report_historical_scope_changed': 'Historical scope or active jobs changed. Reopen the dialog and review the affected reports.',
         'report_local_destination_unmanaged': 'External paths are not allowed. Use KAORI artifact-storage.',
         'report_local_destination_unavailable': 'The folder is unavailable or not writable. Choose an accessible folder.',
         'report_local_relocation_capacity': 'The destination has insufficient free space for retained reports. Choose another location or free capacity.',
