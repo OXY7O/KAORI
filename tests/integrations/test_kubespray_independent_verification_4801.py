@@ -17,7 +17,7 @@ _NODES = tuple(
     )
     for index in range(1, 4)
 )
-_INTENT = service.PilotVerificationIntent('a' * 64, _CLUSTER, _NAMESPACE, _NODES)
+_INTENT = service.PilotVerificationIntent('a' * 64, _CLUSTER, _NAMESPACE, _NODES, '10.244.0.0/16', '10.96.0.0/16')
 
 
 def _metadata(name, uid=None, **fields):
@@ -148,7 +148,8 @@ def test_independent_readback_remains_partial_not_run_acceptance(provider):
     assert summary['dns_deployment_ready'] is True
     assert summary['node_kubelet_minor_verified'] is True
     assert summary['node_runtime_reported'] is True
-    assert summary['schema_version'] == 5
+    assert summary['schema_version'] == 6
+    assert summary['dns_addresses_within_intent'] is True
     assert summary['intent_fingerprint'] == service.verification_intent_fingerprint(_INTENT)
     assert summary['canonical_target_binding_verified'] is True
     assert summary['dns_service_endpoints_ready'] is True
@@ -398,3 +399,43 @@ def test_binding_state_changed_during_observation_denies(provider):
     core.read_namespace = changed
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, _INTENT)
+
+
+@pytest.mark.parametrize('change', ['foreign_service', 'foreign_pod', 'service_ip_drift', 'origin_drift'])
+def test_exact_network_and_origin_readback_denies(provider, change):
+    connection, core, _, _, _, _, _ = provider
+    dns = core.fixture_service
+    endpoint = core.fixture_slices.items[0].endpoints[0]
+    if change == 'foreign_service':
+        dns.spec.cluster_ip = '10.97.0.10'
+    elif change == 'foreign_pod':
+        endpoint.addresses = ['10.245.0.1']
+        core.fixture_dns_pods[endpoint.target_ref.name].status.pod_ip = '10.245.0.1'
+    else:
+        reads = 0
+
+        def read_service(*args, **kwargs):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                if change == 'service_ip_drift':
+                    dns.spec.cluster_ip = '10.96.0.11'
+                else:
+                    connection.server = 'https://other.fixture:6443'
+            return dns
+
+        core.read_namespaced_service = read_service
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
+
+
+@pytest.mark.parametrize('pod,service_cidr', [
+    ('10.244.0.0/16', '10.244.0.0/16'),
+    ('10.0.0.0/24', '10.96.0.0/16'),
+    ('8.8.8.0/24', '10.96.0.0/16'),
+])
+def test_unqualified_network_intent_denies_before_provider(provider, monkeypatch, pod, service_cidr):
+    connection, *_ = provider
+    monkeypatch.setattr(service, 'get_integration', lambda *_: pytest.fail('Provider must not be called'))
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, replace(_INTENT, pod_cidr=pod, service_cidr=service_cidr))
