@@ -438,7 +438,7 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     task_id = str(self.request.id)
     job = require_recovery_job(job_execution_id, task_id)
     lifecycle = JobExecutionContext(task_id, job_execution_id)
-    lifecycle.start(message='Qualifying historical Report artifacts and the exact S3 target.')
+    lifecycle.start(message='Verifying and applying the selected Report storage backend.')
     try:
         receipt = apply_recovery(job.id, task_id)
     except Exception:
@@ -450,8 +450,8 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
         )
         raise ReportStorageVerificationIncomplete('Report storage recovery did not complete.') from None
     lifecycle.succeed(
-        result_type='report_storage_recovery', result_reference=receipt['revision'],
-        result_summary={'revision': receipt['revision'], 'epoch': receipt['epoch'],
+        result_type='report_storage_recovery', result_reference=receipt['target_revision'],
+        result_summary={'backend': receipt['backend'], 'revision': receipt['revision'], 'epoch': receipt['epoch'],
                         'outcome': 'committed', 'active_verification_required': True},
     )
     return {'status': 'committed', 'revision': receipt['revision'], 'active_verification_required': True}

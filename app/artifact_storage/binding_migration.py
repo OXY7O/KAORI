@@ -173,7 +173,10 @@ def stage_initial_artifact_bindings(
             raise ValueError('An exact retained S3 generation is required.')
         targets['s3'] = require_verified_committed_generation(domain, retained_s3_revision)
         require_custodied_generation(domain, retained_s3_revision)
-    if development_same_target and (domain != 'report' or requested != ('s3', retained_s3_revision)):
+    if development_same_target and (
+        domain != 'report' or retained_s3_revision is None
+        or (requested[0] == 's3' and requested[1] != retained_s3_revision)
+    ):
         raise ValueError('Same-target Report migration is unqualified.')
     before = deepcopy(_snapshot(domain, rows, targets))
     original_bindings = {row.id: deepcopy(row.storage_binding) for row in rows}

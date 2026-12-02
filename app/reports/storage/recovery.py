@@ -9,7 +9,7 @@ from app.artifact_storage.binding_migration import stage_initial_artifact_bindin
 from app.artifact_storage.database_cutover import (
     latest_candidate, qualification_digest, require_verified_committed_generation,
 )
-from app.artifact_storage.local_profile import stage_managed_local_profile
+from app.artifact_storage.local_profile import stage_managed_local_profile, require_local_profile
 from app.artifact_storage.retained_readers import _report_inventory
 from app.artifact_storage.runtime_lock import (
     development_report_storage, runtime_status_selection, storage_runtime_lock,
@@ -20,6 +20,7 @@ from app.artifact_storage.transition_readiness import stage_requested_target_rea
 from app.extensions.db import db
 from app.models.job import JobExecution
 from app.models.report import ReportStorageCandidate
+from app.models.storage_runtime import StorageLocalProfile
 from app.models.user import User
 from app.reports.storage.database_candidate import require_candidate_revision
 
@@ -33,23 +34,31 @@ def _references(revision: str) -> tuple[list[dict[str, Any]], list[dict[str, Any
     return s3, _report_inventory('', 'local')
 
 
-def recovery_presentation(revision: str) -> dict[str, Any]:
-    """Expose Apply for a verified revision; no legacy credential resolution."""
-    if not development_report_storage() or not revision:
+def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, Any]:
+    """Metadata for the existing Apply action, for either managed backend."""
+    if not development_report_storage() or backend not in {'local', 's3'}:
         return {}
     try:
         selected = runtime_status_selection('report')
-        if selected is None or selected.source != 'legacy':
+        if selected is None or selected.source not in {'legacy', 'committed'}:
             return {}
-        s3, local = _references(revision)
+        if backend == 's3':
+            if not revision or (selected.source == 'committed' and selected.revision == revision):
+                return {}
+            require_candidate_revision(revision)
+            require_verified_committed_generation('report', revision)
+        elif selected.source == 'committed' and selected.backend == 'local':
+            return {}
+        references = []
+        if selected.source == 'legacy':
+            references = _report_inventory('') + _report_inventory('', 'local')
         jobs = db.session.scalars(select(JobExecution).where(
             JobExecution.job_type == 'report_storage', JobExecution.operation == 'recover_same_target',
             JobExecution.scope_key == 's3-recovery',
         ).order_by(JobExecution.created_at.desc()).limit(20)).all()
-        job = next((item for item in jobs if (item.payload_json or {}).get('revision') == revision
-                    and (item.payload_json or {}).get('epoch') == selected.epoch), None)
+        job = next((item for item in jobs if (item.payload_json or {}).get('epoch') == selected.epoch), None)
         return {
-            'epoch': selected.epoch, 'references': s3 + local,
+            'epoch': selected.epoch, 'references': references,
             'job_active': job is not None and job.status in {'queued', 'running', 'retrying', 'cancel_requested'},
             'job_status': job.status.replace('_', ' ').title() if job is not None else '',
         }
@@ -79,6 +88,7 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             job = require_recovery_job(job_id, task_id, lock=True)
             payload = job.payload_json or {}
             revision, epoch = payload['revision'], payload['epoch']
+            backend = payload.get('backend', 's3')
             actor_id = job.requested_by_user_id
             if actor_id is None:
                 raise ValueError('Storage apply actor is required.')
@@ -88,25 +98,46 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 or actor.auth_session_version != payload['auth_generation']
                 or not actor.has_permission('reports.manage_storage')
                 or type(epoch) is not int or not isinstance(revision, str)
+                or backend not in {'local', 's3'}
             ):
                 raise ValueError('Storage apply actor or input is unqualified.')
-            candidate = latest_candidate(ReportStorageCandidate, lock=True)
-            if candidate is None or candidate.revision != revision:
-                raise ValueError('Storage candidate changed.')
-            s3, local = _references(revision)
+            from app.artifact_storage.transition_intent import _locked_state
+
+            authority = _locked_state('report', epoch)
+            source = authority.active_source
+            if source not in {'legacy', 'committed'} or authority.phase != 'idle':
+                raise ValueError('Storage authority changed.')
+            retained_revision = None
+            local = []
+            if backend == 's3' or source == 'legacy':
+                candidate = latest_candidate(ReportStorageCandidate, lock=True)
+                if backend == 's3' and (candidate is None or candidate.revision != revision):
+                    raise ValueError('Storage candidate changed.')
+                if source == 'legacy':
+                    local = _report_inventory('', 'local')
+                    if _report_inventory(''):
+                        if candidate is None:
+                            raise ValueError('Verify the original S3 configuration to retain existing reports.')
+                        retained_revision = candidate.revision
+                        _references(retained_revision)
             token, _ = stage_transition_intent(
-                'report', backend='s3', revision=revision, expected_epoch=epoch, actor_id=actor.id,
+                'report', backend=backend, revision=revision if backend == 's3' else None,
+                expected_epoch=epoch, actor_id=actor.id, expected_source=source,
             )
             db.session.flush()
-            if local:
-                stage_managed_local_profile('report', actor_id=actor.id)
+            if backend == 'local' or local:
+                if db.session.get(StorageLocalProfile, 'report') is None:
+                    stage_managed_local_profile('report', actor_id=actor.id, managed_only=not local)
+                    db.session.flush()
+                else:
+                    require_local_profile('report')
+            if source == 'legacy':
+                stage_initial_artifact_bindings(
+                    'report', transition_id=token, expected_epoch=epoch + 1,
+                    retained_s3_revision=retained_revision, actor_id=actor.id,
+                    development_same_target=retained_revision is not None,
+                )
                 db.session.flush()
-            stage_initial_artifact_bindings(
-                'report', transition_id=token, expected_epoch=epoch + 1,
-                retained_s3_revision=revision if s3 else None, actor_id=actor.id,
-                development_same_target=bool(s3),
-            )
-            db.session.flush()
             stage_requested_target_readiness(
                 'report', transition_id=token, expected_epoch=epoch + 1, actor_id=actor.id,
             )

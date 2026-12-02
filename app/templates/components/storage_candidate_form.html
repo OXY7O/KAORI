@@ -112,7 +112,13 @@
                                     <p class="text-xs font-semibold text-content-primary">Local Storage Verification</p>
                                     <p class="mt-1 text-xs leading-5 text-content-muted">{{ candidate_local_readiness|default('Independent Local verification is not yet available.', true) }}</p>
                                 </div>
-                                {% if active_backend == 'local' and candidate_local_verify_href is defined %}
+                                {% if active_backend == 'local' and candidate_local_verify_url is defined and candidate_editable %}
+                                    <form method="post" action="{{ candidate_local_verify_url }}">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <input type="hidden" name="workspace" value="overview">
+                                        <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Storage</button>
+                                    </form>
+                                {% elif active_backend == 'local' and candidate_local_verify_href is defined %}
                                     <a href="{{ candidate_local_verify_href }}" class="{{ action_button.classes('secondary') }}">
                                         <i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>
                                         {{ candidate_local_verify_label }}
@@ -120,7 +126,24 @@
                                 {% endif %}
                             </div>
                         </section>
-                        {% if active_backend != 'local' %}
+                        {% if candidate_local_apply|default({}) %}
+                            {% if candidate_local_apply.job_active %}
+                                <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Apply</a>
+                            {% elif candidate_editable %}
+                                <form method="post" action="{{ candidate_recovery_url }}" autocomplete="off" class="grid items-end gap-3 rounded-lg border border-outline-subtle p-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="backend" value="local">
+                                    <input type="hidden" name="revision" value="">
+                                    <input type="hidden" name="epoch" value="{{ candidate_local_apply.epoch }}">
+                                    <label class="block min-w-0">
+                                        {{ form_field.label_row("Current KAORI Password") }}
+                                        <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                    </label>
+                                    <button type="submit" class="{{ action_button.classes('primary') }}">Apply Configuration</button>
+                                    <p class="text-xs text-content-muted sm:col-span-2">New reports use the managed Local destination. Existing S3 reports retain their original verified configuration.</p>
+                                </form>
+                            {% endif %}
+                        {% elif active_backend != 'local' %}
                             {{ operational_callout.render("Local Transition Required", "Local activation is not available yet. Existing S3 writes and historical readers remain unchanged.", icon="shield-check", tone="info") }}
                         {% endif %}
                     {% elif selected_backend == 's3' %}
@@ -289,6 +312,7 @@
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
                                         <input type="hidden" name="epoch" value="{{ recovery.epoch }}">
+                                        <input type="hidden" name="backend" value="s3">
                                         <label class="block min-w-0">
                                             {{ form_field.label_row("Current KAORI Password") }}
                                             <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">

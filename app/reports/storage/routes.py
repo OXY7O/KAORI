@@ -67,12 +67,14 @@ def storage() -> ResponseReturnValue:
         and not current_user.is_external and handoff.socket_ready(approved)
     )
     candidate = None
+    local_apply = {}
     if workspace == 'overview':
         try:
             candidate = candidate_presentation()
             from app.reports.storage.recovery import recovery_presentation
 
             candidate['same_target_recovery'] = recovery_presentation(str(candidate['revision']))
+            local_apply = recovery_presentation('', backend='local')
             candidate['initial_activation'] = initial_activation_posture(
                 payload.get('active_backend'), payload.get('artifact_summary')
             )
@@ -82,7 +84,7 @@ def storage() -> ResponseReturnValue:
     response = make_response(render_template(
         'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
         database_candidate=candidate, candidate_editable=login_fresh() and not current_user.is_external,
-        report_domain_policy=report_domain_policy,
+        report_domain_policy=report_domain_policy, local_apply=local_apply,
         managed_local_root=str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
     ))
     response.headers['Cache-Control'] = 'no-store, max-age=0'
@@ -400,10 +402,11 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
     try:
         actor = _candidate_actor()
         revision = request.form['revision']
-        posture = recovery_presentation(revision)
+        backend = request.form.get('backend', 's3')
+        posture = recovery_presentation(revision, backend=backend)
         if not posture or posture.get('job_active'):
             raise ValueError('Storage apply is not available.')
-        fields = {'csrf_token', 'current_password', 'revision', 'epoch'}
+        fields = {'csrf_token', 'current_password', 'revision', 'epoch', 'backend'}
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid recovery input.')
         if request.form['epoch'] != str(posture['epoch']):
@@ -413,12 +416,12 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
             title='Report Storage Apply Requested',
-            message='Verified encrypted S3 configuration selected for activation.',
-            metadata={'revision': revision, 'epoch': epoch, 'reference_count': len(posture['references'])},
+            message='Report storage configuration selected for activation.',
+            metadata={'backend': backend, 'revision': revision, 'epoch': epoch, 'reference_count': len(posture['references'])},
         )
         db.session.commit()
         outcome = enqueue_report_storage_recovery(
-            revision=revision, epoch=epoch,
+            revision=revision, epoch=epoch, backend=backend,
             requested_by_user_id=actor_id, auth_generation=generation,
         )
     except Exception:
@@ -437,6 +440,7 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             metadata={'job_execution_id': outcome.job.id if outcome.job else None,
                       'feedback_delivery': 'toast'}, queue_feedback=True,
         )
-    return make_response(redirect(url_for('reports.storage', workspace='overview', configure_backend='s3',
+    return make_response(redirect(url_for('reports.storage', workspace='overview',
+                                          configure_backend='local' if request.form.get('backend') == 'local' else 's3',
                                           open_configuration='1'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
