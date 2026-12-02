@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
+from app.infrastructure_automation.kubernetes.inventory_receipt import plan_inventory_store_binding
 from app.infrastructure_automation.kubernetes.kubespray_preflight import (
     KUBESPRAY_COMMIT,
     KUBESPRAY_KUBERNETES_MINOR,
@@ -44,11 +45,15 @@ class KubesprayPlanReview:
     host_registry_fingerprint: str | None = None
     host_access_fingerprint: str | None = None
     mutation_authorized: bool = False
+    inventory_store_binding: str | None = None
+    connection_id: int | None = None
 
     def committed_summary(self) -> dict[str, Any]:
         """Store no raw inventory, host names/IPs, SSH material or approval claims."""
         return {
             'schema_version': _PLAN_VERSION,
+            'connection_id': self.connection_id,
+            'inventory_store_binding': self.inventory_store_binding,
             'status': self.status,
             'reason_code': self.reason_code,
             'plan_fingerprint': self.plan_fingerprint,
@@ -69,6 +74,7 @@ class KubesprayPlanReview:
         """Canonical immutable dispatch parameters; no raw inventory or material."""
         return {
             'plan_fingerprint': self.plan_fingerprint,
+            'inventory_store_binding': self.inventory_store_binding,
             'host_preflight_job_public_id': self.host_preflight_job_public_id,
             'source_sha': self.source_sha,
             'host_registry_fingerprint': self.host_registry_fingerprint,
@@ -116,6 +122,11 @@ def build_kubespray_plan_review(
         return KubesprayPlanReview('blocked', 'HOST_REGISTRY_FINGERPRINT_REQUIRED')
     if not isinstance(access, str) or re.fullmatch(r'[a-f0-9]{64}', access) is None:
         return KubesprayPlanReview('blocked', 'HOST_ACCESS_FINGERPRINT_REQUIRED')
+    inventory_binding = plan_inventory_store_binding(
+        metadata.get('local_inventory_store_receipt'), connection_id=connection.id, facts=facts, now=timestamp,
+    )
+    if inventory_binding is None:
+        return KubesprayPlanReview('blocked', 'PROVIDER_INVENTORY_UNQUALIFIED')
     allowed_nodes = _project_review_nodes(facts.get('hosts'))
     if allowed_nodes is None:
         return KubesprayPlanReview('blocked', 'INVENTORY_UNQUALIFIED')
@@ -165,6 +176,7 @@ def build_kubespray_plan_review(
         'upstream_commit': KUBESPRAY_COMMIT,
         'kubernetes_minor': KUBESPRAY_KUBERNETES_MINOR,
         'inventory_fingerprint': static.inventory_fingerprint,
+        'inventory_store_binding': inventory_binding,
         'host_registry_fingerprint': registry,
         'host_access_fingerprint': access,
         'host_preflight_job_public_id': host_preflight_job.public_id,
@@ -185,6 +197,8 @@ def build_kubespray_plan_review(
         expires_at=fields['expires_at'],
         source_sha=source_sha,
         execution_environment_digest=ee_digest,
+        inventory_store_binding=inventory_binding,
+        connection_id=connection.id,
     )
 
 
