@@ -134,9 +134,7 @@ def _normalize(target: RemoteFactsTarget, facts: dict[str, Any]) -> RemoteLinuxF
         # This is a canonical KAORI identity, not a native Ansible distribution.
         raise _deny()
     elif (
-        distribution == 'CentOS'
-        and release == major == '10'
-        and facts.get('ansible_distribution_release') == 'Stream'
+        distribution == 'CentOS' and release == major == '10' and facts.get('ansible_distribution_release') == 'Stream'
     ):
         distribution = 'CentOSStream'
     cpu = _integer(facts.get('ansible_processor_vcpus'), minimum=1, maximum=65536)

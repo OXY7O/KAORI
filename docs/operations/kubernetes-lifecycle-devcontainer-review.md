@@ -865,3 +865,95 @@ in DevContainer before protected admission.
 ### Independent activation acknowledgement (#5468)
 
 The internal acknowledgement service binds an independent checker to the exact current activation request, rechecks both actors' explicit permissions and request currentness, and persists a separate audit event. It never enables runtime or grants execution/mutation authority. External admission and executable validation remain pending.
+
+### Resumed credential replacement rehearsal (#5562 / PR #5568)
+
+The independent source approval of OXY7O/kaori-operations#10 is recorded
+at exact reviewed head `9e2ca3e636a0d088eddc195fefe8733f5eee979a`
+(review 6102008293), with Source QA 46089804713 PASS and merge
+`2159f02f5d73daeb38843bd3435984486225fae6`. This supersedes the older
+pending-source-review statements above. The operation manifest remains
+disabled; source acceptance is not execution authority.
+
+The rollback-only credential rehearsal at exact head
+`5b55e4d9c48cc0d3e503216831e53217108d9ac5` passed all four scoped jobs
+in run 46241015600 (Ruff/Pyright/focused contracts, isolated Linux VM,
+real Celery/PostgreSQL localhost smoke, and worker image build). It was
+deferred for internal OpenBao setup and is now resumed against the
+current review baseline. Retain the exact two qualified source/test
+blobs, the current baseline's other workflow checks, and the prior
+additional rehearsal checks in the existing scoped workflow. Repeat
+qualification on the synchronized head; historic evidence cannot
+substitute for current CI.
+
+The rehearsal always rolls back six append-only revisions, six
+audit-only activities and their readback, including on failure.
+Neither source approval nor a passing PostgreSQL rehearsal permits
+a persistent credential transition, provider read, SSH, Run or
+Kubernetes mutation. Actual admission requires a distinct continuing
+runtime identity, real independent measurement/target authority,
+authenticated transaction owner and disposable-host approval.
+
+### Independently signed replacement rehearsal (#5562)
+
+Proposed transition admission contract: the existing read-only authority
+mount supplies a separate `transition-root.pub` and a canonical
+`transition-<selector-sha256>.json` receipt. The signer must be independent
+of maker/checker and the transition root must differ from the runtime
+measurement root. Its exact selector binds the fixed source revision and
+read-only operation, worker/runtime identity, request, preparation
+(including measured EE), and all six predecessor policy revisions via
+the canonical transition fingerprint. The signed approval includes
+independent source acceptance and target authority references. Receipt
+validity is bounded to 60 seconds and never exceeds the existing
+preparation/measurement/grant deadline.
+
+The separate internal independent-admission rehearsal derives the
+predecessor review under the same canonical transaction locks, verifies
+the signed receipt before SQL staging, rechecks it after mandatory audit
+and replacement readback, and rolls back unconditionally. Missing,
+changed, expired, or revoked receipt denies. The older local-only
+rehearsal remains a rollback-only SQL qualification, not a bypass.
+No issuer provisioning, production receipt, persistent grant change,
+runtime dispatch, or mutation is introduced. A signed receipt is not
+continuing runtime currentness or one-time consumption; those remain
+mandatory before any committed transition. The new schema requires
+independent architecture/security review.
+
+### Post-replacement measurement continuity rehearsal (#5562)
+
+Capture immutable exact request/acknowledgement/measurement evidence from
+the freshly rederived predecessor preparation before staging. Recheck
+the locked latest canonical ledgers, both actors' current permissions,
+the original signed measurement receipt and earliest deadline after
+replacement readback, without reinterpreting the former local-active /
+remote-draft predicate as admitted currentness. Revoked acknowledgement,
+changed actor or request, missing/changed measurement, and expiry deny
+and roll back all six revisions and audit events. The 60-second
+measurement policy is unchanged.
+
+This snapshot is transaction-local, not persistent continuing authority.
+Actual admitted runtime lifecycle, durable revocation and one-time
+consumption across transaction boundaries, and the independent authority
+issuer remain unimplemented. Tests exercise synthetic ledger and
+measurement drift and PostgreSQL rollback; actual remote host execution
+remains prohibited until separately admitted.
+
+### Transaction-owned one-time consumption candidate (#5562)
+
+Lock the exact existing activation request row before checking a
+consumption marker keyed by the request fingerprint, not the reissuable
+receipt fingerprint. Stage the redacted transition, receipt, measurement,
+replacement and earliest-deadline correlation in the canonical AuditEvent
+ledger within the same transaction after SQL/audit/readback. Any prior
+marker for that request denies, even if malformed or carrying a different
+receipt. Recheck receipt and measurement after marker flush. Rehearsal
+always rolls back, including the marker. A disposable PostgreSQL test
+commits only a synthetic marker and proves subsequent requests with the
+same fingerprint (including a reissued receipt) deny; grants are unchanged.
+
+The marker is a candidate secondary replay fence, not durable admission
+by itself. Audit retention, canonical revision ancestry, concurrent
+consumption, independent revocation and continuing admitted currentness
+must be qualified before a permanent grant transition. No new migration,
+issuer, task, provider access or live execution is introduced.
