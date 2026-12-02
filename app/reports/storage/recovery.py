@@ -33,6 +33,10 @@ class RetainedReportQualificationRequired(ValueError):
     """The original unbound S3 estate is not independently qualified."""
 
 
+class HistoricalHandlingReviewRequired(ValueError):
+    """The acknowledged historical scope is stale or unqualified."""
+
+
 def _references(revision: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     require_candidate_revision(revision)
     target = require_verified_committed_generation('report', revision)
@@ -179,7 +183,7 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                         target_revision=revision if backend == 's3' else None, actor_id=actor.id,
                     )
                 except ValueError as exc:
-                    raise RetainedReportQualificationRequired('Historical handling requires review.') from exc
+                    raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
                 if source == 'legacy':
                     local = _report_inventory('', 'local')
                     if _report_inventory(''):
@@ -209,7 +213,7 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                         selection, decision, target_backend=backend, target_revision=None, actor_id=actor.id,
                     )
                 except ValueError as exc:
-                    raise RetainedReportQualificationRequired('Historical handling requires review.') from exc
+                    raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
             token, _ = stage_transition_intent(
                 'report', backend=backend, revision=revision if backend == 's3' else None,
                 expected_epoch=epoch, actor_id=actor.id, expected_source=source,
