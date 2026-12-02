@@ -285,3 +285,49 @@ def test_report_local_controls_remain_visible_for_nonfresh_session(editable, pos
     assert ('action="/apply"' in html) is (editable and bool(posture))
     assert ('Authentication Required' in html) is (not editable and bool(posture))
     assert ('Local Apply information could not be loaded' in html) is (not posture)
+
+@pytest.mark.parametrize('development,fresh,allowed,external,valid_password,accepted', [
+    (True, False, True, False, True, True),
+    (True, False, True, False, False, False),
+    (True, False, False, False, True, False),
+    (True, False, True, True, True, False),
+    (False, False, True, False, True, False),
+    (False, True, True, False, True, True),
+])
+def test_report_storage_dev_current_password_is_request_scoped(
+    development, fresh, allowed, external, valid_password, accepted,
+):
+    from datetime import UTC, datetime
+
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    actor_function = next(node for node in source.body if isinstance(node, ast.FunctionDef)
+                          and node.name == '_candidate_actor')
+    actor_function.returns = None
+    actor = SimpleNamespace(id=1, is_active=True, is_external=external, auth_session_version=2,
+                            has_permission=lambda _: allowed)
+    assure = Mock(side_effect=None if valid_password else ValueError('Wrong password'))
+    namespace = {
+        'validate_csrf': Mock(),
+        'request': SimpleNamespace(form={'csrf_token': 'synthetic', 'current_password': 'test'}),
+        'current_user': actor,
+        'session': {'_user_id': '1:2'},
+        'parse_authenticated_user_identifier': lambda _: (1, 2),
+        'db': SimpleNamespace(session=SimpleNamespace(get=lambda *_a, **_kw: actor)),
+        'User': object,
+        'login_fresh': lambda: fresh,
+        'development_report_storage': lambda: development,
+        'require_personal_factor_assurance': assure,
+        'datetime': datetime, 'UTC': UTC,
+    }
+    exec(compile(ast.Module(body=[actor_function], type_ignores=[]), 'routes.py', 'exec'), namespace)
+    invoke = namespace['_candidate_actor']
+    if accepted:
+        assert invoke(allow_development_reauthentication=True) is actor
+        assert assure.call_args.kwargs['strict_primary'] is True
+    else:
+        with pytest.raises(ValueError):
+            invoke(allow_development_reauthentication=True)
+    if not fresh:
+        with pytest.raises(ValueError):
+            invoke()
+    assert namespace['session'] == {'_user_id': '1:2'}
