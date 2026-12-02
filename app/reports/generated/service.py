@@ -39,6 +39,7 @@ from app.reports.generated.presentation_formatters import (
     _format_source_kind,
     _safe_int,
 )
+from app.reports.revisions import revision_history
 from app.reports.scope import (
     ARTIFACT_REGISTRY_INSTANCE_ASSET_TYPE,
     KUBERNETES_CLUSTER_ASSET_TYPE,
@@ -196,6 +197,8 @@ def _get_active_report_generation_ids(reports: Sequence[Report]) -> set[int]:
 
 def get_report_detail_payload(
     report_id: int,
+    *,
+    revision_page: Any = 1,
 ) -> dict[str, Any]:
     report = db.session.get(
         Report,
@@ -224,6 +227,9 @@ def get_report_detail_payload(
         user_map,
         active_generation_report_ids=_get_active_report_generation_ids([report]),
     )
+    history = revision_history(report, page=revision_page)
+    if history and history['latest_id'] != report.id:
+        report_detail['can_generate_artifact'] = False
     artifact_access = report_detail['artifact_access']
     from app.reports.storage.historical_recovery import presentation as historical_recovery_presentation
 
@@ -238,6 +244,7 @@ def get_report_detail_payload(
         'report': report_detail,
         'job_execution': job_execution,
         'historical_reconnect': reconnect,
+        'revision_history': history,
         'artifact_access_notice': get_report_artifact_access_notice(
             report,
             artifact_access,
