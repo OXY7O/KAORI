@@ -126,7 +126,7 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
     assert "config.get('ARCHIVE_STORAGE_BACKEND', 'unknown')" in archive
     report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive_routes = ROUTE.read_text()
-    assert report_routes.count("workspace='overview', configure_backend='s3'") == 3
+    assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
     assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
     assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
 
@@ -253,3 +253,17 @@ def test_report_recovery_form_respects_verified_authority(editable, active_job, 
     assert 'name="sha256_3"' not in html
     assert ('Refresh Apply' in html) is active_job
     assert ('Committed Storage' in html) is committed
+
+@pytest.mark.parametrize('editable', [True, False])
+def test_local_operator_apply_control(editable):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=editable, candidate_title_id='candidate',
+        candidate_active_backend='s3', candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_recovery_url='/apply',
+        candidate_local_apply={'epoch': 2}, csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert ('action="/apply"' in html) is editable
+    assert ('name="backend" value="local"' in html) is editable
+    assert 'Local Transition Required' not in html
+    assert 'name="access_key_id"' not in html
