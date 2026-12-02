@@ -1341,3 +1341,18 @@ receipt: selection must reject that exact stale-proof error, and explicit
 renewal must retain the same target and estate fingerprints. The additional
 `STALE_STORAGE_PROOF_AND_ACTIVE_ESTATE_DENIED` marker is mandatory; real
 provider fault injection and scheduler/producer freeze remain separate.
+
+#### Canonical storage producer fencing (#5821)
+
+Canonical JobExecution creation and broker publication now hold the same
+shared storage runtime advisory ownership as the corresponding consumers.
+Report generation, Report schedule dispatch and Report storage jobs use
+Report ownership; Data Lifecycle jobs use Archive ownership, with Generated
+Report retention additionally holding Report ownership in the existing
+consumer lock order. Report generation holds ownership through its final
+registry association commit. A durable drain or exclusive transition denies
+new canonical storage dispatch before worker inspection, job creation or
+broker publication. Other job types retain their existing dispatcher behavior.
+This closes the cooperating canonical producer race, but does not prove
+external producer shutdown, existing broker drain, delivery convergence or
+live activation admission.
