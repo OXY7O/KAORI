@@ -9,6 +9,7 @@
 {% set candidate_local_location = payload.local.root_path if payload.configuration_authority == 'committed' and payload.local else managed_local_root %}
 {% set candidate_local_apply = local_apply|default({}) %}
 {% set candidate_local_controls = true %}
+{% set candidate_simple_flow = simple_storage_configuration|default(false) %}
 {% set candidate_local_is_committed = payload.configuration_authority == 'committed' and payload.active_backend == 'local' %}
 {% set candidate_local_verify_url = url_for('reports.verify_storage') %}
 {% set candidate_local_active_location = payload.local.root_path if payload.active_backend == 'local' and payload.local else none %}
@@ -27,7 +28,11 @@
 {% set candidate_embedded = true %}
 {% include 'components/storage_candidate_form.html' %}
 
-{% if payload.configuration_authority == 'committed' %}
+{% if candidate_simple_flow %}
+    {% if payload.artifact_summary.s3_reports and payload.configuration_authority != 'committed' %}
+        <div class="px-5 py-3 sm:px-6">{{ operational_callout.render("Retained S3 Reports", "Existing S3 reports need their original S3 destination and a valid credential pair to restore access.", icon="info", tone="info") }}</div>
+    {% endif %}
+{% elif payload.configuration_authority == 'committed' %}
     <div class="px-5 py-3 sm:px-6" data-storage-historical-review>
         {{ operational_callout.render("Committed Historical Readers", "Retained artifacts use their committed storage revision bindings. Use Verify Storage and Integrity Scan to review current availability.", icon="shield-check", tone="info") }}
     </div>

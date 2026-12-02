@@ -1,0 +1,76 @@
+{% if selected_backend == 'local' %}
+    <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="Local Storage Configuration">
+        <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
+        <p class="text-xs text-content-secondary">KAORI-managed persistent filesystem. No external credentials required.</p>
+        <dl>
+            <dt class="text-xs text-content-muted">Storage Location</dt>
+            <dd class="mt-1 break-all text-sm font-semibold text-content-primary">{{ candidate_local_location }}</dd>
+        </dl>
+        {% if candidate_local_apply.job_active %}
+            <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
+        {% elif candidate_local_apply and candidate_editable %}
+            <form method="post" action="{{ candidate_recovery_url }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="simple_configuration" value="true">
+                <input type="hidden" name="backend" value="local">
+                <input type="hidden" name="revision" value="">
+                <input type="hidden" name="epoch" value="{{ candidate_local_apply.epoch }}">
+                <button type="submit" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
+            </form>
+        {% elif active_backend == 'local' %}
+            <form method="post" action="{{ candidate_local_verify_url }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="workspace" value="overview">
+                <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Storage</button>
+            </form>
+        {% else %}
+            <p class="text-xs text-content-muted">Configuration is unavailable.</p>
+        {% endif %}
+        {% if candidate_local_apply.job_status %}
+            <p role="status" class="text-xs text-content-secondary">{{ candidate_local_apply.job_status }}</p>
+        {% endif %}
+    </section>
+{% elif selected_backend == 's3' %}
+    <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="S3 Storage Configuration">
+        <h4 class="text-sm font-semibold text-content-primary">S3-compatible Storage</h4>
+        {% if database_candidate is not none and candidate_editable %}
+            <form method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-4">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="configure_and_verify" value="true">
+                <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                <div class="grid gap-3 sm:grid-cols-2">
+                    {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Object Prefix', candidate_prefix_placeholder)] %}
+                        <label class="block min-w-0 {{ 'sm:col-span-2' if name == 'endpoint_url' else '' }}">
+                            {{ form_field.label_row(label) }}
+                            <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}" placeholder="{{ placeholder }}"
+                                   {% if name != 'prefix' %}required{% endif %} class="{{ form_field.input_classes() }}">
+                        </label>
+                    {% endfor %}
+                    <label class="block min-w-0">
+                        {{ form_field.label_row("Addressing Style") }}
+                        <select name="force_path_style" class="{{ form_field.select_classes() }}">
+                            <option value="false" {% if not database_candidate.force_path_style %}selected{% endif %}>Virtual-hosted</option>
+                            <option value="true" {% if database_candidate.force_path_style %}selected{% endif %}>Path style</option>
+                        </select>
+                    </label>
+                    <label class="block min-w-0">
+                        {{ form_field.label_row("S3 Access Key") }}
+                        <input type="password" name="access_key_id" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                    </label>
+                    <label class="block min-w-0">
+                        {{ form_field.label_row("S3 Secret Key") }}
+                        <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                    </label>
+                </div>
+                {% if candidate_local_apply.job_active %}
+                    <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
+                {% else %}
+                    <button type="submit" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
+                {% endif %}
+            </form>
+            <p class="text-xs text-content-muted">The verified configuration becomes active automatically. Credentials are encrypted and never displayed.</p>
+        {% else %}
+            <p class="text-xs text-content-secondary">Configuration is unavailable for this session.</p>
+        {% endif %}
+    </section>
+{% endif %}

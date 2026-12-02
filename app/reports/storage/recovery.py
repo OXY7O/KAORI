@@ -2,12 +2,14 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sqlalchemy import select
 
 from app.artifact_storage.binding_migration import stage_initial_artifact_bindings
 from app.artifact_storage.database_cutover import (
-    latest_candidate, qualification_digest, require_verified_committed_generation,
+    candidate_digest, latest_candidate, qualification_digest, require_verified_committed_generation,
 )
 from app.artifact_storage.local_profile import stage_managed_local_profile, require_local_profile
 from app.artifact_storage.retained_readers import _report_inventory
@@ -22,7 +24,7 @@ from app.models.job import JobExecution
 from app.models.report import ReportStorageCandidate
 from app.models.storage_runtime import StorageLocalProfile
 from app.models.user import User
-from app.reports.storage.database_candidate import require_candidate_revision
+from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_revision, require_candidate_target
 
 
 def _references(revision: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -113,6 +115,21 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 candidate = latest_candidate(ReportStorageCandidate, lock=True)
                 if backend == 's3' and (candidate is None or candidate.revision != revision):
                     raise ValueError('Storage candidate changed.')
+                if backend == 's3' and payload.get('verify_candidate') is True:
+                    from app.reports.storage.service import verify_report_storage_backend
+
+                    require_candidate_target(revision)
+                    digest = candidate_digest('report', revision)
+                    with TemporaryDirectory(prefix='kaori-report-candidate-ca-') as directory:
+                        storage = build_candidate_backend(revision, ca_directory=Path(directory))
+                        result = verify_report_storage_backend(storage, 's3', require_readback=True)
+                    if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
+                        raise ValueError('S3 verification failed.')
+                    require_candidate_target(revision)
+                    if candidate_digest('report', revision) != digest:
+                        raise ValueError('S3 configuration changed.')
+                    candidate.verified_target_digest = digest
+                    db.session.flush()
                 if source == 'legacy':
                     local = _report_inventory('', 'local')
                     if _report_inventory(''):

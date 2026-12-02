@@ -331,3 +331,23 @@ def test_report_storage_dev_current_password_is_request_scoped(
         with pytest.raises(ValueError):
             invoke()
     assert namespace['session'] == {'_user_id': '1:2'}
+
+@pytest.mark.parametrize('backend', ['local', 's3'])
+def test_development_report_storage_single_action(backend):
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    html = env.get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
+        candidate_active_backend='local', candidate_selected_backend=backend,
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0},
+        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+    )
+    assert 'Verify &amp; Save' in html
+    assert 'Current KAORI Password' not in html
+    assert 'Apply Configuration' not in html
+    assert 'Saved Revision' not in html
+    assert ('name="access_key_id"' in html) is (backend == 's3')
