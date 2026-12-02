@@ -101,3 +101,47 @@ def test_pair_selection_rolls_back_both_on_second_failure(monkeypatch, tmp_path)
     assert staged.call_count == 2
     session.commit.assert_not_called()
     session.rollback.assert_called_once()
+
+
+@pytest.mark.parametrize('free, existing, accepted', [
+    (5, False, False),
+    (6, False, True),
+    (0, True, True),
+])
+def test_report_relocation_preflight_accounts_for_reusable_copies(roots, monkeypatch, free, existing, accepted):
+    from app.reports.storage import local_configuration as configuration
+
+    source, target = roots
+    (source.root_dir / 'report.pdf').write_bytes(b'report')
+    if existing:
+        (target.root_dir / 'report.pdf').write_bytes(b'report')
+    monkeypatch.setattr(configuration, 'disk_usage', lambda _: SimpleNamespace(free=free))
+    inventory = [{'key': 'report.pdf', 'size': 6}]
+    if accepted:
+        assert configuration._preflight_local_relocation(source, target, inventory) == {
+            'report.pdf': hashlib.sha256(b'report').hexdigest(),
+        }
+    else:
+        with pytest.raises(configuration.ReportLocalRelocationError, match='capacity'):
+            configuration._preflight_local_relocation(source, target, inventory)
+    assert (target.root_dir / 'report.pdf').exists() is existing
+    assert (source.root_dir / 'report.pdf').read_bytes() == b'report'
+
+
+@pytest.mark.parametrize('condition', ['missing', 'size', 'conflict', 'alias'])
+def test_report_relocation_preflight_rejects_unqualified_estate_before_copy(roots, condition):
+    from app.reports.storage import local_configuration as configuration
+
+    source, target = roots
+    (source.root_dir / 'first.pdf').write_bytes(b'first')
+    if condition != 'missing':
+        (source.root_dir / 'second.pdf').write_bytes(b'second' if condition != 'size' else b'bad')
+    if condition == 'conflict':
+        (target.root_dir / 'second.pdf').write_bytes(b'other!')
+    elif condition == 'alias':
+        (target.root_dir / 'second.pdf').hardlink_to(source.root_dir / 'second.pdf')
+    inventory = [{'key': 'first.pdf', 'size': 5}, {'key': 'second.pdf', 'size': 6}]
+    with pytest.raises(configuration.ReportLocalRelocationError):
+        configuration._preflight_local_relocation(source, target, inventory)
+    assert not (target.root_dir / 'first.pdf').exists()
+    assert (source.root_dir / 'first.pdf').read_bytes() == b'first'
