@@ -9,7 +9,7 @@ from typing import Any
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
 from app.infrastructure_automation.host_registry import preview_inventory_intent
-from app.infrastructure_automation.kubernetes.inventory_document import digest
+from app.infrastructure_automation.kubernetes.inventory_document import digest, network_intent_fingerprint
 from app.infrastructure_automation.kubernetes.run_recovery import _lock_adopted_run, _uuid
 from app.infrastructure_automation.kubernetes.run_reservation import _reservation_rows
 from app.infrastructure_automation.kubernetes.verification import (
@@ -151,11 +151,16 @@ def _lock_verification_context(
         raise _deny()
     registry = preview_inventory_intent(ansible, assignments)
     plan_summary = plan.result_summary_json
+    try:
+        network_fingerprint = network_intent_fingerprint(intent.pod_cidr, intent.service_cidr)
+    except ValueError:
+        raise _deny() from None
     if (
         not isinstance(plan_summary, dict)
         or not _digest(registry.inventory_fingerprint)
         or registry.host_count != 3
         or registry.inventory_fingerprint != plan_summary.get('host_registry_fingerprint')
+        or plan_summary.get('network_intent_fingerprint') != network_fingerprint
     ):
         raise _deny()
     expected = tuple(
