@@ -43,6 +43,31 @@ def _private_file(path: Path, limit: int) -> bytes:
         return value
 
 
+def _checkpoint_catalog(path: Path) -> dict[str, Any]:
+    """Require the exact catalog entry from the protected v2 checkpoint inventory."""
+    if path.name != 'archive-recovery-catalog.json':
+        raise ValueError('Native Archive recovery catalog is required.')
+    raw = _private_file(path, _MAX_INPUT)
+    manifest = _private_file(path.parent / 'SHA256SUMS', 16384).decode('ascii')
+    checkpoint_format = _private_file(path.parent / 'checkpoint-format', 128)
+    entries: dict[str, str] = {}
+    for line in manifest.splitlines():
+        match = re.fullmatch(r'([a-f0-9]{64})  ([a-zA-Z0-9._-]+)', line)
+        if match is None or match[2] in entries:
+            raise ValueError('Recovery checkpoint checksum inventory is unqualified.')
+        entries[match[2]] = match[1]
+    if (
+        checkpoint_format != b'native-server-v2\n'
+        or entries.get('checkpoint-format') != hashlib.sha256(checkpoint_format).hexdigest()
+        or entries.get(path.name) != hashlib.sha256(raw).hexdigest()
+    ):
+        raise ValueError('Archive recovery checkpoint checksum differs.')
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError('Recovery catalog schema is unqualified.')
+    return value
+
+
 def _json_file(path: Path, limit: int = _MAX_INPUT) -> dict[str, Any]:
     value = json.loads(_private_file(path, limit))
     if not isinstance(value, dict):
@@ -68,7 +93,7 @@ def _object(key: object, size: object, digest: object, prefix: str) -> tuple[str
 
 
 def _select(catalog: dict[str, Any], archive_id: str) -> dict[str, Any]:
-    if catalog.get('schema_version') != 1 or not isinstance(catalog.get('archives'), list):
+    if type(catalog.get('schema_version')) is not int or catalog['schema_version'] != 1 or not isinstance(catalog.get('archives'), list):
         raise ValueError('Recovery catalog is unqualified.')
     matches = [row for row in catalog['archives'] if isinstance(row, dict) and row.get('id') == archive_id]
     if len(matches) != 1 or not re.fullmatch(r'[a-f0-9-]{36}', archive_id):
@@ -169,7 +194,7 @@ def _download(storage: S3ArtifactStorage, evidence: tuple[str, int, str], root: 
 
 def recover(catalog_path: Path, reader_path: Path, archive_id: str, output: Path, *, ca_path: Path | None = None) -> int:
     """Recover verified object bytes into a new owner-only directory, never restore DB."""
-    row = _select(_json_file(catalog_path), archive_id)
+    row = _select(_checkpoint_catalog(catalog_path), archive_id)
     reader = _json_file(reader_path, 16384)
     target, objects = _profile(row, reader)
     parent = output.parent

@@ -28,7 +28,7 @@ def _entries(raw: bytes) -> dict[tuple[str, int], dict[str, Any]]:
         or not isinstance(value['origins'], list) or not 1 <= len(value['origins']) <= 64
     ):
         raise ValueError('Storage outbound authority is unqualified.')
-    result = {}
+    result: dict[tuple[str, int], dict[str, Any]] = {}
     for entry in value['origins']:
         if not isinstance(entry, dict) or set(entry) != {'origin', 'trust'}:
             raise ValueError('Storage outbound authority is unqualified.')

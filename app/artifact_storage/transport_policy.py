@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from typing import Any
 from urllib.parse import urlsplit
 
 
@@ -23,7 +24,7 @@ def https_origin(value: str, *, endpoint: bool = False) -> tuple[str, int]:
         raise ValueError('Storage HTTPS origin is unqualified.') from exc
     if (
         parsed.scheme != 'https' or not hostname or not hostname.isascii()
-        or hostname.endswith('.') or '%' in hostname or '\\' in parsed.netloc
+        or hostname == 'localhost' or hostname.endswith('.localhost') or hostname.endswith('.') or '%' in hostname or '\\' in parsed.netloc
         or '@' in parsed.netloc or parsed.username is not None or parsed.password is not None
         or parsed.fragment or (endpoint and (parsed.path not in ('', '/') or parsed.query))
         or port == 0
@@ -59,6 +60,6 @@ class ExactS3Origin:
                 # for dotted bucket names; both are within the approved origin.
                 self._origins.add(https_origin(f'https://{bucket}.{host}:{port}', endpoint=True))
 
-    def before_send(self, request, **kwargs: object) -> None:
+    def before_send(self, request: Any, **kwargs: object) -> None:
         if https_origin(request.url) not in self._origins:
             raise ValueError('Storage request differs from the approved HTTPS origin.')

@@ -268,7 +268,7 @@ python -m app.artifact_storage.offline_archive_recovery \
   --output /private/recovered/archive-bundle
 ```
 
-Expected result `ARCHIVE_OFFLINE_RECOVERY=PASS; verified_objects=<count>; database_unchanged=true` is only a byte-recovery receipt. The command checks actual data/manifest/supplement sizes and SHA-256, exact committed CA/destination identity when bound, and manifest correlation. It never writes to provider or imports records into the database. Failed verification leaves no published bundle. Local artifacts remain in the separately checksum-covered instance archive. Independent custody, actual provider permissions and isolated restoration must be qualified before the committed storage activation gate or ENV retirement.
+Expected result `ARCHIVE_OFFLINE_RECOVERY=PASS; verified_objects=<count>; database_unchanged=true` is only a byte-recovery receipt. The command also verifies its exact catalog and v2 format entries against the protected checkpoint SHA256SUMS before any provider I/O; complete checkpoint provenance and other file checks remain required. The command checks actual data/manifest/supplement sizes and SHA-256, exact committed CA/destination identity when bound, and manifest correlation. It never writes to provider or imports records into the database. Failed verification leaves no published bundle. Local artifacts remain in the separately checksum-covered instance archive. Independent custody, actual provider permissions and isolated restoration must be qualified before the committed storage activation gate or ENV retirement.
 
 ## First-time S3 outbound origin admission (review candidate)
 
