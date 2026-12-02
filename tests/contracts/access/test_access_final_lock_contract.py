@@ -219,6 +219,110 @@ def test_activity_audit_register_uses_canonical_pagination_and_literal_search() 
     assert 'No Activity Register records match' in content
 
 
+def test_activity_audit_unknown_authentication_action_does_not_become_sign_in() -> None:
+    from app.platform_operations.notifications.event_catalog import build_event_context
+
+    unknown = build_event_context('authentication', {'access_action': 'unrecognized'}, 'User signed in')
+    assert unknown['target_type'] == 'Authentication Evidence'
+    assert unknown['event_icon'] == 'history'
+    historical = build_event_context('authentication', {}, 'User signed in')
+    assert historical['event_icon'] == 'log-in'
+    known = build_event_context('authentication', {'access_action': 'session_expired'}, 'Session expired')
+    assert known['target_type'] == 'Security Control'
+
+
+def test_activity_audit_malformed_metadata_and_actor_snapshot_are_not_inferred() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from app.models.notification import Notification
+    from app.platform_operations.notifications.metadata import redact_operational_metadata
+    from app.platform_operations.notifications.presentation import _serialize_notification
+
+    for malformed in ([], ['unexpected'], 'not an object', 42, True):
+        assert redact_operational_metadata(cast(Any, malformed)) == {}
+    notification = cast(
+        Notification,
+        SimpleNamespace(
+            id=1, user_id=None, actor_key='legacy:unknown', actor_label='Recorded label',
+            actor_snapshot_json=['invalid'], metadata_json=['invalid'], created_at=datetime.now(UTC),
+            event_type='authentication', category_key='access', status='info',
+            title='Historical event', message='Recorded', detail=None, action_url=None, is_read=False,
+        ),
+    )
+    result = _serialize_notification(notification, include_metadata=True)
+    assert result['actor_type'] == 'unknown'
+    assert result['user_label'] == 'Recorded label'
+    assert result['user_role'] == 'Not Recorded'
+    assert result['user_auth_source'] == 'Not Recorded'
+
+
+def test_activity_audit_sensitive_evidence_candidate_cache_and_copy() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    index = read('app/templates/access/activity_audit/index.html')
+    detail = read('app/templates/access/activity_audit/partials/_activity_detail.html')
+    assert '@bp.after_request' in routes
+    assert "response.headers['Cache-Control'] = 'no-store, max-age=0'" in routes
+    assert 'hx-history="false"' in index
+    assert 'Normalized Recorded Outcome' in detail
+
+
+def test_activity_source_references_are_exact_and_fail_closed_after_redaction() -> None:
+    from app.access.activity_audit.source_links import _exact_source_reference, _source_identifier
+    from app.platform_operations.notifications.metadata import redact_operational_metadata
+
+    assert _source_identifier('job-123') == 'job-123'
+    assert _source_identifier(' job-123 ') is None
+    assert _source_identifier('job/123') is None
+    assert _source_identifier('job-123\n') is None
+    assert _source_identifier('a' * 65) is None
+    for value in (' job-123 ', 'job-123\n', 'password=synthetic-example', 'x' * 256, ['job-123'], None):
+        raw = {'delivery_event_key': value}
+        sanitized = redact_operational_metadata(raw) or {}
+        assert _exact_source_reference(raw, sanitized, 'delivery_event_key', limit=255) is None
+    raw = {'delivery_event_key': 'report.generated:123'}
+    assert _exact_source_reference(raw, raw, 'delivery_event_key', limit=255) == 'report.generated:123'
+    assert _exact_source_reference(raw, {}, 'delivery_event_key', limit=255) is None
+
+
+def test_activity_source_link_candidate_preserves_permission_and_exact_lookup_boundaries() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    links = read('app/access/activity_audit/source_links.py')
+    assert "can_view_jobs=current_user.has_permission('jobs.view')" in routes
+    assert "can_view_deliveries=current_user.has_permission('integrations.manage')" in routes
+    assert "current_user.has_permission('tenant.view') or current_user.has_permission('tenant.manage')" in routes
+    assert 'if not can_view_jobs and not can_view_tenants and not can_view_deliveries:' in links
+    assert 'JobExecution.query.filter_by(public_id=job_id)' in links
+    assert 'TenantAuditEvidence.query.filter_by(public_id=evidence_id)' in links
+    assert 'NotificationDelivery.query.filter_by(event_key=delivery_key)' in links
+    assert "'delivery_event_key' if 'delivery_event_key' in raw else 'event_key'" in links
+
+
+def test_activity_metadata_read_projection_is_globally_bounded_and_non_mutating() -> None:
+    from app.platform_operations.notifications.metadata import project_operational_metadata
+
+    raw = {'job_public_id': 'job-123', 'password': 'synthetic', 'nested': {'count': 2}}
+    projected, limited = project_operational_metadata(raw)
+    assert not limited
+    assert projected == {'job_public_id': 'job-123', 'nested': {'count': 2}}
+    assert raw['password'] == 'synthetic'
+    assert project_operational_metadata(None) == ({}, False)
+    for value in (
+        ['not an object'],
+        {'values': [0] * 501},
+        {'values': [[0] * 500 for _ in range(5)]},
+        {'values': ['a' * 32768 for _ in range(9)]},
+        {'value': 'a' * 32769},
+        {'a' * 257: 1},
+    ):
+        assert project_operational_metadata(value) == ({}, True)
+    deep: dict[str, object] = {}
+    for _ in range(12):
+        deep = {'nested': deep}
+    assert project_operational_metadata(deep) == ({}, True)
+
+
 def test_activity_audit_cross_tab_sync_uses_outer_workspace_when_embedded() -> None:
     registry = read('app/templates/components/table_registry.html')
     navigation = read('app/templates/components/framed_workspace_tabs.html')

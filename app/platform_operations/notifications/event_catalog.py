@@ -148,7 +148,7 @@ def _apply_authentication_event_context(
             source_label='Authentication security',
             source_detail='KAORI committed evidence',
         )
-    else:
+    elif access_action in {'login', 'logout'}:
         action_is_logout = access_action == 'logout'
         result_failed = auth_result == 'failed'
         context.update(
@@ -158,6 +158,16 @@ def _apply_authentication_event_context(
             event_icon='log-out' if action_is_logout else 'log-in',
             event_tone='rose' if result_failed else 'indigo',
             source_label='Authentication provider',
+            source_detail=auth_source or 'Provider not recorded',
+        )
+    else:
+        context.update(
+            module_label='Access',
+            target_type='Authentication Evidence',
+            target_name=username or 'Target not recorded',
+            event_icon='history',
+            event_tone='slate',
+            source_label='Authentication evidence',
             source_detail=auth_source or 'Provider not recorded',
         )
 
@@ -214,6 +224,12 @@ def build_event_context(
     instance_name = _string_metadata(metadata, 'instance_name', 'submitted_name')
     task_id = _string_metadata(metadata, 'task_id')
     access_action = _string_metadata(metadata, 'access_action')
+    if event_type == 'authentication' and not access_action:
+        access_action = {
+            'User signed in': 'login',
+            'Sign-in attempt failed': 'login',
+            'User signed out': 'logout',
+        }.get(title)
     auth_source = _string_metadata(metadata, 'authentication_provider', 'auth_source')
     auth_result = _string_metadata(metadata, 'result')
     username = _string_metadata(metadata, 'username')
@@ -342,7 +358,7 @@ def build_event_context(
     if task_id:
         context['source_label'] = 'Background task'
         context['source_detail'] = f'Task {task_id}'
-    elif event_type == 'authentication' and not (access_action and access_action.startswith(('mfa_', 'bot_', 'session_', 'lockout_', 'identity_budget_'))):
+    elif event_type == 'authentication' and access_action in {'login', 'logout'}:
         context['source_label'] = 'Authentication provider'
         context['source_detail'] = auth_source or 'Provider not recorded'
     elif event_type.endswith('_connection_test'):
