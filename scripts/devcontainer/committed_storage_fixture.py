@@ -24,20 +24,25 @@ from sqlalchemy import text
 
 from app.artifact_storage.database_cutover import candidate_digest, stage_candidate_target
 from app.artifact_storage.local_reconciliation import commit_reconciled_local_pair, prepare_reconciled_local_pair
-from app.artifact_storage.runtime_lock import runtime_status_selection
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy, runtime_status_selection, storage_runtime_lock
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.artifact_storage.transition_coordinator import (
     commit_prepared_selection, prepare_committed_rollback, prepare_committed_transition,
+    recover_failed_committed_transition, recover_interrupted_committed_transition,
 )
+from app.artifact_storage.transition_intent import stage_transition_failure
 from app.extensions.db import db
 from app.models.archive import ArchiveArtifact
 from app.models.cluster import Cluster
 from app.models.inventory import ClusterInventory, NodeInventory
+from app.models.job import JobExecution
 from app.models.lifecycle import DataLifecyclePolicy
 from app.models.report import Report
 from app.models.user import User
 from app.platform_operations.data_lifecycle.retention.service import (
-    get_archive_download_path, run_retention_archive, verify_archive_artifact,
+    get_archive_download_path, verify_archive_artifact,
 )
+from app.platform_operations.data_lifecycle.retention.tasks import run_domain_retention_task
 from app.platform_operations.data_lifecycle.storage_candidate import save_candidate as save_archive_candidate
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
 from app.reports.catalog import get_report_type_spec
@@ -198,9 +203,26 @@ def _publish_report(celery, backend, actor, cluster_id):
     return identity, hashlib.sha256(payload).hexdigest()
 
 
-def _archive(backend, actor):
-    result = run_retention_archive(domain_name='generated_report', trigger_type='manual',
-                                   cleanup=False, triggered_by_user_id=actor)
+def _archive(celery, backend, actor):
+    """Use the canonical maintenance worker and persisted JobExecution."""
+    parameters = {'domain': 'generated_report', 'mode': 'archive_only',
+                  'retention_days': 1, 'archive_retention_days': 30}
+    job, created = enqueue_canonical_job(
+        task=run_domain_retention_task,
+        task_kwargs={'domain_name': 'generated_report', 'cleanup': False,
+                     'trigger_type': 'manual', 'requested_by_user_id': actor},
+        job_type='data_lifecycle', operation='archive_only', queue_name='maintenance',
+        workload_class='maintenance', requested_by_user_id=actor,
+        resource_group='data-lifecycle:generated_report', scope_type='data_domain',
+        scope_key='generated_report', parameters=parameters, payload={'trigger_type': 'manual'},
+        max_attempts=2, dispatch_options=JobDispatchOptions(require_registered_worker=True),
+    )
+    require(created and job.celery_task_id is not None)
+    job_id = job.id
+    result = celery.AsyncResult(job.celery_task_id).get(timeout=90)
+    db.session.remove()
+    job = db.session.get(JobExecution, job_id)
+    require(job is not None and job.status == 'succeeded')
     require(result['status'] == 'ready' and result['storage_backend'] == backend)
     identity = result['archive_id']
     row = db.session.get(ArchiveArtifact, identity)
@@ -241,7 +263,7 @@ def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, repor
         selections[domain] = {'backend': backend, 'revision': selection.revision, 'epoch': selection.epoch}
     fingerprint = get_storage_config_fingerprint(backend)
     celery = configure_celery(app)
-    with workers(celery, inputs, 'fixture-committed', '', ('maintenance', 'reports')):
+    with workers(celery, inputs, 'fixture-committed', '', ('maintenance', 'reports')) as processes:
         result = enqueue_report_storage_verification(requested_by_user_id=actor)
         require(result.created and result.job is not None)
         proof = celery.AsyncResult(result.job.celery_task_id).get(timeout=90)
@@ -252,7 +274,7 @@ def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, repor
                 and readiness.get('cleanup_confirmed') is True)
         require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
         reports.append(_publish_report(celery, backend, actor, cluster_id))
-        archives.append(_archive(backend, actor))
+        archives.append(_archive(celery, backend, actor))
         db.session.remove()
         pids = set()
         for queue in ('maintenance', 'reports'):
@@ -265,6 +287,7 @@ def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, repor
             require(evidence['reports'] == [digest for _, digest in reports])
             require(evidence['archives'] == [digest for _, digest in archives])
             require(evidence['verified_archives'] == [True] * len(archives))
+            require(evidence['pid'] == processes[queue].pid and evidence['pid'] != os.getpid())
             pids.add(evidence['pid'])
         require(len(pids) == 2)
     db.session.remove()
@@ -272,6 +295,102 @@ def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, repor
         selection = _active(domain)
         require({'backend': selection.backend, 'revision': selection.revision, 'epoch': selection.epoch}
                 == selections[domain])
+
+
+def lock_probe(domain, exclusive):
+    """Fixture-only cross-process lock attempt; never mutates storage authority."""
+    try:
+        with storage_runtime_lock(domain, exclusive=exclusive):
+            outcome = 'admitted'
+    except StorageRuntimeBusy:
+        outcome = 'busy'
+    except StorageRuntimeFenced:
+        outcome = 'fenced'
+    return {'pid': os.getpid(), 'outcome': outcome}
+
+
+def _require_denied(action):
+    try:
+        action()
+    except ValueError:
+        return
+    raise ValueError('Unexpected transition admission.')
+
+
+def _qualify_fence_recovery(app, inputs, actor, revisions, reports, archives):
+    """Prove real PostgreSQL contention and durable fences in the disposable estate."""
+    before = {domain: _active(domain) for domain in _DOMAINS}
+    celery = configure_celery(app)
+    with workers(celery, inputs, 'fixture-committed', '', ('maintenance',)) as processes:
+        for domain in _DOMAINS:
+            with storage_runtime_lock(domain):
+                result = celery.send_task(
+                    'kaori.disposable.storage_lock_probe', args=[domain, True], queue='maintenance',
+                ).get(timeout=30)
+                require(result == {'pid': processes['maintenance'].pid, 'outcome': 'busy'})
+                # A concurrent shared operation is permitted until the drain.
+                result = celery.send_task(
+                    'kaori.disposable.storage_lock_probe', args=[domain, False], queue='maintenance',
+                ).get(timeout=30)
+                require(result == {'pid': processes['maintenance'].pid, 'outcome': 'admitted'})
+    db.session.remove()
+    require(all(_active(domain) == before[domain] for domain in _DOMAINS))
+    mark('CROSS_PROCESS_STORAGE_LOCK_CONTENTION')
+
+    prepared = {}
+    for domain in _DOMAINS:
+        prepared[domain] = prepare_committed_transition(
+            domain, backend='s3', revision=revisions[domain],
+            expected_epoch=before[domain].epoch, actor_id=actor,
+        )
+        token, epoch = prepared[domain]['transition_id'], prepared[domain]['epoch']
+        _require_denied(lambda: commit_prepared_selection(
+            domain, transition_id=uuid4().hex, expected_epoch=epoch, actor_id=actor,
+        ))
+        _require_denied(lambda: commit_prepared_selection(
+            domain, transition_id=token, expected_epoch=epoch - 1, actor_id=actor,
+        ))
+        require(runtime_status_selection(domain).source == 'fenced')
+    # Inject an acknowledged failure into one disposable transition; the other
+    # remains interrupted/draining. Neither path may select the requested S3.
+    archive = prepared['archive']
+    with storage_runtime_lock('archive', exclusive=True):
+        stage_transition_failure(
+            'archive', transition_id=archive['transition_id'], expected_epoch=archive['epoch'], actor_id=actor,
+        )
+        db.session.commit()
+    db.session.remove()
+    with workers(celery, inputs, 'fixture-committed', '', ('maintenance',)) as processes:
+        for domain in _DOMAINS:
+            result = celery.send_task(
+                'kaori.disposable.storage_lock_probe', args=[domain, False], queue='maintenance',
+            ).get(timeout=30)
+            require(result == {'pid': processes['maintenance'].pid, 'outcome': 'fenced'})
+    db.session.remove()
+    mark('DURABLE_STORAGE_FENCE_DENIAL')
+
+    report = prepared['report']
+    recover_interrupted_committed_transition(
+        'report', transition_id=report['transition_id'], expected_epoch=report['epoch'], actor_id=actor,
+    )
+    recover_failed_committed_transition(
+        'archive', transition_id=archive['transition_id'], expected_epoch=archive['epoch'] + 1, actor_id=actor,
+    )
+    for domain in _DOMAINS:
+        after = _active(domain)
+        require(after.backend == before[domain].backend and after.revision == before[domain].revision
+                and after.target_digest == before[domain].target_digest and after.epoch > before[domain].epoch)
+        _require_denied(lambda: commit_prepared_selection(
+            domain, transition_id=prepared[domain]['transition_id'],
+            expected_epoch=prepared[domain]['epoch'], actor_id=actor,
+        ))
+    evidence = consumer_probe([i for i, _ in reports], [i for i, _ in archives])
+    require(evidence['reports'] == [digest for _, digest in reports])
+    require(evidence['archives'] == [digest for _, digest in archives])
+    require(evidence['verified_archives'] == [True] * len(archives))
+    # The pre-fence Report readiness must not authorize the recovered epoch.
+    require(get_shared_report_storage_status('local') is None)
+    mark('COMMITTED_FENCE_RECOVERY')
 
 
 def main():
@@ -359,6 +478,8 @@ def main():
             _publish_and_verify_worker_convergence(ctx.app, inputs, actor, cluster_id, reports, archives, 'local')
             mark(stage)
             mark('ENV_FREE_LOCAL_WORKER_CONVERGENCE')
+            stage = 'STORAGE_FENCE_RECOVERY_MATRIX'
+            _qualify_fence_recovery(ctx.app, inputs, actor, revisions, reports, archives)
             stage = 'COMMITTED_S3_REPORT_ARCHIVE_READBACK'
             for domain in _DOMAINS:
                 _switch(domain, 's3', revisions[domain], actor)
