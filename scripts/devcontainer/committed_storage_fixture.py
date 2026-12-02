@@ -24,7 +24,9 @@ from sqlalchemy import text
 
 from app.artifact_storage.database_cutover import candidate_digest, stage_candidate_target
 from app.artifact_storage.local_reconciliation import commit_reconciled_local_pair, prepare_reconciled_local_pair
-from app.artifact_storage.runtime_lock import StorageRuntimeBusy, runtime_status_selection, storage_runtime_lock
+from app.artifact_storage.runtime_lock import (
+    StorageJobDispatchDeferred, StorageRuntimeBusy, runtime_status_selection, storage_runtime_lock,
+)
 from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.artifact_storage.transition_coordinator import (
     commit_prepared_selection, prepare_committed_rollback, prepare_committed_transition,
@@ -50,6 +52,7 @@ from app.reports.catalog import get_report_type_spec
 from app.reports.domain_policy import get_report_domain_policy, stage_report_domain_policy
 from app.reports.export.service import get_download_file_path
 from app.reports.jobs.service import enqueue_report_generation
+from app.reports.jobs.tasks import generate_report_job
 from app.reports.storage.database_candidate import save_candidate as save_report_candidate
 from app.reports.storage.jobs import enqueue_report_storage_candidate_verification, enqueue_report_storage_verification
 from app.reports.storage.state import (
@@ -58,7 +61,7 @@ from app.reports.storage.state import (
 from scripts.devcontainer.report_database_fixture import (
     ROOT, clear_ambient_provider_environment, create_fixture_schema, mark, queued_candidate_job, require,
 )
-from scripts.devcontainer.report_database_fixture_worker import configure_celery, workers
+from scripts.devcontainer.report_database_fixture_worker import configure_celery, require_empty_broker, workers
 
 _DOMAINS = ('report', 'archive')
 _ENDPOINTS = {'report': 'https://fixture-s3:9000', 'archive': 'https://fixture-archive-s3:9000'}
@@ -409,6 +412,29 @@ def _qualify_fence_recovery(app, inputs, actor, revisions, reports, archives):
             require(result == {'pid': processes['maintenance'].pid, 'outcome': 'fenced'})
     db.session.remove()
     mark('DURABLE_STORAGE_FENCE_DENIAL')
+    # Canonical producers must deny before inspecting a worker, creating a
+    # JobExecution, or publishing to the broker while both domains are fenced.
+    count = db.session.scalar(text('SELECT count(*) FROM job_executions'))
+    for job_type, task, operation, scope_key, queue in (
+        ('report_generation', generate_report_job, 'generate_report_artifact', 'fixture', 'reports'),
+        ('data_lifecycle', run_domain_retention_task, 'archive_only', 'generated_report', 'maintenance'),
+        ('data_lifecycle', run_domain_retention_task, 'archive_only', 'operational_activity', 'maintenance'),
+    ):
+        try:
+            enqueue_canonical_job(
+                task=task, task_kwargs={}, job_type=job_type, operation=operation, queue_name=queue,
+                workload_class='standard', requested_by_user_id=actor, resource_group='fixture-fenced-producer',
+                scope_type='fixture', scope_key=scope_key, parameters={'fixture': True},
+                dispatch_options=JobDispatchOptions(require_registered_worker=True),
+            )
+        except StorageJobDispatchDeferred:
+            db.session.rollback()
+        else:
+            raise ValueError('Fenced canonical producer unexpectedly dispatched.')
+        require(db.session.scalar(text('SELECT count(*) FROM job_executions')) == count)
+    require_empty_broker()
+    db.session.remove()
+    mark('FENCED_CANONICAL_PRODUCERS_DENIED')
 
     report = prepared['report']
     recover_interrupted_committed_transition(
