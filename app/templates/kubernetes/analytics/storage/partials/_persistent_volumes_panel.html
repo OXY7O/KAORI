@@ -16,6 +16,7 @@
                 <div>
                     <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-lg font-semibold text-content-primary">Persistent Volumes</h3>
+                        {{ table_label.metadata_label('Volume Evidence', size='compact') }}
                         {{ info_tip.render('kubernetes-analytics-storage-persistent-volumes-panel-guide',
                                                 'Persistent Volumes Guide',
                                                 'PV provisioning is cluster-scoped committed evidence; compare lifecycle, capacity, and binding before action.',

@@ -1,8 +1,9 @@
 """#5845: Focused Kubernetes Analytics contextual Guides and concise Overview review text."""
 
+import re
 from pathlib import Path
 
-from jinja2 import Environment
+from jinja2 import Environment, FileSystemLoader
 
 ROOT = Path('app/templates/kubernetes/analytics')
 SHARED = Path('app/templates/kubernetes/analytics/components/_analysis_workspace.html')
@@ -92,9 +93,9 @@ def test_all_focused_analytics_routes_have_contextual_guides_and_workspace_count
             assert 'info_tip.render(' in source, domain
             assert "variant='guide'" in source, domain
         if domain != 'alerts':
-            assert 'title_accessory=info_tip.render(' in controls
+            assert 'title_accessory=table_label.metadata_label(' in controls
         if domain not in {'alerts', 'top_consumers'}:
-            assert 'title_accessory=info_tip.render(' in overview
+            assert 'title_accessory=table_label.metadata_label(' in overview
         assert 'title_accessory=table_label.metadata_label(' in workspace
         assert "~ ' Views'" in workspace
 
@@ -174,3 +175,45 @@ def test_focused_title_result_labels_precede_guides() -> None:
         assert result_index < guide_index, relative
         assert "variant='guide'" in group[guide_index:]
         assert group.rstrip().endswith('}}'), relative
+
+
+def test_every_focused_guide_has_a_label_in_the_same_title_group() -> None:
+    paths = {ROOT / domain / name for domain, names in FOCUS.items() for name in names}
+    paths.update(ROOT / domain / 'partials' / name for domain, names in CONTENT.items() for name in names)
+    checked = 0
+    for path in sorted(paths):
+        source = read(path)
+        for match in re.finditer(r'info_tip\.render\(', source):
+            checked += 1
+            start = match.start()
+            prefix = source[source.rfind('\n', 0, start) + 1 : start]
+            if 'title_accessory=' in prefix:
+                assert 'title_accessory=table_label.metadata_label(' in prefix, path
+                assert prefix.rstrip().endswith('~'), path
+            else:
+                heading = max(source.rfind(f'</h{level}>', 0, start) for level in (2, 3, 4))
+                assert heading > source.rfind('</div>', 0, start), path
+                group = source[heading : source.index('</div>', start)]
+                assert re.search(r'table_label\.(?:metadata_label|status_label|status_indicator_label)\(', group), path
+                assert group.index('table_label.') < group.index('info_tip.render('), path
+                assert re.search(r"variant='guide'\)\s*\}\}\s*$", group), path
+    assert checked == 45
+
+
+def test_utilization_labels_count_the_rendered_resource_rows() -> None:
+    for name in ('_overview.html', '_current_summary.html'):
+        source = read(ROOT / 'utilization/partials' / name)
+        assert "presentation.resource_rows|length ~ ' Resources'" in source
+        assert "else 'Resource Evidence'" in source
+
+
+def test_combined_title_accessory_preserves_interactive_markup() -> None:
+    environment = Environment(loader=FileSystemLoader('app/templates'), autoescape=True)
+    rendered = environment.from_string(
+        "{% import 'components/table_label.html' as labels %}"
+        "{% import 'components/info_tip.html' as tips %}"
+        "{{ labels.metadata_label('4 Resources') ~ tips.render('parity', 'Resource Guide', variant='guide') }}"
+    ).render()
+    assert rendered.index('4 Resources') < rendered.index('data-kaori-info-tip-trigger')
+    assert 'data-kaori-info-tip-variant="guide"' in rendered
+    assert '&lt;button' not in rendered

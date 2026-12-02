@@ -19,6 +19,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-semibold text-content-primary">Tenant Quota Analysis</h3>
+                    {{ table_label.metadata_label('Namespace Quotas', size='compact') }}
                     {{ info_tip.render('kubernetes-analytics-workload-tenant-quota-section-guide',
                                         'Tenant Quota Analysis Guide',
                                         'Namespace quota evidence and effective demand come from committed governance and provider observations.',
@@ -52,6 +53,7 @@
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
                             <h3 class="text-base font-semibold text-content-primary">Tenant Quota Records</h3>
+                            {{ table_label.metadata_label('Committed Records', size='compact') }}
                             {{ info_tip.render('kubernetes-analytics-workload-tenant-quota-records-guide',
                                                         'Tenant Quota Records Guide',
                                                         'Filter committed Namespace quota records and inspect independent ResourceQuota evidence without making live provider changes.',

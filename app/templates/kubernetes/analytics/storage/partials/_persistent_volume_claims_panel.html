@@ -17,6 +17,7 @@
                 <div>
                     <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-lg font-semibold text-content-primary">Persistent Volume Claims</h3>
+                        {{ table_label.metadata_label('Claim Evidence', size='compact') }}
                         {{ info_tip.render('kubernetes-analytics-storage-persistent-volume-claims-panel-guide',
                                                 'Persistent Volume Claims Guide',
                                                 'PVC request and measured capacity are different; filters and pagination are local to the claims registry.',

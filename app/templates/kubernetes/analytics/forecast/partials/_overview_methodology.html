@@ -12,7 +12,7 @@
     'Projected capacity posture, available forecast evidence, and the operating boundary used by every resource tab.',
     'chart-no-axes-combined',
     forecast_payload.method_label|default('Forecast Model'),
-    title_accessory=info_tip.render('kubernetes-analytics-forecast-overview-guide',
+    title_accessory=table_label.metadata_label('Model Evidence', size='compact') ~ info_tip.render('kubernetes-analytics-forecast-overview-guide',
     'Forecast Overview Guide',
     'Qualify forecast risk against selected history, methodology, observed capacity baseline, and projected threshold timing.',
     placement='right', variant='guide')

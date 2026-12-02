@@ -24,6 +24,7 @@
                         <p class="{{ analysis_surface.metric_label_classes() }}">Consumer Evidence</p>
                         <div class="flex flex-wrap items-center gap-2">
                             <h2 class="mt-1 text-base font-semibold text-content-primary">Consumer Records Overview</h2>
+                            {{ table_label.metadata_label('Committed Records', size='compact') }}
                             {{ info_tip.render('kubernetes-analytics-top_consumers-consumer-detail-section-guide',
                                                         'Consumer Records Overview Guide',
                                                         'Inspect committed consumer records using local filters and source-qualified evidence; missing records are not zero consumption.',

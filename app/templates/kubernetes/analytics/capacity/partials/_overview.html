@@ -10,7 +10,7 @@
     'Summarize current worker utilization, schedulable capacity, and remaining headroom using normalized display units.',
     'layout-dashboard',
     selected_time_range,
-    title_accessory=info_tip.render('kubernetes-analytics-capacity-overview-guide',
+    title_accessory=table_label.metadata_label(resources|length ~ ' Resources', size='compact') ~ info_tip.render('kubernetes-analytics-capacity-overview-guide',
     'Capacity Analysis Overview Guide',
     'Review worker allocatable resources and remaining CPU, memory, pod, and filesystem capacity; scope is selected time range.',
     placement='right', variant='guide')

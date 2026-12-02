@@ -49,7 +49,10 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
         assert 'table_label.' + result_macro + '(' in title_group, filename
         assert source[accessory_index : source.index('</div>', accessory_index)].strip() == accessory
         if key not in {'actions', 'guidance'}:
-            assert 'title_accessory=overview_' + key + '_guide' in source
+            assert (
+                "title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ "
+                + 'overview_' + key + '_guide'
+            ) in source
 
     controls = read('partials/_health_summary.html')
     overview = read('index.html')
@@ -57,6 +60,9 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
     environment.parse(overview)
     assert 'title_accessory=analytics_controls_guide' in controls
     assert "info_tip.render('kubernetes-analytics-overview-controls-guide'" in controls
+    assert controls.index("table_label.metadata_label('Evidence Readiness', size='compact')") < controls.index(
+        "info_tip.render('kubernetes-analytics-overview-controls-guide'"
+    )
     assert "table_label.metadata_label(health_signals|length ~ ' Health Signals', size='compact')" in controls
     assert "table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact')" in overview
     assert "variant='guide'" not in overview

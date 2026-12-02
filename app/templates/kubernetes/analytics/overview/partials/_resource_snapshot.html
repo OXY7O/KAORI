@@ -16,7 +16,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.resource_snapshot.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('utilization', 'Resource Utilization Snapshot', 'The Analytics worker has not committed utilization evidence for the selected cluster and time range.', icon='gauge', title_accessory=overview_usage_guide) }}
+    {{ overview_surface.snapshot_unavailable('utilization', 'Resource Utilization Snapshot', 'The Analytics worker has not committed utilization evidence for the selected cluster and time range.', icon='gauge', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_usage_guide) }}
 {% else %}
     {% set resources = [payload.resource_snapshot.cpu, payload.resource_snapshot.memory, payload.resource_snapshot.storage, payload.resource_snapshot.pods] %}
     {% set ranked_resources = resources|sort(attribute='percent', reverse=true) %}

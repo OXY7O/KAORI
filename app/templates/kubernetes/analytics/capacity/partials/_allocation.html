@@ -11,6 +11,7 @@
         <div>
             <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-lg font-semibold text-content-primary">Cluster Resource Allocation &amp; Headroom</h3>
+                {{ table_label.metadata_label('Allocatable Capacity', size='compact') }}
                 {{ info_tip.render('kubernetes-analytics-capacity-allocation-guide',
                                 'Cluster Resource Allocation & Headroom Guide',
                                 'Compare allocatable, requested, used, and residual resources; requests do not equal real-time consumption.',

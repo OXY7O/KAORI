@@ -17,6 +17,7 @@
                 <div>
                     <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-lg font-semibold text-content-primary">Node Filesystem Usage</h3>
+                        {{ table_label.metadata_label('Node Evidence', size='compact') }}
                         {{ info_tip.render('kubernetes-analytics-storage-filesystem-panel-guide',
                                                 'Node Filesystem Usage Guide',
                                                 'Node filesystem measurements require selected node scope; missing mountpoint metrics remain Unknown.',
