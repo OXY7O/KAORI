@@ -47,6 +47,7 @@ class KubesprayPlanReview:
     mutation_authorized: bool = False
     inventory_store_binding: str | None = None
     connection_id: int | None = None
+    host_evidence_fingerprint: str | None = None
 
     def committed_summary(self) -> dict[str, Any]:
         """Store no raw inventory, host names/IPs, SSH material or approval claims."""
@@ -54,6 +55,7 @@ class KubesprayPlanReview:
             'schema_version': _PLAN_VERSION,
             'connection_id': self.connection_id,
             'inventory_store_binding': self.inventory_store_binding,
+            'host_evidence_fingerprint': self.host_evidence_fingerprint,
             'status': self.status,
             'reason_code': self.reason_code,
             'plan_fingerprint': self.plan_fingerprint,
@@ -164,6 +166,17 @@ def build_kubespray_plan_review(
     if timestamp >= expiry:
         return KubesprayPlanReview('blocked', 'HOST_PREFLIGHT_EXPIRED')
 
+    # Freeze the actual qualified capacity/OS/network observations, not only
+    # the registry endpoint identity. Allowlist evidence already qualified by
+    # the preflight and static assessor; never hash arbitrary secret fields.
+    host_evidence = {
+        'schema_version': 1,
+        'hosts': sorted(allowed_nodes, key=lambda host: host['asset_id']),
+        'host_network_cidrs': sorted(set(facts['host_network_cidrs'])),
+    }
+    host_evidence_fingerprint = hashlib.sha256(
+        json.dumps(host_evidence, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
+    ).hexdigest()
     # A hash is a correlation fingerprint, NOT a cryptographic approval proof.
     fields = {
         'schema_version': _PLAN_VERSION,
@@ -177,6 +190,7 @@ def build_kubespray_plan_review(
         'kubernetes_minor': KUBESPRAY_KUBERNETES_MINOR,
         'inventory_fingerprint': static.inventory_fingerprint,
         'inventory_store_binding': inventory_binding,
+        'host_evidence_fingerprint': host_evidence_fingerprint,
         'host_registry_fingerprint': registry,
         'host_access_fingerprint': access,
         'host_preflight_job_public_id': host_preflight_job.public_id,
@@ -199,6 +213,7 @@ def build_kubespray_plan_review(
         execution_environment_digest=ee_digest,
         inventory_store_binding=inventory_binding,
         connection_id=connection.id,
+        host_evidence_fingerprint=host_evidence_fingerprint,
     )
 
 
