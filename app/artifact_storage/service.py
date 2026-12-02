@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from flask import current_app
 
@@ -26,6 +26,10 @@ class StorageProfile:
     s3_secret_access_key: str | None = field(repr=False)
     s3_prefix: str
     s3_force_path_style: bool
+    runtime_source: str = 'legacy'
+    runtime_epoch: int | None = None
+    revision: str | None = None
+    target_digest: str | None = None
 
 
 def parse_bool_config(value: object) -> bool:
@@ -74,6 +78,71 @@ def build_storage_profile(profile_name: str) -> StorageProfile:
         s3_prefix=str(current_app.config.get(f'{prefix}_S3_PREFIX', '') or '').strip().strip('/'),
         s3_force_path_style=parse_bool_config(current_app.config.get(f'{prefix}_S3_FORCE_PATH_STYLE', False)),
     )
+
+
+def build_active_storage_profile(domain: str) -> StorageProfile:
+    """Non-secret presentation profile from exact committed runtime metadata.
+
+    Never resolve credentials or use an ENV destination when authority is
+    committed or fenced. The existing legacy builder remains migration-only.
+    """
+    from app.artifact_storage.database_cutover import require_custodied_generation
+    from app.artifact_storage.local_profile import require_local_profile
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    selection = runtime_status_selection(domain)
+    if selection is None or selection.source == 'legacy':
+        return build_storage_profile(domain)
+    root = Path(current_app.instance_path)
+    fields: dict[str, Any] = {
+        'name': domain, 'backend': 'fenced', 'local_root': root,
+        'download_cache': root / 'committed-artifact-cache',
+        's3_bucket': '', 's3_region': '', 's3_endpoint_url': None,
+        's3_access_key_id': None, 's3_secret_access_key': None,
+        's3_prefix': '', 's3_force_path_style': False,
+        'runtime_source': selection.source, 'runtime_epoch': selection.epoch,
+    }
+    if selection.source == 'fenced':
+        return StorageProfile(**fields)
+    if selection.backend == 'local' and selection.revision is None:
+        local = require_local_profile(domain)
+        if local.verified_digest != selection.target_digest:
+            raise ValueError('Committed Local presentation identity differs.')
+        fields.update(
+            backend='local', local_root=Path(local.root_dir),
+            revision=local.revision, target_digest=local.verified_digest,
+        )
+    elif selection.backend == 's3' and selection.revision is not None:
+        target = require_custodied_generation(domain, selection.revision)
+        if target.approved_target_digest != selection.target_digest:
+            raise ValueError('Committed S3 presentation identity differs.')
+        fields.update(
+            backend='s3', revision=target.revision, target_digest=target.approved_target_digest,
+            s3_bucket=target.bucket, s3_region=target.region, s3_endpoint_url=target.endpoint_url,
+            s3_prefix=target.prefix, s3_force_path_style=target.force_path_style,
+        )
+    else:
+        raise ValueError('Committed presentation selector is unqualified.')
+    return StorageProfile(**fields)
+
+
+def selected_database_revision(domain: str) -> str:
+    """Read selected generation without inferring authority from the candidate."""
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    selection = runtime_status_selection(domain)
+    if selection is not None and selection.source != 'legacy':
+        if selection.source == 'committed' and selection.backend == 's3':
+            return selection.revision or ''
+        return ''
+    prefix = domain.upper()
+    if current_app.config.get(f'{prefix}_S3_CREDENTIAL_SOURCE') != 'database':
+        return ''
+    return str(current_app.config.get(f'{prefix}_S3_DATABASE_REVISION') or '')
 
 
 def build_artifact_storage(profile_name: str) -> ArtifactStorageBackend:

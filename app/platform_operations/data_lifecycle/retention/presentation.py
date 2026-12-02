@@ -10,7 +10,7 @@ from flask import abort, current_app
 from flask_login import current_user
 from sqlalchemy import case, func
 
-from app.artifact_storage.service import StorageProfile, build_storage_profile
+from app.artifact_storage.service import StorageProfile, build_active_storage_profile
 from app.common.celery_queue_health import get_queue_readiness
 from app.models.archive import (
     ACTIVE_ARCHIVE_STATUSES,
@@ -303,7 +303,7 @@ def build_data_lifecycle_context(
         )
         return context
 
-    storage_profile = build_storage_profile('archive')
+    storage_profile = build_active_storage_profile('archive')
     last_verified = _latest_verified_archive_for_profile(storage_profile, supported)
     context.update(
         {
@@ -440,7 +440,7 @@ def _domain_exclusion_note(name: str) -> str | None:
 
 
 def _build_selected_storage_contract(name: str) -> dict[str, Any]:
-    profile = build_storage_profile('archive')
+    profile = build_active_storage_profile('archive')
     return _domain_storage_contract(
         name,
         source_model=get_archive_domain(name).source_model,

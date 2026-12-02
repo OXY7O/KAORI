@@ -93,9 +93,11 @@ def get_download_cache_path() -> Path:
     )
 
 
-def build_local_storage_health(*, include_artifact_inventory: bool = True) -> dict[str, Any]:
+def build_local_storage_health(
+    *, include_artifact_inventory: bool = True, root_override: Path | None = None,
+) -> dict[str, Any]:
     """Check local readiness without recursive artifact census on hot read paths."""
-    root_path = get_local_storage_root_path()
+    root_path = root_override if root_override is not None else get_local_storage_root_path()
     reports_path = root_path / 'reports'
     staging_path = get_render_staging_path()
     cache_path = get_download_cache_path()
@@ -116,6 +118,21 @@ def build_local_storage_health(*, include_artifact_inventory: bool = True) -> di
 
 
 def build_s3_storage_health() -> dict[str, Any]:
+    from app.artifact_storage.service import build_active_storage_profile
+
+    profile = build_active_storage_profile('report')
+    if profile.runtime_source != 'legacy':
+        qualified = profile.runtime_source == 'committed' and profile.backend == 's3'
+        return {
+            'bucket': profile.s3_bucket or 'Not configured', 'bucket_configured': bool(profile.s3_bucket),
+            'region': profile.s3_region, 'endpoint_url': profile.s3_endpoint_url or 'Not available',
+            'endpoint_mode': 'Custom endpoint / S3-compatible' if qualified else 'Unqualified',
+            'prefix': profile.s3_prefix or 'No prefix', 'force_path_style': profile.s3_force_path_style,
+            'boto3_available': importlib.util.find_spec('boto3') is not None,
+            'access_key_configured': qualified, 'secret_key_configured': qualified,
+            'credential_mode': 'Encrypted PostgreSQL — committed revision' if qualified else 'Runtime fenced',
+            'configuration_complete': qualified, 'bucket_reachability': 'Use Verify Storage for worker evidence.',
+        }
     bucket = str(
         current_app.config.get(
             'REPORT_S3_BUCKET',

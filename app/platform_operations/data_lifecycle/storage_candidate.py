@@ -12,7 +12,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from flask import current_app
 from sqlalchemy import select
 from sqlalchemy.orm import undefer
 
@@ -22,6 +21,7 @@ from app.artifact_storage.database_cutover import (
 )
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
+from app.artifact_storage.service import selected_database_revision
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     SCHEMA,
@@ -101,7 +101,7 @@ def candidate_presentation() -> dict[str, object]:
     except (ValueError, OSError):
         approved = False
     return {
-        'selected_revision': current_app.config.get('ARCHIVE_S3_DATABASE_REVISION', '') if current_app.config.get('ARCHIVE_S3_CREDENTIAL_SOURCE') == 'database' else '',
+        'selected_revision': selected_database_revision('archive'),
         'revision': row.revision, 'status': status if approved else 'Independent target approval required',
         'target_approved': approved, 'endpoint_url': row.endpoint_url, 'bucket': row.bucket,
         'region': row.region, 'prefix': row.prefix, 'force_path_style': row.force_path_style,

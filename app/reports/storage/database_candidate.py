@@ -17,6 +17,7 @@ from app.artifact_storage.database_cutover import (
     candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate, materialize_candidate_ca,
 )
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
+from app.artifact_storage.service import selected_database_revision
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
@@ -104,7 +105,7 @@ def candidate_presentation() -> dict[str, object]:
     if not target_approved:
         status = 'Target approval required'
     return {
-        'selected_revision': current_app.config.get('REPORT_S3_DATABASE_REVISION', '') if current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database' else '',
+        'selected_revision': selected_database_revision('report'),
         'revision': row.revision, 'status': status, 'target_approved': target_approved,
         'endpoint_url': row.endpoint_url,
         'bucket': row.bucket, 'region': row.region, 'prefix': row.prefix,
