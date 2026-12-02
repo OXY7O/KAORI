@@ -43,6 +43,7 @@
             data-kaori-native-dialog
             data-storage-configuration-dialog
             {% if candidate_simple_flow|default(false) %}data-storage-configuration-clean-url{% endif %}
+            {% if candidate_simple_flow|default(false) and configuration_result|default(none) %}data-report-storage-configuration-terminal{% endif %}
             data-kaori-dialog-reset-forms
             {% if candidate_modal_open|default(false) %}data-kaori-dialog-auto-open{% endif %}
             aria-labelledby="{{ candidate_title_id }}-dialog-title"
@@ -64,7 +65,7 @@
                 <div class="space-y-4 p-4 sm:p-5">
                     <nav class="grid gap-3 sm:grid-cols-2" aria-label="Storage configuration backend">
                         {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'KAORI-managed persistent storage.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'External object storage endpoint.', candidate_s3_url)] %}
-                            <a href="{{ href }}"
+                            <a {% if candidate_simple_flow|default(false) and (configuration_job|default(none) or configuration_result|default(none)) %}aria-disabled="true"{% else %}href="{{ href }}"{% endif %}
                                {% if selected_backend == key %}aria-current="true"{% endif %}
                                data-storage-configuration-choice="{{ key }}"
                                class="flex min-w-0 items-start gap-3 rounded-xl border p-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus {{ 'border-kaori-primary bg-kaori-soft' if selected_backend == key else 'border-outline-default bg-surface-card hover:border-outline-strong hover:bg-surface-hover' }}">
@@ -85,9 +86,16 @@
                     {% if candidate_simple_flow|default(false) %}
                         {% if configuration_job|default(none) %}
                             {% include 'reports/storage/_configuration_status.html' %}
+                            <p class="text-xs text-content-muted">Closing this dialog does not cancel the job. Follow its outcome in Jobs.</p>
+                        {% elif configuration_result|default(none) %}
+                            <div role="status" aria-live="polite">
+                                {{ operational_callout.render(configuration_result.title, configuration_result.message, icon=configuration_result.icon, tone=configuration_result.tone) }}
+                            </div>
                         {% else %}
                             {% if configuration_failed|default(false) %}
-                                {{ operational_callout.render('Verification Incomplete', 'Review the storage settings and readiness, then retry.', icon='triangle-alert', tone='warning') }}
+                                <div role="alert">
+                                    {{ operational_callout.render('Configuration Not Queued', configuration_failure_message|default('Review the storage settings and readiness, then retry.', true), icon='triangle-alert', tone='warning') }}
+                                </div>
                             {% endif %}
                             {% include 'reports/storage/_simple_configuration.html' %}
                         {% endif %}
@@ -356,7 +364,13 @@
                 <p class="text-xs leading-5 text-content-muted">Configuration and verification actions are audited.</p>
                 {% if candidate_simple_flow|default(false) %}
                     <div class="flex flex-wrap items-center justify-end gap-2">
-                        <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Cancel</button>
+                        {% if configuration_result|default(none) %}
+                            {% if configuration_result.state != 'success' %}
+                                <a href="{{ candidate_local_url if selected_backend == 'local' else candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Edit Settings</a>
+                            {% endif %}
+                            <button type="button" data-kaori-dialog-close class="{{ action_button.classes('primary') }}">Done</button>
+                        {% else %}
+                        <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">{{ 'Close' if configuration_job|default(none) or candidate_local_apply.job_active else 'Cancel' }}</button>
                         {% if configuration_job|default(none) or candidate_local_apply.job_active %}
                             <button type="button" disabled class="{{ action_button.classes('primary') }}">
                                 <i data-lucide="loader-circle" class="h-4 w-4 animate-spin" aria-hidden="true"></i> Verifying…
@@ -365,6 +379,7 @@
                             <button type="submit" form="{{ candidate_title_id }}-configuration-form" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
                         {% elif selected_backend == 'local' and active_backend == 'local' and candidate_local_verify_url is defined %}
                             <button type="submit" form="{{ candidate_title_id }}-configuration-form" class="{{ action_button.classes('secondary') }}">Verify Storage</button>
+                        {% endif %}
                         {% endif %}
                     </div>
                 {% else %}
