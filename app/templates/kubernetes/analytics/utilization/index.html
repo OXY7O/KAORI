@@ -1,6 +1,6 @@
+{% import "components/table_label.html" as table_label %}
 {% extends "layouts/app.html" %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "kubernetes/analytics/components/_status_notice.html" as status_notice %}
 {% import "components/section_intro.html" as section_intro %}
@@ -41,10 +41,7 @@
                     'chart-no-axes-combined',
                     'summary',
                     ['summary', 'trend', 'nodes', 'recommendations'],
-                    title_accessory=info_tip.render('kubernetes-analytics-utilization-workspace-guide',
-                    'Resource Utilization Workspace Guide',
-                    'Navigate Summary, committed trend, node detail, and recommendations. Historical and node panels load on demand.',
-                    placement='right', variant='guide')
+                    title_accessory=table_label.metadata_label('4 Views', size='compact')
                     ) %}
                     <div id="utilization-content-panel-summary"
                          role="tabpanel"

@@ -1,5 +1,4 @@
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% set silence_tone = table_label.semantic_tone(silence_summary.level|default('unknown'))|trim %}
 {% set inhibition_tone = table_label.semantic_tone(inhibition_summary.level|default('unknown'))|trim %}
@@ -10,10 +9,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-semibold text-content-primary">Suppression Evidence</h3>
-                    {{ info_tip.render('kubernetes-analytics-alerts-silence-inhibition-summary-guide',
-                                        'Suppression Evidence Guide',
-                                        'Inspect active silence scope and inhibition policies without mistaking suppressed signals for healthy services.',
-                                        placement='right', variant='guide') }}
+                    {{ table_label.metadata_label('Suppression Context', size='compact') }}
                 </div>
                 <p class="mt-1 text-sm leading-6 text-content-muted">Active silence scope and inhibition policy evidence from Alertmanager.</p>
             </div>

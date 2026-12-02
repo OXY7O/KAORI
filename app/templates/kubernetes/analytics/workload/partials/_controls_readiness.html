@@ -1,5 +1,5 @@
+{% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
-{% import "components/info_tip.html" as info_tip %}
 <form id="workload-analysis-filter-form"
       method="get"
       data-analytics-preserve-tab
@@ -20,11 +20,7 @@
         metrics_source_status,
         analytics_materialization,
         eyebrow='Workload Analysis',
-        title_accessory=info_tip.render('kubernetes-analytics-workload-controls-guide',
-        'Workload Controls Guide',
-        'Cluster, Namespace, and time range govern committed workload policy evidence.',
-        items=['Unset CPU limits are not automatically a policy violation; check requests and memory limits separately.'],
-        placement='right', variant='guide')
+        title_accessory=table_label.metadata_label('Analysis Scope', size='compact')
         ) %}
         <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <label for="workload-cluster-filter" class="block">

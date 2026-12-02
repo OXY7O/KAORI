@@ -1,5 +1,4 @@
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% import "components/table_label.html" as table_label %}
@@ -27,10 +26,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h2 class="text-base font-semibold text-content-primary">Alert Controls &amp; Source Readiness</h2>
-                    {{ info_tip.render('kubernetes-analytics-alerts-filters-guide',
-                                        'Alert Controls & Source Readiness Guide',
-                                        'Source selection and readiness are separate from local severity, Namespace and search filters in each signal table.',
-                                        placement='right', variant='guide') }}
+                    {{ table_label.metadata_label('Source Readiness', size='compact') }}
                 </div>
                 <p class="mt-1 text-sm leading-6 text-content-muted">Select the cluster and preferred provider. Severity, state, namespace, and search remain local to the Alerts or Anomalies record panel.</p>
             </div>

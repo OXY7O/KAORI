@@ -1,6 +1,5 @@
-"""#4746: Focused Kubernetes Analytics Guides and concise Overview review text."""
+"""#5845: Focused Kubernetes Analytics metadata labels and concise Overview review text."""
 
-import re
 from pathlib import Path
 
 from jinja2 import Environment
@@ -82,55 +81,47 @@ def test_shared_focus_macros_accept_optional_title_accessory_without_changing_ta
     assert 'data-analytics-tabset-id="{{ tabset_id }}"' in source
 
 
-def test_all_focused_analytics_routes_have_title_owned_guides() -> None:
+def test_all_focused_analytics_routes_have_title_owned_metadata() -> None:
     environment = Environment(autoescape=True)
     for domain, locations in FOCUS.items():
         for location in locations:
             path = ROOT / domain / location
             source = read(path)
             environment.parse(source)
-            assert 'components/info_tip.html' in source, path
-            assert 'info_tip.render(' in source, path
-            assert "variant='guide'" in source, path
-            assert "placement='right'" in source, path
+            assert 'components/table_label.html' in source, path
+            assert 'table_label.metadata_label(' in source, path
+            assert "variant='guide'" not in source, path
         controls, overview, workspace = (read(ROOT / domain / p) for p in locations)
         if domain != 'alerts':
-            assert 'title_accessory=info_tip.render(' in controls
+            assert 'title_accessory=table_label.metadata_label(' in controls
         if domain not in {'alerts', 'top_consumers'}:
-            assert 'title_accessory=info_tip.render(' in overview
-        assert 'title_accessory=info_tip.render(' in workspace
+            assert 'title_accessory=table_label.metadata_label(' in overview
+        assert 'title_accessory=table_label.metadata_label(' in workspace
 
     for domain, parts in CONTENT.items():
         for name in parts:
             path = ROOT / domain / 'partials' / name
             source = read(path)
             environment.parse(source)
-            assert 'components/info_tip.html' in source, path
-            assert 'info_tip.render(' in source, path
-            assert "variant='guide'" in source, path
+            assert 'components/table_label.html' in source, path
+            assert 'table_label.metadata_label(' in source, path
+            assert "variant='guide'" not in source, path
 
 
-def test_guide_ids_unique_and_forecast_resources_are_scoped_per_tab() -> None:
-    paths = set()
-    for domain, locations in FOCUS.items():
-        for location in locations:
-            paths.add(ROOT / domain / location)
-    for domain, names in CONTENT.items():
-        for name in names:
-            paths.add(ROOT / domain / 'partials' / name)
-
-    ids = []
-    for path in sorted(paths):
-        source = read(path)
-        ids.extend(re.findall(r"'(kubernetes-analytics-[A-Za-z0-9_-]+-guide)'", source))
-
-    assert len(ids) == len(set(ids))
-    assert len(ids) >= 35
+def test_forecast_resources_are_scoped_per_tab() -> None:
     forecast = read(ROOT / 'forecast/partials/_forecast_section.html')
-    assert "'kubernetes-analytics-forecast-resource-' ~ resource_key ~ '-guide'" in forecast
-    assert "item.label ~ ' Forecast Guide'" in forecast
+    assert "table_label.metadata_label('Projected Utilization', size='compact')" in forecast
     for key in ('cpu', 'memory', 'storage', 'pods', 'trend', 'recommendations'):
         assert f"('{key}'," in forecast
+
+
+def test_kubernetes_analytics_has_no_title_guide_badges() -> None:
+    environment = Environment(autoescape=True)
+    for path in ROOT.rglob('*.html'):
+        source = read(path)
+        environment.parse(source)
+        assert "variant='guide'" not in source, path
+        assert 'variant="guide"' not in source, path
 
 
 def test_overview_compact_copy_preserves_risk_and_source_semantics() -> None:
@@ -152,7 +143,7 @@ def test_overview_compact_copy_preserves_risk_and_source_semantics() -> None:
     assert 'truncate' not in forecast
 
 
-def test_focus_guides_do_not_change_lazy_loading_or_filter_ownership() -> None:
+def test_focus_labels_do_not_change_lazy_loading_or_filter_ownership() -> None:
     utilization = read(ROOT / 'utilization/index.html')
     workload = read(ROOT / 'workload/index.html')
     storage = read(ROOT / 'storage/partials/_storage_section.html')

@@ -184,3 +184,7 @@ They must not imply Normal health.
 Every Analytics interpretation invocation must declare `role=` explicitly.
 Do not add `semantic=true`, domain-local icon color maps, or duplicated raw
 brand icon geometry. Shared-role regression tests enforce this contract.
+
+## Kubernetes Analytics title accessories (#5845)
+
+Title-level Guide buttons are superseded by compact, noninteractive metadata labels across the Overview and seven focused Kubernetes Analytics menus. Use existing view/signal counts or concise evidence categories, without duplicate labels or extra data requests. Preserve body interpretation callouts, evidence limitations and status indicators. This exception does not change the shared Guide component or other domains.
