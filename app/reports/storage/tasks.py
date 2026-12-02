@@ -486,8 +486,6 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
             lifecycle.fail('Original object or reader could not be qualified. Review credentials and storage policy.',
                            error_code='report_historical_reconnect_failed')
             raise ReportStorageVerificationIncomplete('Historical Report recovery failed.') from None
-        lifecycle.succeed(result_type='report_storage_recovery', result_reference=restored['reader_revision'],
-                          result_summary=restored)
         return restored
     lifecycle.start(message='Verifying and applying the selected Report storage backend.')
     try:
