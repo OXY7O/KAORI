@@ -89,10 +89,26 @@
         if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close()
     }
 
+    // Backend selection swaps only dialog content, not the open native dialog.
+    document.addEventListener('htmx:afterSwap', (event) => {
+        const target = event.detail?.target || event.target
+        if (!(target instanceof HTMLElement) || !target.matches('[data-storage-configuration-content]')) return
+        const content = document.getElementById(target.id)
+        const dialog = content?.closest('dialog[data-storage-configuration-dialog]')
+        if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return
+        content.querySelector('[data-storage-configuration-choice][aria-current="true"]')?.focus?.({ preventScroll: true })
+        window.renderKaoriIcons?.()
+    })
+
     // Opt-in for credential forms: discard unsaved inputs on Close or Escape.
     document.addEventListener('close', (event) => {
         const dialog = event.target
         if (!(dialog instanceof HTMLDialogElement) || !dialog.matches('[data-kaori-dialog-reset-forms]')) return
+        if (dialog.matches('[data-storage-configuration-dialog]')) {
+            dialog.querySelectorAll('[data-storage-configuration-choice][hx-get]').forEach((choice) => {
+                window.htmx?.trigger(choice, 'htmx:abort')
+            })
+        }
         if (dialog.matches('[data-storage-configuration-clean-url]')) {
             const url = new URL(window.location.href)
             const poll = dialog.querySelector('[data-report-storage-configuration-poll]')
