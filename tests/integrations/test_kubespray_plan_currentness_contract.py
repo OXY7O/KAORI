@@ -26,6 +26,7 @@ def _fixture():
         facts_job_public_id=host.public_id,
         host_registry_fingerprint='1' * 64,
         host_access_fingerprint='2' * 64,
+        inventory_store_binding='3' * 64,
     )
     approved_for_review_only = KubesprayPlanReview(
         status='requires_independent_approval',
@@ -34,6 +35,7 @@ def _fixture():
         inventory_fingerprint='b' * 64,
         host_registry_fingerprint='1' * 64,
         host_access_fingerprint='2' * 64,
+        inventory_store_binding='3' * 64,
         host_preflight_job_public_id=host.public_id,
         expires_at=(_NOW + timedelta(minutes=2)).isoformat(),
         source_sha='c' * 40,
@@ -179,7 +181,7 @@ def test_current_preflight_and_source_fingerprint_must_match(monkeypatch: pytest
     assert _check(monkeypatch, plan_job=latest, host=replaced).state == 'blocked'
 
 
-@pytest.mark.parametrize('field', ['host_registry_fingerprint', 'host_access_fingerprint'])
+@pytest.mark.parametrize('field', ['host_registry_fingerprint', 'host_access_fingerprint', 'inventory_store_binding'])
 def test_currentness_rejects_changed_committed_binding(monkeypatch, field):
     _, _, preflight, _, _ = _fixture()
     setattr(preflight, field, 'f' * 64)
