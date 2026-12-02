@@ -425,6 +425,39 @@ def _verify_database_candidate(
         )
         raise ReportStorageVerificationIncomplete('Candidate storage verification failed.') from None
 
+def _verify_applied_report_storage(receipt: dict[str, Any]) -> bool:
+    """Qualify the exact saved selection while holding shared runtime ownership."""
+    from app.artifact_storage.local_profile import require_local_profile
+    from app.artifact_storage.runtime_lock import runtime_selection
+    from app.reports.storage.service import get_active_report_storage_backend
+    from app.reports.storage.state import require_published_report_storage_status
+
+    selection = runtime_selection('report')
+    backend = receipt['backend']
+    if selection.epoch != receipt['epoch'] or get_configured_storage_backend_name() != backend:
+        raise ReportStorageConfigurationChanged('Storage changed after activation.')
+    if backend == 'local':
+        profile = require_local_profile('report')
+        if profile.revision != receipt['target_revision']:
+            raise ReportStorageConfigurationChanged('Local profile changed after activation.')
+        if selection.source == 'legacy':
+            fingerprint = get_storage_config_fingerprint('local')
+            result = verify_report_storage_backend(
+                get_active_report_storage_backend(), 'local', require_readback=True,
+            )
+            if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
+                raise ReportStorageVerificationIncomplete('Local content verification is incomplete.')
+            readiness = refresh_report_storage_readiness(
+                'local', source='manual_verification', expected_fingerprint=fingerprint,
+            )
+            require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
+            return True
+    elif selection.revision != receipt['revision']:
+        raise ReportStorageConfigurationChanged('Storage revision changed after activation.')
+    result = verify_active_report_storage()
+    return all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed'))
+
+
 @shared_task(
     bind=True,
     name='app.reports.storage.tasks.recover_report_storage_task',
@@ -460,10 +493,7 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     readiness_verified = False
     try:
         with storage_runtime_lock('report'):
-            if get_configured_storage_backend_name() != receipt['backend']:
-                raise ReportStorageConfigurationChanged('Storage changed after activation.')
-            result = verify_active_report_storage()
-            readiness_verified = result.get('verified') is True
+            readiness_verified = _verify_applied_report_storage(receipt)
     except Exception:
         db.session.rollback()
         logger.warning('Report configuration was committed but active readiness could not be verified.')
