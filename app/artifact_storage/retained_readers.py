@@ -243,14 +243,36 @@ def qualify_retained_s3_references(domain: str, revision: str) -> dict[str, obje
     }
 
 
-def _verify_s3_inventory(domain: str, revision: str, row: Any, inventory: list[dict[str, Any]]) -> int:
+def _verify_s3_inventory(
+    domain: str, revision: str, row: Any, inventory: list[dict[str, Any]],
+    *, report_recovery_checksums: dict[str, str] | None = None,
+) -> int:
     """Read exact historical object evidence; never mutate the provider."""
+    if report_recovery_checksums is not None:
+        from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
+
+        require_exclusive_runtime_lock('report')
+        if (
+            domain != 'report' or qualification_digest('report', row) != row.approved_target_digest
+            or set(report_recovery_checksums) != {str(item['id']) for item in inventory}
+        ):
+            raise _deny()
+        for value in report_recovery_checksums.values():
+            _checksum(value)
     verified_objects = 0
     with TemporaryDirectory(prefix='kaori-retained-s3-') as temporary:
         directory = Path(temporary)
         if inventory:
             with _candidate_reader(domain, revision, directory) as candidate:
-                if domain == 'report':
+                if domain == 'report' and report_recovery_checksums is not None:
+                    # Independently observed historical content proof, not a
+                    # fallback to the unavailable legacy credential source.
+                    for reference in inventory:
+                        observed = _read_digest(candidate, reference['key'], reference['size'])
+                        if observed != report_recovery_checksums[str(reference['id'])]:
+                            raise _deny()
+                        verified_objects += 1
+                elif domain == 'report':
                     legacy = _legacy_report_reader(row, directory)
                     try:
                         for reference in inventory:

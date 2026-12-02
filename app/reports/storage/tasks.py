@@ -424,3 +424,34 @@ def _verify_database_candidate(
             error_code='report_storage_candidate_verification_failed',
         )
         raise ReportStorageVerificationIncomplete('Candidate storage verification failed.') from None
+
+@shared_task(
+    bind=True,
+    name='app.reports.storage.tasks.recover_report_storage_task',
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def recover_report_storage_task(self, *, job_execution_id: int | None = None) -> dict[str, Any]:
+    """Apply one explicitly authorized, independently proven same-target migration."""
+    from app.reports.storage.recovery import apply_recovery, require_recovery_job
+
+    task_id = str(self.request.id)
+    job = require_recovery_job(job_execution_id, task_id)
+    lifecycle = JobExecutionContext(task_id, job_execution_id)
+    lifecycle.start(message='Qualifying historical Report artifacts and the exact S3 target.')
+    try:
+        receipt = apply_recovery(job.id, task_id)
+    except Exception:
+        db.session.rollback()
+        logger.warning('Report same-target recovery did not complete; inspect committed authority before retry.')
+        lifecycle.fail(
+            'Recovery not completed. Review active jobs, exact revision and independent historical checksums.',
+            error_code='report_storage_recovery_failed',
+        )
+        raise ReportStorageVerificationIncomplete('Report storage recovery did not complete.') from None
+    lifecycle.succeed(
+        result_type='report_storage_recovery', result_reference=receipt['revision'],
+        result_summary={'revision': receipt['revision'], 'epoch': receipt['epoch'],
+                        'outcome': 'committed', 'active_verification_required': True},
+    )
+    return {'status': 'committed', 'revision': receipt['revision'], 'active_verification_required': True}

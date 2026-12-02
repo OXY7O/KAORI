@@ -31,6 +31,7 @@ from app.platform_operations.notifications.service import record_operational_act
 from app.reports.storage.jobs import (
     ReportStorageVerificationEnqueueError,
     enqueue_report_storage_integrity_scan,
+    enqueue_report_storage_recovery,
     enqueue_report_storage_candidate_verification,
     enqueue_report_storage_verification,
 )
@@ -69,6 +70,9 @@ def storage() -> ResponseReturnValue:
     if workspace == 'overview':
         try:
             candidate = candidate_presentation()
+            from app.reports.storage.recovery import recovery_presentation
+
+            candidate['same_target_recovery'] = recovery_presentation(str(candidate['revision']))
             candidate['initial_activation'] = initial_activation_posture(
                 payload.get('active_backend'), payload.get('artifact_summary')
             )
@@ -381,4 +385,60 @@ def save_report_domain_policy() -> ResponseReturnValue:
     else:
         queue_operational_feedback(feedback)
     return make_response(redirect(url_for('reports.storage', workspace='overview'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
+
+@permission_required('reports.manage_storage')
+@limiter.limit('5 per minute', methods=['POST'])
+def apply_database_storage_recovery() -> ResponseReturnValue:
+    """Queue explicit first same-target recovery; never publish credentials."""
+    from app.reports.storage.recovery import recovery_presentation, validate_recovery_checksums
+
+    try:
+        actor = _candidate_actor()
+        revision = request.form['revision']
+        posture = recovery_presentation(revision)
+        if not posture or request.form.get('confirm_same_target') != 'true':
+            raise ValueError('Same-target recovery is not available.')
+        checksums = {
+            str(item['id']): request.form[f"sha256_{item['id']}"]
+            for item in posture['references']
+        }
+        fields = {'csrf_token', 'current_password', 'revision', 'epoch', 'confirm_same_target',
+                  *(f'sha256_{key}' for key in checksums)}
+        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid recovery input.')
+        if request.form['epoch'] != str(posture['epoch']):
+            raise ValueError('Recovery authority changed.')
+        validate_recovery_checksums(posture['references'], checksums)
+        actor_id, generation = actor.id, actor.auth_session_version
+        epoch = int(posture['epoch'])
+        stage_operational_activity(
+            user_id=actor_id, event_type='report_storage_transition', status='info',
+            title='Report Storage Recovery Requested',
+            message='Explicit same-target encrypted credential recovery requested.',
+            metadata={'revision': revision, 'epoch': epoch, 'reference_count': len(checksums)},
+        )
+        db.session.commit()
+        outcome = enqueue_report_storage_recovery(
+            revision=revision, epoch=epoch, checksums=checksums,
+            requested_by_user_id=actor_id, auth_generation=generation,
+        )
+    except Exception:
+        db.session.rollback()
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='report_storage_transition', status='error',
+            title='Report Storage Recovery Not Queued',
+            message='Review the saved revision, retained evidence and authorization before retrying.',
+            metadata={'outcome': 'recovery_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        record_operational_activity(
+            user_id=actor_id, event_type='report_storage_transition', status='info',
+            title='Report Storage Recovery Queued',
+            message='The worker will qualify the historical estate and exact target before selecting the revision.',
+            metadata={'job_execution_id': outcome.job.id if outcome.job else None,
+                      'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    return make_response(redirect(url_for('reports.storage', workspace='overview', configure_backend='s3',
+                                          open_configuration='1'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
