@@ -56,6 +56,8 @@ def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, An
                 return {}
             require_candidate_revision(revision)
             require_verified_committed_generation('report', revision)
+        from app.reports.storage.historical_handling import historical_presentation
+
         references = []
         if selected.source == 'legacy':
             references = _report_inventory('') + _report_inventory('', 'local')
@@ -66,6 +68,7 @@ def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, An
         job = next((item for item in jobs if (item.payload_json or {}).get('epoch') == selected.epoch), None)
         return {
             'epoch': selected.epoch, 'references': references,
+            'historical_handling': historical_presentation(selected) if selected.source == 'committed' else {},
             'root_dir': profile.root_dir if (profile := db.session.get(StorageLocalProfile, 'report')) is not None
                         else str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
             'job_active': job is not None and job.status in {'queued', 'running', 'retrying', 'cancel_requested'},
@@ -116,11 +119,22 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             source = authority.active_source
             if source not in {'legacy', 'committed'} or authority.phase != 'idle':
                 raise ValueError('Storage authority changed.')
+            from app.artifact_storage.runtime_state import RuntimeSelection, require_committed_selection
+            from app.reports.storage.historical_handling import stage_historical_disconnect
+
+            selection = (require_committed_selection('report', authority.active_backend, authority.active_revision,
+                                                     epoch, authority.active_receipt)
+                         if source == 'committed' else RuntimeSelection('legacy', None, None, epoch))
+            decision = payload.get('historical_handling', {'mode': 'retain'})
+            if payload.get('retained_reader_revision') is not None and decision != {'mode': 'retain'}:
+                raise RetainedReportQualificationRequired('Historical reader and disconnect cannot be combined.')
             local_path = payload.get('local_path')
             if backend == 'local' and local_path is not None:
                 from app.reports.storage.local_configuration import stage_development_local_path
 
                 if source == 'legacy':
+                    if decision != {'mode': 'retain'}:
+                        raise RetainedReportQualificationRequired('Local is already active.')
                     # Local is already the DEV runtime backend. Save its independent
                     # root without requiring credentials for unrelated old S3 reports.
                     profile = stage_development_local_path(local_path, actor_id=actor.id, committed=False)
@@ -159,6 +173,13 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                         raise ValueError('S3 configuration changed.')
                     candidate.verified_target_digest = digest
                     db.session.flush()
+                try:
+                    disconnected_count = stage_historical_disconnect(
+                        selection, decision, target_backend=backend,
+                        target_revision=revision if backend == 's3' else None, actor_id=actor.id,
+                    )
+                except ValueError as exc:
+                    raise RetainedReportQualificationRequired('Historical handling requires review.') from exc
                 if source == 'legacy':
                     local = _report_inventory('', 'local')
                     if _report_inventory(''):
@@ -182,6 +203,13 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                             _references(retained_revision)
                     elif original_reader_revision is not None:
                         raise RetainedReportQualificationRequired('Original Report estate changed before activation.')
+            else:
+                try:
+                    disconnected_count = stage_historical_disconnect(
+                        selection, decision, target_backend=backend, target_revision=None, actor_id=actor.id,
+                    )
+                except ValueError as exc:
+                    raise RetainedReportQualificationRequired('Historical handling requires review.') from exc
             token, _ = stage_transition_intent(
                 'report', backend=backend, revision=revision if backend == 's3' else None,
                 expected_epoch=epoch, actor_id=actor.id, expected_source=source,
@@ -214,7 +242,7 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 'report', transition_id=token, expected_epoch=epoch + 1, actor_id=actor.id,
             )
             db.session.commit()
-            return receipt
+            return {**receipt, 'disconnected_count': disconnected_count}
         except Exception:
             db.session.rollback()
             raise
