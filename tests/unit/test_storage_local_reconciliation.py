@@ -145,3 +145,59 @@ def test_report_relocation_preflight_rejects_unqualified_estate_before_copy(root
         configuration._preflight_local_relocation(source, target, inventory)
     assert not (target.root_dir / 'first.pdf').exists()
     assert (source.root_dir / 'first.pdf').read_bytes() == b'first'
+
+
+@pytest.mark.parametrize('missing', [False, True])
+def test_report_same_root_qualifies_retained_source_before_save(roots, monkeypatch, missing):
+    from app.reports.storage import local_configuration as configuration
+
+    source, _ = roots
+    if not missing:
+        (source.root_dir / 'report.pdf').write_bytes(b'report')
+    profile = SimpleNamespace(revision='a' * 32, root_dir=str(source.root_dir))
+    store = Mock()
+    store.get.return_value = profile
+    monkeypatch.setattr(configuration, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(configuration, 'require_exclusive_runtime_lock', Mock())
+    monkeypatch.setattr(configuration, 'development_report_storage', lambda: True)
+    monkeypatch.setattr(configuration, 'prepare_local_directory', lambda _: source.root_dir)
+    monkeypatch.setattr(configuration, 'report_local_root', lambda: source.root_dir)
+    monkeypatch.setattr(configuration, '_verify_local', Mock())
+    monkeypatch.setattr(configuration, '_registry_rows', lambda _: [])
+    monkeypatch.setattr(configuration, '_report_inventory', lambda *args, **kwargs: [
+        {'id': 1, 'key': 'report.pdf', 'size': 6},
+    ])
+    monkeypatch.setattr(configuration, 'stage_operational_activity', Mock())
+    if missing:
+        with pytest.raises(configuration.ReportLocalRelocationError, match='source'):
+            configuration.stage_development_local_path(str(source.root_dir), actor_id=1, committed=False)
+        store.flush.assert_not_called()
+    else:
+        result = configuration.stage_development_local_path(str(source.root_dir), actor_id=1, committed=False)
+        assert result.revision == 'a' * 32
+        store.flush.assert_called_once()
+
+
+def test_report_relocation_rejects_invalid_old_binding_before_copy(roots, monkeypatch):
+    from app.reports.storage import local_configuration as configuration
+
+    source, target = roots
+    (source.root_dir / 'report.pdf').write_bytes(b'report')
+    profile = SimpleNamespace(revision='a' * 32, root_dir=str(source.root_dir))
+    store = Mock()
+    store.get.return_value = profile
+    monkeypatch.setattr(configuration, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(configuration, 'require_exclusive_runtime_lock', Mock())
+    monkeypatch.setattr(configuration, 'development_report_storage', lambda: True)
+    monkeypatch.setattr(configuration, 'prepare_local_directory', lambda _: target.root_dir)
+    monkeypatch.setattr(configuration, 'report_local_root', lambda: source.root_dir)
+    monkeypatch.setattr(configuration, '_verify_local', Mock())
+    monkeypatch.setattr(configuration, '_registry_rows', lambda _: [SimpleNamespace(id=1, storage_binding={})])
+    monkeypatch.setattr(configuration, '_report_inventory', lambda *args, **kwargs: [
+        {'id': 1, 'key': 'report.pdf', 'size': 6},
+    ])
+    monkeypatch.setattr(configuration, 'require_exact_binding', Mock(side_effect=ValueError('binding differs')))
+    with pytest.raises(ValueError, match='binding differs'):
+        configuration.stage_development_local_path(str(target.root_dir), actor_id=1, committed=True)
+    store.flush.assert_not_called()
+    assert not (target.root_dir / 'report.pdf').exists()

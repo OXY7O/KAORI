@@ -511,3 +511,29 @@ def test_report_storage_capacity_feedback_uses_bounded_job_code():
     ))
     assert 'insufficient free space' in result['message']
     assert 'synthetic-private-value' not in repr(result)
+
+
+@pytest.mark.parametrize('epoch, revision, accepted', [
+    (3, 'new', True),
+    (4, 'new', False),
+    (3, 'old', False),
+])
+def test_report_configuration_post_commit_proof_matches_exact_local_identity(monkeypatch, epoch, revision, accepted):
+    from app.artifact_storage import local_profile, runtime_lock
+    from app.reports.storage import tasks
+
+    monkeypatch.setattr(runtime_lock, 'runtime_selection', lambda _: SimpleNamespace(
+        epoch=epoch, source='committed', revision=None,
+    ))
+    monkeypatch.setattr(local_profile, 'require_local_profile', lambda _: SimpleNamespace(revision=revision))
+    monkeypatch.setattr(tasks, 'get_configured_storage_backend_name', lambda: 'local')
+    verify = Mock(return_value={'verified': True, 'readback_verified': True, 'cleanup_confirmed': True})
+    monkeypatch.setattr(tasks, 'verify_active_report_storage', verify)
+    receipt = {'backend': 'local', 'epoch': 3, 'target_revision': 'new', 'revision': None}
+    if accepted:
+        assert tasks._verify_applied_report_storage(receipt)
+        verify.assert_called_once()
+    else:
+        with pytest.raises(tasks.ReportStorageConfigurationChanged):
+            tasks._verify_applied_report_storage(receipt)
+        verify.assert_not_called()
