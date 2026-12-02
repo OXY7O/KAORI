@@ -112,7 +112,7 @@
                                     <p class="text-xs font-semibold text-content-primary">Local Storage Verification</p>
                                     <p class="mt-1 text-xs leading-5 text-content-muted">{{ candidate_local_readiness|default('Independent Local verification is not yet available.', true) }}</p>
                                 </div>
-                                {% if active_backend == 'local' and candidate_local_verify_url is defined and candidate_editable %}
+                                {% if active_backend == 'local' and candidate_local_verify_url is defined %}
                                     <form method="post" action="{{ candidate_local_verify_url }}">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <input type="hidden" name="workspace" value="overview">
@@ -142,6 +142,16 @@
                                     <button type="submit" class="{{ action_button.classes('primary') }}">Apply Configuration</button>
                                     <p class="text-xs text-content-muted sm:col-span-2">New reports use the managed Local destination. Existing S3 reports retain their original verified configuration.</p>
                                 </form>
+                            {% elif candidate_local_controls|default(false) %}
+                                {{ operational_callout.render("Authentication Required", "Sign out from the account menu and sign in again with a fresh local account to apply configuration. Active storage verification remains available.", icon="lock-keyhole", tone="warning") }}
+                                <button type="button" disabled class="{{ action_button.classes('primary') }}">Apply Configuration</button>
+                            {% endif %}
+                        {% elif candidate_local_controls|default(false) %}
+                            {% if candidate_local_is_committed|default(false) %}
+                                {{ operational_callout.render("Local Configuration Applied", "This managed destination is already active in PostgreSQL. Use Verify Storage to check it, or select S3 to configure another backend.", icon="shield-check", tone="info") }}
+                            {% else %}
+                                {{ operational_callout.render("Configuration Unavailable", "Local Apply information could not be loaded. Refresh the configuration and check the application log if the problem persists.", icon="triangle-alert", tone="warning") }}
+                                <button type="button" disabled class="{{ action_button.classes('primary') }}">Apply Configuration</button>
                             {% endif %}
                         {% elif active_backend != 'local' %}
                             {{ operational_callout.render("Local Transition Required", "Local activation is not available yet. Existing S3 writes and historical readers remain unchanged.", icon="shield-check", tone="info") }}

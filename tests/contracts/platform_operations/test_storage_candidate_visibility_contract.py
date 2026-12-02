@@ -267,3 +267,21 @@ def test_local_operator_apply_control(editable):
     assert ('name="backend" value="local"' in html) is editable
     assert 'Local Transition Required' not in html
     assert 'name="access_key_id"' not in html
+
+@pytest.mark.parametrize('editable', [True, False])
+@pytest.mark.parametrize('posture', [{'epoch': 0}, {}])
+def test_report_local_controls_remain_visible_for_nonfresh_session(editable, posture):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=editable, candidate_title_id='candidate',
+        candidate_active_backend='local', candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_local_verify_url='/verify', candidate_recovery_url='/apply',
+        candidate_local_controls=True, candidate_local_apply=posture,
+        csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert 'action="/verify"' in html
+    assert 'Apply Configuration' in html
+    assert ('action="/apply"' in html) is (editable and bool(posture))
+    assert ('Authentication Required' in html) is (not editable and bool(posture))
+    assert ('Local Apply information could not be loaded' in html) is (not posture)

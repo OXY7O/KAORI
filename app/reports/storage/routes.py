@@ -74,13 +74,19 @@ def storage() -> ResponseReturnValue:
             from app.reports.storage.recovery import recovery_presentation
 
             candidate['same_target_recovery'] = recovery_presentation(str(candidate['revision']))
-            local_apply = recovery_presentation('', backend='local')
             candidate['initial_activation'] = initial_activation_posture(
                 payload.get('active_backend'), payload.get('artifact_summary')
             )
         except Exception:
             db.session.rollback()
             logger.warning('Report S3 candidate metadata is unavailable.')
+        try:
+            from app.reports.storage.recovery import recovery_presentation
+
+            local_apply = recovery_presentation('', backend='local')
+        except Exception:
+            db.session.rollback()
+            logger.warning('Report Local apply metadata is unavailable.')
     response = make_response(render_template(
         'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
         database_candidate=candidate, candidate_editable=login_fresh() and not current_user.is_external,
