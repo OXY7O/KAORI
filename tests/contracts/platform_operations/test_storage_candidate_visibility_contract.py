@@ -53,6 +53,9 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
 def _storage_form_environment():
     return Environment(loader=DictLoader({
         'form': SHARED.read_text(),
+        'reports/storage/_historical_handling.html': (
+            ROOT / 'app/templates/reports/storage/_historical_handling.html'
+        ).read_text(),
         'reports/storage/_configuration_rejection.html': (
             ROOT / 'app/templates/reports/storage/_configuration_rejection.html'
         ).read_text(),
@@ -739,3 +742,28 @@ def test_simple_s3_form_shows_separate_original_reader_only_when_needed():
     assert 'name="legacy_secret_access_key"' in html
     assert 'old-bucket' in html
     assert 'name="secret_access_key"' in html
+
+
+@pytest.mark.parametrize('backend', ['local', 's3'])
+def test_historical_disposition_shows_reviewed_scope_and_explicit_ack(backend):
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    historical = {'count': 2, 'scope': 'a' * 64, 'endpoint_url': 'https://storage.example.invalid',
+                  'bucket': 'previous-bucket', 'prefix': 'reports'}
+    html = env.get_template('form').render(
+        database_candidate={'revision': '', 'historical_handling': historical},
+        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
+        candidate_active_backend='s3', candidate_selected_backend=backend,
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 1, 'historical_handling': historical},
+        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+    )
+    assert 'Historical Artifact Handling' in html
+    assert 'value="retain" checked' in html
+    assert 'value="disconnect"' in html
+    assert 'name="historical_ack"' in html
+    assert 'previous-bucket' in html
+    assert '2 report(s)' in html
+    assert 'New reports may contain different data.' in html
