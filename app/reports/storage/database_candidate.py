@@ -44,7 +44,8 @@ def save_candidate(values: Mapping[str, str]) -> str:
         raise ValueError('Candidate changed; reload before replacing.')
     # Append an immutable generation. Concurrent saves collide on the next
     # primary key and roll back; the selected revision is never overwritten.
-    row = ReportStorageCandidate(id=previous.id + 1 if previous is not None else 1)
+    highest = latest_candidate(ReportStorageCandidate, lock=True, include_retained=True)
+    row = ReportStorageCandidate(id=highest.id + 1 if highest is not None else 1)
     db.session.add(row)
     row.revision = uuid4().hex
     row.endpoint_url = str(profile['endpoint_url'])
@@ -61,7 +62,9 @@ def save_candidate(values: Mapping[str, str]) -> str:
 def require_candidate_revision(revision: str) -> None:
     if not _REVISION.fullmatch(revision):
         raise ValueError('Invalid candidate revision.')
-    current = db.session.scalar(select(ReportStorageCandidate.revision).order_by(ReportStorageCandidate.id.desc()).limit(1))
+    current = db.session.scalar(select(ReportStorageCandidate.revision).where(
+        ReportStorageCandidate.retained_read_only.is_(False),
+    ).order_by(ReportStorageCandidate.id.desc()).limit(1))
     if current != revision:
         raise ValueError('Candidate revision changed.')
 
@@ -82,6 +85,9 @@ def candidate_presentation() -> dict[str, object]:
             selected_revision = selection.revision or ''
     elif not development_report_storage() and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
         selected_revision = str(current_app.config.get('REPORT_S3_DATABASE_REVISION') or '')
+    from app.reports.storage.legacy_reader import reader_presentation
+
+    historical_reader = reader_presentation()
     row = latest_candidate(ReportStorageCandidate)
     if row is None:
         defaults = legacy_adoption_presentation('report')
@@ -89,7 +95,7 @@ def candidate_presentation() -> dict[str, object]:
             defaults['legacy_adoption_available'] = False
             defaults.pop('legacy_source', None)
         return {'revision': '', 'selected_revision': selected_revision, 'status': 'Not configured', 'region': 'us-east-1',
-                **defaults}
+                'historical_reader': historical_reader, **defaults}
     jobs = db.session.scalars(
         select(JobExecution).where(
             JobExecution.job_type == 'report_storage', JobExecution.operation == 'verify_backend',
@@ -117,7 +123,7 @@ def candidate_presentation() -> dict[str, object]:
     if not target_approved:
         status = 'Target approval required'
     return {
-        'selected_revision': selected_revision,
+        'selected_revision': selected_revision, 'historical_reader': historical_reader,
         'revision': row.revision, 'status': status, 'target_approved': target_approved,
         'endpoint_url': row.endpoint_url,
         'bucket': row.bucket, 'region': row.region, 'prefix': row.prefix,
