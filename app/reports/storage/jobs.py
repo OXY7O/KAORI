@@ -169,10 +169,12 @@ def enqueue_report_storage_recovery(
     *, revision: str, epoch: int, backend: str,
     requested_by_user_id: int, auth_generation: int, verify_candidate: bool = False,
     local_path: str | None = None, retained_reader_revision: str | None = None,
+    historical_handling: dict[str, str] | None = None,
 ) -> RegisteredJobDispatchResult:
     """Canonical worker handoff contains only revision and non-secret evidence."""
     payload = {'revision': revision, 'epoch': epoch, 'backend': backend, 'auth_generation': auth_generation,
                'verify_candidate': verify_candidate, 'local_path': local_path,
+               'historical_handling': historical_handling or {'mode': 'retain'},
                **({'retained_reader_revision': retained_reader_revision} if retained_reader_revision is not None else {})}
     job, created = enqueue_canonical_job(
         task=recover_report_storage_task, task_kwargs={},
