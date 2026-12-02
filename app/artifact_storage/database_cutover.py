@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
+from app.artifact_storage.target_admission import require_new_target_trust
 from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
@@ -226,6 +227,10 @@ def materialize_candidate_ca(domain: str, row: Any, directory: Path) -> str | No
     return str(path)
 
 
+class NoPriorStorageTarget(ValueError):
+    """No previous verified identical target; independent origin admission is required."""
+
+
 def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
     """Inherit trust only from a previously verified identical destination.
 
@@ -245,7 +250,7 @@ def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
         model.verified_target_digest == model.approved_target_digest,
     ).order_by(model.id.desc()).limit(1).execution_options(populate_existing=True)).first()
     if previous is None:
-        raise ValueError('No verified identical storage destination is available for rotation.')
+        raise NoPriorStorageTarget('No verified identical storage destination is available for rotation.')
     custodied_generation_digest(domain, previous)
     return previous.approved_ca_bundle
 
@@ -253,7 +258,8 @@ def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
 def stage_candidate_target(domain: str, revision: str) -> bool:
     """Bind an exact legacy-approved target and trust in the audited transaction.
 
-    Legacy exact target or previously verified identical destination only.
+    Legacy exact target, previously verified identical destination, or independent
+    deployment-owned outbound origin/trust admission.
     This is a candidate-only authority,
     never an active backend selector or a credential read.
     """
@@ -281,7 +287,10 @@ def stage_candidate_target(domain: str, revision: str) -> bool:
         _require_legacy_destination(domain, row)
         material = _read_legacy_ca(domain)
     else:
-        material = _prior_custodied_target(domain, row)
+        try:
+            material = _prior_custodied_target(domain, row)
+        except NoPriorStorageTarget:
+            material = require_new_target_trust(row.endpoint_url)
     if material is not None:
         _validate_ca_material(material)
     _require_independent_committed_target(domain, row)

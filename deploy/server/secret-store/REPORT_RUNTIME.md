@@ -253,3 +253,29 @@ Using the same immutable server qualification flags, `ldap-publish` and `ldap-ve
 The publisher token qualification now distinguishes bounded service tokens from nonrenewable batch readers. Native service tokens can advertise renewable; exact service type, policy, positive TTL and explicit maximum of five minutes are required, with no renewal capability in the enrolled policy and mandatory self-revocation. Actual OpenBao token semantics still require live UAT. No automatic fallback or retry of ambiguous publication.
 
 This increment does not complete fresh LDAP registration. Existing UI connection-test proof precedes committed provider allocation, and the operator workflow deliberately requires an existing enabled committed provider. Resolve that registration/proof dependency through the existing Identity Provider workflow before claiming zero-manual-token fresh LDAP activation. Normal web delivery, active profile persistence, revision/credential-change lifecycle and independent recovery are also pending. The candidate cannot activate, edit or enable a provider. Do not use a guessed ID, bypass proof or repurpose a stale scope. LDAP remains an external authoritative authentication provider.
+
+## Offline Archive recovery (committed storage target, review candidate)
+
+Native paired checkpoint v2 includes `archive-recovery-catalog.json` in its exact SHA256SUMS inventory. V1 retains its original restore contract and does not provide this catalog. Keep the complete checkpoint and its provenance independently protected. Verify its exact identity and checksum inventory using the existing native recovery procedure before trusting the catalog. External Archive objects must be independently protected; neither checkpoint nor this command backs up the provider itself.
+
+Prepare a separate Archive-only S3 reader with provider read/list permissions limited to the historical bucket/prefix and **no write or delete permission**. Never export the runtime encrypted pair or reuse Report credentials. Place an owner-only 0600 JSON file in private independent custody; exact schema: `schema_version` (1), `domain` (`archive`), `endpoint_url`, `bucket`, `region`, `prefix`, `force_path_style` (boolean), `access_key_id`, `secret_access_key`, `ca_sha256` (`system` or the exact historical CA SHA-256). The reader file must match the catalog destination. For private trust, retain the original public CA file in owner-only custody and supply `--ca` with its exact absolute path. No application ENV, DB connection or Redis access is required. Run from the matching KAORI application image/source with installed dependencies, as the authorized custody owner; the output parent must already be an owner-only 0700 directory and output must not exist.
+
+```bash
+python -m app.artifact_storage.offline_archive_recovery \
+  --catalog /private/checkpoint/archive-recovery-catalog.json \
+  --reader /private/custody/archive-reader.json \
+  --archive-id "$ARCHIVE_ID" \
+  --output /private/recovered/archive-bundle
+```
+
+Expected result `ARCHIVE_OFFLINE_RECOVERY=PASS; verified_objects=<count>; database_unchanged=true` is only a byte-recovery receipt. The command checks actual data/manifest/supplement sizes and SHA-256, exact committed CA/destination identity when bound, and manifest correlation. It never writes to provider or imports records into the database. Failed verification leaves no published bundle. Local artifacts remain in the separately checksum-covered instance archive. Independent custody, actual provider permissions and isolated restoration must be qualified before the committed storage activation gate or ENV retirement.
+
+## First-time S3 outbound origin admission (review candidate)
+
+Use a root-owned directory mounted read-only at `/run/kaori/storage-egress` in the web workload through the existing site-specific Compose override. Do not mount any S3 credentials there. A deployment operator reviews network egress, DNS and HTTPS trust independently of domain configuration. For example, an owner-controlled `origins.json` may contain:
+
+```json
+{"schema_version":1,"origins":[{"origin":"https://objects.example.invalid","trust":"system"}]}
+```
+
+For private CA trust, `trust` is an object with `file` (public PEM filename within that directory) and `sha256` (exact lowercase certificate bundle SHA-256). Actual origin and trust must be approved for the environment. The application verifies actual read-only/root-owned custody, not merely file permissions. This is not a Report/Archive ENV selector, provider credential authority, or a replacement for network egress controls. First-time targets without independent authority remain denied. Actual mount and network qualification are pending.
