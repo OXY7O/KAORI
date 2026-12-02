@@ -342,7 +342,7 @@ def _get_configuration_job(job_id: int | None) -> JobExecution | None:
     job = db.session.get(JobExecution, job_id)
     if (job is None or job.requested_by_user_id != int(current_user.id)
             or job.job_type != 'report_storage' or job.operation != 'recover_same_target'
-            or job.scope_key != 's3-recovery'):
+            or job.scope_key != 's3-recovery' or 'reconnect_report_id' in (job.payload_json or {})):
         return None
     return job
 
@@ -840,7 +840,8 @@ def reconnect_historical_report(report_id: int) -> ResponseReturnValue:
                 report_id=report_id, scope=scope, reader_revision=revision, epoch=selected.epoch,
                 requested_by_user_id=actor_id, auth_generation=generation,
             )
-            if outcome.job is None:
+            if (outcome.job is None or outcome.job.requested_by_user_id != actor_id
+                    or (outcome.job.payload_json or {}).get('reconnect_report_id') != report_id):
                 raise ValueError('Historical recovery was not queued.')
     except Exception as exc:
         db.session.rollback()
@@ -853,11 +854,12 @@ def reconnect_historical_report(report_id: int) -> ResponseReturnValue:
             queue_feedback=True,
         )
     else:
+        destination = url_for('reports.generated_report_detail', report_id=report_id, historical_job=outcome.job.id)
         record_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
             title='Historical Recovery Queued',
             message='The maintenance worker will verify the original object before reconnecting access.',
             action_url=destination, action_label='View report',
-            metadata={'report_id': report_id, 'job_execution_id': outcome.job.id}, queue_feedback=True,
+            metadata={'report_id': report_id, 'job_execution_id': outcome.job.id}, queue_feedback=False,
         )
     return make_response(redirect(destination, code=303), 303, {'Cache-Control': 'no-store, max-age=0'})
