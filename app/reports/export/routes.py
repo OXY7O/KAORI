@@ -51,6 +51,13 @@ def generate_report_output(report_id: int) -> ResponseReturnValue:
     registry_return_url = _generated_registry_return_url(request.form.get('next'))
     detail_url = _generated_detail_url(report_id, registry_return_url)
     artifact_format = get_report_artifact_format(report.output_format)
+    if getattr(report, 'storage_disconnect', None) is not None:
+        queue_transient_feedback(
+            status='error', title='Report Generation Not Available',
+            message='Historical storage was disconnected. Create a new report instead.',
+            action_url=detail_url, action_label='View report', action_icon='file-text',
+        )
+        return redirect(detail_url)
     if report.status not in {'requested', 'failed', 'ready'}:
         queue_transient_feedback(
             status='error',

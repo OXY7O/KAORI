@@ -726,6 +726,9 @@ def probe_report_artifact(stored_path: str | None) -> dict[str, Any]:
 
 def probe_report_record(report: Report) -> dict[str, Any]:
     """A bound record must never be probed against the legacy active target."""
+    if getattr(report, 'storage_disconnect', None) is not None:
+        return {'exists': False, 'reachable': None, 'backend': 's3', 'backend_label': 'S3-compatible Storage',
+                'state': 'disconnected', 'verified': False}
     if report.storage_binding is None:
         return probe_report_artifact(report.file_path)
     backend_name = 'invalid'
@@ -755,6 +758,8 @@ def probe_report_record(report: Report) -> dict[str, Any]:
 def build_report_record_download_path(report: Report) -> Path:
     """Resolve a bound report by record identity, not merely its storage URI."""
     with storage_runtime_lock('report'):
+        if getattr(report, 'storage_disconnect', None) is not None:
+            raise ReportStorageUnavailable('Historical storage was disconnected by operator choice.')
         if report.storage_binding is None:
             return build_report_download_path(report.file_path or '')
         backend_name, key = parse_report_storage_uri(report.file_path or '')

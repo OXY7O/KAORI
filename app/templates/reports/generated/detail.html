@@ -2,6 +2,7 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/form_field.html" as form_field %}
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/progress_bar.html" as progress_bar %}
 {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
@@ -23,7 +24,7 @@
     <div class="space-y-5"
          data-generated-report-detail="operational-dossier-v5"
          data-generated-detail-polish="professional-v1"
-         {% if payload.poll_interval_seconds %} hx-get="{{ url_for('reports.generated_report_detail', report_id=payload.report.id, next=payload.registry_return_url) }}" hx-trigger="every {{ payload.poll_interval_seconds }}s" hx-select="[data-generated-report-detail]" hx-target="this" hx-swap="outerHTML" hx-on::before-request="if (event.detail.elt === this && this.querySelector('dialog[open]')) event.preventDefault()" {% endif %}>
+         {% if payload.poll_interval_seconds %} hx-get="{{ url_for('reports.generated_report_detail', report_id=payload.report.id, next=payload.registry_return_url, historical_job=payload.historical_reconnect_job.id if payload.historical_reconnect_job else none) }}" hx-trigger="every {{ payload.poll_interval_seconds }}s" hx-select="[data-generated-report-detail]" hx-target="this" hx-swap="outerHTML" hx-on::before-request="if (event.detail.elt === this && this.querySelector('dialog[open]')) event.preventDefault()" {% endif %}>
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
@@ -92,6 +93,52 @@
                     </div>
                     {{ table_label.status_indicator_label('Verified Artifact Available', 'normal') }}
                 </div>
+            </section>
+        {% endif %}
+        {% if payload.historical_reconnect_job %}
+            {% set recovery_job = payload.historical_reconnect_job %}
+            {% if recovery_job.pending %}
+                {{ operational_callout.render('Historical Recovery In Progress', 'The worker is verifying the original object. Active storage remains unchanged.', icon='loader-circle', tone='info', compact_message=true) }}
+            {% elif recovery_job.restored %}
+                {{ operational_callout.render('Historical Access Restored', 'The original object was verified and reconnected. Active storage remains unchanged.', icon='check-circle-2', tone='normal', compact_message=true) }}
+            {% else %}
+                {{ operational_callout.render('Historical Recovery Incomplete', 'Review the original credentials, object availability and storage trust before retrying.', icon='triangle-alert', tone='warning', compact_message=true) }}
+            {% endif %}
+        {% endif %}
+        {% if payload.report.artifact_access.state == 'disconnected' %}
+            <section class="rounded-xl border border-outline-subtle bg-surface-card p-4" role="status" data-generated-detail-disconnected>
+                {{ operational_callout.render('Storage Disconnected', 'Historical download access was disconnected by operator choice. The original record and file are preserved. A new report may contain different data.', icon='archive', tone='info', compact_message=true) }}
+                {% if can_manage_storage and payload.historical_reconnect and not (payload.historical_reconnect_job and payload.historical_reconnect_job.pending) %}
+                    {% set reconnect = payload.historical_reconnect %}
+                    <details class="mt-3 rounded-lg border border-outline-subtle p-3">
+                        <summary class="cursor-pointer text-sm font-semibold text-content-primary">Restore Historical Access</summary>
+                        <p class="mt-2 text-xs text-content-secondary">Verify the original object in {{ reconnect.bucket }} / {{ reconnect.prefix }}. The active storage configuration will not change.</p>
+                        <p class="break-all text-xs text-content-muted">{{ reconnect.endpoint_url }}</p>
+                        <form method="post" action="{{ url_for('reports.reconnect_historical_report', report_id=payload.report.id) }}" class="mt-3 space-y-3" autocomplete="off">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="reconnect_scope" value="{{ reconnect.scope }}">
+                            {% if reconnect.needs_credentials %}
+                                <p class="text-xs text-content-muted">Use a dedicated read-only credential pair for the original destination.</p>
+                                <div class="grid gap-3 sm:grid-cols-2">
+                                    <label class="block text-xs font-semibold text-content-primary">
+                                        Reader Access Key
+                                        <input type="password" name="reader_access_key" autocomplete="new-password" required class="{{ form_field.input_classes() }}">
+                                    </label>
+                                    <label class="block text-xs font-semibold text-content-primary">
+                                        Reader Secret Key
+                                        <input type="password" name="reader_secret_key" autocomplete="new-password" required class="{{ form_field.input_classes() }}">
+                                    </label>
+                                </div>
+                            {% else %}
+                                <p class="text-xs text-content-muted">The exact previously bound reader will be reused. No credential is displayed.</p>
+                            {% endif %}
+                            <button type="submit" class="{{ primary_action_classes }}" data-operation-submit data-loading-label="Queueing Recovery...">Verify &amp; Restore Access</button>
+                        </form>
+                    </details>
+                {% endif %}
+                {% if can_generate_reports %}
+                    <a href="{{ url_for('reports.generate_report') }}" class="mt-3 {{ table_ui.action_classes() }}">Generate New Report</a>
+                {% endif %}
             </section>
         {% endif %}
         {% if payload.artifact_access_notice %}

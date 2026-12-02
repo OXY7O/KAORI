@@ -144,7 +144,7 @@ def _snapshot(domain: str, rows: list[Any], targets: dict[str, Any]) -> dict[str
 def stage_initial_artifact_bindings(
     domain: str, *, transition_id: str, expected_epoch: int,
     retained_s3_revision: str | None, actor_id: int, relocation_source: Path | None = None,
-    development_same_target: bool = False,
+    development_same_target: bool = False, development_retained_reader: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage exact bindings and audit, with no provider writes or implicit commit.
 
@@ -174,11 +174,21 @@ def stage_initial_artifact_bindings(
         requested_digest = targets['local'].verified_digest
     else:
         raise ValueError('Requested backend is unqualified.')
+    if development_retained_reader:
+        from app.artifact_storage.runtime_lock import development_report_storage
+
+        if domain != 'report' or not development_report_storage() or development_same_target or not retained_s3_revision:
+            raise ValueError('Historical Report reader migration is unqualified.')
     if 's3' in backends:
         if retained_s3_revision is None:
             raise ValueError('An exact retained S3 generation is required.')
-        targets['s3'] = require_verified_committed_generation(domain, retained_s3_revision)
-        require_custodied_generation(domain, retained_s3_revision)
+        if development_retained_reader:
+            targets['s3'] = require_custodied_generation(domain, retained_s3_revision, retained_reader=True)
+            if not getattr(targets['s3'], 'retained_read_only', False):
+                raise ValueError('Historical Report reader role is unqualified.')
+        else:
+            targets['s3'] = require_verified_committed_generation(domain, retained_s3_revision)
+            require_custodied_generation(domain, retained_s3_revision)
     if development_same_target and (
         domain != 'report' or retained_s3_revision is None
         or (requested[0] == 's3' and requested[1] != retained_s3_revision)
@@ -196,12 +206,17 @@ def stage_initial_artifact_bindings(
     for backend, inventory in before.items():
         target = targets[backend]
         revision, digest = identities[backend]
-        counts[backend] = (
-            _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source) if backend == 'local'
-            else retained._verify_s3_inventory(domain, revision, target, inventory)
-            if not development_same_target
-            else retained._verify_s3_inventory(domain, revision, target, inventory, development_same_target=True)
-        )
+        if backend == 's3' and development_retained_reader:
+            from app.reports.storage.legacy_reader import verify_retained_inventory
+
+            counts[backend] = verify_retained_inventory(revision, inventory)
+        else:
+            counts[backend] = (
+                _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source) if backend == 'local'
+                else retained._verify_s3_inventory(domain, revision, target, inventory)
+                if not development_same_target
+                else retained._verify_s3_inventory(domain, revision, target, inventory, development_same_target=True)
+            )
         fingerprints[backend] = retained._fingerprint(domain, revision, digest, inventory)
         for item in inventory:
             keys = [item['key']] if domain == 'report' else [key for key, _, _ in item['objects']]
@@ -226,8 +241,11 @@ def stage_initial_artifact_bindings(
             fresh = require_local_profile(domain)
             identity = (fresh.revision, fresh.verified_digest)
         else:
-            fresh = require_verified_committed_generation(domain, revision)
-            require_custodied_generation(domain, revision)
+            if development_retained_reader:
+                fresh = require_custodied_generation(domain, revision, retained_reader=True)
+            else:
+                fresh = require_verified_committed_generation(domain, revision)
+                require_custodied_generation(domain, revision)
             identity = (fresh.revision, fresh.approved_target_digest)
         if identity != (revision, digest):
             raise ValueError('Qualified storage identity changed.')
@@ -244,6 +262,7 @@ def stage_initial_artifact_bindings(
         'requested_revision': requested[1], 'requested_target_digest': requested_digest,
         'outcome': 'historical_bindings_staged',
         **({'historical_report_verification': 'same_target_key_size_readback'} if development_same_target else {}),
+        **({'historical_report_verification': 'legacy_read_only_key_size_readback'} if development_retained_reader else {}),
     }
     feedback = stage_operational_activity(
         user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',

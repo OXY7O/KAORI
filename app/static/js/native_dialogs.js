@@ -102,6 +102,24 @@
         window.renderKaoriIcons?.()
     })
 
+    document.addEventListener('change', (event) => {
+        const input = event.target
+        if (!(input instanceof HTMLInputElement) || input.name !== 'historical_handling') return
+        const form = input.form
+        if (!form) return
+        const disconnect = input.value === 'disconnect'
+        const fields = form.querySelector('[data-report-historical-reader-fields]')
+        if (fields instanceof HTMLElement) {
+            fields.hidden = disconnect
+            fields.querySelectorAll('input[type="password"]').forEach((field) => {
+                field.disabled = disconnect
+                if (disconnect) field.value = ''
+            })
+        }
+        const ack = form.querySelector('input[name="historical_ack"]')
+        if (ack instanceof HTMLInputElement && !disconnect) ack.checked = false
+    })
+
     // A rejected S3 submission swaps feedback only. The browser retains
     // non-secret form values; never round-trip credentials through HTML.
     document.addEventListener('htmx:confirm', (event) => {
@@ -145,7 +163,11 @@
                 window.location.replace(url.href)
             }
         }
-        dialog.querySelectorAll('form').forEach((form) => form.reset())
+        dialog.querySelectorAll('form').forEach((form) => {
+            form.reset()
+            const retain = form.querySelector('input[name="historical_handling"][value="retain"]')
+            if (retain instanceof HTMLInputElement) retain.dispatchEvent(new Event('change', { bubbles: true }))
+        })
         dialog.querySelectorAll('input[type="password"]').forEach((input) => {
             input.value = ''
         })

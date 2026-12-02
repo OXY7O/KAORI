@@ -41,6 +41,9 @@ def enqueue_report_generation(
 ) -> RegisteredJobDispatchResult:
     try:
         with storage_runtime_lock('report'):
+            db.session.refresh(report)
+            if getattr(report, 'storage_disconnect', None) is not None:
+                raise ValueError('Disconnected historical records cannot be regenerated.')
             parameters = build_report_job_parameters(
                 report,
                 trigger_type=trigger_type,

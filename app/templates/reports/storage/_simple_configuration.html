@@ -21,6 +21,9 @@
                            aria-describedby="{{ candidate_title_id }}-local-path-help" class="{{ form_field.input_classes() }}">
                 </label>
                 <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
+                {% with historical=candidate_local_apply.historical_handling|default({}) %}
+                    {% include 'reports/storage/_historical_handling.html' %}
+                {% endwith %}
             </form>
         {% elif active_backend == 'local' %}
             <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_local_verify_url }}">
@@ -72,6 +75,30 @@
                         <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
                     </label>
                 </div>
+                {% with historical=database_candidate.historical_handling|default({}) %}
+                    {% include 'reports/storage/_historical_handling.html' %}
+                {% endwith %}
+                {% if database_candidate.historical_reader|default({}) %}
+                    <div data-report-historical-reader-fields class="space-y-2">
+                    {% set original = database_candidate.historical_reader %}
+                    {{ operational_callout.render('Original S3 Reports', 'Use a separate read-only credential pair for the original bucket when selecting a new destination. Existing objects are not moved or deleted.', icon='archive', tone='info', compact_message=true) }}
+                    {% if original.unavailable %}
+                        <p class="text-xs text-content-secondary">Original destination metadata is unavailable. Restore the deployment configuration before proceeding.</p>
+                    {% else %}
+                        <p class="text-xs text-content-muted break-all">{{ original.endpoint_url }} · {{ original.bucket }} / {{ original.prefix }}</p>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <label class="block min-w-0">
+                                {{ form_field.label_row('Original Reader Access Key') }}
+                                <input type="password" name="legacy_access_key_id" autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                            </label>
+                            <label class="block min-w-0">
+                                {{ form_field.label_row('Original Reader Secret Key') }}
+                                <input type="password" name="legacy_secret_access_key" autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                            </label>
+                        </div>
+                    {% endif %}
+                    </div>
+                {% endif %}
                 {% if candidate_local_apply.job_active %}
                     <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
                 {% endif %}

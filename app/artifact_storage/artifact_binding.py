@@ -47,7 +47,8 @@ def build_artifact_binding(
             raise ValueError('Local profile revision differs.')
         return _identity(domain, backend, revision, row.verified_digest, object_keys)
     if backend == 's3':
-        row = require_custodied_generation(domain, revision)
+        row = (require_custodied_generation(domain, revision, retained_reader=True)
+               if domain == 'report' else require_custodied_generation(domain, revision))
         keys = [require_scoped_key(key, row.prefix) for key in object_keys]
         return _identity(domain, backend, revision, row.approved_target_digest, keys)
     raise ValueError('Unsupported artifact binding.')
@@ -85,6 +86,7 @@ def open_bound_reader(
     else:
         with open_committed_s3(
             domain, expected['revision'], cache_root=cache_root, expected_digest=expected['target_digest'],
+            **({'retained_reader': True} if domain == 'report' else {}),
         ) as storage, _reader_scope(domain, storage, expected) as reader:
             yield reader
 

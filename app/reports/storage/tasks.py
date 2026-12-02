@@ -467,14 +467,40 @@ def _verify_applied_report_storage(receipt: dict[str, Any]) -> bool:
 def recover_report_storage_task(self, *, job_execution_id: int | None = None) -> dict[str, Any]:
     """Apply one explicitly authorized, independently proven same-target migration."""
     from app.reports.storage.local_configuration import ReportLocalRelocationError
-    from app.reports.storage.recovery import apply_recovery, require_recovery_job
+    from app.reports.storage.recovery import (
+        HistoricalHandlingReviewRequired, RetainedReportQualificationRequired, apply_recovery, require_recovery_job,
+    )
 
     task_id = str(self.request.id)
     job = require_recovery_job(job_execution_id, task_id)
     lifecycle = JobExecutionContext(task_id, job_execution_id)
+    if 'reconnect_report_id' in (job.payload_json or {}):
+        from app.reports.storage.historical_recovery import apply_reconnect
+
+        lifecycle.start(message='Verifying the original historical Report object.')
+        try:
+            restored = apply_reconnect(job.id, task_id)
+        except Exception:
+            db.session.rollback()
+            logger.warning('Historical Report reconnect failed; original reference remains disconnected.')
+            lifecycle.fail('Original object or reader could not be qualified. Review credentials and storage policy.',
+                           error_code='report_historical_reconnect_failed')
+            raise ReportStorageVerificationIncomplete('Historical Report recovery failed.') from None
+        return restored
     lifecycle.start(message='Verifying and applying the selected Report storage backend.')
     try:
         receipt = apply_recovery(job.id, task_id)
+    except HistoricalHandlingReviewRequired:
+        db.session.rollback()
+        logger.warning('Report transition rejected: historical scope requires operator review.')
+        lifecycle.fail('Historical handling requires review.', error_code='report_historical_scope_changed')
+        raise ReportStorageVerificationIncomplete('Historical handling requires review.') from None
+    except RetainedReportQualificationRequired:
+        db.session.rollback()
+        logger.warning('Report transition rejected: original retained S3 estate requires qualification.')
+        lifecycle.fail('Original retained S3 reader requires qualification.',
+                       error_code='report_retained_s3_qualification_required')
+        raise ReportStorageVerificationIncomplete('Original retained S3 reader requires qualification.') from None
     except ReportLocalRelocationError as exc:
         db.session.rollback()
         logger.warning('Report Local relocation preflight rejected: %s', exc.code)
@@ -500,6 +526,7 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     lifecycle.succeed(
         result_type='report_storage_recovery', result_reference=receipt['target_revision'],
         result_summary={'backend': receipt['backend'], 'revision': receipt['revision'], 'epoch': receipt['epoch'],
-                        'outcome': 'committed', 'active_verification_required': not readiness_verified},
+                        'outcome': 'committed', 'active_verification_required': not readiness_verified,
+                        'disconnected_count': receipt.get('disconnected_count', 0)},
     )
     return {'status': 'committed', 'revision': receipt['revision'], 'active_verification_required': not readiness_verified}

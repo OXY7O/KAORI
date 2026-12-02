@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from flask import Flask
+from sqlalchemy import create_engine, text
 
 from app.artifact_storage import database_cutover as cutover
 
@@ -235,3 +236,96 @@ def test_stale_peer_env_does_not_override_committed_peer_custody(bound_candidate
         session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
         with pytest.raises(ValueError, match='independent'):
             cutover.candidate_qualification_digest('report', row)
+
+
+def test_dev_report_new_bucket_reuses_exact_deployment_origin_and_not_legacy_destination(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX='reports', REPORT_S3_FORCE_PATH_STYLE=True,
+        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET='legacy',
+    )
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    admission = Mock(side_effect=AssertionError('unexpected new origin'))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision)
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+        assert not cutover.matches_legacy_report_destination(row)
+        row.bucket = 'legacy'
+        with pytest.raises(ValueError):
+            cutover.candidate_qualification_digest('report', row)
+    admission.assert_not_called()
+
+
+@pytest.mark.parametrize('changed', ['endpoint_url', 'force_path_style'])
+def test_dev_report_changed_origin_or_virtual_host_requires_independent_policy(bound_candidate, monkeypatch, changed):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    setattr(row, changed, 'https://other.example.invalid' if changed == 'endpoint_url' else False)
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    admission = Mock(side_effect=ValueError('Independent storage outbound authority is unavailable.'))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context(), pytest.raises(ValueError, match='outbound authority'):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None
+    admission.assert_called_once_with(row.endpoint_url)
+
+
+def test_dev_report_new_candidate_cannot_use_peer_bucket(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET=row.bucket,
+    )
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
+    with app.app_context(), pytest.raises(ValueError, match='independent'):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+def test_staged_historical_reader_does_not_reserve_bucket_until_verified(bound_candidate, monkeypatch, domain):
+    app, row, session = bound_candidate
+    monkeypatch.setattr(cutover, '_development_report_target_admission', lambda value: value == 'report')
+    monkeypatch.setattr(cutover, '_has_committed_runtime_authority', lambda _: True)
+    engine = create_engine('sqlite://')
+    try:
+        with engine.begin() as connection, app.app_context():
+            # Exercise the actual reservation predicates without loading any credential material.
+            connection.execute(text(
+                'CREATE TABLE report_storage_candidates (endpoint_url TEXT, bucket TEXT, '
+                'retained_read_only BOOLEAN, approved_target_digest TEXT, verified_target_digest TEXT)'
+            ))
+            connection.execute(text(
+                'CREATE TABLE archive_storage_candidates (endpoint_url TEXT, bucket TEXT, approved_target_digest TEXT)'
+            ))
+            connection.execute(
+                text(
+                    'INSERT INTO report_storage_candidates VALUES '
+                    '(:endpoint, :bucket, true, :approved, NULL)'
+                ),
+                {'endpoint': row.endpoint_url, 'bucket': row.bucket, 'approved': 'a' * 64},
+            )
+            session.execute.side_effect = connection.execute
+            cutover._require_independent_committed_target(domain, row)
+
+            connection.execute(text(
+                'UPDATE report_storage_candidates SET verified_target_digest = approved_target_digest'
+            ))
+            with pytest.raises(ValueError, match='reserved|independent'):
+                cutover._require_independent_committed_target(domain, row)
+
+            # An admitted writer reserves its bucket before worker verification.
+            connection.execute(text(
+                'UPDATE report_storage_candidates SET retained_read_only = false, verified_target_digest = NULL'
+            ))
+            if domain == 'archive':
+                with pytest.raises(ValueError, match='independent'):
+                    cutover._require_independent_committed_target(domain, row)
+    finally:
+        engine.dispose()

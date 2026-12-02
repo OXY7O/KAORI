@@ -37,6 +37,9 @@ def generate_report_artifact(
     if report is None:
         return False, 'Report not found.'
 
+    if getattr(report, 'storage_disconnect', None) is not None:
+        return False, 'Historical report access was disconnected. Create a new report instead.'
+
     backend_status = get_report_storage_backend_status()
     if not bool(backend_status.get('write_available', False)):
         return (
@@ -74,6 +77,9 @@ def generate_report_artifact(
                 False,
                 'Archived or missing report cannot be generated. The retained lifecycle state was not changed.',
             )
+        if getattr(report, 'storage_disconnect', None) is not None:
+            db.session.rollback()
+            return False, 'Historical report access was disconnected. Create a new report instead.'
         validate_report_instance(report)
         artifact_format = get_report_artifact_format(report.output_format)
         report.status = 'generating'
@@ -177,6 +183,8 @@ def get_download_file_path(
                 return False, 'Report not found.', None
             if report.status not in ['ready', 'archived']:
                 return False, 'Report is not ready or archived for download.', None
+            if getattr(report, 'storage_disconnect', None) is not None:
+                return False, 'Historical storage was disconnected by operator choice.', None
             if not report.file_path:
                 return False, 'Report file path is not available.', None
             if report.storage_binding is None:

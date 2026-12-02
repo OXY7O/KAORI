@@ -235,6 +235,7 @@ class GeneratedReportArchiveDomain:
         active_jobs = select(JobExecution.id).where(JobExecution.status.in_(_ACTIVE_JOB_STATUSES))
         return and_(
             status_filter,
+            Report.storage_disconnect.is_(None),
             or_(Report.job_execution_id.is_(None), Report.job_execution_id.notin_(active_jobs)),
         )
 
@@ -246,7 +247,7 @@ class GeneratedReportArchiveDomain:
             or_(Report.file_path.is_(None), Report.file_path == ''),
         )
         active_generation = and_(Report.job_execution_id.is_not(None), Report.job_execution_id.in_(active_jobs))
-        return and_(aged_terminal, or_(missing_artifact, active_generation))
+        return and_(aged_terminal, or_(missing_artifact, active_generation, Report.storage_disconnect.is_not(None)))
 
     def _status_age_filter(
         self,

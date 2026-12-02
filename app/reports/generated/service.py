@@ -225,6 +225,9 @@ def get_report_detail_payload(
         active_generation_report_ids=_get_active_report_generation_ids([report]),
     )
     artifact_access = report_detail['artifact_access']
+    from app.reports.storage.historical_recovery import presentation as historical_recovery_presentation
+
+    reconnect = historical_recovery_presentation(report) if getattr(report, 'storage_disconnect', None) else {}
     job = db.session.get(JobExecution, report.job_execution_id) if report.job_execution_id else None
     job_execution = present_job_execution(job) if job else None
     should_poll = report.status in PENDING_STATUSES or bool(job_execution and job_execution['is_active'])
@@ -234,6 +237,7 @@ def get_report_detail_payload(
         'page_subtitle': 'Review report request metadata, selected sections, lifecycle status, retained artifact evidence, and export readiness from one record.',
         'report': report_detail,
         'job_execution': job_execution,
+        'historical_reconnect': reconnect,
         'artifact_access_notice': get_report_artifact_access_notice(
             report,
             artifact_access,
@@ -713,15 +717,20 @@ def _serialize_report(
         report.status,
     )
 
-    artifact_access = (
-        (_probe_report_file(report.file_path) if report.storage_binding is None else probe_report_record(report))
-        if verify_artifact
-        else _summarize_report_file_reference(
-            report.file_path,
-            storage_binding=report.storage_binding,
-            active_backend_status=active_backend_status,
+    disconnected = getattr(report, 'storage_disconnect', None)
+    if disconnected is not None:
+        artifact_access = {'exists': False, 'reachable': None, 'backend': 's3',
+                           'backend_label': 'S3-compatible Storage', 'state': 'disconnected', 'verified': False}
+    else:
+        artifact_access = (
+            (_probe_report_file(report.file_path) if report.storage_binding is None else probe_report_record(report))
+            if verify_artifact
+            else _summarize_report_file_reference(
+                report.file_path,
+                storage_binding=report.storage_binding,
+                active_backend_status=active_backend_status,
+            )
         )
-    )
     file_exists = bool(artifact_access['exists'])
 
     file_state = _get_file_state(
@@ -729,11 +738,11 @@ def _serialize_report(
         artifact_access,
     )
     storage_location = _parse_storage_location(
-        report.file_path,
+        disconnected.get('original_uri') if isinstance(disconnected, dict) else report.file_path,
     )
     artifact_format = get_report_artifact_format(report.output_format)
     active_backend_status = dict(active_backend_status or get_report_storage_backend_status())
-    can_generate_artifact = report.status in ['requested', 'failed', 'ready'] and bool(
+    can_generate_artifact = disconnected is None and report.status in ['requested', 'failed', 'ready'] and bool(
         active_backend_status.get('write_available', False)
     )
     # Registry metadata is not an existence probe. A reachable reference may be opened,
@@ -983,7 +992,8 @@ def _serialize_report_detail(
         'sections_count': len(
             report.sections_as_list(),
         ),
-        'file_path': report.file_path or 'Not generated yet',
+        'file_path': report_item['storage_uri_display'] if getattr(report, 'storage_disconnect', None) is not None
+                     else report.file_path or 'Not generated yet',
         'file_size': _format_file_size(
             report.file_size_bytes,
         ),
@@ -1397,6 +1407,13 @@ def _get_file_state(
 ) -> dict[str, str]:
     file_exists = bool(artifact_access.get('exists'))
     storage_reachable = bool(artifact_access.get('reachable', True))
+
+    if artifact_access.get('state') == 'disconnected':
+        return {
+            'label': 'Storage Disconnected',
+            'description': 'Previous artifact access was disconnected by operator choice. Create a new report if needed.',
+            'tone': 'gray', 'icon': 'archive',
+        }
 
     if artifact_access.get('state') == 'retained_reference':
         return {

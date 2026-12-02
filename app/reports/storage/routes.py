@@ -342,7 +342,7 @@ def _get_configuration_job(job_id: int | None) -> JobExecution | None:
     job = db.session.get(JobExecution, job_id)
     if (job is None or job.requested_by_user_id != int(current_user.id)
             or job.job_type != 'report_storage' or job.operation != 'recover_same_target'
-            or job.scope_key != 's3-recovery'):
+            or job.scope_key != 's3-recovery' or 'reconnect_report_id' in (job.payload_json or {})):
         return None
     return job
 
@@ -350,16 +350,22 @@ def _get_configuration_job(job_id: int | None) -> JobExecution | None:
 def _configuration_result(job: JobExecution) -> dict[str, str]:
     """Present only persisted terminal evidence, without a duplicate toast."""
     summary = job.result_summary_json or {}
+    disconnected = summary.get('disconnected_count', 0)
+    disconnected_note = (f' {disconnected} historical report(s) disconnected; original files preserved.'
+                         if type(disconnected) is int and disconnected > 0 else '')
     if (job.status == 'succeeded' and summary.get('outcome') == 'committed'
             and summary.get('active_verification_required') is False):
         return {'state': 'success', 'title': 'Report Storage Saved',
-                'message': 'The storage configuration was saved and verified.',
+                'message': 'The storage configuration was saved and verified.' + disconnected_note,
                 'icon': 'circle-check', 'tone': 'normal'}
     if job.status == 'succeeded' and summary.get('outcome') == 'committed':
         return {'state': 'warning', 'title': 'Report Storage Verification Incomplete',
-                'message': 'Configuration was saved but active verification failed. Review readiness before retrying.',
+                'message': 'Configuration was saved but active verification failed. Review readiness before retrying.'
+                           + disconnected_note,
                 'icon': 'triangle-alert', 'tone': 'warning'}
     message = {
+        'report_retained_s3_qualification_required': 'Existing S3 reports need their original reader qualified before activating this destination.',
+        'report_historical_scope_changed': 'Historical scope or active jobs changed. Reopen the dialog and review the affected reports.',
         'report_local_destination_unmanaged': 'External paths are not allowed. Use KAORI artifact-storage.',
         'report_local_destination_unavailable': 'The folder is unavailable or not writable. Choose an accessible folder.',
         'report_local_relocation_capacity': 'The destination has insufficient free space for retained reports. Choose another location or free capacity.',
@@ -425,6 +431,19 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
                 'Invalid S3 profile.': 'Review bucket, region, prefix and addressing style.',
                 'Exact Report S3 credential material could not be qualified.': 'Enter a complete valid S3 credential pair.',
                 'Enter raw S3 credentials.': 'Enter the original S3 credential pair.',
+                'Enter a separate read-only credential pair for the original Report destination.': 'Enter read-only credentials for the original S3 reports.',
+                'Original Report reader requires separate credentials.': 'Use different credentials for the original reader and new writer.',
+                'Original Report reader is not required for the same target.': 'Leave original reader credentials empty when using the original target.',
+                'Original Report reader is not required.': 'Original reader credentials are not required for this configuration.',
+                'Original Report bucket is reserved for read-only access.': 'Choose a different bucket for new reports.',
+                'Original Report and Archive prefixes are not independent.': 'Original Report and Archive prefixes overlap.',
+                'Original Report reader conflicts with admitted Archive storage.': 'Original reader conflicts with admitted Archive storage.',
+                'Original Report reader requires a dedicated nonempty prefix.': 'The original Report prefix must be nonempty.',
+                'Choose a valid historical artifact handling option.': 'Choose Retain or Disconnect and review the acknowledgement.',
+                'Acknowledge the loss of historical download access.': 'Acknowledge the loss of historical download access.',
+                'Historical report scope changed. Reopen the dialog and review.': 'Historical reports changed. Reopen the dialog and review the affected records.',
+                'Leave original reader credentials empty when disconnecting.': 'Leave original reader credentials empty when disconnecting.',
+                'Disconnect requires a different storage destination, not credential rotation.': 'Disconnect is only for destination changes, not credential rotation.',
                 'Candidate changed; reload before replacing.': 'The saved configuration changed. Reopen the dialog before retrying.',
                 'Candidate revision changed.': 'The saved configuration changed. Reopen the dialog before retrying.',
             }.get(error.args[0])
@@ -449,6 +468,7 @@ def _configure_development_s3() -> ResponseReturnValue:
     """Save an encrypted candidate and queue its verification and activation in one action."""
     session.pop('report_storage_configuration_failure', None)
     job_id = None
+    retained_reader_revision = None
     stage = 'authorization'
     partial_feedback = (request.headers.get('HX-Request') == 'true'
                         and request.headers.get('HX-Target') == 'report-database-candidate-title-feedback')
@@ -457,7 +477,13 @@ def _configure_development_s3() -> ResponseReturnValue:
         stage = 'input'
         fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
                   'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key'}
-        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+        from app.reports.storage.historical_handling import FORM_FIELDS, parse_historical_choice
+
+        reader_fields = {'legacy_access_key_id', 'legacy_secret_access_key'}
+        submitted = set(request.form)
+        if (not fields <= submitted or not submitted <= fields | reader_fields | FORM_FIELDS
+                or (submitted & reader_fields not in (set(), reader_fields))
+                or any(len(request.form.getlist(key)) != 1 for key in submitted)):
             raise ValueError('Invalid S3 configuration.')
         stage = 'selection'
         selection = runtime_status_selection('report')
@@ -468,19 +494,29 @@ def _configure_development_s3() -> ResponseReturnValue:
         db.session.flush()
         stage = 'candidate_target'
         stage_candidate_target('report', revision)
+        from app.reports.storage.legacy_reader import stage_original_reader
+
+        decision = parse_historical_choice(request.form, selection, target_backend='s3', target_revision=revision)
+        if decision['mode'] == 'retain':
+            retained_reader_revision = stage_original_reader(
+                access_key=request.form.get('legacy_access_key_id', ''),
+                secret_key=request.form.get('legacy_secret_access_key', ''), target_revision=revision,
+            )
         actor_id, generation = actor.id, actor.auth_session_version
         stage = 'audit'
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_database_candidate', status='info',
             title='Report Storage Configuration Requested',
             message='Encrypted S3 configuration saved for worker verification and activation.',
-            metadata={'revision': revision, 'backend': 's3'},
+            metadata={'revision': revision, 'backend': 's3', 'retained_reader_revision': retained_reader_revision,
+                      'historical_handling': decision},
         )
         db.session.commit()
         stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=selection.epoch, backend='s3',
             requested_by_user_id=actor_id, auth_generation=generation, verify_candidate=True,
+            retained_reader_revision=retained_reader_revision, historical_handling=decision,
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
@@ -696,7 +732,13 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             fields.add('local_path')
         if simple and backend != 'local':
             raise ValueError('Use the S3 configuration form.')
-        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+        from app.reports.storage.historical_handling import FORM_FIELDS, parse_historical_choice
+
+        submitted = set(request.form)
+        allowed = fields | FORM_FIELDS if simple else fields
+        if not fields <= submitted or not submitted <= allowed or any(
+            len(request.form.getlist(key)) != 1 for key in submitted
+        ):
             raise ValueError('Invalid recovery input.')
         local_path = request.form['local_path'].strip() if simple else None
         if simple:
@@ -708,6 +750,13 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         posture = recovery_presentation(revision, backend=backend)
         if not posture or posture.get('job_active') or request.form['epoch'] != str(posture['epoch']):
             raise ValueError('Storage configuration changed or is busy.')
+        decision = {'mode': 'retain'}
+        if simple:
+            selection = runtime_status_selection('report')
+            if selection is None or selection.epoch != int(posture['epoch']):
+                raise ValueError('Storage configuration changed or is busy.')
+            stage = 'candidate_target'
+            decision = parse_historical_choice(request.form, selection, target_backend='local', target_revision=None)
         actor_id, generation = actor.id, actor.auth_session_version
         epoch = int(posture['epoch'])
         stage = 'audit'
@@ -715,13 +764,15 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             user_id=actor_id, event_type='report_storage_transition', status='info',
             title='Report Storage Apply Requested',
             message='Report storage configuration selected for activation.',
-            metadata={'backend': backend, 'revision': revision, 'epoch': epoch, 'reference_count': len(posture['references'])},
+            metadata={'backend': backend, 'revision': revision, 'epoch': epoch,
+                      'reference_count': len(posture['references']), 'historical_handling': decision},
         )
         db.session.commit()
         stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=epoch, backend=backend,
             requested_by_user_id=actor_id, auth_generation=generation, local_path=local_path,
+            historical_handling=decision,
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
@@ -750,3 +801,65 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
                                           open_configuration='1', configuration_job=job_id if simple else None,
                                           configuration_failed='1' if simple and job_id is None else None), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
+
+
+@permission_required('reports.manage_storage')
+@limiter.limit('5 per minute', methods=['POST'])
+def reconnect_historical_report(report_id: int) -> ResponseReturnValue:
+    """Request exact original readback; never accept endpoint or object key from the browser."""
+    from app.artifact_storage.runtime_lock import runtime_selection, storage_runtime_lock
+    from app.reports.storage.historical_recovery import stage_reconnect
+    from app.reports.storage.jobs import enqueue_historical_report_reconnect
+
+    destination = url_for('reports.generated_report_detail', report_id=report_id)
+    try:
+        if not development_report_storage():
+            raise ValueError('Historical reconnect requires DEV PostgreSQL.')
+        fields = {'csrf_token', 'reconnect_scope'}
+        submitted = set(request.form)
+        if (submitted not in (fields, fields | {'reader_access_key', 'reader_secret_key'})
+                or any(len(request.form.getlist(name)) != 1 for name in submitted)):
+            raise ValueError('Historical recovery input is unqualified.')
+        with storage_runtime_lock('report'):
+            actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=True)
+            selected = runtime_selection('report')
+            scope = request.form['reconnect_scope']
+            revision = stage_reconnect(
+                report_id, scope, access_key=request.form.get('reader_access_key', ''),
+                secret_key=request.form.get('reader_secret_key', ''), selection=selected,
+            )
+            actor_id, generation = actor.id, actor.auth_session_version
+            stage_operational_activity(
+                user_id=actor_id, event_type='report_storage_transition', status='info',
+                title='Historical Report Recovery Requested',
+                message='Original reader staged for exact object readback. Active storage remains unchanged.',
+                metadata={'report_id': report_id, 'scope': scope, 'reader_revision': revision},
+            )
+            db.session.commit()
+            outcome = enqueue_historical_report_reconnect(
+                report_id=report_id, scope=scope, reader_revision=revision, epoch=selected.epoch,
+                requested_by_user_id=actor_id, auth_generation=generation,
+            )
+            if (outcome.job is None or outcome.job.requested_by_user_id != actor_id
+                    or (outcome.job.payload_json or {}).get('reconnect_report_id') != report_id):
+                raise ValueError('Historical recovery was not queued.')
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning('REPORT_HISTORICAL_RECONNECT=FAIL error=%s', type(exc).__name__)
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='report_storage_transition', status='error',
+            title='Historical Recovery Not Queued',
+            message='Review the original destination, read-only credentials and storage policy before retrying.',
+            action_url=destination, action_label='View report', metadata={'report_id': report_id},
+            queue_feedback=True,
+        )
+    else:
+        destination = url_for('reports.generated_report_detail', report_id=report_id, historical_job=outcome.job.id)
+        record_operational_activity(
+            user_id=actor_id, event_type='report_storage_transition', status='info',
+            title='Historical Recovery Queued',
+            message='The maintenance worker will verify the original object before reconnecting access.',
+            action_url=destination, action_label='View report',
+            metadata={'report_id': report_id, 'job_execution_id': outcome.job.id}, queue_feedback=False,
+        )
+    return make_response(redirect(destination, code=303), 303, {'Cache-Control': 'no-store, max-age=0'})

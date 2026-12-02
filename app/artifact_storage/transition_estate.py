@@ -40,7 +40,8 @@ def bound_estate_fingerprint(domain: str, *, readback: bool = False) -> str:
                 prefix = ''
                 locator = {'profile_name': domain, 'backend': 'local', 'local_root': target.root_dir}
             elif backend == 's3':
-                target = require_custodied_generation(domain, revision)
+                target = (require_custodied_generation(domain, revision, retained_reader=True)
+                          if domain == 'report' else require_custodied_generation(domain, revision))
                 prefix = target.prefix
                 locator = retained._locator(target, domain)
             else:
@@ -75,7 +76,10 @@ def bound_estate_fingerprint(domain: str, *, readback: bool = False) -> str:
                         if checksum is not None and observed != checksum:
                             raise ValueError('Retained Local content differs.')
                 else:
-                    with open_committed_s3(domain, revision, cache_root=cache, expected_digest=expected['target_digest']) as storage:
+                    with open_committed_s3(
+                        domain, revision, cache_root=cache, expected_digest=expected['target_digest'],
+                        **({'retained_reader': True} if domain == 'report' else {}),
+                    ) as storage:
                         for key, size, checksum in objects:
                             observed = retained._read_digest(storage, key, size)
                             if checksum is not None and observed != checksum:
