@@ -159,6 +159,7 @@ def test_focus_labels_do_not_change_lazy_loading_or_filter_ownership() -> None:
     assert 'data-analytics-preserve-tab' in alerts
     assert 'resource_tabs[:4]' in forecast
 
+
 def test_focused_title_result_labels_precede_evidence_metadata() -> None:
     cases = (
         ('alerts/partials/_alerts_table.html', 'Active Alert Records', 'Alert Evidence'),
@@ -171,6 +172,6 @@ def test_focused_title_result_labels_precede_evidence_metadata() -> None:
         source = read(ROOT / relative)
         start = source.index(title + '</h')
         group = source[start : source.index('</div>', start)]
-        assert group.index('table_label.status_label(') < group.index(
-            f"table_label.metadata_label('{metadata}'"
-        ), relative
+        result_index = group.index('table_label.status_label(')
+        metadata_index = group.index(f"table_label.metadata_label('{metadata}'")
+        assert result_index < metadata_index, relative
