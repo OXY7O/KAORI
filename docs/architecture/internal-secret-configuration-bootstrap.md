@@ -1317,3 +1317,17 @@ bytes and Archive checksums must remain available. The three new markers are
 mandatory. These are disposable fault-injection and concurrency requirements,
 not permission to activate an existing installation or a claim of executed
 runtime evidence.
+
+#### Committed operation-estate quiescence (#5821)
+
+The internal single-domain and paired-Local coordinator now checks the
+committed job registry and incomplete Report/Archive lifecycle records before
+preparing or selecting a backend. It follows the native transition preflight's
+existing global active-job and generating-Report exclusion, adds the canonical
+active Archive status set, and repeats the check before selection commit.
+A rejection before intent leaves the prior authority unchanged; a rejection
+during selection rolls back the staged selection and preserves the existing
+durable fence. This is defense in depth for the existing drained-deployment
+contract, not a broker drain, a producer freeze or an operator admission
+receipt. Explicit recovery of an interrupted fence remains independently
+qualified and is not silently changed into automatic activation.
