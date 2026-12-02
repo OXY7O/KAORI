@@ -201,3 +201,58 @@ def test_report_relocation_rejects_invalid_old_binding_before_copy(roots, monkey
         configuration.stage_development_local_path(str(target.root_dir), actor_id=1, committed=True)
     store.flush.assert_not_called()
     assert not (target.root_dir / 'report.pdf').exists()
+
+
+@pytest.mark.parametrize('relative', ['artifact-storage/report', 'artifact-storage/reports-uat'])
+def test_report_default_storage_creates_managed_directory(tmp_path, monkeypatch, relative):
+    from flask import Flask
+
+    from app.reports.storage import local_configuration as configuration
+
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    app = Flask(__name__, instance_path=str(instance))
+    store = Mock()
+    store.get.return_value = None
+    monkeypatch.setattr(configuration, 'db', SimpleNamespace(session=store))
+    with app.app_context():
+        target = instance / relative
+        assert not target.exists()
+        assert configuration.prepare_local_directory(str(target)) == target
+        assert target.is_dir()
+
+
+@pytest.mark.parametrize('relative', ['outside/reports', 'instance', 'instance/artifact-storage',
+                                      'instance/report-render-staging', 'instance/artifact-storage/archive/new',
+                                      'instance/artifact-storage/archives/new'])
+def test_report_default_storage_rejects_unmanaged_paths_before_mkdir(tmp_path, relative):
+    from flask import Flask
+
+    from app.reports.storage import local_configuration as configuration
+
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    app = Flask(__name__, instance_path=str(instance))
+    with app.app_context():
+        target = tmp_path / relative
+        existed = target.exists()
+        with pytest.raises(configuration.ReportLocalRelocationError, match='unmanaged'):
+            configuration.prepare_local_directory(str(target))
+        assert target.exists() is existed
+
+
+def test_report_default_storage_rejects_symlink_escape(tmp_path):
+    from flask import Flask
+
+    from app.reports.storage import local_configuration as configuration
+
+    instance = tmp_path / 'instance'
+    managed = instance / 'artifact-storage'
+    managed.mkdir(parents=True)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (managed / 'link').symlink_to(outside, target_is_directory=True)
+    app = Flask(__name__, instance_path=str(instance))
+    with app.app_context(), pytest.raises(configuration.ReportLocalRelocationError, match='unmanaged'):
+        configuration.prepare_local_directory(str(managed / 'link' / 'new'))
+    assert not (outside / 'new').exists()
