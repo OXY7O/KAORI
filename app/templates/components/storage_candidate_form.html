@@ -274,7 +274,38 @@
                                 </div>
                             </section>
                         {% endif %}
-                        {{ operational_callout.render("Backend Activation", "Saving or verifying configuration does not activate it. Backend transition is not available from this workspace yet.", icon="shield-check", tone="info") }}
+                        {% set recovery = database_candidate.same_target_recovery if database_candidate is not none and candidate_recovery_url is defined else none %}
+                        {% if recovery %}
+                            <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="Recover Existing Report Storage">
+                                <h4 class="text-sm font-semibold text-content-primary">Apply Existing S3 Target</h4>
+                                <p class="text-xs leading-5 text-content-muted">Replace the legacy credential source with this verified encrypted PostgreSQL revision. The destination stays unchanged. Supply independently observed SHA-256 checksums from the original S3 objects; do not derive them from the candidate verification. All retained references must match. After activation, run Verify Storage.</p>
+                                {% if candidate_editable %}
+                                    <form method="post" action="{{ candidate_recovery_url }}" autocomplete="off" class="space-y-3">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                                        <input type="hidden" name="epoch" value="{{ recovery.epoch }}">
+                                        {% for reference in recovery.references %}
+                                            <label class="block min-w-0">
+                                                {{ form_field.label_row("Report #" ~ reference.id ~ " · SHA-256") }}
+                                                <p class="break-all text-xs text-content-muted">{{ reference.key }} · {{ reference.size }} bytes</p>
+                                                <input type="text" name="sha256_{{ reference.id }}" required pattern="[a-f0-9]{64}" maxlength="64" autocomplete="off" class="{{ form_field.input_classes() }}">
+                                            </label>
+                                        {% endfor %}
+                                        <label class="flex items-start gap-2 text-xs text-content-secondary">
+                                            <input type="checkbox" name="confirm_same_target" value="true" required>
+                                            <span>I independently verified the original destination and historical content and confirm this same-target recovery.</span>
+                                        </label>
+                                        <label class="block min-w-0">
+                                            {{ form_field.label_row("Current KAORI Password") }}
+                                            <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                        </label>
+                                        <button type="submit" class="{{ action_button.classes('primary') }}">Apply Configuration</button>
+                                    </form>
+                                {% endif %}
+                            </section>
+                        {% else %}
+                            {{ operational_callout.render("Backend Activation", "Saving or verifying configuration does not activate it. Other backend transitions remain separately governed.", icon="shield-check", tone="info") }}
+                        {% endif %}
                     {% else %}
                         {{ operational_callout.render("Storage Configuration Unavailable", "The active backend could not be identified. Choose a configuration to review; no backend is changed.", icon="triangle-alert", tone="warning") }}
                     {% endif %}

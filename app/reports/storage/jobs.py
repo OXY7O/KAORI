@@ -11,7 +11,9 @@ from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_
 from app.reports.storage.database_candidate import require_candidate_target
 from app.reports.storage.service import get_configured_storage_backend_name
 from app.reports.storage.state import get_storage_config_fingerprint
-from app.reports.storage.tasks import scan_report_storage_integrity_task, verify_report_storage_task
+from app.reports.storage.tasks import (
+    recover_report_storage_task, scan_report_storage_integrity_task, verify_report_storage_task,
+)
 
 JOB_TYPE = 'report_storage'
 OPERATION = 'verify_backend'
@@ -161,4 +163,26 @@ def enqueue_report_storage_candidate_verification(
         message='Candidate storage verification requested.',
         job=job,
         created=created,
+    )
+
+def enqueue_report_storage_recovery(
+    *, revision: str, epoch: int, checksums: dict[str, str],
+    requested_by_user_id: int, auth_generation: int,
+) -> RegisteredJobDispatchResult:
+    """Canonical worker handoff contains only revision and non-secret evidence."""
+    payload = {'revision': revision, 'epoch': epoch, 'checksums': checksums, 'auth_generation': auth_generation}
+    job, created = enqueue_canonical_job(
+        task=recover_report_storage_task, task_kwargs={},
+        job_type='report_storage', operation='recover_same_target',
+        queue_name=get_report_storage_verification_queue_name(), workload_class='standard',
+        requested_by_user_id=requested_by_user_id, scope_type='report_storage_backend',
+        scope_key='s3-recovery', resource_group='report-storage:s3-recovery',
+        parameters=payload, payload=payload, max_attempts=1,
+        dispatch_options=JobDispatchOptions(
+            soft_time_limit_seconds=240, hard_time_limit_seconds=300, require_registered_worker=True,
+        ),
+    )
+    return RegisteredJobDispatchResult(
+        status='queued' if created else 'reused', message='Report storage recovery requested.',
+        job=job, created=created,
     )

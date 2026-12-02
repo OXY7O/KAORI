@@ -18,6 +18,7 @@
 {% set candidate_bucket_placeholder = 'kaori-reports' %}
 {% set candidate_prefix_placeholder = 'reports' %}
 {% set candidate_approval_message = 'Verification requires an independently admitted destination and TLS trust. Existing deployment settings remain authoritative until migration is accepted.' %}
+{% set candidate_recovery_url = url_for('reports.apply_database_storage_recovery') %}
 {% set candidate_embedded = true %}
 {% include 'components/storage_candidate_form.html' %}
 

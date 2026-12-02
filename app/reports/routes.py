@@ -37,6 +37,7 @@ from app.reports.schedules.routes import (
     update_schedule,
 )
 from app.reports.storage.routes import (
+    apply_database_storage_recovery,
     publish_storage_candidate,
     save_database_storage_candidate,
     save_report_domain_policy,
@@ -358,5 +359,12 @@ reports_bp.add_url_rule(
     '/storage/database-candidate/verify',
     endpoint='verify_database_storage_candidate',
     view_func=verify_database_storage_candidate,
+    methods=['POST'],
+)
+
+reports_bp.add_url_rule(
+    '/storage/database-candidate/recover',
+    endpoint='apply_database_storage_recovery',
+    view_func=apply_database_storage_recovery,
     methods=['POST'],
 )

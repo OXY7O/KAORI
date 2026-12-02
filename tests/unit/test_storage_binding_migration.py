@@ -129,3 +129,13 @@ def test_archive_local_checks_all_objects_and_never_deletes(monkeypatch, tmp_pat
         with pytest.raises(ValueError, match='checksum differs'):
             migration._verify_local_inventory('archive', target, [{'objects': objects}])
     assert all((tmp_path / key).is_file() for key in keys)
+
+def test_recovery_checksums_require_exact_historical_scope():
+    from app.reports.storage.recovery import validate_recovery_checksums
+
+    references = [{'id': 1}, {'id': 2}]
+    validate_recovery_checksums(references, {'1': 'a' * 64, '2': 'b' * 64})
+    for invalid in ({'1': 'a' * 64}, {'1': 'a' * 64, '2': 'invalid'},
+                    {'1': 'a' * 64, '2': 'b' * 64, '3': 'c' * 64}):
+        with pytest.raises(ValueError):
+            validate_recovery_checksums(references, invalid)

@@ -16,7 +16,7 @@ from app.models.storage_runtime import StorageRuntimeAuthority
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
-def require_transition_quiescence() -> None:
+def require_transition_quiescence(*, current_job_id: int | None = None) -> None:
     """Reject a non-quiescent committed operation estate.
 
     Match the existing native database-transition preflight's active-job
@@ -29,10 +29,11 @@ def require_transition_quiescence() -> None:
     from app.models.report import Report
     from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 
+    active_jobs = select(JobExecution.id).where(JobExecution.status.in_(ACTIVE_JOB_STATUSES))
+    if current_job_id is not None:
+        active_jobs = active_jobs.where(JobExecution.id != current_job_id)
     if (
-        db.session.scalar(select(JobExecution.id).where(
-            JobExecution.status.in_(ACTIVE_JOB_STATUSES),
-        ).limit(1)) is not None
+        db.session.scalar(active_jobs.limit(1)) is not None
         or db.session.scalar(select(Report.id).where(Report.status == 'generating').limit(1)) is not None
         or db.session.scalar(select(ArchiveArtifact.id).where(
             ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES),

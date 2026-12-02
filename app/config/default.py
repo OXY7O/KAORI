@@ -465,6 +465,9 @@ class Config:
             'app.reports.storage.tasks.verify_report_storage_task': {
                 'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
             },
+            'app.reports.storage.tasks.recover_report_storage_task': {
+                'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
+            },
             'app.reports.storage.tasks.scan_report_storage_integrity_task': {
                 'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
             },
