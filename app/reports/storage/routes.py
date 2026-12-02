@@ -424,6 +424,8 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
                 'Storage endpoint is outside approved outbound origins.': 'The endpoint is not an approved outbound origin.',
                 'Storage outbound trust material differs.': 'The approved TLS trust material does not match.',
                 'Storage outbound authority changed.': 'Outbound storage policy changed. Retry after review.',
+                'Choose a valid storage TLS trust mode.': 'Choose System CA Trust or Custom CA Trust.',
+                'Storage TLS trust mode differs from approved endpoint trust.': 'The selected TLS trust mode differs from approved endpoint trust. Review the endpoint policy.',
                 'Storage CA bundle is unqualified.': 'The deployment CA bundle is invalid.',
                 'Storage CA bundle must contain only PEM certificates.': 'The deployment CA bundle must contain only certificates.',
                 'Unexpected ambient AWS trust configuration.': 'Review the deployment AWS TLS trust configuration.',
@@ -477,7 +479,7 @@ def _configure_development_s3() -> ResponseReturnValue:
         actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=True)
         stage = 'input'
         fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
-                  'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key'}
+                  'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key', 'trust_mode'}
         from app.reports.storage.historical_handling import (
             FORM_FIELDS, parse_historical_choice, validate_historical_acknowledgement,
         )
@@ -499,7 +501,7 @@ def _configure_development_s3() -> ResponseReturnValue:
         db.session.flush()
         stage = 'candidate_target'
         decision = parse_historical_choice(request.form, selection, target_backend='s3', target_revision=revision)
-        stage_candidate_target('report', revision)
+        stage_candidate_target('report', revision, trust_mode=request.form['trust_mode'])
         from app.reports.storage.legacy_reader import stage_original_reader
         if decision['mode'] == 'retain':
             retained_reader_revision = stage_original_reader(
@@ -513,7 +515,7 @@ def _configure_development_s3() -> ResponseReturnValue:
             title='Report Storage Configuration Requested',
             message='Encrypted S3 configuration saved for worker verification and activation.',
             metadata={'revision': revision, 'backend': 's3', 'retained_reader_revision': retained_reader_revision,
-                      'historical_handling': decision},
+                      'historical_handling': decision, 'trust_mode': request.form['trust_mode']},
         )
         db.session.commit()
         stage = 'dispatch'
