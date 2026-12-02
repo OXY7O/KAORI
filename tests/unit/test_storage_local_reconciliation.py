@@ -256,3 +256,21 @@ def test_report_default_storage_rejects_symlink_escape(tmp_path):
     with app.app_context(), pytest.raises(configuration.ReportLocalRelocationError, match='unmanaged'):
         configuration.prepare_local_directory(str(managed / 'link' / 'new'))
     assert not (outside / 'new').exists()
+
+
+def test_report_local_boundary_validation_does_not_create_directory(tmp_path):
+    from flask import Flask
+
+    from app.reports.storage import local_configuration as configuration
+
+    instance = tmp_path / 'instance'
+    instance.mkdir()
+    app = Flask(__name__, instance_path=str(instance))
+    with app.app_context():
+        target = instance / 'artifact-storage' / 'report'
+        assert configuration.validate_local_directory_boundary(str(target)) == target
+        assert not target.exists()
+        outside = tmp_path / 'outside'
+        with pytest.raises(configuration.ReportLocalRelocationError, match='unmanaged'):
+            configuration.validate_local_directory_boundary(str(outside))
+        assert not outside.exists()
