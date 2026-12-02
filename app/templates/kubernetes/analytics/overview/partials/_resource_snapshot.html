@@ -24,8 +24,8 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-base font-semibold text-content-primary">Resource Utilization Snapshot</h2>
-                        {{ overview_usage_guide }}
                         {{ table_label.status_label('Critical' if overall_tone == 'critical' else ('Review Required' if overall_tone == 'warning' else 'Normal') , overall_tone) }}
+                        {{ overview_usage_guide }}
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">Current CPU, memory, storage, and pod utilization from the committed snapshot.</p>
                 </div>

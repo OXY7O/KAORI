@@ -22,8 +22,8 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-base font-semibold text-content-primary">Alerts &amp; Anomalies Snapshot</h2>
-                        {{ overview_alerts_guide }}
                         {{ table_label.status_label(alerts.status|default('Unknown') , alert_tone) }}
+                        {{ overview_alerts_guide }}
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">Active alert pressure, severity distribution, and recent anomaly candidates.</p>
                 </div>

@@ -20,8 +20,8 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h2 class="text-base font-semibold text-content-primary">Actionable Recommendation Summary</h2>
-                    {{ overview_actions_guide }}
                     {{ table_label.status_label(summary.status|replace('_', ' ') |title, summary_tone) }}
+                    {{ overview_actions_guide }}
                 </div>
                 <p class="mt-1 text-xs leading-5 text-content-secondary">Consolidated action counts across all Kubernetes Analytics domains.</p>
             </div>

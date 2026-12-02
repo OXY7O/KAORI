@@ -24,8 +24,8 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-base font-semibold text-content-primary">Persistent Storage Snapshot</h2>
-                        {{ overview_storage_guide }}
                         {{ table_label.status_label(storage.status|replace('_', ' ') |title, storage_tone) }}
+                        {{ overview_storage_guide }}
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">PVC requested, used, free capacity, and namespace storage risk.</p>
                 </div>

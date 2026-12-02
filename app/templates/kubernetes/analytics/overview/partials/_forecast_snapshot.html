@@ -27,8 +27,8 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-base font-semibold text-content-primary">Forecast &amp; Trend Snapshot</h2>
-                        {{ overview_forecast_guide }}
                         {{ table_label.status_label('Unknown' if not has_forecast_evidence else ('Review Required' if risk_count > 0 else 'Normal') , risk_tone) }}
+                        {{ overview_forecast_guide }}
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">Historical direction, projected utilization, and threshold risk for core resources.</p>
                 </div>
