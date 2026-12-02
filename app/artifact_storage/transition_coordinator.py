@@ -15,7 +15,9 @@ from app.artifact_storage.local_profile import require_local_profile, stage_mana
 from app.artifact_storage.runtime_lock import storage_runtime_lock
 from app.artifact_storage.runtime_state import RuntimeSelection, require_committed_selection
 from app.artifact_storage.transition_estate import bound_estate_fingerprint
-from app.artifact_storage.transition_intent import _locked_state, stage_transition_failure, stage_transition_intent
+from app.artifact_storage.transition_intent import (
+    _locked_state, require_transition_quiescence, stage_transition_failure, stage_transition_intent,
+)
 from app.artifact_storage.transition_readiness import (
     _identity, _probe, require_requested_target_readiness, stage_requested_target_readiness,
 )
@@ -38,6 +40,7 @@ def prepare_initial_transition(
         raise RuntimeError('Storage transition requires an isolated transaction.')
     with storage_runtime_lock(domain, exclusive=True):
         try:
+            require_transition_quiescence()
             token, _ = stage_transition_intent(
                 domain, backend=backend, revision=revision, expected_epoch=expected_epoch, actor_id=actor_id,
             )
@@ -113,6 +116,7 @@ def prepare_committed_transition(
         raise RuntimeError('Storage transition requires an isolated transaction.')
     with storage_runtime_lock(domain, exclusive=True):
         try:
+            require_transition_quiescence()
             row = _locked_state(domain, expected_epoch)
             if row.active_source != 'committed' or row.active_receipt is None:
                 raise ValueError('Committed active storage authority is required.')
@@ -270,10 +274,12 @@ def commit_prepared_selection(
         raise RuntimeError('Storage selection requires an isolated transaction.')
     with storage_runtime_lock(domain, exclusive=True):
         try:
+            require_transition_quiescence()
             receipt = _stage_prepared_selection(
                 domain, transition_id=transition_id, expected_epoch=expected_epoch, actor_id=actor_id,
                 repin_from_revision=repin_from_revision,
             )
+            require_transition_quiescence()
             db.session.commit()
             return receipt
         except Exception:
