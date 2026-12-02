@@ -113,7 +113,7 @@ def _active(domain):
     return selection
 
 
-def _switch(domain, backend, revision, actor):
+def _switch(domain, backend, revision, actor, *, repin_from_revision=None):
     before = _active(domain)
     prepared = prepare_committed_transition(
         domain, backend=backend, revision=revision, expected_epoch=before.epoch, actor_id=actor,
@@ -121,20 +121,22 @@ def _switch(domain, backend, revision, actor):
     require(runtime_status_selection(domain).source == 'fenced')
     receipt = commit_prepared_selection(
         domain, transition_id=prepared['transition_id'], expected_epoch=prepared['epoch'], actor_id=actor,
+        repin_from_revision=repin_from_revision,
     )
     after = _active(domain)
     require(after.backend == backend and after.revision == revision and after.epoch == receipt['epoch'])
     return receipt
 
 
-def _rollback(domain, actor):
+def _rollback(domain, actor, *, backend='local', revision=None):
     before = _active(domain)
     prepared = prepare_committed_rollback(domain, expected_epoch=before.epoch, actor_id=actor)
     require(runtime_status_selection(domain).source == 'fenced')
     commit_prepared_selection(
         domain, transition_id=prepared['transition_id'], expected_epoch=prepared['epoch'], actor_id=actor,
     )
-    require(_active(domain).backend == 'local')
+    after = _active(domain)
+    require(after.backend == backend and after.revision == revision)
 
 
 def _seed_inventory():
@@ -258,7 +260,7 @@ def consumer_probe(report_ids, archive_ids):
     }
 
 
-def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, reports, archives, backend):
+def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, reports, archives, backend, *, publish=True):
     selections = {}
     for domain in _DOMAINS:
         selection = _active(domain)
@@ -276,8 +278,9 @@ def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, repor
         require(readiness is not None and readiness.get('readback_verified') is True
                 and readiness.get('cleanup_confirmed') is True)
         require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
-        reports.append(_publish_report(celery, backend, actor, cluster_id))
-        archives.append(_archive(celery, backend, actor))
+        if publish:
+            reports.append(_publish_report(celery, backend, actor, cluster_id))
+            archives.append(_archive(celery, backend, actor))
         db.session.remove()
         pids = set()
         for queue in ('maintenance', 'reports'):
@@ -431,12 +434,93 @@ def _qualify_fence_recovery(app, inputs, actor, revisions, reports, archives):
     mark('COMMITTED_FENCE_RECOVERY')
 
 
+def _stage_and_verify_candidates(app, inputs, actor, *, previous):
+    revisions = {}
+    from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
+
+    for domain in _DOMAINS:
+        access, secret = (
+            _credentials(inputs, domain) if previous is None else
+            (inputs[domain + '_rotated_access_key'], inputs[domain + '_rotated_secret_key'])
+        )
+        save = save_report_candidate if domain == 'report' else save_archive_candidate
+        revisions[domain] = save({
+            'revision': '' if previous is None else previous[domain],
+            'endpoint_url': _ENDPOINTS[domain], 'bucket': _BUCKETS[domain],
+            'region': 'us-east-1', 'prefix': _PREFIXES[domain], 'force_path_style': 'true',
+            'access_key_id': access, 'secret_access_key': secret,
+        })
+        db.session.flush()
+        stage_candidate_target(domain, revisions[domain])
+        db.session.commit()
+    celery = configure_celery(app)
+    mode = 'fixture-legacy' if previous is None else 'fixture-committed'
+    with workers(celery, inputs, mode, '', ('maintenance',)):
+        report_job = enqueue_report_storage_candidate_verification(
+            revision=revisions['report'], requested_by_user_id=actor,
+        )
+        require(report_job.created and report_job.job is not None)
+        report_result = celery.AsyncResult(report_job.job.celery_task_id).get(timeout=90)
+        require(report_result.get('readback_verified') is True)
+        parameters = {'revision': revisions['archive']}
+        archive_job, created = enqueue_canonical_job(
+            task=verify_archive_storage_candidate_task, task_kwargs=parameters,
+            job_type='data_lifecycle', operation='verify_storage_candidate',
+            queue_name='maintenance', workload_class='maintenance', requested_by_user_id=actor,
+            resource_group='archive-storage:s3-candidate', scope_type='archive_storage_candidate',
+            scope_key='s3', parameters=parameters, payload=parameters, max_attempts=1,
+            dispatch_options=JobDispatchOptions(require_registered_worker=True),
+        )
+        require(created and celery.AsyncResult(archive_job.celery_task_id).get(timeout=90).get('synthetic_only') is True)
+    db.session.remove()
+    return revisions
+
+
+def _qualify_rotation(app, inputs, actor, cluster_id, revisions, reports, archives):
+    for domain in _DOMAINS:
+        _switch(domain, 's3', revisions[domain], actor)
+    rotated = _stage_and_verify_candidates(app, inputs, actor, previous=revisions)
+    require(all(rotated[d] != revisions[d] for d in _DOMAINS))
+    for domain in _DOMAINS:
+        peer = 'archive' if domain == 'report' else 'report'
+        peer_before = _active(peer)
+        _switch(domain, 's3', rotated[domain], actor, repin_from_revision=revisions[domain])
+        require(_active(peer) == peer_before)
+        model = Report if domain == 'report' else ArchiveArtifact
+        identities = reports if domain == 'report' else archives
+        for identity, _ in identities:
+            row = db.session.get(model, identity, populate_existing=True)
+            if row.storage_binding['backend'] == 's3':
+                require(row.storage_binding['revision'] == rotated[domain])
+    _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, reports, archives, 's3')
+    mark('INDEPENDENT_CREDENTIAL_ROTATION_AND_REPIN')
+    for domain in _DOMAINS:
+        _rollback(domain, actor, backend='s3', revision=revisions[domain])
+    _publish_and_verify_worker_convergence(
+        app, inputs, actor, cluster_id, reports, archives, 's3', publish=False,
+    )
+    # Rollback reselects the previous writer without silently repinning retained readers.
+    for domain, model, identities in (('report', Report, reports), ('archive', ArchiveArtifact, archives)):
+        for identity, _ in identities:
+            row = db.session.get(model, identity, populate_existing=True)
+            if row.storage_binding['backend'] == 's3':
+                require(row.storage_binding['revision'] == rotated[domain])
+        _switch(domain, 'local', None, actor)
+    _publish_and_verify_worker_convergence(
+        app, inputs, actor, cluster_id, reports, archives, 'local', publish=False,
+    )
+    mark('ROTATED_CREDENTIAL_ROLLBACK')
+
+
 def main():
     stage = 'FIXTURE_INPUT'
     try:
         inputs = json.load(sys.stdin)
-        require(set(inputs) == {'db_password', 'recovery_password', 'access_key', 'secret_key',
-                                'archive_access_key', 'archive_secret_key'})
+        require(set(inputs) == {
+            'db_password', 'recovery_password', 'access_key', 'secret_key',
+            'archive_access_key', 'archive_secret_key', 'report_rotated_access_key', 'report_rotated_secret_key',
+            'archive_rotated_access_key', 'archive_rotated_secret_key',
+        })
         require(all(isinstance(v, str) and v.isalnum() and 16 <= len(v) <= 64 for v in inputs.values()))
         require(len(set(inputs.values())) == len(inputs))
         os.umask(0o077)
@@ -463,37 +547,7 @@ def main():
             ).returning(User.id)).scalar_one()
             db.session.commit()
             cluster_id = _seed_inventory()
-            revisions = {}
-            for domain in _DOMAINS:
-                access, secret = _credentials(inputs, domain)
-                save = save_report_candidate if domain == 'report' else save_archive_candidate
-                revisions[domain] = save({
-                    'revision': '', 'endpoint_url': _ENDPOINTS[domain], 'bucket': _BUCKETS[domain],
-                    'region': 'us-east-1', 'prefix': _PREFIXES[domain], 'force_path_style': 'true',
-                    'access_key_id': access, 'secret_access_key': secret,
-                })
-                db.session.flush()
-                stage_candidate_target(domain, revisions[domain])
-                db.session.commit()
-            celery = configure_celery(ctx.app)
-            from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
-            with workers(celery, inputs, 'fixture-legacy', '', ('maintenance',)):
-                report_job = enqueue_report_storage_candidate_verification(
-                    revision=revisions['report'], requested_by_user_id=actor,
-                )
-                require(report_job.created and report_job.job is not None)
-                report_result = celery.AsyncResult(report_job.job.celery_task_id).get(timeout=90)
-                require(report_result.get('readback_verified') is True)
-                parameters = {'revision': revisions['archive']}
-                archive_job, created = enqueue_canonical_job(
-                    task=verify_archive_storage_candidate_task, task_kwargs=parameters,
-                    job_type='data_lifecycle', operation='verify_storage_candidate',
-                    queue_name='maintenance', workload_class='maintenance', requested_by_user_id=actor,
-                    resource_group='archive-storage:s3-candidate', scope_type='archive_storage_candidate',
-                    scope_key='s3', parameters=parameters, payload=parameters, max_attempts=1,
-                    dispatch_options=JobDispatchOptions(require_registered_worker=True),
-                )
-                require(created and celery.AsyncResult(archive_job.celery_task_id).get(timeout=90).get('synthetic_only') is True)
+            revisions = _stage_and_verify_candidates(ctx.app, inputs, actor, previous=None)
             db.session.remove()
             require(candidate_digest('report', revisions['report']) != candidate_digest('archive', revisions['archive']))
             mark(stage)
@@ -537,6 +591,8 @@ def main():
             mark(stage)
             mark('ENV_FREE_WORKER_CONVERGENCE')
             mark('CANONICAL_REPORT_GENERATION_DOWNLOAD')
+            stage = 'CREDENTIAL_ROTATION_AND_ROLLBACK'
+            _qualify_rotation(ctx.app, inputs, actor, cluster_id, revisions, reports, archives)
             stage = 'COMMITTED_DOMAIN_POLICY'
             policy = get_report_domain_policy()
             require(policy['source'] == 'committed' and policy['schedule_timezone'] == 'Asia/Jakarta'
