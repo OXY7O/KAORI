@@ -65,6 +65,8 @@ def _lock_eligible(archive_id: str, domain_name: str, retention_days: int) -> Ar
     ).with_for_update().execution_options(populate_existing=True)).one_or_none()
     if artifact is None or artifact.storage_binding is None or artifact.verified_at is None:
         raise _deny()
+    if (artifact.metadata_json or {}).get('report_source_cleanup_pending') is not None:
+        raise _deny()
     return artifact
 
 

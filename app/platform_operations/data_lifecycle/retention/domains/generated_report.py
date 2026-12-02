@@ -310,6 +310,7 @@ class GeneratedReportArchiveDomain:
                 'generated_by_auth_source_snapshot': report.generated_by_auth_source_snapshot,
                 'file_path': report.file_path,
                 'file_size_bytes': report.file_size_bytes,
+                **({'storage_binding': report.storage_binding} if report.storage_binding is not None else {}),
                 'error_message': report.error_message,
                 'created_at': _isoformat(report.created_at),
                 'updated_at': _isoformat(report.updated_at),
