@@ -109,6 +109,7 @@ def stage_original_reader(*, access_key: str, secret_key: str, target_revision: 
             raise ValueError('Original Report reader is not required.')
         return None
     target = cutover._row('report', target_revision)
+    cutover.candidate_qualification_digest('report', target)
     if cutover.matches_legacy_report_destination(target):
         if access_key or secret_key:
             raise ValueError('Original Report reader is not required for the same target.')
@@ -131,6 +132,8 @@ def stage_original_reader(*, access_key: str, secret_key: str, target_revision: 
     db.session.execute(text('SELECT pg_advisory_xact_lock(hashtext(:key))'),
                        {'key': 'kaori:storage-target-authority'})
     latest = cutover.latest_candidate(ReportStorageCandidate, lock=True, include_retained=True)
+    if latest is None:
+        raise ValueError('New Report candidate is missing.')
     row = ReportStorageCandidate(
         id=latest.id + 1, revision=uuid4().hex, retained_read_only=True,
         endpoint_url=str(profile['endpoint_url']), bucket=str(profile['bucket']), region=str(profile['region']),
