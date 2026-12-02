@@ -21,6 +21,8 @@
                     Active selection and exact target are committed in KAORI. A saved S3 candidate remains independent.
                 {% elif payload.configuration_authority == 'fenced' %}
                     Runtime transition is fenced. No legacy fallback is permitted.
+                {% elif payload.configuration_source == 'Development default (Local)' %}
+                    Local is the development default until you save, verify and apply a PostgreSQL S3 configuration.
                 {% else %}
                     Existing deployment configuration is still active. Adopt, verify and admit a committed selection before retiring legacy settings.
                 {% endif %}

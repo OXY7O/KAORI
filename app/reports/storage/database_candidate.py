@@ -73,19 +73,23 @@ def require_candidate_target(revision: str) -> None:
 
 def candidate_presentation() -> dict[str, object]:
     """Metadata only; deferred credential columns are never loaded for presentation."""
-    from app.artifact_storage.runtime_lock import runtime_status_selection
+    from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
 
     selection = runtime_status_selection('report')
     selected_revision = ''
     if selection is not None and selection.source != 'legacy':
         if selection.source == 'committed' and selection.backend == 's3':
             selected_revision = selection.revision or ''
-    elif current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
+    elif not development_report_storage() and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
         selected_revision = str(current_app.config.get('REPORT_S3_DATABASE_REVISION') or '')
     row = latest_candidate(ReportStorageCandidate)
     if row is None:
+        defaults = legacy_adoption_presentation('report')
+        if development_report_storage():
+            defaults['legacy_adoption_available'] = False
+            defaults.pop('legacy_source', None)
         return {'revision': '', 'selected_revision': selected_revision, 'status': 'Not configured', 'region': 'us-east-1',
-                **legacy_adoption_presentation('report')}
+                **defaults}
     jobs = db.session.scalars(
         select(JobExecution).where(
             JobExecution.job_type == 'report_storage', JobExecution.operation == 'verify_backend',

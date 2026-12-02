@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from app.artifact_storage.artifact_binding import open_bound_reader
 from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
 from app.artifact_storage.runtime_lock import (
-    runtime_selection, runtime_status_selection, storage_operation, storage_runtime_lock,
+    development_report_storage, runtime_selection, runtime_status_selection, storage_operation, storage_runtime_lock,
 )
 from app.extensions.db import db
 from app.models.report import Report
@@ -377,6 +377,16 @@ def get_report_storage_backend_status(
             },
             source=source,
         )
+
+    if normalized_backend == 's3' and development_report_storage():
+        return cache_status(normalized_backend, {
+            'backend': 's3', 'label': 'S3-compatible storage', 'configured': False,
+            'reachable': False, 'available': False, 'read_available': False, 'write_available': False,
+            'state': 'misconfigured', 'status': 'Configuration Required', 'tone': 'amber',
+            'icon': 'database', 'title': 'Configure Report S3 Storage',
+            'description': 'Save, verify and apply an encrypted S3 configuration in Reports Storage. Legacy credentials are not used in development.',
+            'action_label': 'Configure Storage',
+        }, source=source)
 
     if normalized_backend == 's3':
         from app.artifact_storage.database_cutover import database_configuration_ready
@@ -766,6 +776,8 @@ def get_configured_storage_backend_name() -> str:
     selection = runtime_status_selection('report')
     if selection is not None and selection.source != 'legacy':
         return selection.backend or 'fenced'
+    if development_report_storage():
+        return 'local'
     backend_name = (
         str(
             current_app.config.get(
@@ -979,7 +991,7 @@ def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str,
         from app.artifact_storage.active_readiness import verify_committed_report_readiness
 
         return verify_committed_report_readiness(publish_readiness=publish_readiness)
-    if publish_readiness and storage_credential_source('report') == 'database':
+    if publish_readiness and not development_report_storage() and storage_credential_source('report') == 'database':
         return verify_database_active_readiness()
     backend = get_active_report_storage_backend()
     backend_name = get_configured_storage_backend_name()

@@ -236,7 +236,7 @@ def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
     """Present active authority, not the latest candidate or a legacy fallback."""
     from app.artifact_storage.database_cutover import require_custodied_generation
     from app.artifact_storage.local_profile import require_local_profile
-    from app.artifact_storage.runtime_lock import runtime_status_selection
+    from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
     from app.artifact_storage.service import storage_credential_source
 
     selection = runtime_status_selection('report')
@@ -272,7 +272,9 @@ def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
         else:
             raise ValueError('Unsupported committed storage target.')
         return result
-    result['configuration_source'] = 'Legacy deployment configuration'
+    result['configuration_source'] = (
+        'Development default (Local)' if development_report_storage() else 'Legacy deployment configuration'
+    )
     if backend_name == 'local':
         result['local'] = build_local_storage_health(include_artifact_inventory=False)
     elif backend_name == 's3':
