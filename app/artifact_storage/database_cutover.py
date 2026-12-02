@@ -35,8 +35,11 @@ _MODELS = {'report': ReportStorageCandidate, 'archive': ArchiveStorageCandidate}
 _REVISION = re.compile(r'[a-f0-9]{32}')
 
 
-def latest_candidate(model: Any, *, lock: bool = False) -> Any:
-    statement = select(model).order_by(model.id.desc()).limit(1).execution_options(populate_existing=True)
+def latest_candidate(model: Any, *, lock: bool = False, include_retained: bool = False) -> Any:
+    statement = select(model)
+    if model is ReportStorageCandidate and not include_retained:
+        statement = statement.where(ReportStorageCandidate.retained_read_only.is_(False))
+    statement = statement.order_by(model.id.desc()).limit(1).execution_options(populate_existing=True)
     if lock:
         statement = statement.with_for_update()
     return db.session.scalars(statement).first()
@@ -142,6 +145,8 @@ def _require_legacy_destination(domain: str, row: Any) -> None:
 
 def qualification_digest(domain: str, row: Any) -> str:
     """Bind active runtime proof to the exact deployment target and trust."""
+    if getattr(row, 'retained_read_only', False):
+        raise ValueError('Historical read-only generation cannot grant writer authority.')
     _require_legacy_destination(domain, row)
     return _profile_digest(domain, row, storage_trust_identity(domain))
 
@@ -257,6 +262,15 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
         and row.endpoint_url.rstrip('/') == str(config.get(f'{peer_prefix}_S3_ENDPOINT_URL') or '').rstrip('/')
     ):
         raise ValueError('Storage targets must be independent.')
+    if _development_report_target_admission(domain):
+        reserved = db.session.execute(select(ReportStorageCandidate.endpoint_url).where(
+            ReportStorageCandidate.retained_read_only.is_(True),
+            ReportStorageCandidate.bucket == row.bucket,
+            ReportStorageCandidate.approved_target_digest.is_not(None),
+        )).scalars().all()
+        if any(https_origin(endpoint, endpoint=True) == https_origin(row.endpoint_url, endpoint=True)
+               for endpoint in reserved):
+            raise ValueError('Historical Report bucket is reserved for read-only access.')
     peer_model = _MODELS[peer]
     # Preserve separation even when the peer's deployment declarations are
     # absent. Previously admitted destinations remain protected for recovery.
@@ -294,6 +308,8 @@ def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
 
 
 def _qualify_candidate_with_trust(domain: str, row: Any, material: bytes | None) -> str:
+    if getattr(row, 'retained_read_only', False):
+        raise ValueError('Historical read-only generation cannot grant writer authority.')
     approved = row.approved_target_digest
     if approved is None and _has_committed_runtime_authority(domain):
         raise ValueError('Committed runtime requires an admitted candidate.')
@@ -371,7 +387,7 @@ def stage_candidate_target(domain: str, revision: str) -> bool:
             {'key': 'kaori:storage-target-authority'},
         )
     row = latest_candidate(_MODELS[domain], lock=True)
-    if row is None or row.revision != revision:
+    if row is None or row.revision != revision or getattr(row, 'retained_read_only', False):
         raise ValueError('Candidate revision changed.')
     if row.approved_target_digest is not None:
         material = _candidate_ca_material(domain, row)
@@ -564,6 +580,8 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
     This proves a generation, not that the generation is authorized for
     current writes or for a particular historical artifact.
     """
+    if getattr(row, 'retained_read_only', False):
+        raise ValueError('Historical read-only generation cannot grant writer authority.')
     if domain not in _MODELS or not _REVISION.fullmatch(row.revision):
         raise ValueError('Unqualified storage generation.')
     if os.getenv('AWS_CA_BUNDLE'):
@@ -586,22 +604,26 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
     return digest
 
 
-def require_custodied_generation(domain: str, revision: str, *, secrets: bool = False) -> Any:
+def require_custodied_generation(
+    domain: str, revision: str, *, secrets: bool = False, retained_reader: bool = False,
+) -> Any:
     """Resolve an exact independently custodied generation, never the latest."""
     if domain not in _MODELS:
         raise ValueError('Unsupported storage domain.')
     row = _row(domain, revision)
-    digest = custodied_generation_digest(domain, row)
+    digest = _reader_or_writer_digest(domain, row, retained_reader=retained_reader)
     if secrets:
         row = _row(domain, revision, secrets=True)
-        if custodied_generation_digest(domain, row) != digest:
+        if _reader_or_writer_digest(domain, row, retained_reader=retained_reader) != digest:
             raise ValueError('Committed storage generation changed.')
     return row
 
 
-def materialize_custodied_ca(domain: str, row: Any, directory: Path) -> str | None:
+def materialize_custodied_ca(
+    domain: str, row: Any, directory: Path, *, retained_reader: bool = False,
+) -> str | None:
     """Materialize stored public CA only; never use a legacy file fallback."""
-    custodied_generation_digest(domain, row)
+    _reader_or_writer_digest(domain, row, retained_reader=retained_reader)
     material = row.approved_ca_bundle
     if material is None:
         return None
@@ -610,3 +632,11 @@ def materialize_custodied_ca(domain: str, row: Any, directory: Path) -> str | No
     with os.fdopen(fd, 'wb') as stream:
         stream.write(material)
     return str(path)
+
+
+def _reader_or_writer_digest(domain: str, row: Any, *, retained_reader: bool) -> str:
+    if retained_reader and domain == 'report' and getattr(row, 'retained_read_only', False):
+        from app.reports.storage.legacy_reader import retained_reader_digest
+
+        return retained_reader_digest(row, require_verified=True)
+    return custodied_generation_digest(domain, row)
