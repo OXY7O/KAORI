@@ -51,3 +51,23 @@ OS, capacity, role and endpoint observations plus observed host networks.
 Changes to those observations invalidate the Plan even if the job public ID
 or registry identity is unchanged. This is a review evidence fingerprint,
 not a signed runtime assertion; no additional raw host data is persisted.
+
+## Independent API network evidence (#5483)
+
+The canonical Plan now records a redacted network-intent fingerprint over
+the exact private IPv4 pod and service CIDRs. Independent API readback
+intent carries these networks and rejects overlapping or noncanonical
+CIDRs and host overlap. The observer checks kube-dns ClusterIP within the
+service network and live CoreDNS endpoint Pod IPs within the pod network;
+the DNS identity includes the actual service address. The existing second
+read rejects address, endpoint or connection origin/TLS drift. Staging
+requires the same network-intent fingerprint in the adopted historical
+Plan, not a browser-provided network or a new Plan lookup.
+
+Readback schema 6 supersedes schema 5 for this candidate; old observations
+cannot be used as current verification. The digest is not a signed
+attestation. This validates observed DNS address membership, not complete
+CNI dataplane connectivity, native CRI, direct etcd quorum or provisioning
+acceptance. Exact patch/runtime selection remains pending independent
+provisioning source approval; no repin of the current compatibility source.
+No Run registration, provider mutation or reservation release is introduced.
