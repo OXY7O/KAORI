@@ -27,7 +27,10 @@ def configure_celery(app):
         'task_always_eager': False, 'task_serializer': 'json',
         'result_serializer': 'json', 'accept_content': ['json'],
         'worker_prefetch_multiplier': 1,
-        'imports': ('app.reports.storage.tasks', 'app.platform_operations.data_lifecycle.retention.tasks'),
+        'imports': (
+            'app.reports.storage.tasks', 'app.reports.jobs.tasks',
+            'app.platform_operations.data_lifecycle.retention.tasks',
+        ),
     }
     celery = init_celery(app)
     celery.set_current()
@@ -114,6 +117,8 @@ def workers(celery, inputs, backend, revision, queues):
             if (set(registered) == names and set(active_queues) == names
                     and all(PROBE in registered[name]
                             and 'app.reports.storage.tasks.verify_report_storage_task' in registered[name]
+                            and (backend != 'fixture-committed'
+                                 or 'app.reports.jobs.tasks.generate_report_job' in registered[name])
                             and {q['name'] for q in active_queues[name]} == {queue}
                             for queue in queues for name in ['fixture-' + queue + '@localhost'])):
                 break
