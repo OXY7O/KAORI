@@ -13,7 +13,7 @@ from app.access.authentication.mfa.service import require_personal_factor_assura
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
-from app.artifact_storage.runtime_lock import development_report_storage
+from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.user import User
@@ -93,6 +93,7 @@ def storage() -> ResponseReturnValue:
         database_candidate=candidate,
         candidate_editable=not current_user.is_external and (login_fresh() or development_report_storage()),
         report_domain_policy=report_domain_policy, local_apply=local_apply,
+        simple_storage_configuration=development_report_storage(),
         managed_local_root=str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
     ))
     response.headers['Cache-Control'] = 'no-store, max-age=0'
@@ -253,7 +254,54 @@ def publish_storage_candidate() -> ResponseReturnValue:
     return response
 
 
-def _candidate_actor(*, allow_development_reauthentication: bool = False) -> User:
+def _configure_development_s3() -> ResponseReturnValue:
+    """Save an encrypted candidate and queue its verification and activation in one action."""
+    try:
+        actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=True)
+        fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
+                  'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key'}
+        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid S3 configuration.')
+        selection = runtime_status_selection('report')
+        if selection is None or selection.source not in {'legacy', 'committed'}:
+            raise ValueError('Storage configuration is busy.')
+        revision = save_candidate(request.form)
+        db.session.flush()
+        stage_candidate_target('report', revision)
+        actor_id, generation = actor.id, actor.auth_session_version
+        stage_operational_activity(
+            user_id=actor_id, event_type='report_storage_database_candidate', status='info',
+            title='Report Storage Configuration Requested',
+            message='Encrypted S3 configuration saved for worker verification and activation.',
+            metadata={'revision': revision, 'backend': 's3'},
+        )
+        db.session.commit()
+        enqueue_report_storage_recovery(
+            revision=revision, epoch=selection.epoch, backend='s3',
+            requested_by_user_id=actor_id, auth_generation=generation, verify_candidate=True,
+        )
+    except Exception:
+        db.session.rollback()
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='report_storage_database_candidate', status='error',
+            title='Report Storage Configuration Failed',
+            message='Check the destination, credentials and worker availability. Active storage was not changed.',
+            metadata={'outcome': 'configuration_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        record_operational_activity(
+            user_id=actor_id, event_type='report_storage_database_candidate', status='info',
+            title='Report Storage Verification Queued',
+            message='Storage will activate automatically after successful verification.',
+            metadata={'outcome': 'configuration_queued', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    return make_response(redirect(url_for('reports.storage', workspace='overview',
+                                          configure_backend='s3', open_configuration='1'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
+
+
+def _candidate_actor(*, allow_development_reauthentication: bool = False,
+                     simple_development_storage: bool = False) -> User:
     """Require fresh primary proof on every storage mutation.
 
     In DEV, the submitted current password provides that proof even when
@@ -271,7 +319,8 @@ def _candidate_actor(*, allow_development_reauthentication: bool = False) -> Use
         or not actor.has_permission('reports.manage_storage')
     ):
         raise ValueError('Unqualified actor')
-    require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
+    if not (simple_development_storage and development_report_storage()):
+        require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
     return actor
 
 
@@ -279,6 +328,8 @@ def _candidate_actor(*, allow_development_reauthentication: bool = False) -> Use
 @limiter.limit('5 per minute', methods=['POST'])
 def save_database_storage_candidate() -> ResponseReturnValue:
     """Persist an encrypted, inactive candidate and audit in one transaction."""
+    if development_report_storage() and request.form.get('configure_and_verify') == 'true':
+        return _configure_development_s3()
     try:
         actor = _candidate_actor(allow_development_reauthentication=True)
         fields = {
@@ -412,13 +463,17 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
     from app.reports.storage.recovery import recovery_presentation
 
     try:
-        actor = _candidate_actor(allow_development_reauthentication=True)
+        simple = development_report_storage() and request.form.get('simple_configuration') == 'true'
+        actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=simple)
         revision = request.form['revision']
         backend = request.form.get('backend', 's3')
         posture = recovery_presentation(revision, backend=backend)
         if not posture or posture.get('job_active'):
             raise ValueError('Storage apply is not available.')
-        fields = {'csrf_token', 'current_password', 'revision', 'epoch', 'backend'}
+        fields = {'csrf_token', 'revision', 'epoch', 'backend'}
+        fields.add('simple_configuration' if simple else 'current_password')
+        if simple and backend != 'local':
+            raise ValueError('Use the S3 configuration form.')
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid recovery input.')
         if request.form['epoch'] != str(posture['epoch']):

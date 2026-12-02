@@ -21,13 +21,14 @@
     {% endif %}
     <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 sm:px-6">
         <div class="min-w-0">
-            <p id="{{ candidate_title_id if candidate_embedded|default(false) else candidate_title_id ~ '-saved' }}" class="text-sm font-semibold text-content-primary">Saved S3 Candidate</p>
+            <p id="{{ candidate_title_id if candidate_embedded|default(false) else candidate_title_id ~ '-saved' }}" class="text-sm font-semibold text-content-primary">{{ 'Storage Backend' if candidate_simple_flow|default(false) else 'Saved S3 Candidate' }}</p>
             <p class="mt-1 text-xs leading-5 text-content-muted">
-                {% if database_candidate is none %}Configuration unavailable
+                {% if candidate_simple_flow|default(false) %}{{ 'Local Storage' if active_backend == 'local' else 'S3-compatible Storage' }} · Configure and verify the storage destination.
+                {% elif database_candidate is none %}Configuration unavailable
                 {% elif database_candidate.revision %}{{ database_candidate.status }}
                 {% else %}No S3 candidate saved
                 {% endif %}
-                <span aria-hidden="true"> · </span>Saving a candidate does not change the active backend.
+                {% if not candidate_simple_flow|default(false) %}<span aria-hidden="true"> · </span>Saving a candidate does not change the active backend.{% endif %}
             </p>
         </div>
         <button type="button" data-kaori-dialog-open
@@ -80,7 +81,9 @@
                             </a>
                         {% endfor %}
                     </nav>
-                    {% if selected_backend == 'local' %}
+                    {% if candidate_simple_flow|default(false) %}
+                        {% include 'reports/storage/_simple_configuration.html' %}
+                    {% elif selected_backend == 'local' %}
                         <section class="rounded-lg border border-outline-subtle" aria-label="Local Storage Configuration">
                             <header class="border-b border-outline-subtle px-4 py-3">
                                 <h4 class="text-sm font-semibold text-content-primary">Local Storage Configuration</h4>

@@ -449,9 +449,21 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
             error_code='report_storage_recovery_failed',
         )
         raise ReportStorageVerificationIncomplete('Report storage recovery did not complete.') from None
+    from app.artifact_storage.runtime_lock import storage_runtime_lock
+
+    readiness_verified = False
+    try:
+        with storage_runtime_lock('report'):
+            if get_configured_storage_backend_name() != receipt['backend']:
+                raise ReportStorageConfigurationChanged('Storage changed after activation.')
+            result = verify_active_report_storage()
+            readiness_verified = result.get('verified') is True
+    except Exception:
+        db.session.rollback()
+        logger.warning('Report configuration was committed but active readiness could not be verified.')
     lifecycle.succeed(
         result_type='report_storage_recovery', result_reference=receipt['target_revision'],
         result_summary={'backend': receipt['backend'], 'revision': receipt['revision'], 'epoch': receipt['epoch'],
-                        'outcome': 'committed', 'active_verification_required': True},
+                        'outcome': 'committed', 'active_verification_required': not readiness_verified},
     )
-    return {'status': 'committed', 'revision': receipt['revision'], 'active_verification_required': True}
+    return {'status': 'committed', 'revision': receipt['revision'], 'active_verification_required': not readiness_verified}
