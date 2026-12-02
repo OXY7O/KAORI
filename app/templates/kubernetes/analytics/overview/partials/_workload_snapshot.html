@@ -25,8 +25,8 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-base font-semibold text-content-primary">Workload Governance Snapshot</h2>
-                        {{ overview_workload_guide }}
                         {{ table_label.status_label(workload.status|replace('_', ' ') |title, workload_tone) }}
+                        {{ overview_workload_guide }}
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">Request coverage, memory limit policy, factual CPU limit configuration, and evidence-gated right-sizing signals.</p>
                 </div>

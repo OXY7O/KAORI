@@ -541,3 +541,8 @@ never queries Alertmanager or Metrics Source synchronously.
 ## Title metadata presentation
 
 Kubernetes Analytics title headers use canonical compact `table_label.metadata_label` accessories instead of title-level Guide buttons (#5845). Counts describe existing view or signal collections; evidence category labels do not imply availability or live verification. Existing body interpretation, source qualification, status, filter and lazy-loading contracts remain authoritative. This is scoped to Kubernetes Analytics, not Object Storage or global Guide components.
+
+Title-row status and result-count labels precede the former Guide metadata
+when both coexist. Detached scope/action groups and single-label headers
+retain their existing placement; status meaning and source authority are
+unchanged.

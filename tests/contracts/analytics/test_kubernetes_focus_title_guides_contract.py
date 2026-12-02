@@ -158,3 +158,20 @@ def test_focus_labels_do_not_change_lazy_loading_or_filter_ownership() -> None:
     assert 'kaori:analytics-tab-activated once' in storage
     assert 'data-analytics-preserve-tab' in alerts
     assert 'resource_tabs[:4]' in forecast
+
+
+def test_focused_title_result_labels_precede_evidence_metadata() -> None:
+    cases = (
+        ('alerts/partials/_alerts_table.html', 'Active Alert Records', 'Alert Evidence'),
+        ('alerts/partials/_anomalies_table.html', 'Anomaly Candidates', 'Candidate Evidence'),
+        ('alerts/partials/_incident_readiness.html', 'Incident Readiness', 'Readiness Checks'),
+        ('alerts/partials/_ownership_summary.html', 'Ownership &amp; Runbook Coverage', 'Ownership Evidence'),
+        ('utilization/partials/_trend.html', 'Resource Utilization Trend', 'Historical Trend'),
+    )
+    for relative, title, metadata in cases:
+        source = read(ROOT / relative)
+        start = source.index(title + '</h')
+        group = source[start : source.index('</div>', start)]
+        result_index = group.index('table_label.status_label(')
+        metadata_index = group.index(f"table_label.metadata_label('{metadata}'")
+        assert result_index < metadata_index, relative
