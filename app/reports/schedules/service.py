@@ -915,7 +915,7 @@ def _get_storage_context() -> dict[str, Any]:
             'backend': 'unknown',
             'status': 'Needs Review',
             'tone': 'warning',
-            'description': 'Storage readiness could not be evaluated. Review Reports Storage and server logs.',
+            'description': 'Readiness unknown. Review storage and logs.',
             'ready': False,
             'state': 'unknown',
             'checked_at': None,
