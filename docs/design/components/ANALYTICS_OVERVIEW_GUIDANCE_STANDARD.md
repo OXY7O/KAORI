@@ -187,25 +187,21 @@ brand icon geometry. Shared-role regression tests enforce this contract.
 
 ## Kubernetes Analytics title accessories (#5845)
 
-Every eligible analysis title with contextual guidance across Overview and
-all seven focused Kubernetes Analytics menus renders a meaningful compact
-label followed by the canonical interactive Guide. Prefer existing semantic
-status or a grounded result count; otherwise use a concise evidence/scope
-metadata label. Resource counts describe rendered resource types, not the
-availability or health of their measurements.
+Apply the following role-specific header rules to Overview, Usage, Capacity,
+Workloads, Storage, Consumers, Forecast, and Alerts & Anomalies:
 
-Reuse `table_label.status_label` or `table_label.metadata_label` and
-`info_tip.render(..., variant='guide')`. The Guide is always last in the
-same wrapping title group. Shared overview/readiness callers combine both
-safe macro results through the existing title accessory. All eight workspace headers and Operational Health Summary pair their
-existing count with a contextual Guide. Primary filtered-record headers use
-the filtered pagination total when defined; otherwise use neutral record
-evidence metadata. Ranking panels count displayed ranked rows. Nested metric
-labels, form fields, modal subheadings, and loading skeletons are not primary
-section headers and retain their own presentation contracts. Unavailable snapshots use the existing Unknown status before Guide,
-never an inferred healthy state. Preserve detached scope/actions, timestamps,
-body interpretation, source semantics and lazy loading. This scoped parity
-rule supersedes the earlier metadata-only or Guide-only substitutions.
+- Controls & Data Readiness: contextual Guide only; no ordinary metadata label.
+- Primary pre-workspace overview/summary: ordinary count, status, or evidence
+  label only; no Guide.
+- Workspace: existing Views count only; no Guide.
+- Inner analysis, tab content, filtered records, and ranking headers: meaningful
+  status/count/evidence label followed by contextual Guide.
+
+Reuse the canonical table label and info tip macros, responsive title wrapping,
+and existing title accessory slot. Preserve detached scope/actions, timestamps,
+unavailable states, nested metrics, modal subheadings, and loading skeletons.
+Resource counts describe rendered resource types, not measurement health.
+Unavailable snapshots retain Unknown status before Guide.
 
 Structured Metrics Source warnings display only the operator-facing description
 (or a neutral fallback), never a serialized mapping or permission metadata.

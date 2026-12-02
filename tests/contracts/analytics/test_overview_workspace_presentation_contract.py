@@ -60,18 +60,12 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
     environment.parse(overview)
     assert 'title_accessory=analytics_controls_guide' in controls
     assert "info_tip.render('kubernetes-analytics-overview-controls-guide'" in controls
-    assert controls.index("table_label.metadata_label('Evidence Readiness', size='compact')") < controls.index(
-        "info_tip.render('kubernetes-analytics-overview-controls-guide'"
-    )
+    assert "table_label.metadata_label('Evidence Readiness', size='compact')" not in controls
     assert "table_label.metadata_label(health_signals|length ~ ' Health Signals', size='compact')" in controls
     assert "table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact')" in overview
-    assert "variant='guide'" in overview
-    assert overview.index("table_label.metadata_label(overview_tabs|length ~ ' Views'") < overview.index(
-        "info_tip.render('kubernetes-analytics-overview-workspace-guide'"
-    )
-    assert controls.index("table_label.metadata_label(health_signals|length ~ ' Health Signals'") < controls.index(
-        "info_tip.render('kubernetes-analytics-overview-health-guide'"
-    )
+    assert 'kubernetes-analytics-overview-workspace-guide' not in overview
+    assert 'kubernetes-analytics-overview-health-guide' not in controls
+    assert "variant='guide'" not in overview
     assert "variant='guide'" in controls
     assert 'Overview' in overview and 'data-analytics-tabset' in overview
     assert 'hx-get="{{ url_for(' in overview
