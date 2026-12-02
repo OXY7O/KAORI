@@ -98,3 +98,13 @@ def test_original_reader_rejects_writer_admitted_before_readback(reader):
         session.execute.return_value.all.return_value = [(row.endpoint_url,)]
         with pytest.raises(ValueError, match='admitted Report writer'):
             legacy_reader.require_original_reader_reservation(profile)
+
+
+def test_dev_verified_original_reader_ignores_unrelated_ambient_ca(reader, monkeypatch):
+    app, row, _ = reader
+    monkeypatch.setenv('AWS_CA_BUNDLE', '/unrelated/ca.pem')
+    with app.app_context():
+        assert legacy_reader.retained_reader_digest(row, require_verified=True) == row.approved_target_digest
+        row.verified_target_digest = None
+        with pytest.raises(ValueError, match='evidence'):
+            legacy_reader.retained_reader_digest(row, require_verified=True)
