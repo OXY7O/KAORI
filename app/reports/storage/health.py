@@ -74,14 +74,8 @@ def get_render_staging_path() -> Path:
     if selection is not None and selection.source == 'committed':
         return Path(current_app.instance_path) / 'report-render-staging'
     return resolve_app_path(
-        current_app.config.get(
-            'REPORT_RENDER_STAGING_DIR',
-            'instance/report-render-staging',
-        ),
-        Path(
-            current_app.instance_path,
-        )
-        / 'report-render-staging',
+        current_app.config.get('REPORT_RENDER_STAGING_DIR'),
+        Path(current_app.instance_path) / 'report-render-staging',
     )
 
 
