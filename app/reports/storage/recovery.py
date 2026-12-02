@@ -148,7 +148,10 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                     digest = candidate_digest('report', revision)
                     with TemporaryDirectory(prefix='kaori-report-candidate-ca-') as directory:
                         storage = build_candidate_backend(revision, ca_directory=Path(directory))
-                        result = verify_report_storage_backend(storage, 's3', require_readback=True)
+                        try:
+                            result = verify_report_storage_backend(storage, 's3', require_readback=True)
+                        finally:
+                            storage.client.close()
                     if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
                         raise ValueError('S3 verification failed.')
                     require_candidate_target(revision)
