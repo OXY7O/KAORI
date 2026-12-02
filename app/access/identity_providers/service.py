@@ -23,6 +23,7 @@ from app.access.authentication.identity_provider.credential_source import (
     credential_source,
     database_service_secret,
 )
+from app.access.identity_providers.notifications import stage_identity_provider_mutation
 from app.access.rbac.policy import is_local_break_glass, role_is_access_admin_level, role_is_delegable_by_actor
 from app.access.rbac.service import assignable_roles_for_actor
 from app.common.pagination import PER_PAGE_OPTIONS, build_pagination_window, normalize_per_page, positive_int
@@ -333,16 +334,20 @@ def legacy_credential_candidate(
 
 
 def create_identity_provider(
-    configuration: IdentityProviderConfiguration, *, service_secret: str | None = None
-) -> IdentityProvider:
-    provider = database_credential_candidate(configuration, service_secret)
-    db.session.add(provider)
+    configuration: IdentityProviderConfiguration, *, actor: User, service_secret: str | None = None
+) -> tuple[IdentityProvider, dict[str, Any]]:
     try:
+        provider = database_credential_candidate(configuration, service_secret)
+        db.session.add(provider)
+        db.session.flush()
+        feedback = stage_identity_provider_mutation(
+            actor=actor, provider=provider, created=True, previous_enabled=None
+        )
         db.session.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.session.rollback()
         raise
-    return provider
+    return provider, feedback
 
 
 class ProviderIdentityRebindError(ValueError):
@@ -390,8 +395,9 @@ def update_identity_provider(
     provider: IdentityProvider,
     configuration: IdentityProviderConfiguration,
     *,
+    actor: User,
     service_secret: str | None = None,
-) -> tuple[IdentityProvider, int]:
+) -> tuple[IdentityProvider, int, dict[str, Any]]:
     revoked_identity_count = 0
     try:
         # Serialize enabled-state transitions on the provider row. A plain
@@ -421,11 +427,18 @@ def update_identity_provider(
         provider.authentication_revision += 1
         if was_enabled and not provider.enabled:
             revoked_identity_count = revoke_disabled_provider_session_generations(provider)
+        feedback = stage_identity_provider_mutation(
+            actor=actor,
+            provider=provider,
+            created=False,
+            previous_enabled=was_enabled,
+            revoked_identity_count=revoked_identity_count,
+        )
         db.session.commit()
     except Exception:
         db.session.rollback()
         raise
-    return provider, revoked_identity_count
+    return provider, revoked_identity_count, feedback
 
 
 def commit_identity_projection() -> None:
