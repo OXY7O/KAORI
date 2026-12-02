@@ -1271,3 +1271,16 @@ succeed on HeadObject and be denied PutObject and DeleteObject. Missing evidence
 fails the committed qualification. This exercises the offline object-recovery
 contract, not full native checkpoint/instance/database restoration; no runtime
 PASS or deployment admission is claimed from these changes alone.
+
+#### Committed Report publication and readiness consumers (#5822)
+
+The actual export staging consumer now uses the same authority-aware path
+resolver as storage health; the committed writer cannot inherit a legacy
+render staging path. The legacy configured path is preserved until migration.
+PDF, analytical CSV and analytical XLSX classification consume the same
+persisted Report domain policy instead of consulting the obsolete PDF ENV
+setting independently. Inventory tabular classification retains its existing
+contract. Committed Report readiness uses the code-owned 120-second freshness
+bound and 600-second Redis TTL regardless of legacy overrides; legacy readiness
+retains its existing configurable bounds. These changes do not retire scheduler
+routing, policy migration fallbacks, or deployment ENV ahead of qualification.
