@@ -13,6 +13,8 @@ from flask_login import current_user
 
 from app.access.authentication.session import safe_next_url
 from app.access.rbac.decorators import permission_required
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 from app.reports.export.artifacts import get_report_artifact_format
 from app.reports.export.service import get_download_file_path
@@ -75,6 +77,13 @@ def generate_report_output(report_id: int) -> ResponseReturnValue:
     except ReportRevisionError as exc:
         queue_transient_feedback(
             status='error', title='Report Generation Not Available', message=str(exc),
+            action_url=detail_url, action_label='View report', action_icon='file-text',
+        )
+        return redirect(detail_url)
+    except (StorageRuntimeBusy, StorageRuntimeFenced):
+        queue_transient_feedback(
+            status='error', title='Report Generation Not Available',
+            message='Report storage is busy. Retry after the current storage operation completes.',
             action_url=detail_url, action_label='View report', action_icon='file-text',
         )
         return redirect(detail_url)
