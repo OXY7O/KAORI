@@ -64,7 +64,7 @@
             <div class="min-h-0 overflow-y-auto overscroll-contain bg-surface-page">
                 <div class="space-y-4 p-4 sm:p-5">
                     <nav class="grid gap-3 sm:grid-cols-2" aria-label="Storage configuration backend">
-                        {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'KAORI-managed persistent storage.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'External object storage endpoint.', candidate_s3_url)] %}
+                        {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'KAORI-managed persistent storage.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'External object storage endpoint.', candidate_s3_url)] if not (candidate_local_recovery_only|default(false) and key == 's3') %}
                             <a {% if candidate_simple_flow|default(false) and (configuration_job|default(none) or configuration_result|default(none)) %}aria-disabled="true"{% else %}href="{{ href }}"{% endif %}
                                {% if selected_backend == key %}aria-current="true"{% endif %}
                                data-storage-configuration-choice="{{ key }}"
