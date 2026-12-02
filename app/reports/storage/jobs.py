@@ -206,7 +206,7 @@ def enqueue_historical_report_reconnect(
         queue_name=get_report_storage_verification_queue_name(), workload_class='standard',
         requested_by_user_id=requested_by_user_id, scope_type='report_storage_backend',
         scope_key='s3-recovery', resource_group='report-storage:s3-recovery',
-        parameters=payload, payload=payload, max_attempts=1,
+        parameters={**payload, 'requester_id': requested_by_user_id}, payload=payload, max_attempts=1,
         dispatch_options=JobDispatchOptions(
             soft_time_limit_seconds=240, hard_time_limit_seconds=300, require_registered_worker=True,
         ),
