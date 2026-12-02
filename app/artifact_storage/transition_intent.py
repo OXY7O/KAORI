@@ -10,23 +10,25 @@ from sqlalchemy import select
 
 from app.artifact_storage.database_cutover import require_verified_committed_generation
 from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
+from app.artifact_storage.runtime_state import require_committed_selection
 from app.extensions.db import db
 from app.models.storage_runtime import StorageRuntimeAuthority
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
-def _locked_legacy_state(domain: str, expected_epoch: int) -> StorageRuntimeAuthority:
+def _locked_state(domain: str, expected_epoch: int) -> StorageRuntimeAuthority:
     require_exclusive_runtime_lock(domain)
     row = db.session.scalars(select(StorageRuntimeAuthority).where(
         StorageRuntimeAuthority.domain == domain,
     ).with_for_update().execution_options(populate_existing=True)).one_or_none()
-    if row is None or row.active_source != 'legacy' or row.epoch != expected_epoch:
+    if row is None or row.active_source not in {'legacy', 'committed'} or row.epoch != expected_epoch:
         raise ValueError('Storage transition authority changed or is unavailable.')
     return row
 
 
 def stage_transition_intent(
     domain: str, *, backend: str, revision: str | None, expected_epoch: int, actor_id: int,
+    expected_source: str = 'legacy',
 ) -> tuple[str, dict[str, Any]]:
     """Stage a durable drain fence and audit in the caller-owned transaction.
 
@@ -34,13 +36,22 @@ def stage_transition_intent(
     the lock; no provider I/O, active selection, or implicit commit here.
     Not exposed through a route or CLI until recovery/consumer admission.
     """
-    row = _locked_legacy_state(domain, expected_epoch)
-    if row.phase != 'idle' or backend not in {'local', 's3'}:
+    row = _locked_state(domain, expected_epoch)
+    if row.phase != 'idle' or row.active_source != expected_source or backend not in {'local', 's3'}:
         raise ValueError('Storage transition cannot be staged.')
+    if expected_source == 'committed':
+        require_committed_selection(domain, row.active_backend, row.active_revision, row.epoch, row.active_receipt)
+    elif expected_source != 'legacy' or row.active_receipt is not None:
+        raise ValueError('Storage source receipt is unqualified.')
     if backend == 's3':
         if revision is None:
             raise ValueError('Exact verified S3 revision is required.')
-        require_verified_committed_generation(domain, revision)
+        if row.active_source == 'legacy':
+            require_verified_committed_generation(domain, revision)
+        else:
+            from app.artifact_storage.database_cutover import require_custodied_generation
+
+            require_custodied_generation(domain, revision)
     elif revision is not None:
         raise ValueError('Local storage does not accept an S3 revision.')
     transition_id = uuid4().hex
@@ -69,8 +80,9 @@ def stage_pre_activation_abort(
     No failed-state recovery or committed rollback is authorized here.
     Caller owns the same transaction and exclusive lock contract.
     """
-    row = _locked_legacy_state(domain, expected_epoch)
-    if row.phase != 'draining' or row.transition_id != transition_id or row.target_readiness is not None:
+    row = _locked_state(domain, expected_epoch)
+    if (row.active_source != 'legacy' or row.phase != 'draining'
+            or row.transition_id != transition_id or row.target_readiness is not None):
         raise ValueError('Storage transition cannot be aborted after target preparation.')
     row.target_readiness = None
     row.phase = 'idle'
@@ -92,7 +104,7 @@ def stage_transition_failure(
     domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
 ) -> dict[str, Any]:
     """Retain the pending target and fence after an interrupted transition."""
-    row = _locked_legacy_state(domain, expected_epoch)
+    row = _locked_state(domain, expected_epoch)
     if row.phase != 'draining' or row.transition_id != transition_id:
         raise ValueError('Storage transition failure cannot be recorded.')
     row.target_readiness = None

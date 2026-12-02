@@ -17,7 +17,7 @@ from typing import ParamSpec, TypeVar
 from flask import current_app
 from sqlalchemy import text
 
-from app.artifact_storage.runtime_state import RuntimeSelection, read_runtime_status, require_legacy_runtime_open
+from app.artifact_storage.runtime_state import RuntimeSelection, read_runtime_status, require_runtime_open
 from app.extensions.db import db
 
 _P = ParamSpec('_P')
@@ -74,7 +74,7 @@ def storage_runtime_lock(domain: str, *, exclusive: bool = False) -> Iterator[No
                     raise StorageRuntimeBusy('Storage runtime is busy; retry the operation after the transition.')
                 selection = None
                 if not exclusive:
-                    selection = require_legacy_runtime_open(connection, domain)
+                    selection = require_runtime_open(connection, domain)
                     # Do not hold a read transaction open during provider I/O.
                     connection.commit()
                 token = _HELD.set(held | {domain})
@@ -155,6 +155,17 @@ def runtime_status_selection(domain: str) -> RuntimeSelection | None:
         raise StorageRuntimeBusy('Storage runtime status requires PostgreSQL.')
     with db.engine.connect() as connection:
         return read_runtime_status(connection, domain)
+
+
+def require_legacy_adapter_allowed(domain: str) -> None:
+    """Prevent URI-only/config-only adapters from resolving a committed target.
+
+    Canonical committed operations must instead use the exact writer or
+    retained binding. Legacy callers with a shared lock reuse its snapshot.
+    """
+    selection = runtime_status_selection(domain)
+    if selection is not None and selection.source != 'legacy':
+        raise StorageRuntimeBusy('Legacy adapter is unavailable for committed or fenced storage.')
 
 
 def require_exclusive_runtime_lock(domain: str) -> None:

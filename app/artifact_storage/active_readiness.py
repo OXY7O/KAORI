@@ -27,9 +27,13 @@ def _profile(domain: str, selection: RuntimeSelection) -> tuple[str, str, str]:
         raise ValueError('Committed storage selection is required.')
     if selection.backend == 'local' and selection.revision is None:
         profile = require_local_profile(domain)
+        if selection.target_digest is not None and profile.verified_digest != selection.target_digest:
+            raise ValueError('Committed Local identity differs from activation receipt.')
         return 'local', profile.revision, profile.verified_digest
     if selection.backend == 's3' and selection.revision is not None:
         profile = require_custodied_generation(domain, selection.revision)
+        if selection.target_digest is not None and profile.approved_target_digest != selection.target_digest:
+            raise ValueError('Committed S3 identity differs from activation receipt.')
         return 's3', profile.revision, profile.approved_target_digest
     raise ValueError('Committed storage selection is unqualified.')
 

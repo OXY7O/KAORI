@@ -105,6 +105,10 @@ def build_artifact_storage_for_backend(
     *,
     locator: dict[str, object] | None = None,
 ) -> ArtifactStorageBackend:
+    if profile_name.strip().lower() in {'report', 'archive'}:
+        from app.artifact_storage.runtime_lock import require_legacy_adapter_allowed
+
+        require_legacy_adapter_allowed(profile_name.strip().lower())
     profile = build_storage_profile(profile_name)
     normalized_backend = backend_name.strip().lower()
     historical = locator is not None

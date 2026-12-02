@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from app.artifact_storage.binding_migration import _locked_authority
+from app.artifact_storage.transition_estate import bound_estate_fingerprint
 from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.database_cutover import require_custodied_generation
 from app.artifact_storage.local_profile import _verify_local, require_local_profile
@@ -82,12 +83,15 @@ def stage_requested_target_readiness(
     if row.target_readiness is not None:
         raise ValueError('Existing transition proof must be explicitly renewed by the coordinator.')
     target = _target(domain, row)
+    estate = bound_estate_fingerprint(domain)
     _probe(domain, target)
     row = _locked_authority(domain, transition_id, expected_epoch)
-    if _target(domain, row) != target or row.target_readiness is not None:
+    if (_target(domain, row) != target or row.target_readiness is not None
+            or bound_estate_fingerprint(domain) != estate):
         raise ValueError('Requested storage authority changed during verification.')
     receipt = {
         **_identity(domain, transition_id, expected_epoch, target),
+        'estate_fingerprint': estate,
         'verified_at': datetime.now(UTC).isoformat(),
         'write_readback_cleanup_verified': True,
     }
@@ -110,9 +114,10 @@ def require_requested_target_readiness(
     receipt = row.target_readiness
     if (
         not isinstance(receipt, dict)
-        or set(receipt) != {*identity, 'verified_at', 'write_readback_cleanup_verified'}
+        or set(receipt) != {*identity, 'verified_at', 'write_readback_cleanup_verified', 'estate_fingerprint'}
         or any(type(receipt[key]) is not type(value) or receipt[key] != value for key, value in identity.items())
         or receipt['write_readback_cleanup_verified'] is not True
+        or receipt['estate_fingerprint'] != bound_estate_fingerprint(domain)
         or not isinstance(receipt['verified_at'], str)
     ):
         raise ValueError('Requested storage target readiness is unqualified.')

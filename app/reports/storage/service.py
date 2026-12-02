@@ -636,6 +636,12 @@ def probe_report_artifact(stored_path: str | None) -> dict[str, Any]:
             'state': 'invalid',
         }
 
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source != 'legacy':
+        return {
+            'exists': False, 'reachable': False, 'backend': backend_name,
+            'backend_label': _format_storage_backend_label(backend_name), 'state': 'unavailable',
+        }
     backend_status = get_report_storage_backend_status(backend_name)
     if not bool(backend_status.get('reachable', False)):
         return {
@@ -769,6 +775,9 @@ def get_report_storage_backend_for_uri(
 def build_report_storage_backend(
     backend_name: str,
 ) -> ArtifactStorageBackend:
+    from app.artifact_storage.runtime_lock import require_legacy_adapter_allowed
+
+    require_legacy_adapter_allowed('report')
     normalized_backend = backend_name.lower().strip()
 
     if normalized_backend == 'local':
