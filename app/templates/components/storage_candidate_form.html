@@ -61,11 +61,20 @@
                     <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
                 </button>
             </header>
+            <div id="{{ candidate_title_id }}-content" data-storage-configuration-content class="flex min-h-0 flex-col overflow-hidden">
             <div class="min-h-0 overflow-y-auto overscroll-contain bg-surface-page">
                 <div class="space-y-3 p-4" data-storage-configuration-body>
                     <nav class="grid gap-2 sm:grid-cols-2" aria-label="Storage configuration backend">
                         {% for key, label, icon, description, href in [('local', 'Local Storage', 'hard-drive', 'Persistent filesystem.', candidate_local_url), ('s3', 'S3-compatible Storage', 'database', 'External object storage.', candidate_s3_url)] %}
-                            <a {% if candidate_simple_flow|default(false) and (configuration_job|default(none) or configuration_result|default(none)) %}aria-disabled="true"{% else %}href="{{ href }}"{% endif %}
+                            <a {% if candidate_simple_flow|default(false) and (configuration_job|default(none) or configuration_result|default(none) or candidate_local_apply.job_active|default(false)) %}aria-disabled="true"{% else %}href="{{ href }}"
+                               hx-get="{{ href }}"
+                               hx-target="#{{ candidate_title_id }}-content"
+                               hx-select="#{{ candidate_title_id }}-content"
+                               hx-swap="outerHTML show:none"
+                               hx-push-url="false"
+                               hx-replace-url="false"
+                               hx-sync="closest dialog:replace"
+                               hx-disabled-elt="#{{ candidate_title_id }}-content button[type='submit']:not([disabled])"{% endif %}
                                {% if selected_backend == key %}aria-current="true"{% endif %}
                                data-storage-configuration-choice="{{ key }}"
                                class="flex min-w-0 items-center gap-2.5 rounded-xl border p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus {{ 'border-kaori-primary bg-kaori-soft' if selected_backend == key else 'border-outline-default bg-surface-card hover:border-outline-strong hover:bg-surface-hover' }}">
@@ -385,6 +394,7 @@
                     <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>
                 {% endif %}
             </footer>
+            </div>
         </section>
     </dialog>
 </section>

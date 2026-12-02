@@ -620,3 +620,40 @@ def test_storage_modal_rejection_keeps_compact_feedback_and_editable_form(backen
         assert 'id="recovery-local-path-help"' in html
     else:
         assert 'name="secret_access_key"' in html
+
+
+@pytest.mark.parametrize('backend', ['local', 's3'])
+@pytest.mark.parametrize('simple', [True, False])
+def test_storage_backend_selection_swaps_only_dialog_content(backend, simple):
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    html = env.get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=simple,
+        candidate_active_backend='local', candidate_selected_backend=backend,
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0} if simple else {},
+        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+    )
+    assert html.count('id="candidate-content"') == 1
+    assert 'data-storage-configuration-content' in html
+    assert 'hx-get="/local"' in html and 'hx-get="/s3"' in html
+    assert html.count('hx-target="#candidate-content"') == 2
+    assert html.count('hx-select="#candidate-content"') == 2
+    assert html.count('hx-swap="outerHTML show:none"') == 2
+    assert html.count('hx-push-url="false"') == 2
+    assert html.count('hx-sync="closest dialog:replace"') == 2
+    assert html.index('id="candidate-content"') < html.index('<footer') < html.index('</dialog>')
+    assert ('name="secret_access_key"' in html) is (backend == 's3')
+
+
+def test_degraded_storage_htmx_selection_preserves_fragment_identity():
+    source = (ROOT / 'app/reports/storage/routes.py').read_text()
+    assert "request.headers.get('HX-Target') == 'report-database-candidate-title-content'" in source
+    assert "render_template('components/storage_candidate_form.html', **recovery_context)" in source
+    assert "'candidate_title_id': 'report-database-candidate-title'" in source
+    script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    assert "[data-storage-configuration-choice][hx-get]" in script
+    assert "window.htmx?.trigger(choice, 'htmx:abort')" in script
