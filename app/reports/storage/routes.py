@@ -57,12 +57,14 @@ logger = logging.getLogger(__name__)
 def storage() -> ResponseReturnValue:
     workspace = normalize_storage_workspace(request.args.get('workspace'))
     configuration_job = None
+    configuration_result = None
     if workspace == 'overview' and development_report_storage() and request.args.get('configuration_job'):
         configuration_job = _get_configuration_job(request.args.get('configuration_job', type=int))
         if configuration_job is None:
             return redirect(url_for('reports.storage', workspace='overview'), code=303)
         if configuration_job.status not in ACTIVE_JOB_STATUSES:
-            return _configuration_finished(configuration_job)
+            configuration_result = _configuration_result(configuration_job)
+            configuration_job = None
     try:
         payload = get_report_storage_payload(workspace=workspace)
         report_domain_policy = get_report_domain_policy() if workspace == 'overview' else None
@@ -108,7 +110,11 @@ def storage() -> ResponseReturnValue:
         candidate_editable=not current_user.is_external and (login_fresh() or development_report_storage()),
         report_domain_policy=report_domain_policy, local_apply=local_apply,
         simple_storage_configuration=development_report_storage(), configuration_job=configuration_job,
+        configuration_result=configuration_result,
         configuration_failed=request.args.get('configuration_failed') == '1',
+        configuration_failure_message=(session.pop('report_storage_configuration_failure', None)
+                                       if development_report_storage() and request.args.get('configuration_failed') == '1'
+                                       else None),
         managed_local_root=str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
     ))
     response.headers['Cache-Control'] = 'no-store, max-age=0'
@@ -280,37 +286,21 @@ def _get_configuration_job(job_id: int | None) -> JobExecution | None:
     return job
 
 
-def _configuration_finished(job: JobExecution, *, htmx: bool = False) -> ResponseReturnValue:
+def _configuration_result(job: JobExecution) -> dict[str, str]:
+    """Present only persisted terminal evidence, without a duplicate toast."""
     summary = job.result_summary_json or {}
-    success = job.status == 'succeeded' and summary.get('active_verification_required') is False
-    committed = job.status == 'succeeded' and summary.get('outcome') == 'committed'
-    backend = 's3' if (job.payload_json or {}).get('backend') == 's3' else 'local'
-    if success:
-        destination = url_for('reports.storage', workspace='overview')
-        title, message, status = (
-            'Report Storage Saved', 'The storage configuration was saved and verified.', 'success',
-        )
-    else:
-        destination = url_for('reports.storage', workspace='overview', configure_backend=backend,
-                              open_configuration='1', configuration_failed='1')
-        title, message, status = (
-            'Report Storage Verification Incomplete' if committed else 'Report Storage Configuration Failed',
-            'Configuration was saved but active verification failed. Review readiness and retry.' if committed
-            else 'Check the storage location or credentials and try again.',
-            'error',
-        )
-    queue_operational_feedback(build_operational_feedback(OperationalFeedbackSpec(
-        status=status, title=title, message=message, activity_audit_expected=False,
-        activity_audit_saved=False,
-    )))
-    if htmx:
-        response = make_response('', 200)
-        response.headers['HX-Redirect'] = destination
-    else:
-        response = make_response(redirect(destination, code=303))
-    response.headers['Cache-Control'] = 'no-store, max-age=0'
-    return response
-
+    if (job.status == 'succeeded' and summary.get('outcome') == 'committed'
+            and summary.get('active_verification_required') is False):
+        return {'state': 'success', 'title': 'Report Storage Saved',
+                'message': 'The storage configuration was saved and verified.',
+                'icon': 'circle-check', 'tone': 'normal'}
+    if job.status == 'succeeded' and summary.get('outcome') == 'committed':
+        return {'state': 'warning', 'title': 'Report Storage Verification Incomplete',
+                'message': 'Configuration was saved but active verification failed. Review readiness before retrying.',
+                'icon': 'triangle-alert', 'tone': 'warning'}
+    return {'state': 'failed', 'title': 'Report Storage Configuration Failed',
+            'message': 'Review the current storage configuration and job evidence before retrying.',
+            'icon': 'circle-x', 'tone': 'critical'}
 
 @permission_required('reports.manage_storage')
 def storage_configuration_status() -> ResponseReturnValue:
@@ -319,7 +309,12 @@ def storage_configuration_status() -> ResponseReturnValue:
         response = make_response('', 200)
         response.headers['HX-Redirect'] = url_for('reports.storage', workspace='overview')
     elif job.status not in ACTIVE_JOB_STATUSES:
-        return _configuration_finished(job, htmx=True)
+        backend = 's3' if (job.payload_json or {}).get('backend') == 's3' else 'local'
+        response = make_response('', 200)
+        response.headers['HX-Redirect'] = url_for(
+            'reports.storage', workspace='overview', configure_backend=backend,
+            open_configuration='1', configuration_job=job.id,
+        )
     else:
         response = make_response(render_template('reports/storage/_configuration_status.html', configuration_job=job))
     response.headers['Cache-Control'] = 'no-store, max-age=0'
@@ -347,6 +342,7 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
 
 def _configure_development_s3() -> ResponseReturnValue:
     """Save an encrypted candidate and queue its verification and activation in one action."""
+    session.pop('report_storage_configuration_failure', None)
     job_id = None
     stage = 'authorization'
     try:
@@ -383,18 +379,21 @@ def _configure_development_s3() -> ResponseReturnValue:
         job_id = outcome.job.id
     except Exception as exc:
         db.session.rollback()
+        message = _configuration_submit_failure(stage, exc)
+        session['report_storage_configuration_failure'] = message
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_storage_database_candidate', status='error',
-            title='Report Storage Configuration Failed',
-            message=_configuration_submit_failure(stage, exc),
-            metadata={'outcome': 'configuration_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+            title='Report Storage Configuration Failed', message=message,
+            metadata={'outcome': 'configuration_rejected', 'feedback_delivery': 'activity_center'},
+            queue_feedback=False,
         )
     else:
         record_operational_activity(
             user_id=actor_id, event_type='report_storage_database_candidate', status='info',
             title='Report Storage Verification Queued',
             message='Storage will activate automatically after successful verification.',
-            metadata={'outcome': 'configuration_queued', 'feedback_delivery': 'toast'}, queue_feedback=True,
+            metadata={'outcome': 'configuration_queued', 'job_execution_id': job_id,
+                      'feedback_delivery': 'activity_center'}, queue_feedback=False,
         )
     return make_response(redirect(url_for('reports.storage', workspace='overview',
                                           configure_backend='s3', open_configuration='1',
@@ -569,6 +568,8 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
     stage = 'authorization'
     try:
         simple = development_report_storage() and request.form.get('simple_configuration') == 'true'
+        if simple:
+            session.pop('report_storage_configuration_failure', None)
         actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=simple)
         stage = 'input'
         revision = request.form['revision']
@@ -608,11 +609,14 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         job_id = outcome.job.id
     except Exception as exc:
         db.session.rollback()
+        message = _configuration_submit_failure(stage, exc)
+        if simple:
+            session['report_storage_configuration_failure'] = message
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_storage_transition', status='error',
-            title='Report Storage Configuration Not Queued',
-            message=_configuration_submit_failure(stage, exc),
-            metadata={'outcome': 'recovery_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+            title='Report Storage Configuration Not Queued', message=message,
+            metadata={'outcome': 'recovery_rejected',
+                      'feedback_delivery': 'activity_center' if simple else 'toast'}, queue_feedback=not simple,
         )
     else:
         record_operational_activity(
@@ -620,7 +624,7 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             title='Report Storage Apply Queued',
             message='The worker will apply the verified configuration and retain existing artifact references.',
             metadata={'job_execution_id': outcome.job.id if outcome.job else None,
-                      'feedback_delivery': 'toast'}, queue_feedback=True,
+                      'feedback_delivery': 'activity_center' if simple else 'toast'}, queue_feedback=not simple,
         )
     return make_response(redirect(url_for('reports.storage', workspace='overview',
                                           configure_backend='local' if request.form.get('backend') == 'local' else 's3',
