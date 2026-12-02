@@ -15,6 +15,8 @@ def mark_report_queue_failure(report_id: int, *, message: str, preserve_ready: b
     report = db.session.get(Report, report_id)
     if report is None:
         return None
+    if getattr(report, 'storage_disconnect', None) is not None:
+        return report
     if preserve_ready and report.status == 'ready':
         return report
     report.status = 'failed'
