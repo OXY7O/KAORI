@@ -6,7 +6,7 @@
 {% set candidate_domain_label = 'Report Storage' %}
 {% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
 {% set candidate_title_id = 'report-database-candidate-title' %}
-{% set candidate_local_location = payload.local.root_path if payload.configuration_authority == 'committed' and payload.local else managed_local_root %}
+{% set candidate_local_location = local_apply.get('root_dir', managed_local_root) if simple_storage_configuration|default(false) else (payload.local.root_path if payload.configuration_authority == 'committed' and payload.local else managed_local_root) %}
 {% set candidate_local_apply = local_apply|default({}) %}
 {% set candidate_local_controls = true %}
 {% set candidate_simple_flow = simple_storage_configuration|default(false) %}

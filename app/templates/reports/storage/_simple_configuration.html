@@ -2,11 +2,8 @@
     <section class="space-y-3 rounded-lg border border-outline-subtle p-4" aria-label="Local Storage Configuration">
         <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
         <p class="text-xs text-content-secondary">KAORI-managed persistent filesystem. No external credentials required.</p>
-        <dl>
-            <dt class="text-xs text-content-muted">Storage Location</dt>
-            <dd class="mt-1 break-all text-sm font-semibold text-content-primary">{{ candidate_local_location }}</dd>
-        </dl>
         {% if candidate_local_apply.job_active %}
+            <p class="text-xs text-content-muted">Verifying the selected storage location.</p>
             <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
         {% elif candidate_local_apply and candidate_editable %}
             <form method="post" action="{{ candidate_recovery_url }}">
@@ -15,6 +12,12 @@
                 <input type="hidden" name="backend" value="local">
                 <input type="hidden" name="revision" value="">
                 <input type="hidden" name="epoch" value="{{ candidate_local_apply.epoch }}">
+                <label class="block min-w-0">
+                    {{ form_field.label_row("Storage Location") }}
+                    <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
+                           placeholder="/mnt/kaori/reports" class="{{ form_field.input_classes() }}">
+                </label>
+                <p class="my-2 text-xs text-content-muted">Use an absolute directory accessible to the web and worker containers.</p>
                 <button type="submit" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
             </form>
         {% elif active_backend == 'local' %}

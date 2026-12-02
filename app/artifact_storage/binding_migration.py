@@ -96,6 +96,12 @@ def _verify_local_inventory(
         current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
     )
     if relocation_source is None:
+        from app.artifact_storage.runtime_lock import development_report_storage
+
+        if domain == 'report' and development_report_storage():
+            from app.reports.storage.local import report_local_root
+
+            legacy_root = report_local_root()
         if legacy_root != Path(target.root_dir):
             raise ValueError('Historical Local root differs from the qualified managed root.')
     else:

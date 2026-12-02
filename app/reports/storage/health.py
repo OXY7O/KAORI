@@ -55,16 +55,9 @@ def resolve_app_path(
 
 
 def get_local_storage_root_path() -> Path:
-    configured_root = current_app.config.get(
-        'REPORT_LOCAL_STORAGE_DIR',
-    )
+    from app.reports.storage.local import report_local_root
 
-    return resolve_app_path(
-        configured_root,
-        Path(
-            current_app.instance_path,
-        ),
-    )
+    return report_local_root()
 
 
 def get_render_staging_path() -> Path:
@@ -276,6 +269,10 @@ def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
         'Development default (Local)' if development_report_storage() else 'Legacy deployment configuration'
     )
     if backend_name == 'local':
+        from app.reports.storage.local import development_local_profile
+
+        if development_local_profile() is not None:
+            result['configuration_source'] = 'PostgreSQL Local configuration'
         result['local'] = build_local_storage_health(include_artifact_inventory=False)
     elif backend_name == 's3':
         details = build_s3_storage_health()

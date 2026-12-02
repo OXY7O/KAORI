@@ -1,0 +1,93 @@
+"""DEV Report Local configuration, using the existing PostgreSQL Local profile."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from flask import current_app
+
+from app.artifact_storage.artifact_binding import build_artifact_binding
+from app.artifact_storage.binding_migration import _registry_rows
+from app.artifact_storage.local_profile import (
+    CommittedLocalStorage, _canonical_root, _roots_overlap, _verify_local, local_profile_digest,
+)
+from app.artifact_storage.local_reconciliation import _copy_verified_object
+from app.artifact_storage.retained_readers import _report_inventory
+from app.artifact_storage.runtime_lock import development_report_storage, require_exclusive_runtime_lock
+from app.artifact_storage.service import resolve_app_path
+from app.extensions.db import db
+from app.models.storage_runtime import StorageLocalProfile
+from app.platform_operations.notifications.service import stage_operational_activity
+from app.reports.storage.local import report_local_root
+
+
+def prepare_local_directory(value: str) -> Path:
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        raise ValueError('Enter a valid absolute storage directory.')
+    root = Path(value)
+    if not root.is_absolute() or root == Path('/') or root.resolve() != root:
+        raise ValueError('Storage directory must be absolute and canonical.')
+    instance = Path(current_app.instance_path).resolve()
+    application = Path(current_app.root_path).resolve().parent
+    protected = [Path(p) for p in ('/etc', '/proc', '/sys', '/dev', '/run', '/usr', '/bin', '/sbin', '/lib', '/root')]
+    if any(root == p or p in root.parents or root in p.parents for p in protected):
+        raise ValueError('Select a dedicated storage directory.')
+    if (root == application or application in root.parents) and instance not in root.parents:
+        raise ValueError('Do not select the application source directory.')
+    if root == instance or root in instance.parents:
+        raise ValueError('Select a dedicated directory, not the instance root.')
+    peer = db.session.get(StorageLocalProfile, 'archive')
+    if peer is not None and _roots_overlap(root, Path(peer.root_dir)):
+        raise ValueError('Report and Archive storage directories overlap.')
+    legacy_archive = resolve_app_path(current_app.config.get('ARCHIVE_LOCAL_STORAGE_DIR'), instance)
+    if peer is None and (root == legacy_archive or root in legacy_archive.parents):
+        raise ValueError('Report storage cannot contain the Archive storage root.')
+    # A legacy shared instance root is allowed only for a dedicated child;
+    # never select the Archive namespace or an ancestor of it.
+    if peer is None and any(_roots_overlap(root, legacy_archive / name) for name in ('archive', 'archives')):
+        raise ValueError('Report and Archive storage directories overlap.')
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return _canonical_root(root)
+
+
+def stage_development_local_path(value: str, *, actor_id: int, committed: bool) -> StorageLocalProfile:
+    """Verify and persist a Local root; keep existing registered files readable."""
+    require_exclusive_runtime_lock('report')
+    if not development_report_storage():
+        raise ValueError('Development Local configuration is required.')
+    root = prepare_local_directory(value)
+    profile = db.session.get(StorageLocalProfile, 'report')
+    old_root = report_local_root()
+    _verify_local(root)
+    rows = _registry_rows('report')
+    inventory = _report_inventory('', 'local', rows=rows)
+    if old_root != root:
+        for item in inventory:
+            _copy_verified_object(
+                CommittedLocalStorage(old_root), CommittedLocalStorage(root), item['key'], item['size'], None,
+            )
+    revision = profile.revision if profile is not None and old_root == root else uuid4().hex
+    digest = local_profile_digest('report', revision, root)
+    if profile is None:
+        profile = StorageLocalProfile(domain='report', revision=revision, root_dir=str(root),
+                                      verified_digest=digest, verified_at=datetime.now(UTC))
+        db.session.add(profile)
+    else:
+        profile.revision = revision
+        profile.root_dir = str(root)
+        profile.verified_digest = digest
+        profile.verified_at = datetime.now(UTC)
+    db.session.flush()
+    if committed:
+        by_id = {row.id: row for row in rows}
+        for item in inventory:
+            by_id[item['id']].storage_binding = build_artifact_binding(
+                'report', 'local', revision=revision, object_keys=[item['key']],
+            )
+    stage_operational_activity(
+        user_id=actor_id, event_type='report_storage_local_qualification', status='success',
+        title='Report Local Storage Verified',
+        message='The configured directory passed write, read and cleanup verification.',
+        metadata={'revision': revision, 'reference_count': len(inventory)},
+    )
+    return profile
