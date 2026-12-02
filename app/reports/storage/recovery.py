@@ -95,7 +95,7 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             actor_id = job.requested_by_user_id
             if actor_id is None:
                 raise ValueError('Storage apply actor is required.')
-            actor = db.session.get(User, actor_id, with_for_update=True, populate_existing=True)
+            actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
             if (
                 actor is None or not actor.is_active or actor.is_external
                 or actor.auth_session_version != payload['auth_generation']
