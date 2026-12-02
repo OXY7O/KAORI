@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import _latest_revision
+from app.infrastructure_automation.remote_credential_admission import read_transition_admission
 from app.infrastructure_automation.remote_credential_readback import _review_replacement_readback
 from app.infrastructure_automation.remote_credential_transition import review_remote_credential_transition
 from app.infrastructure_automation.security_review import begin_security_review_transaction
@@ -35,6 +36,48 @@ def rehearse_remote_credential_replacement(
     Requires explicit local review boundary and freshly resolved predecessor
     scope. Never discard a caller-owned transaction or infer runtime authority.
     """
+    return _rehearse(
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+        independent_admission=False,
+    )
+
+
+def rehearse_independent_remote_credential_replacement(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    worker_identity: str,
+    runtime_identity: str,
+) -> str:
+    """Exercise independent receipt plus atomic SQL/audit/readback; always rollback."""
+    return _rehearse(
+        connection_id=connection_id,
+        maker_id=maker_id,
+        checker_id=checker_id,
+        request_fingerprint=request_fingerprint,
+        worker_identity=worker_identity,
+        runtime_identity=runtime_identity,
+        independent_admission=True,
+    )
+
+
+def _rehearse(
+    *,
+    connection_id: int,
+    maker_id: int,
+    checker_id: int,
+    request_fingerprint: str,
+    worker_identity: str,
+    runtime_identity: str,
+    independent_admission: bool,
+) -> str:
     session = db.session()
     if session.in_transaction() or session.new or session.dirty or session.deleted:
         raise _deny()
@@ -49,6 +92,21 @@ def rehearse_remote_credential_replacement(
             runtime_identity=runtime_identity,
         )
         if review is None or len(review.members) != 3 or review.execution_authorized or review.mutation_authorized:
+            raise _deny()
+        def read_admission():
+            return read_transition_admission(
+                review,
+                connection_id=connection_id,
+                maker_id=maker_id,
+                checker_id=checker_id,
+                request_fingerprint=request_fingerprint,
+                worker_identity=worker_identity,
+                runtime_identity=runtime_identity,
+                now=datetime.now(UTC),
+            )
+
+        admission = read_admission() if independent_admission else None
+        if independent_admission and admission is None:
             raise _deny()
         now = datetime.now(UTC)
         if now >= review.expires_at:
@@ -133,6 +191,10 @@ def rehearse_remote_credential_replacement(
             review=review, actor_id=maker_id, checker_id=checker_id, connection_id=connection_id
         )
         if result is None or result.execution_authorized or result.mutation_authorized:
+            raise _deny()
+        if independent_admission and (
+            admission is None or read_admission() != admission or datetime.now(UTC) >= admission.expires_at
+        ):
             raise _deny()
         return result.fingerprint
     except Exception:

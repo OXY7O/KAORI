@@ -893,3 +893,29 @@ a persistent credential transition, provider read, SSH, Run or
 Kubernetes mutation. Actual admission requires a distinct continuing
 runtime identity, real independent measurement/target authority,
 authenticated transaction owner and disposable-host approval.
+
+### Independently signed replacement rehearsal (#5562)
+
+Proposed transition admission contract: the existing read-only authority
+mount supplies a separate `transition-root.pub` and a canonical
+`transition-<selector-sha256>.json` receipt. The signer must be independent
+of maker/checker and the transition root must differ from the runtime
+measurement root. Its exact selector binds the fixed source revision and
+read-only operation, worker/runtime identity, request, preparation
+(including measured EE), and all six predecessor policy revisions via
+the canonical transition fingerprint. The signed approval includes
+independent source acceptance and target authority references. Receipt
+validity is bounded to 60 seconds and never exceeds the existing
+preparation/measurement/grant deadline.
+
+The separate internal independent-admission rehearsal derives the
+predecessor review under the same canonical transaction locks, verifies
+the signed receipt before SQL staging, rechecks it after mandatory audit
+and replacement readback, and rolls back unconditionally. Missing,
+changed, expired, or revoked receipt denies. The older local-only
+rehearsal remains a rollback-only SQL qualification, not a bypass.
+No issuer provisioning, production receipt, persistent grant change,
+runtime dispatch, or mutation is introduced. A signed receipt is not
+continuing runtime currentness or one-time consumption; those remain
+mandatory before any committed transition. The new schema requires
+independent architecture/security review.

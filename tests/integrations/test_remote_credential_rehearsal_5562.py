@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select, text
 
+from app.infrastructure_automation import remote_credential_admission as admission
 from app.infrastructure_automation import remote_credential_rehearsal as service
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
 from app.infrastructure_automation.remote_credential_transition import (
@@ -17,6 +20,7 @@ from app.infrastructure_automation.remote_credential_transition import (
     _ReplacementMember,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
+from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.notification import Notification
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 
@@ -161,6 +165,121 @@ def test_postgres_rehearsal_rolls_back_all_six_revisions_and_audit(postgres_rehe
     else:
         with pytest.raises(AutomationPilotDenied):
             service.rehearse_remote_credential_replacement(**kwargs)
+    assert not session.in_transaction()
+    with session.begin():
+        assert _snapshot(session, review, checker) == before
+
+
+@pytest.fixture
+def signed_admission(monkeypatch):
+    def prepare(review, scope, now):
+        # Separate fixture-only transition and measurement issuers.
+        key = Ed25519PrivateKey.generate()
+        measurement = Ed25519PrivateKey.generate()
+        selector = admission._selector(review, **scope)
+        assert selector is not None
+        payload = {
+            'schema': admission._SCHEMA,
+            'state': 'replacement_approved',
+            'selector': selector,
+            'issuer_id': max(scope['maker_id'], scope['checker_id']) + 1,
+            'source_acceptance_ref': 'b' * 64,
+            'target_authority_ref': 'c' * 64,
+            'issued_at': (now - timedelta(seconds=1)).isoformat(),
+            'expires_at': min(now + timedelta(seconds=30), review.expires_at).isoformat(),
+        }
+        name = 'transition-' + sha256(canonical_statement(selector)).hexdigest() + '.json'
+
+        def sign(value):
+            return canonical_statement({'payload': value, 'signature': key.sign(canonical_statement(value)).hex()})
+
+        files = {
+            'transition-root.pub': key.public_key().public_bytes_raw().hex().encode('ascii'),
+            'runtime-root.pub': measurement.public_key().public_bytes_raw().hex().encode('ascii'),
+            name: sign(payload),
+        }
+        monkeypatch.setattr(admission, 'read_authority_file', lambda directory, filename: files.get(filename))
+        return SimpleNamespace(files=files, name=name, payload=payload, sign=sign)
+
+    return prepare
+
+
+@pytest.mark.parametrize(
+    'drift',
+    ['none', 'wrong_scope', 'same_issuer', 'same_root', 'expired', 'foreign_operation', 'missing_receipt', 'extra'],
+)
+def test_independent_transition_receipt_exact_scope(signed_admission, drift):
+    now = datetime.now(UTC)
+    expiry = now + timedelta(seconds=40)
+    review = RemoteCredentialTransitionReview(
+        'd' * 64,
+        'e' * 64,
+        tuple(
+            _ReplacementMember(str(uuid4()), i, f'local-{i}', 2, f'remote-{i}', 1, 'a' * 64, expiry)
+            for i in range(1, 4)
+        ),
+        expiry,
+    )
+    scope = {
+        'connection_id': 31,
+        'maker_id': 7,
+        'checker_id': 9,
+        'request_fingerprint': 'a' * 64,
+        'worker_identity': 'automation@fixture',
+        'runtime_identity': 'container:fixture',
+    }
+    fixture = signed_admission(review, scope, now)
+    if drift == 'wrong_scope':
+        scope['runtime_identity'] = 'container:other'
+    elif drift == 'same_issuer':
+        fixture.payload['issuer_id'] = scope['checker_id']
+    elif drift == 'same_root':
+        fixture.files['runtime-root.pub'] = fixture.files['transition-root.pub']
+    elif drift == 'expired':
+        fixture.payload['expires_at'] = now.isoformat()
+    elif drift == 'foreign_operation':
+        fixture.payload['selector']['operation'] = 'kubernetes.apply'
+    elif drift == 'extra':
+        fixture.payload['execution_authorized'] = True
+    fixture.files[fixture.name] = fixture.sign(fixture.payload)
+    if drift == 'missing_receipt':
+        fixture.files.pop(fixture.name)
+    result = admission.read_transition_admission(review, **scope, now=now)
+    if drift == 'none':
+        assert result is not None
+        assert result.execution_authorized is False
+        assert result.mutation_authorized is False
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize('failure', ['none', 'missing', 'revoked'])
+def test_postgres_independent_receipt_rehearsal_rolls_back(postgres_rehearsal, signed_admission, monkeypatch, failure):
+    session, review, kwargs = postgres_rehearsal
+    checker = kwargs['checker_id']
+    with session.begin():
+        before = _snapshot(session, review, checker)
+    fixture = signed_admission(review, kwargs, datetime.now(UTC))
+    if failure == 'missing':
+        fixture.files.pop(fixture.name)
+    calls = []
+
+    def readback(**values):
+        calls.append(1)
+        staged = _snapshot(session, review, checker)
+        assert len(staged[1]) == len(before[1]) + 6
+        assert staged[2] == before[2] + 6
+        if failure == 'revoked':
+            fixture.files.pop(fixture.name)
+        return SimpleNamespace(fingerprint='f' * 64, execution_authorized=False, mutation_authorized=False)
+
+    monkeypatch.setattr(service, '_review_replacement_readback', readback)
+    if failure == 'none':
+        assert service.rehearse_independent_remote_credential_replacement(**kwargs) == 'f' * 64
+    else:
+        with pytest.raises(AutomationPilotDenied):
+            service.rehearse_independent_remote_credential_replacement(**kwargs)
+    assert len(calls) == (0 if failure == 'missing' else 1)
     assert not session.in_transaction()
     with session.begin():
         assert _snapshot(session, review, checker) == before
