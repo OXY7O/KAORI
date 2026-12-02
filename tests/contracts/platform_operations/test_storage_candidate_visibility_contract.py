@@ -110,7 +110,7 @@ def test_shared_form_distinguishes_configuration_choice_and_active_backend(candi
 def test_both_storage_templates_include_defined_candidate_even_on_metadata_failure():
     report = (ROOT / 'app/templates/reports/storage/index.html').read_text()
     archive = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage.html').read_text()
-    assert "{% elif payload.workspace == 'configuration' %}" in report
+    assert "{% if database_candidate is defined %}" in report
     assert "{% include 'reports/storage/_database_candidate.html' %}" in report
     assert '{% if lifecycle.database_candidate is defined %}' in archive
 
@@ -126,7 +126,7 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
     assert "config.get('ARCHIVE_STORAGE_BACKEND', 'unknown')" in archive
     report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive_routes = ROUTE.read_text()
-    assert report_routes.count("workspace='configuration', configure_backend='s3'") == 2
+    assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
     assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
     assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
 

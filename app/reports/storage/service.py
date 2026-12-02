@@ -44,7 +44,6 @@ SUPPORTED_REPORT_STORAGE_BACKENDS = {
 
 STORAGE_WORKSPACES = {
     'overview',
-    'configuration',
     'integrity',
     'retention',
 }
