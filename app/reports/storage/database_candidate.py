@@ -132,6 +132,7 @@ def candidate_presentation() -> dict[str, object]:
         'endpoint_url': row.endpoint_url,
         'bucket': row.bucket, 'region': row.region, 'prefix': row.prefix,
         'force_path_style': row.force_path_style,
+        'trust_mode': ('custom' if row.approved_ca_bundle is not None else 'system') if target_approved else '',
     }
 
 

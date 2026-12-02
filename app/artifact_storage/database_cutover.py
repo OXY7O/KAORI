@@ -391,7 +391,17 @@ def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
     return previous.approved_ca_bundle
 
 
-def stage_candidate_target(domain: str, revision: str) -> bool:
+def _require_expected_tls_trust(material: bytes | None, mode: str | None) -> None:
+    """An operator's expectation cannot grant trust or relax endpoint admission."""
+    if mode is None:
+        return
+    if mode not in {'system', 'custom'}:
+        raise ValueError('Choose a valid storage TLS trust mode.')
+    if (material is None) != (mode == 'system'):
+        raise ValueError('Storage TLS trust mode differs from approved endpoint trust.')
+
+
+def stage_candidate_target(domain: str, revision: str, *, trust_mode: str | None = None) -> bool:
     """Bind an exact legacy-approved target and trust in the audited transaction.
 
     Legacy exact target, previously verified identical destination, or independent
@@ -412,6 +422,7 @@ def stage_candidate_target(domain: str, revision: str) -> bool:
     if row.approved_target_digest is not None:
         material = _candidate_ca_material(domain, row)
         _qualify_candidate_with_trust(domain, row, material)
+        _require_expected_tls_trust(material, trust_mode)
         if row.approved_ca_bundle is None and material is not None:
             # Backfill an older exact approval while its original CA is
             # available; a changed or missing CA cannot qualify this path.
@@ -432,6 +443,7 @@ def stage_candidate_target(domain: str, revision: str) -> bool:
             material = require_new_target_trust(row.endpoint_url)
     if material is not None:
         _validate_ca_material(material)
+    _require_expected_tls_trust(material, trust_mode)
     _require_independent_committed_target(domain, row)
     row.approved_target_digest = _profile_digest(domain, row, _trust_digest(material))
     row.approved_ca_bundle = material
