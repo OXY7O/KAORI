@@ -16,6 +16,7 @@ from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
 from app.artifact_storage.target_admission import require_new_target_trust
+from app.artifact_storage.transport_policy import https_origin
 from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
@@ -196,6 +197,56 @@ def _legacy_destination_declared(domain: str) -> bool:
     )
 
 
+def _development_report_target_admission(domain: str) -> bool:
+    from app.artifact_storage.runtime_lock import development_report_storage
+
+    return domain == 'report' and development_report_storage()
+
+
+def legacy_report_destination() -> dict[str, Any]:
+    """Exact existing destination metadata, never credentials or selection."""
+    config = current_app.config
+    style = config.get('REPORT_S3_FORCE_PATH_STYLE')
+    if type(style) is not bool:
+        raise ValueError('Legacy Report storage destination is unqualified.')
+    return validate_candidate_profile({
+        'endpoint_url': str(config.get('REPORT_S3_ENDPOINT_URL') or ''),
+        'bucket': str(config.get('REPORT_S3_BUCKET') or ''),
+        'region': str(config.get('REPORT_S3_REGION') or 'us-east-1'),
+        'prefix': str(config.get('REPORT_S3_PREFIX') or ''),
+        'force_path_style': 'true' if style else 'false',
+    })
+
+
+def matches_legacy_report_destination(row: Any) -> bool:
+    try:
+        profile = legacy_report_destination()
+    except (ValueError, KeyError):
+        return False
+    return all(getattr(row, field) == value for field, value in profile.items())
+
+
+def _development_report_target_trust(row: Any) -> bytes | None:
+    """Reuse only a deployment-declared exact path-style HTTPS origin.
+
+    A new bucket may be selected on that origin. Other endpoints or
+    virtual-hosted changes require the independent outbound authority.
+    """
+    try:
+        profile = legacy_report_destination()
+    except (ValueError, KeyError):
+        profile = {}
+    if matches_legacy_report_destination(row):
+        _require_legacy_destination('report', row)
+        return _read_legacy_ca('report')
+    if (
+        profile and profile['force_path_style'] is True and row.force_path_style is True
+        and https_origin(str(profile['endpoint_url']), endpoint=True) == https_origin(row.endpoint_url, endpoint=True)
+    ):
+        return _read_legacy_ca('report')
+    return require_new_target_trust(row.endpoint_url)
+
+
 def _require_independent_committed_target(domain: str, row: Any) -> None:
     peer = 'archive' if domain == 'report' else 'report'
     peer_prefix = peer.upper()
@@ -221,7 +272,9 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
 
 def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
     stored = row.approved_ca_bundle
-    if _has_committed_runtime_authority(domain):
+    if _has_committed_runtime_authority(domain) or (
+        _development_report_target_admission(domain) and row.approved_target_digest is not None
+    ):
         if os.getenv('AWS_CA_BUNDLE'):
             raise ValueError('Unexpected ambient AWS trust configuration.')
         if row.approved_target_digest is None:
@@ -244,7 +297,7 @@ def _qualify_candidate_with_trust(domain: str, row: Any, material: bytes | None)
     approved = row.approved_target_digest
     if approved is None and _has_committed_runtime_authority(domain):
         raise ValueError('Committed runtime requires an admitted candidate.')
-    if approved is None or _legacy_destination_declared(domain):
+    if approved is None or (_legacy_destination_declared(domain) and not _development_report_target_admission(domain)):
         # Legacy declarations, including partial declarations, remain fenced
         # until the exact active receipt proves a committed migration.
         _require_legacy_destination(domain, row)
@@ -331,8 +384,11 @@ def stage_candidate_target(domain: str, revision: str) -> bool:
             return True
         return False
     if _legacy_destination_declared(domain):
-        _require_legacy_destination(domain, row)
-        material = _read_legacy_ca(domain)
+        if _development_report_target_admission(domain):
+            material = _development_report_target_trust(row)
+        else:
+            _require_legacy_destination(domain, row)
+            material = _read_legacy_ca(domain)
     else:
         try:
             material = _prior_custodied_target(domain, row)
