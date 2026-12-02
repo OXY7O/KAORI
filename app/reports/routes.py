@@ -38,6 +38,7 @@ from app.reports.schedules.routes import (
 )
 from app.reports.storage.routes import (
     apply_database_storage_recovery,
+    reconnect_historical_report,
     publish_storage_candidate,
     save_database_storage_candidate,
     save_report_domain_policy,
@@ -118,6 +119,13 @@ reports_bp.add_url_rule(
     methods=[
         'GET',
     ],
+)
+
+reports_bp.add_url_rule(
+    '/generated/<int:report_id>/reconnect-storage',
+    endpoint='reconnect_historical_report',
+    view_func=reconnect_historical_report,
+    methods=['POST'],
 )
 
 reports_bp.add_url_rule(
