@@ -314,8 +314,8 @@ def _qualify_candidate_with_trust(domain: str, row: Any, material: bytes | None)
     if approved is None and _has_committed_runtime_authority(domain):
         raise ValueError('Committed runtime requires an admitted candidate.')
     if approved is None or (_legacy_destination_declared(domain) and not _development_report_target_admission(domain)):
-        # Legacy declarations, including partial declarations, remain fenced
-        # until the exact active receipt proves a committed migration.
+        # Outside the DEV Report candidate path, legacy declarations remain
+        # fenced until an exact active receipt proves committed migration.
         _require_legacy_destination(domain, row)
     digest = _profile_digest(domain, row, _trust_digest(material))
     if approved is not None and approved != digest:
