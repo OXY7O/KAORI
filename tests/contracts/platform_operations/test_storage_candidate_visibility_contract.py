@@ -537,3 +537,21 @@ def test_report_configuration_post_commit_proof_matches_exact_local_identity(mon
         with pytest.raises(tasks.ReportStorageConfigurationChanged):
             tasks._verify_applied_report_storage(receipt)
         verify.assert_not_called()
+
+
+def test_invalid_local_path_is_checked_before_dispatch_and_rechecked_in_worker():
+    source = (ROOT / 'app/reports/storage/routes.py').read_text()
+    handler = source.split('def apply_database_storage_recovery()', 1)[1]
+    assert handler.index('validate_local_directory_boundary(local_path') < handler.index('enqueue_report_storage_recovery(')
+    worker = (ROOT / 'app/reports/storage/local_configuration.py').read_text()
+    assert 'root = validate_local_directory_boundary(value)' in worker
+    assert worker.index('root = validate_local_directory_boundary(value)') < worker.index('root.mkdir(')
+
+
+def test_degraded_storage_keeps_permission_guarded_existing_modal():
+    source = (ROOT / 'app/reports/storage/routes.py').read_text()
+    template = (ROOT / 'app/templates/reports/_unavailable.html').read_text()
+    assert 'recovery_context = _development_local_recovery_context(' in source
+    assert 'recovery_context=recovery_context' in source
+    assert "recovery_context and current_user.has_permission('reports.manage_storage')" in template
+    assert "{% include 'components/storage_candidate_form.html' %}" in template
