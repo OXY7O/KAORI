@@ -419,3 +419,54 @@ def test_non_dev_ambient_ca_fence_unchanged(bound_candidate, monkeypatch, domain
             cutover._read_legacy_ca(domain)
         with pytest.raises(ValueError, match='Unexpected ambient AWS trust'):
             cutover.custodied_generation_digest(domain, row)
+
+
+@pytest.mark.parametrize(
+    ('mode', 'private_ca', 'accepted'),
+    [('system', False, True), ('custom', True, True),
+     ('system', True, False), ('custom', False, False), ('disabled', False, False)],
+)
+def test_explicit_tls_mode_matches_only_admitted_trust(
+    bound_candidate, monkeypatch, public_ca_pem, mode, private_ca, accepted,
+):
+    app, row, _ = bound_candidate
+    material = public_ca_pem if private_ca else None
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
+    admission = Mock(return_value=material)
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context():
+        if accepted:
+            assert cutover.stage_candidate_target('report', row.revision, trust_mode=mode)
+            assert row.approved_ca_bundle == material
+            assert row.approved_target_digest == cutover._profile_digest(
+                'report', row, cutover._trust_digest(material),
+            )
+        else:
+            with pytest.raises(ValueError, match='TLS trust mode'):
+                cutover.stage_candidate_target('report', row.revision, trust_mode=mode)
+            assert row.approved_target_digest is None
+            assert row.approved_ca_bundle is None
+    admission.assert_called_once_with(row.endpoint_url)
+
+
+@pytest.mark.parametrize('mode', ['system', 'custom'])
+def test_tls_mode_cannot_admit_unknown_origin(bound_candidate, monkeypatch, mode):
+    app, row, _ = bound_candidate
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(
+        side_effect=ValueError('Storage endpoint is outside approved outbound origins.'),
+    ))
+    with app.app_context(), pytest.raises(ValueError, match='outside approved outbound origins'):
+        cutover.stage_candidate_target('report', row.revision, trust_mode=mode)
+    assert row.approved_target_digest is None
+
+
+def test_tls_mode_cannot_override_prior_custodied_custom_ca(bound_candidate, monkeypatch, public_ca_pem):
+    app, row, _ = bound_candidate
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(return_value=public_ca_pem))
+    admission = Mock(side_effect=AssertionError('exact prior target should retain its approved trust'))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context(), pytest.raises(ValueError, match='differs from approved endpoint trust'):
+        cutover.stage_candidate_target('report', row.revision, trust_mode='system')
+    assert row.approved_target_digest is None
+    admission.assert_not_called()
