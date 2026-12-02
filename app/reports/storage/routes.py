@@ -472,6 +472,8 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             raise ValueError('Storage apply is not available.')
         fields = {'csrf_token', 'revision', 'epoch', 'backend'}
         fields.add('simple_configuration' if simple else 'current_password')
+        if simple:
+            fields.add('local_path')
         if simple and backend != 'local':
             raise ValueError('Use the S3 configuration form.')
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
@@ -480,6 +482,9 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             raise ValueError('Recovery authority changed.')
         actor_id, generation = actor.id, actor.auth_session_version
         epoch = int(posture['epoch'])
+        local_path = request.form['local_path'].strip() if simple else None
+        if simple and (not local_path or len(local_path) > 1024 or not Path(local_path).is_absolute()):
+            raise ValueError('Enter an absolute Local storage path.')
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
             title='Report Storage Apply Requested',
@@ -489,7 +494,7 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         db.session.commit()
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=epoch, backend=backend,
-            requested_by_user_id=actor_id, auth_generation=generation,
+            requested_by_user_id=actor_id, auth_generation=generation, local_path=local_path,
         )
     except Exception:
         db.session.rollback()

@@ -351,3 +351,4 @@ def test_development_report_storage_single_action(backend):
     assert 'Apply Configuration' not in html
     assert 'Saved Revision' not in html
     assert ('name="access_key_id"' in html) is (backend == 's3')
+    assert ('name="local_path"' in html) is (backend == 'local')

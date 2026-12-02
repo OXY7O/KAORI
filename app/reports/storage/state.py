@@ -93,6 +93,12 @@ def get_storage_config_fingerprint(backend_name: str) -> str:
         from app.artifact_storage.active_readiness import committed_fingerprint
 
         return committed_fingerprint('report', selection, normalized)
+    if normalized == 'local':
+        from app.reports.storage.local import development_local_profile
+
+        profile = development_local_profile()
+        if profile is not None:
+            return hashlib.sha256(f'report:local:{profile.verified_digest}'.encode()).hexdigest()[:16]
     if normalized == 's3':
         parts = (
             normalized,

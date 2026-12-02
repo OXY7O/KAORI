@@ -5,6 +5,7 @@ from typing import Any
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from flask import current_app
 from sqlalchemy import select
 
 from app.artifact_storage.binding_migration import stage_initial_artifact_bindings
@@ -49,8 +50,6 @@ def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, An
                 return {}
             require_candidate_revision(revision)
             require_verified_committed_generation('report', revision)
-        elif selected.source == 'committed' and selected.backend == 'local':
-            return {}
         references = []
         if selected.source == 'legacy':
             references = _report_inventory('') + _report_inventory('', 'local')
@@ -61,6 +60,8 @@ def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, An
         job = next((item for item in jobs if (item.payload_json or {}).get('epoch') == selected.epoch), None)
         return {
             'epoch': selected.epoch, 'references': references,
+            'root_dir': profile.root_dir if (profile := db.session.get(StorageLocalProfile, 'report')) is not None
+                        else str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
             'job_active': job is not None and job.status in {'queued', 'running', 'retrying', 'cancel_requested'},
             'job_status': job.status.replace('_', ' ').title() if job is not None else '',
         }
@@ -109,6 +110,20 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             source = authority.active_source
             if source not in {'legacy', 'committed'} or authority.phase != 'idle':
                 raise ValueError('Storage authority changed.')
+            local_path = payload.get('local_path')
+            if backend == 'local' and local_path is not None:
+                from app.reports.storage.local_configuration import stage_development_local_path
+
+                if source == 'legacy':
+                    # Local is already the DEV runtime backend. Save its independent
+                    # root without requiring credentials for unrelated old S3 reports.
+                    profile = stage_development_local_path(local_path, actor_id=actor.id, committed=False)
+                    authority.epoch += 1
+                    authority.updated_at = datetime.now(UTC)
+                    receipt = {'backend': 'local', 'revision': None, 'target_revision': profile.revision,
+                               'epoch': authority.epoch}
+                    db.session.commit()
+                    return receipt
             retained_revision = None
             local = []
             if backend == 's3' or source == 'legacy':
@@ -142,7 +157,12 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 expected_epoch=epoch, actor_id=actor.id, expected_source=source,
             )
             db.session.flush()
-            if backend == 'local' or local:
+            if backend == 'local' and local_path is not None:
+                from app.reports.storage.local_configuration import stage_development_local_path
+
+                stage_development_local_path(local_path, actor_id=actor.id, committed=True)
+                db.session.flush()
+            elif backend == 'local' or local:
                 if db.session.get(StorageLocalProfile, 'report') is None:
                     stage_managed_local_profile('report', actor_id=actor.id, managed_only=not local)
                     db.session.flush()
