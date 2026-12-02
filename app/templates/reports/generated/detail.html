@@ -734,34 +734,34 @@
                         <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="history" class="h-5 w-5"></i></span>
                         <div class="min-w-0">
                             <h2 class="{{ table_ui.block_title_classes() }}">Report Revision History</h2>
-                            <p class="{{ table_ui.block_description_classes() }}">Each publication retains its own artifact and lifecycle. Open a revision to review or download it.</p>
+                            <p class="{{ table_ui.block_description_classes() }}">Each publication retains its own artifact reference and lifecycle. Open a revision to check access.</p>
                         </div>
                     </div>
                     {{ table_label.metadata_label(history.pagination.total_items ~ ' Revisions', 'files') }}
                 </header>
                 <div class="overflow-x-auto">
-                    <table class="w-full text-left text-sm">
+                    <table class="{{ table_ui.table_classes() }}">
                         <thead class="border-b border-outline-subtle bg-surface-subtle text-xs text-content-muted">
                             <tr>
-                                <th scope="col" class="px-5 py-3">Revision</th>
-                                <th scope="col" class="px-5 py-3">Requested At</th>
-                                <th scope="col" class="px-5 py-3">Lifecycle</th>
-                                <th scope="col" class="px-5 py-3">Artifact Reference</th>
-                                <th scope="col" class="px-5 py-3 text-right">Action</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Revision</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Requested At</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Lifecycle</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Artifact Reference</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes(action=true) }}">Action</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-outline-subtle">
-                            {% for item in history.items %}
+                            {% for item in history['items'] %}
                                 <tr>
-                                    <td class="px-5 py-3">
+                                    <td class="{{ table_ui.cell_classes() }}">
                                         <span class="font-semibold text-content-primary">Revision {{ item.number }}</span>
                                         {% if item.is_latest %}<span class="block text-xs text-content-muted">Latest Request</span>{% endif %}
                                         {% if item.is_viewing %}<span class="block text-xs text-content-muted">Viewing</span>{% endif %}
                                     </td>
-                                    <td class="px-5 py-3 text-content-secondary">{{ item.created_at.strftime('%d %b %Y %H:%M') if item.created_at else '-' }}</td>
+                                    <td class="{{ table_ui.cell_classes() }} text-content-secondary">{{ item.created_at.strftime('%d %b %Y %H:%M') if item.created_at else '-' }}</td>
                                     <td class="px-5 py-3">{{ item.status }}</td>
-                                    <td class="px-5 py-3 text-content-secondary">{{ 'Recorded' if item.has_reference else 'Unavailable' }}</td>
-                                    <td class="px-5 py-3 text-right">
+                                    <td class="{{ table_ui.cell_classes() }} text-content-secondary">{{ 'Recorded' if item.has_reference else 'No Active Reference' }}</td>
+                                    <td class="{{ table_ui.cell_classes(action=true) }}">
                                         {% if not item.is_viewing %}
                                             <a href="{{ url_for('reports.generated_report_detail', report_id=item.id, next=payload.registry_return_url) }}"
                                                class="{{ table_ui.action_classes() }}">Open Revision</a>
