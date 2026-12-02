@@ -434,6 +434,11 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
                 'Original Report and Archive prefixes are not independent.': 'Original Report and Archive prefixes overlap.',
                 'Original Report reader conflicts with admitted Archive storage.': 'Original reader conflicts with admitted Archive storage.',
                 'Original Report reader requires a dedicated nonempty prefix.': 'The original Report prefix must be nonempty.',
+                'Choose a valid historical artifact handling option.': 'Choose Retain or Disconnect and review the acknowledgement.',
+                'Acknowledge the loss of historical download access.': 'Acknowledge the loss of historical download access.',
+                'Historical report scope changed. Reopen the dialog and review.': 'Historical reports changed. Reopen the dialog and review the affected records.',
+                'Leave original reader credentials empty when disconnecting.': 'Leave original reader credentials empty when disconnecting.',
+                'Disconnect requires a different storage destination, not credential rotation.': 'Disconnect is only for destination changes, not credential rotation.',
                 'Candidate changed; reload before replacing.': 'The saved configuration changed. Reopen the dialog before retrying.',
                 'Candidate revision changed.': 'The saved configuration changed. Reopen the dialog before retrying.',
             }.get(error.args[0])
@@ -467,11 +472,13 @@ def _configure_development_s3() -> ResponseReturnValue:
         stage = 'input'
         fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
                   'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key'}
+        from app.reports.storage.historical_handling import FORM_FIELDS, parse_historical_choice
+
         reader_fields = {'legacy_access_key_id', 'legacy_secret_access_key'}
         submitted = set(request.form)
-        if submitted not in (fields, fields | reader_fields) or any(
-            len(request.form.getlist(key)) != 1 for key in submitted
-        ):
+        if (not fields <= submitted or not submitted <= fields | reader_fields | FORM_FIELDS
+                or (submitted & reader_fields not in (set(), reader_fields))
+                or any(len(request.form.getlist(key)) != 1 for key in submitted)):
             raise ValueError('Invalid S3 configuration.')
         stage = 'selection'
         selection = runtime_status_selection('report')
@@ -484,24 +491,27 @@ def _configure_development_s3() -> ResponseReturnValue:
         stage_candidate_target('report', revision)
         from app.reports.storage.legacy_reader import stage_original_reader
 
-        retained_reader_revision = stage_original_reader(
-            access_key=request.form.get('legacy_access_key_id', ''),
-            secret_key=request.form.get('legacy_secret_access_key', ''), target_revision=revision,
-        )
+        decision = parse_historical_choice(request.form, selection, target_backend='s3', target_revision=revision)
+        if decision['mode'] == 'retain':
+            retained_reader_revision = stage_original_reader(
+                access_key=request.form.get('legacy_access_key_id', ''),
+                secret_key=request.form.get('legacy_secret_access_key', ''), target_revision=revision,
+            )
         actor_id, generation = actor.id, actor.auth_session_version
         stage = 'audit'
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_database_candidate', status='info',
             title='Report Storage Configuration Requested',
             message='Encrypted S3 configuration saved for worker verification and activation.',
-            metadata={'revision': revision, 'backend': 's3', 'retained_reader_revision': retained_reader_revision},
+            metadata={'revision': revision, 'backend': 's3', 'retained_reader_revision': retained_reader_revision,
+                      'historical_handling': decision},
         )
         db.session.commit()
         stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=selection.epoch, backend='s3',
             requested_by_user_id=actor_id, auth_generation=generation, verify_candidate=True,
-            retained_reader_revision=retained_reader_revision,
+            retained_reader_revision=retained_reader_revision, historical_handling=decision,
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
@@ -717,7 +727,13 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             fields.add('local_path')
         if simple and backend != 'local':
             raise ValueError('Use the S3 configuration form.')
-        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+        from app.reports.storage.historical_handling import FORM_FIELDS, parse_historical_choice
+
+        submitted = set(request.form)
+        allowed = fields | FORM_FIELDS if simple else fields
+        if not fields <= submitted or not submitted <= allowed or any(
+            len(request.form.getlist(key)) != 1 for key in submitted
+        ):
             raise ValueError('Invalid recovery input.')
         local_path = request.form['local_path'].strip() if simple else None
         if simple:
@@ -729,6 +745,13 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         posture = recovery_presentation(revision, backend=backend)
         if not posture or posture.get('job_active') or request.form['epoch'] != str(posture['epoch']):
             raise ValueError('Storage configuration changed or is busy.')
+        decision = {'mode': 'retain'}
+        if simple:
+            selection = runtime_status_selection('report')
+            if selection is None or selection.epoch != int(posture['epoch']):
+                raise ValueError('Storage configuration changed or is busy.')
+            stage = 'candidate_target'
+            decision = parse_historical_choice(request.form, selection, target_backend='local', target_revision=None)
         actor_id, generation = actor.id, actor.auth_session_version
         epoch = int(posture['epoch'])
         stage = 'audit'
@@ -736,13 +759,15 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             user_id=actor_id, event_type='report_storage_transition', status='info',
             title='Report Storage Apply Requested',
             message='Report storage configuration selected for activation.',
-            metadata={'backend': backend, 'revision': revision, 'epoch': epoch, 'reference_count': len(posture['references'])},
+            metadata={'backend': backend, 'revision': revision, 'epoch': epoch,
+                      'reference_count': len(posture['references']), 'historical_handling': decision},
         )
         db.session.commit()
         stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=epoch, backend=backend,
             requested_by_user_id=actor_id, auth_generation=generation, local_path=local_path,
+            historical_handling=decision,
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
