@@ -4,7 +4,7 @@
 {% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local', open_configuration='1') %}
 {% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1') %}
 {% set candidate_domain_label = 'Report Storage' %}
-{% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
+{% set candidate_modal_open = request.args.get('open_configuration') == '1' or configuration_job|default(none) or configuration_result|default(none) %}
 {% set candidate_title_id = 'report-database-candidate-title' %}
 {% set candidate_local_location = local_apply.get('root_dir', managed_local_root) if simple_storage_configuration|default(false) else (payload.local.root_path if payload.configuration_authority == 'committed' and payload.local else managed_local_root) %}
 {% set candidate_local_apply = local_apply|default({}) %}
