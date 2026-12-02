@@ -51,6 +51,8 @@ def dispatch_kubespray_plan_review(
         or not plan.plan_fingerprint
         or plan.host_registry_fingerprint != preflight.host_registry_fingerprint
         or plan.host_access_fingerprint != preflight.host_access_fingerprint
+        or not preflight.inventory_store_binding
+        or plan.inventory_store_binding != preflight.inventory_store_binding
     ):
         raise KubesprayPlanNotQualified('Static target or source evidence is not qualified.')
 
