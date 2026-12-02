@@ -351,8 +351,8 @@
                                                     </div>
                                                 {% else %}
                                                     <p class="mt-1 text-xs leading-5 text-content-muted">
-                                                        {% if report.artifact_access.state == 'referenced' %}
-                                                            {{ report.file_size }} · Reference Not Verified
+                                                        {% if report.artifact_access.state in ['referenced', 'retained_reference'] %}
+                                                            {{ report.file_size }} · {{ report.storage_backend_label }}
                                                         {% elif report.file_exists %}
                                                             {{ report.file_size }} · {{ report.storage_backend_label }}
                                                         {% elif report.raw_status in ['requested', 'queued', 'generating'] %}
