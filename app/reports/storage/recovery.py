@@ -6,14 +6,17 @@ from typing import Any
 from flask import current_app
 
 from app.artifact_storage.binding_migration import stage_initial_artifact_bindings
-from app.artifact_storage.database_cutover import qualification_digest, require_verified_committed_generation
-from app.artifact_storage.retained_readers import _checksum, _report_inventory
+from app.artifact_storage.database_cutover import (
+    latest_candidate, qualification_digest, require_verified_committed_generation,
+)
+from app.artifact_storage.retained_readers import _checksum, _report_inventory, _verify_s3_inventory
 from app.artifact_storage.runtime_lock import runtime_status_selection, storage_runtime_lock
 from app.artifact_storage.transition_coordinator import _stage_prepared_selection
 from app.artifact_storage.transition_intent import require_transition_quiescence, stage_transition_intent
 from app.artifact_storage.transition_readiness import stage_requested_target_readiness
 from app.extensions.db import db
 from app.models.job import JobExecution
+from app.models.report import ReportStorageCandidate
 from app.models.user import User
 from app.reports.storage.database_candidate import require_candidate_revision
 
@@ -83,6 +86,8 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             payload = job.payload_json or {}
             revision, epoch, checksums = payload['revision'], payload['epoch'], payload['checksums']
             actor_id = job.requested_by_user_id
+            if actor_id is None:
+                raise ValueError('Recovery actor is required.')
             actor = db.session.get(User, actor_id, with_for_update=True, populate_existing=True)
             if (
                 actor is None or not actor.is_active or actor.is_external
@@ -92,6 +97,9 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             ):
                 raise ValueError('Recovery actor or input is unqualified.')
             require_transition_quiescence(current_job_id=job_id)
+            candidate = latest_candidate(ReportStorageCandidate, lock=True)
+            if candidate is None or candidate.revision != revision:
+                raise ValueError('Recovery candidate changed.')
             references = _references(revision)
             validate_recovery_checksums(references, checksums)
             token, _ = stage_transition_intent(
@@ -108,6 +116,13 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             )
             db.session.flush()
             require_candidate_revision(revision)
+            # Recheck independent content immediately before the selection.
+            # The exclusive runtime lock blocks cooperating Report writers.
+            target = require_verified_committed_generation('report', revision)
+            _verify_s3_inventory(
+                'report', revision, target, _report_inventory(target.prefix),
+                report_recovery_checksums=checksums,
+            )
             receipt = _stage_prepared_selection(
                 'report', transition_id=token, expected_epoch=epoch + 1, actor_id=actor.id,
             )

@@ -192,6 +192,8 @@ def stage_initial_artifact_bindings(
         revision, digest = identities[backend]
         counts[backend] = (
             _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source) if backend == 'local'
+            else retained._verify_s3_inventory(domain, revision, target, inventory)
+            if report_recovery_checksums is None
             else retained._verify_s3_inventory(
                 domain, revision, target, inventory, report_recovery_checksums=report_recovery_checksums,
             )

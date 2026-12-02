@@ -268,7 +268,8 @@ def _verify_s3_inventory(
                     # Independently observed historical content proof, not a
                     # fallback to the unavailable legacy credential source.
                     for reference in inventory:
-                        if _read_digest(candidate, reference['key'], reference['size']) != report_recovery_checksums[str(reference['id'])]:
+                        observed = _read_digest(candidate, reference['key'], reference['size'])
+                        if observed != report_recovery_checksums[str(reference['id'])]:
                             raise _deny()
                         verified_objects += 1
                 elif domain == 'report':

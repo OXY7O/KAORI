@@ -304,7 +304,7 @@
                                 {% endif %}
                             </section>
                         {% else %}
-                            {{ operational_callout.render("Backend Activation", "Saving or verifying configuration does not activate it. Other backend transitions remain separately governed.", icon="shield-check", tone="info") }}
+                            {{ operational_callout.render("Backend Activation", "Saving or verifying configuration does not activate it. Backend transition is not available from this workspace yet.", icon="shield-check", tone="info") }}
                         {% endif %}
                     {% else %}
                         {{ operational_callout.render("Storage Configuration Unavailable", "The active backend could not be identified. Choose a configuration to review; no backend is changed.", icon="triangle-alert", tone="warning") }}
