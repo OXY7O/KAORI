@@ -538,11 +538,12 @@ Provider transport details stay server-side; committed status contains only
 sanitized operational source errors. Normal UI reads committed snapshots and
 never queries Alertmanager or Metrics Source synchronously.
 
-## Title metadata presentation
+## Title accessory presentation
 
-Kubernetes Analytics title headers use canonical compact `table_label.metadata_label` accessories instead of title-level Guide buttons (#5845). Counts describe existing view or signal collections; evidence category labels do not imply availability or live verification. Existing body interpretation, source qualification, status, filter and lazy-loading contracts remain authoritative. This is scoped to Kubernetes Analytics, not Object Storage or global Guide components.
-
-Title-row status and result-count labels precede the former Guide metadata
-when both coexist. Detached scope/action groups and single-label headers
-retain their existing placement; status meaning and source authority are
-unchanged.
+Kubernetes Analytics analysis headers use the canonical interactive Guide
+(`info_tip.render`, `variant='guide'`) instead of static evidence-category
+accessories (#5845). Existing title-row status and result counts precede the
+Guide; real workspace view counts and health-signal counts remain metadata.
+Detached scope/action groups, source qualification, unavailable states,
+body interpretation, filters and lazy-loading contracts remain authoritative.
+This is scoped to Kubernetes Analytics, not global Guide components.
