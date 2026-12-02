@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tarfile
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,12 +16,16 @@ from cryptography.fernet import Fernet
 from flask import Flask
 from sqlalchemy import text
 
-from app.artifact_storage.database_cutover import candidate_digest, latest_candidate
+from app.artifact_storage.database_cutover import candidate_digest, latest_candidate, stage_candidate_target
 from app.commands.report_credentials import report_credentials_store, verify_database_initial, verify_database_runtime
 from app.extensions.db import db
+from app.models.archive import ArchiveArtifact, ArchiveStorageCandidate
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution, JobExecutionSubscriber
-from app.models.report import Report, ReportStorageCandidate
+from app.models.lifecycle import DataLifecyclePolicy
+from app.models.notification import Notification
+from app.models.report import Report, ReportDomainPolicy, ReportStorageCandidate
+from app.models.storage_runtime import StorageLocalProfile, StorageRuntimeAuthority
 from app.models.user import User
 from app.platform_operations.jobs.service import mark_job_canceled
 from app.reports.storage.database_candidate import save_candidate
@@ -89,7 +94,9 @@ def create_fixture_schema() -> None:
     """Create only required mapped tables and their FK dependencies in the fresh DB."""
     tables = set()
     pending = [ReportStorageCandidate.__table__, JobExecution.__table__, Report.__table__,
-               AuditEvent.__table__, JobExecutionSubscriber.__table__]
+               AuditEvent.__table__, JobExecutionSubscriber.__table__, Notification.__table__,
+               ArchiveArtifact.__table__, ArchiveStorageCandidate.__table__, DataLifecyclePolicy.__table__,
+               ReportDomainPolicy.__table__, StorageRuntimeAuthority.__table__, StorageLocalProfile.__table__]
     while pending:
         table = pending.pop()
         if table in tables:
@@ -97,6 +104,10 @@ def create_fixture_schema() -> None:
         tables.add(table)
         pending.extend(foreign_key.column.table for foreign_key in table.foreign_keys)
     db.metadata.create_all(bind=db.engine, tables=list(tables))
+    for domain in ('report', 'archive'):
+        db.session.add(StorageRuntimeAuthority(domain=domain, active_source='legacy', phase='idle',
+                                               epoch=0, updated_at=datetime.now(UTC)))
+    db.session.commit()
 
 
 def queued_candidate_job(revision: str) -> JobExecution:
@@ -169,6 +180,8 @@ def main() -> None:
                 'region': 'us-east-1', 'prefix': PREFIX, 'force_path_style': 'true',
                 'access_key_id': inputs['access_key'], 'secret_access_key': inputs['secret_key'],
             })
+            db.session.flush()
+            stage_candidate_target('report', revision)
             db.session.commit()
             raw = db.session.execute(text(
                 'SELECT access_key_id, secret_access_key FROM report_storage_candidates'

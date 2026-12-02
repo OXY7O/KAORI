@@ -1216,3 +1216,32 @@ Generated Report cleanup persists its count with each registry deletion. Explici
 The Report and Archive storage presentation consumers now resolve non-secret active metadata from exact committed selector and target digests. A fenced selector exposes no legacy destination; Archive committed/fenced status does not create directories or issue web-side TCP probes. Historical Archive verification is displayed for an exact matching retained generation and locator only, not merely a matching bucket or root. Report detail health uses the committed managed root or S3 metadata, while candidate selected revision reflects committed authority. These read-side changes do not establish worker convergence or admission.
 
 After an exact active committed receipt is present, S3 candidate admission no longer compares the domain's endpoint, bucket, prefix or TLS material against obsolete legacy ENV. Candidate target approval still requires independent origin/trust admission or a verified identical custodied destination; the stored approved digest and CA are mandatory. Legacy domains retain their deployment fence. Peer isolation uses legacy declarations only while the peer remains legacy and always rejects collision with its retained admitted generations. No activation or old credential retirement follows from candidate approval.
+
+
+#### Disposable committed runtime qualification (#5821, #5822)
+
+The existing `scripts/devcontainer/qualify_report_database_storage.py`
+runner supports `--committed` as a separate qualification mode. It uses
+trusted local immutable image IDs, disposable PostgreSQL/Redis and two
+isolated TLS MinIO providers with distinct synthetic credential pairs.
+No production paths, published ports, live credentials or external volumes
+are used. The fixture stages exact candidates, obtains canonical worker
+proof for both domains, drains and commits independent Local profiles,
+then exercises committed Local → S3 → rollback to Local, retained
+Report/Archive content and manifest checksum verification, fresh worker
+processes without any domain ENV, and committed Report defaults.
+The Report artifact probe uses the exact registry-bound writer, not a
+full application report rendering job. This mode uses mapped fixture
+schema, not a production Alembic migration or independent offline Archive
+restore; those remain separately required. The older legacy adapter and
+PostgreSQL restore mode remains available without the switch. A missing
+marker or cleanup failure denies fixture qualification.
+
+For committed authority, Report render staging and download cache use the
+managed instance layout, and new Archive objects use the canonical
+`archives` key namespace and managed archive staging directory. Legacy
+paths/prefix remain available only on the legacy execution path so existing
+artifacts are not moved. The independent recovery custody, public Apply /
+Rollback admission, actual report generation, and final ENV removal gates
+remain open until real runtime evidence exists. No validation marker is
+asserted merely by merging this source.

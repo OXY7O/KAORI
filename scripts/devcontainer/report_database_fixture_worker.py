@@ -27,7 +27,7 @@ def configure_celery(app):
         'task_always_eager': False, 'task_serializer': 'json',
         'result_serializer': 'json', 'accept_content': ['json'],
         'worker_prefetch_multiplier': 1,
-        'imports': ('app.reports.storage.tasks',),
+        'imports': ('app.reports.storage.tasks', 'app.platform_operations.data_lifecycle.retention.tasks'),
     }
     celery = init_celery(app)
     celery.set_current()
@@ -48,9 +48,18 @@ def main():
     from scripts.devcontainer.report_database_fixture import make_app
 
     spec = json.load(sys.stdin)
-    app = make_app(spec['inputs'], spec['backend'], spec['revision'])
+    if spec['backend'] in {'fixture-legacy', 'fixture-committed'}:
+        from scripts.devcontainer.committed_storage_fixture import make_committed_app
+
+        app = make_committed_app(spec['inputs'], legacy=spec['backend'] == 'fixture-legacy')
+    else:
+        app = make_app(spec['inputs'], spec['backend'], spec['revision'])
     celery = configure_celery(app)
     celery.task(name=PROBE)(probe)
+    if spec['backend'] == 'fixture-committed':
+        from scripts.devcontainer.committed_storage_fixture import consumer_probe
+
+        celery.task(name='kaori.disposable.committed_storage_probe')(consumer_probe)
     celery.loader.import_default_modules()
     celery.worker_main([
         'worker', '--pool=solo', '--concurrency=1', '--loglevel=WARNING',
