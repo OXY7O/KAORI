@@ -43,3 +43,11 @@ not establish live provider currentness or SSH/EE/Run authority.
 
 Validation remains subject to the existing checks and disposable host UAT;
 this source change is not evidence of a provisioned cluster.
+
+Plan acknowledgement explicitly retains the provider inventory binding and
+validates the canonical connection ID; older unbound acknowledgements cannot
+qualify the current Plan. The Plan also hashes the allowlisted static host
+OS, capacity, role and endpoint observations plus observed host networks.
+Changes to those observations invalidate the Plan even if the job public ID
+or registry identity is unchanged. This is a review evidence fingerprint,
+not a signed runtime assertion; no additional raw host data is persisted.
