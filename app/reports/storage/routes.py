@@ -74,6 +74,14 @@ def storage() -> ResponseReturnValue:
         logger.exception('Reports Storage could not be loaded.')
         db.session.rollback()
         recovery_context = _development_storage_recovery_context(configuration_job, configuration_result)
+        if (recovery_context is not None and workspace == 'overview'
+                and request.headers.get('HX-Request') == 'true'
+                and request.headers.get('HX-Target') == 'report-database-candidate-title-content'
+                and request.args.get('configure_backend') in {'local', 's3'}):
+            return make_response(
+                render_template('components/storage_candidate_form.html', **recovery_context),
+                200, {'Cache-Control': 'no-store, max-age=0'},
+            )
         return render_reports_unavailable(
             page_title='Reports Storage',
             description='Review artifact storage, integrity, lifecycle, and recovery.',
@@ -153,7 +161,7 @@ def _development_storage_recovery_context(
                    if request.args.get('configuration_failed') == '1' else None)
         default_root = str(Path(current_app.instance_path) / 'artifact-storage' / 'report')
         return {
-            'candidate_title_id': 'report-recovery-storage', 'candidate_simple_flow': True,
+            'candidate_title_id': 'report-database-candidate-title', 'candidate_simple_flow': True,
             'candidate_domain_label': 'Report Storage', 'candidate_embedded': True,
             'candidate_active_backend': active_backend, 'candidate_selected_backend': selected_backend,
             'candidate_local_apply': local_apply, 'candidate_editable': True,
