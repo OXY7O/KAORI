@@ -56,6 +56,22 @@ def _require_historical_scope(row: Any) -> None:
         raise ValueError('Original Report reader conflicts with admitted Archive storage.')
 
 
+def require_original_reader_reservation(profile: dict[str, Any]) -> None:
+    """Reject an admitted Report writer on the original reader bucket."""
+    rows = db.session.execute(
+        select(ReportStorageCandidate.endpoint_url).where(
+            ReportStorageCandidate.bucket == profile['bucket'],
+            ReportStorageCandidate.retained_read_only.is_(False),
+            ReportStorageCandidate.approved_target_digest.is_not(None),
+        )
+    ).all()
+    if any(
+        https_origin(endpoint, endpoint=True) == https_origin(profile['endpoint_url'], endpoint=True)
+        for (endpoint,) in rows
+    ):
+        raise ValueError('Original reader conflicts with an admitted Report writer.')
+
+
 def retained_reader_digest(row: Any, *, require_verified: bool) -> str:
     if not getattr(row, 'retained_read_only', False) or not cutover._REVISION.fullmatch(row.revision):
         raise ValueError('Original Report reader role is unqualified.')
@@ -155,8 +171,15 @@ def stage_original_reader(*, access_key: str, secret_key: str, target_revision: 
 def verify_original_reader(revision: str) -> int:
     """Prove every original registered S3 object, without a provider write."""
     require_exclusive_runtime_lock('report')
+    # Staged reader rows do not reserve a bucket. Serialize final readback
+    # and admission against both domains' writer candidate approval.
+    db.session.execute(
+        text('SELECT pg_advisory_xact_lock(hashtext(:key))'),
+        {'key': 'kaori:storage-target-authority'},
+    )
     row = cutover._row('report', revision, secrets=True)
     digest = retained_reader_digest(row, require_verified=False)
+    require_original_reader_reservation({'bucket': row.bucket, 'endpoint_url': row.endpoint_url})
     if not cutover.matches_legacy_report_destination(row):
         raise ValueError('Original Report destination changed before custody.')
     if cutover._trust_digest(cutover._read_legacy_ca('report')) != cutover._trust_digest(row.approved_ca_bundle):
