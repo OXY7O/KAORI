@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, Index
+from sqlalchemy import CheckConstraint, Index, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.extensions.db import db
@@ -649,7 +649,7 @@ class ReportStorageCandidate(db.Model):
     __tablename__ = 'report_storage_candidates'
     __table_args__ = (db.UniqueConstraint('revision', name='uq_report_storage_candidate_revision'),)
 
-    retained_read_only: Mapped[bool] = mapped_column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    retained_read_only: Mapped[bool] = mapped_column(db.Boolean, nullable=False, default=False, server_default=false())
 
     id: Mapped[int] = mapped_column(primary_key=True)
     revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
