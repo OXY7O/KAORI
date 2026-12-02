@@ -87,3 +87,14 @@ def test_historical_adapter_never_allows_writable_flag(tmp_path, monkeypatch):
         ):
             pytest.fail('read-only generation granted writable access')
     load.assert_not_called()
+
+
+def test_original_reader_rejects_writer_admitted_before_readback(reader):
+    app, row, session = reader
+    with app.app_context():
+        profile = {'endpoint_url': row.endpoint_url, 'bucket': row.bucket}
+        session.execute.return_value.all.return_value = []
+        legacy_reader.require_original_reader_reservation(profile)
+        session.execute.return_value.all.return_value = [(row.endpoint_url,)]
+        with pytest.raises(ValueError, match='admitted Report writer'):
+            legacy_reader.require_original_reader_reservation(profile)
