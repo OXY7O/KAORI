@@ -9,7 +9,7 @@
     'Summarize current worker compute pressure, node filesystem use, and pod density before opening detailed analysis tabs.',
     'gauge',
     cluster.name if cluster else 'No Cluster',
-    title_accessory=info_tip.render('kubernetes-analytics-utilization-overview-guide',
+    title_accessory=table_label.metadata_label((presentation.resource_rows|length ~ ' Resources') if presentation.resource_rows|default([]) else 'Resource Evidence', size='compact') ~ info_tip.render('kubernetes-analytics-utilization-overview-guide',
     'Resource Utilization Overview Guide',
     'Compare committed worker pressure with node usage and scheduling headroom; validate source freshness before remediation.',
     placement='right', variant='guide')

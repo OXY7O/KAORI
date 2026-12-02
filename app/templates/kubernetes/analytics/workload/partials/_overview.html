@@ -7,7 +7,7 @@
     'Summarize quota coverage, request governance, QoS exposure, and high-risk workload records for the active scope.',
     'layout-dashboard',
     workload_posture.value|default('Overview'),
-    title_accessory=info_tip.render('kubernetes-analytics-workload-overview-guide',
+    title_accessory=table_label.metadata_label('Governance Evidence', size='compact') ~ info_tip.render('kubernetes-analytics-workload-overview-guide',
     'Workload Analysis Overview Guide',
     'Interpret Namespace quota coverage, workload requests, QoS posture, and high-risk records using committed evidence.',
     placement='right', variant='guide')

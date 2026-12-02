@@ -23,7 +23,7 @@
         metrics_source_status,
         analytics_materialization,
         eyebrow='Resource Utilization',
-        title_accessory=info_tip.render('kubernetes-analytics-utilization-controls-guide',
+        title_accessory=table_label.metadata_label('Analysis Scope', size='compact') ~ info_tip.render('kubernetes-analytics-utilization-controls-guide',
         'Utilization Controls Guide',
         'Cluster and trend-window selection govern committed utilization evidence.',
         items=['Query-ready Metrics Source is not proof that the worker snapshot is current.'],
