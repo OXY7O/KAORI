@@ -1,0 +1,4 @@
+{% import "components/operational_callout.html" as operational_callout %}
+<div role="alert" data-storage-configuration-feedback="rejected">
+    {{ operational_callout.render("Configuration Not Queued", configuration_failure_message|default("Review the storage settings and retry.", true), icon="triangle-alert", tone="warning", variant="semantic", compact_message=true) }}
+</div>
