@@ -854,7 +854,9 @@ def _serialize_report(
         'storage_uri_display': storage_location['display'],
         'can_generate_artifact': can_generate_artifact,
         'generate_artifact_label': (
-            f'Regenerate {artifact_format.label}' if report.status == 'ready' else f'Generate {artifact_format.label}'
+            'Generate New Revision' if report.file_path or report.status == 'ready' else (
+                'Retry with Latest Data' if report.status == 'failed' else f'Generate {artifact_format.label}'
+            )
         ),
         'can_archive_report': report.status in ARCHIVABLE_STATUSES
         and report.id not in (active_generation_report_ids or set()),
