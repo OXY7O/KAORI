@@ -126,7 +126,11 @@ def _observed_qualified(value: object, now: datetime | None) -> bool:
 
 
 def plan_inventory_store_binding(
-    receipt: object, *, connection_id: int, facts: dict[str, Any], now: datetime,
+    receipt: object,
+    *,
+    connection_id: int,
+    facts: dict[str, Any],
+    now: datetime,
 ) -> str | None:
     """Bind historical KV document identity to canonical preflight facts.
 
@@ -152,9 +156,11 @@ def plan_inventory_store_binding(
     except ValueError:
         return None
     for receipt_key, fact_key in (
-        ('source_repository', 'repository'), ('source_sha', 'source_sha'),
+        ('source_repository', 'repository'),
+        ('source_sha', 'source_sha'),
         ('host_registry_fingerprint', 'host_registry_fingerprint'),
-        ('pod_cidr', 'pod_cidr'), ('service_cidr', 'service_cidr'),
+        ('pod_cidr', 'pod_cidr'),
+        ('service_cidr', 'service_cidr'),
     ):
         if (
             not isinstance(receipt.get(receipt_key), str)
@@ -166,10 +172,19 @@ def plan_inventory_store_binding(
     identity = {
         'schema': 'kaori.kubespray.plan_inventory_store_binding.v1',
         'connection_id': connection_id,
-        **{key: receipt[key] for key in (
-            'provider_id', 'provider_key', 'provider_origin_sha256', 'cluster_id',
-            'mount', 'version', 'fingerprint', 'ansible_core_version',
-        )},
+        **{
+            key: receipt[key]
+            for key in (
+                'provider_id',
+                'provider_key',
+                'provider_origin_sha256',
+                'cluster_id',
+                'mount',
+                'version',
+                'fingerprint',
+                'ansible_core_version',
+            )
+        },
     }
     return digest(identity)
 
