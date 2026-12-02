@@ -649,6 +649,8 @@ class ReportStorageCandidate(db.Model):
     __tablename__ = 'report_storage_candidates'
     __table_args__ = (db.UniqueConstraint('revision', name='uq_report_storage_candidate_revision'),)
 
+    retained_read_only: Mapped[bool] = mapped_column(db.Boolean, nullable=False, default=False, server_default=db.false())
+
     id: Mapped[int] = mapped_column(primary_key=True)
     revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
     approved_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
