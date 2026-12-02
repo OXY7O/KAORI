@@ -138,7 +138,7 @@ def _snapshot(domain: str, rows: list[Any], targets: dict[str, Any]) -> dict[str
 def stage_initial_artifact_bindings(
     domain: str, *, transition_id: str, expected_epoch: int,
     retained_s3_revision: str | None, actor_id: int, relocation_source: Path | None = None,
-    report_recovery_checksums: dict[str, str] | None = None,
+    development_same_target: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage exact bindings and audit, with no provider writes or implicit commit.
 
@@ -173,11 +173,8 @@ def stage_initial_artifact_bindings(
             raise ValueError('An exact retained S3 generation is required.')
         targets['s3'] = require_verified_committed_generation(domain, retained_s3_revision)
         require_custodied_generation(domain, retained_s3_revision)
-    if report_recovery_checksums is not None and (
-        domain != 'report' or requested != ('s3', retained_s3_revision) or backends - {'s3'}
-        or set(report_recovery_checksums) != {str(row.id) for row in rows}
-    ):
-        raise ValueError('Same-target Report recovery evidence is unqualified.')
+    if development_same_target and (domain != 'report' or requested != ('s3', retained_s3_revision)):
+        raise ValueError('Same-target Report migration is unqualified.')
     before = deepcopy(_snapshot(domain, rows, targets))
     original_bindings = {row.id: deepcopy(row.storage_binding) for row in rows}
     identities = {
@@ -193,10 +190,8 @@ def stage_initial_artifact_bindings(
         counts[backend] = (
             _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source) if backend == 'local'
             else retained._verify_s3_inventory(domain, revision, target, inventory)
-            if report_recovery_checksums is None
-            else retained._verify_s3_inventory(
-                domain, revision, target, inventory, report_recovery_checksums=report_recovery_checksums,
-            )
+            if not development_same_target
+            else retained._verify_s3_inventory(domain, revision, target, inventory, development_same_target=True)
         )
         fingerprints[backend] = retained._fingerprint(domain, revision, digest, inventory)
         for item in inventory:
@@ -239,9 +234,7 @@ def stage_initial_artifact_bindings(
         'estate_fingerprints': fingerprints, 'requested_backend': requested[0],
         'requested_revision': requested[1], 'requested_target_digest': requested_digest,
         'outcome': 'historical_bindings_staged',
-        **({'independent_report_content_proof': hashlib.sha256(
-            repr(sorted(report_recovery_checksums.items())).encode(),
-        ).hexdigest()} if report_recovery_checksums is not None else {}),
+        **({'historical_report_verification': 'same_target_key_size_readback'} if development_same_target else {}),
     }
     feedback = stage_operational_activity(
         user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',

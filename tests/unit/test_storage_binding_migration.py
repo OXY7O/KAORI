@@ -130,34 +130,24 @@ def test_archive_local_checks_all_objects_and_never_deletes(monkeypatch, tmp_pat
             migration._verify_local_inventory('archive', target, [{'objects': objects}])
     assert all((tmp_path / key).is_file() for key in keys)
 
-def test_recovery_checksums_require_exact_historical_scope():
-    from app.reports.storage.recovery import validate_recovery_checksums
-
-    references = [{'id': 1}, {'id': 2}]
-    validate_recovery_checksums(references, {'1': 'a' * 64, '2': 'b' * 64})
-    for invalid in ({'1': 'a' * 64}, {'1': 'a' * 64, '2': 'invalid'},
-                    {'1': 'a' * 64, '2': 'b' * 64, '3': 'c' * 64}):
-        with pytest.raises(ValueError):
-            validate_recovery_checksums(references, invalid)
-
-@pytest.mark.parametrize('matches', [True, False])
-def test_independent_report_recovery_does_not_open_legacy_reader(monkeypatch, matches):
+def test_development_report_apply_reads_same_target_without_legacy(monkeypatch):
     from contextlib import nullcontext
 
     from app.artifact_storage import retained_readers as retained
 
     target = SimpleNamespace(approved_target_digest='b' * 64)
     monkeypatch.setattr('app.artifact_storage.runtime_lock.require_exclusive_runtime_lock', Mock())
+    monkeypatch.setattr('app.artifact_storage.runtime_lock.development_report_storage', lambda: True)
     monkeypatch.setattr(retained, 'qualification_digest', Mock(return_value='b' * 64))
     monkeypatch.setattr(retained, '_candidate_reader', Mock(return_value=nullcontext(Mock())))
     legacy = Mock(side_effect=AssertionError('legacy credential source must not be resolved'))
     monkeypatch.setattr(retained, '_legacy_report_reader', legacy)
-    monkeypatch.setattr(retained, '_read_digest', Mock(return_value=('a' if matches else 'c') * 64))
+    read = Mock(return_value='a' * 64)
+    monkeypatch.setattr(retained, '_read_digest', read)
     inventory = [{'id': 1, 'key': 'reports/one.pdf', 'size': 10}]
-    kwargs = {'report_recovery_checksums': {'1': 'a' * 64}}
-    if matches:
-        assert retained._verify_s3_inventory('report', 'd' * 32, target, inventory, **kwargs) == 1
-    else:
-        with pytest.raises(ValueError):
-            retained._verify_s3_inventory('report', 'd' * 32, target, inventory, **kwargs)
+    assert retained._verify_s3_inventory('report', 'd' * 32, target, inventory, development_same_target=True) == 1
+    read.assert_called_once()
     legacy.assert_not_called()
+    read.side_effect = ValueError('size differs')
+    with pytest.raises(ValueError):
+        retained._verify_s3_inventory('report', 'd' * 32, target, inventory, development_same_target=True)

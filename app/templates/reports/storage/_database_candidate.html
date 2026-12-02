@@ -33,7 +33,7 @@
     {% if posture.state == 'local_estate_only' %}
         {{ operational_callout.render("Initial Activation Preflight", "No retained S3 or unclassified references. Local artifacts remain on Local storage. Activation and recovery approval are still required.", icon="shield-check", tone="info") }}
     {% elif posture.state == 'historical_review_required' %}
-        {{ operational_callout.render("Historical Reference Review Required", posture.s3_reports ~ " retained S3 and " ~ posture.unclassified_reports ~ " unclassified references require destination or recovery evidence before activation. For the existing S3 target, save and verify an independent encrypted credential pair to open recovery.", icon="triangle-alert", tone="warning") }}
+        {{ operational_callout.render("Historical Reference Review Required", posture.s3_reports ~ " retained S3 and " ~ posture.unclassified_reports ~ " unclassified references require destination or recovery evidence before activation. Save and verify the existing S3 target, then Apply Configuration. The worker checks retained references automatically.", icon="triangle-alert", tone="warning") }}
     {% elif posture.state == 'transition_review_required' %}
         {{ operational_callout.render("Storage Transition Review Required", "The active backend is not Local. Credential replacement or destination changes require separate admission.", icon="triangle-alert", tone="warning") }}
     {% else %}

@@ -445,7 +445,7 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
         db.session.rollback()
         logger.warning('Report same-target recovery did not complete; inspect committed authority before retry.')
         lifecycle.fail(
-            'Recovery not completed. Review active jobs, exact revision and independent historical checksums.',
+            'Apply failed. Review the verified revision, existing artifact access and worker logs.',
             error_code='report_storage_recovery_failed',
         )
         raise ReportStorageVerificationIncomplete('Report storage recovery did not complete.') from None

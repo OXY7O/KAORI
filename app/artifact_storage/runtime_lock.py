@@ -201,6 +201,15 @@ def runtime_status_selection(domain: str) -> RuntimeSelection | None:
         return read_runtime_status(connection, domain)
 
 
+def development_report_storage() -> bool:
+    """Use the UI-owned Report path in the PostgreSQL development runtime."""
+    return (
+        current_app.config.get('APP_ENV') == 'development'
+        and 'sqlalchemy' in current_app.extensions
+        and db.engine.dialect.name == 'postgresql'
+    )
+
+
 def require_legacy_adapter_allowed(domain: str) -> None:
     """Prevent URI-only/config-only adapters from resolving a committed target.
 

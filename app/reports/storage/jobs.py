@@ -166,11 +166,11 @@ def enqueue_report_storage_candidate_verification(
     )
 
 def enqueue_report_storage_recovery(
-    *, revision: str, epoch: int, checksums: dict[str, str],
+    *, revision: str, epoch: int,
     requested_by_user_id: int, auth_generation: int,
 ) -> RegisteredJobDispatchResult:
     """Canonical worker handoff contains only revision and non-secret evidence."""
-    payload = {'revision': revision, 'epoch': epoch, 'checksums': checksums, 'auth_generation': auth_generation}
+    payload = {'revision': revision, 'epoch': epoch, 'auth_generation': auth_generation}
     job, created = enqueue_canonical_job(
         task=recover_report_storage_task, task_kwargs={},
         job_type='report_storage', operation='recover_same_target',

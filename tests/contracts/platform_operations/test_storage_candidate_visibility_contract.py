@@ -250,6 +250,6 @@ def test_report_recovery_form_respects_verified_authority(editable, active_job, 
         candidate_configuration_committed=committed, csrf_token=lambda: 'synthetic-csrf',
     )
     assert ('action="/recover"' in html) is (editable and not active_job and not committed)
-    assert ('name="sha256_3"' in html) is (editable and not active_job and not committed)
-    assert ('Refresh Recovery' in html) is active_job
+    assert 'name="sha256_3"' not in html
+    assert ('Refresh Apply' in html) is active_job
     assert ('Committed Storage' in html) is committed

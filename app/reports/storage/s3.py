@@ -6,6 +6,7 @@ from pathlib import Path
 from flask import current_app
 
 from app.artifact_storage.base import StoredArtifact
+from app.artifact_storage.runtime_lock import development_report_storage
 from app.artifact_storage.s3 import S3ArtifactStorage, normalize_optional_string, normalize_s3_prefix
 from app.artifact_storage.service import parse_bool_config, resolve_app_path
 from app.reports.storage.openbao_credentials import credential_source, resolve_runtime_credentials
@@ -81,6 +82,8 @@ def build_s3_download_cache_path(
 
 
 def build_s3_report_storage() -> S3ReportStorage:
+    if development_report_storage():
+        raise RuntimeError('Configure and apply Report S3 credentials in KAORI before accessing historical S3 artifacts.')
     source = credential_source()
     if source == 'database':
         from app.artifact_storage.database_cutover import resolve_database_pair

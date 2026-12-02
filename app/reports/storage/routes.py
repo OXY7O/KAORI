@@ -277,6 +277,10 @@ def save_database_storage_candidate() -> ResponseReturnValue:
             raise ValueError('Invalid candidate input.')
         adopting = submitted == adoption_fields
         if adopting:
+            from app.artifact_storage.runtime_lock import development_report_storage
+
+            if development_report_storage():
+                raise ValueError('Enter the S3 credential pair directly in development.')
             if request.form['adopt_existing'] != 'true' or request.form['revision'] != '':
                 raise ValueError('Legacy adoption requires an empty candidate.')
             revision = save_candidate(legacy_adoption_values('report'))
@@ -391,51 +395,45 @@ def save_report_domain_policy() -> ResponseReturnValue:
 @limiter.limit('5 per minute', methods=['POST'])
 def apply_database_storage_recovery() -> ResponseReturnValue:
     """Queue explicit first same-target recovery; never publish credentials."""
-    from app.reports.storage.recovery import recovery_presentation, validate_recovery_checksums
+    from app.reports.storage.recovery import recovery_presentation
 
     try:
         actor = _candidate_actor()
         revision = request.form['revision']
         posture = recovery_presentation(revision)
-        if not posture or posture.get('job_active') or request.form.get('confirm_same_target') != 'true':
-            raise ValueError('Same-target recovery is not available.')
-        checksums = {
-            str(item['id']): request.form[f"sha256_{item['id']}"]
-            for item in posture['references']
-        }
-        fields = {'csrf_token', 'current_password', 'revision', 'epoch', 'confirm_same_target',
-                  *(f'sha256_{key}' for key in checksums)}
+        if not posture or posture.get('job_active'):
+            raise ValueError('Storage apply is not available.')
+        fields = {'csrf_token', 'current_password', 'revision', 'epoch'}
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid recovery input.')
         if request.form['epoch'] != str(posture['epoch']):
             raise ValueError('Recovery authority changed.')
-        validate_recovery_checksums(posture['references'], checksums)
         actor_id, generation = actor.id, actor.auth_session_version
         epoch = int(posture['epoch'])
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
-            title='Report Storage Recovery Requested',
-            message='Explicit same-target encrypted credential recovery requested.',
-            metadata={'revision': revision, 'epoch': epoch, 'reference_count': len(checksums)},
+            title='Report Storage Apply Requested',
+            message='Verified encrypted S3 configuration selected for activation.',
+            metadata={'revision': revision, 'epoch': epoch, 'reference_count': len(posture['references'])},
         )
         db.session.commit()
         outcome = enqueue_report_storage_recovery(
-            revision=revision, epoch=epoch, checksums=checksums,
+            revision=revision, epoch=epoch,
             requested_by_user_id=actor_id, auth_generation=generation,
         )
     except Exception:
         db.session.rollback()
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_storage_transition', status='error',
-            title='Report Storage Recovery Not Queued',
-            message='Review the saved revision, retained evidence and authorization before retrying.',
+            title='Report Storage Apply Not Queued',
+            message='Review the saved revision and authorization before retrying.',
             metadata={'outcome': 'recovery_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
         )
     else:
         record_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
-            title='Report Storage Recovery Queued',
-            message='The worker will qualify the historical estate and exact target before selecting the revision.',
+            title='Report Storage Apply Queued',
+            message='The worker will apply the verified configuration and retain existing artifact references.',
             metadata={'job_execution_id': outcome.job.id if outcome.job else None,
                       'feedback_delivery': 'toast'}, queue_feedback=True,
         )
