@@ -88,17 +88,18 @@ def test_all_focused_analytics_routes_have_contextual_guides_and_workspace_count
         controls, overview, workspace = (read(ROOT / domain / p) for p in locations)
         for source in (controls, overview, workspace):
             environment.parse(source)
-        for source in (controls, overview):
-            assert 'components/info_tip.html' in source, domain
-            assert 'info_tip.render(' in source, domain
-            assert "variant='guide'" in source, domain
+        assert 'components/info_tip.html' in controls, domain
+        assert "variant='guide'" in controls, domain
         if domain != 'alerts':
-            assert 'title_accessory=table_label.metadata_label(' in controls
-        if domain not in {'alerts', 'top_consumers'}:
-            assert 'title_accessory=table_label.metadata_label(' in overview
+            assert 'title_accessory=info_tip.render(' in controls
+        else:
+            assert "table_label.metadata_label('Source Readiness', size='compact')" not in controls
+        assert 'info_tip.render(' not in overview, domain
+        assert 'table_label.metadata_label(' in overview, domain
         assert 'title_accessory=table_label.metadata_label(' in workspace
         assert "~ ' Views'" in workspace
-        assert re.search(r"title_accessory=table_label\.metadata_label\([^\n]+\) ~ info_tip\.render\(", workspace)
+        assert not re.search(r"title_accessory=table_label\.metadata_label\([^\n]+\) ~ info_tip\.render\(", workspace)
+        assert '-workspace-guide' not in workspace, domain
 
     for domain, parts in CONTENT.items():
         for name in parts:
@@ -178,9 +179,8 @@ def test_focused_title_result_labels_precede_guides() -> None:
         assert group.rstrip().endswith('}}'), relative
 
 
-def test_every_focused_guide_has_a_label_in_the_same_title_group() -> None:
-    paths = {ROOT / domain / name for domain, names in FOCUS.items() for name in names}
-    paths.update(ROOT / domain / 'partials' / name for domain, names in CONTENT.items() for name in names)
+def test_inner_analysis_guides_have_a_label_in_the_same_title_group() -> None:
+    paths = {ROOT / domain / 'partials' / name for domain, names in CONTENT.items() for name in names}
     paths.add(ROOT / 'components/_ranked_evidence_panel.html')
     checked = 0
     for path in sorted(paths):
@@ -199,7 +199,7 @@ def test_every_focused_guide_has_a_label_in_the_same_title_group() -> None:
                 assert re.search(r'table_label\.(?:metadata_label|status_label|status_indicator_label)\(', group), path
                 assert group.index('table_label.') < group.index('info_tip.render('), path
                 assert re.search(r"variant='guide'\)\s*\}\}\s*$", group), path
-    assert checked == 58
+    assert checked == 37
 
 
 def test_utilization_labels_count_the_rendered_resource_rows() -> None:
