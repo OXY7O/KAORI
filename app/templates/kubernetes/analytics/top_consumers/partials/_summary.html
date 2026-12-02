@@ -14,6 +14,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h2 class="text-base font-semibold text-content-primary">Top Consumer Snapshot</h2>
+                    {{ table_label.metadata_label('Ranked Evidence', size='compact') }}
                     {{ info_tip.render('kubernetes-analytics-top_consumers-summary-guide',
                                         'Top Consumer Snapshot Guide',
                                         'Committed rankings show top contributions, not incident causation; compare scope and resource denominators.',

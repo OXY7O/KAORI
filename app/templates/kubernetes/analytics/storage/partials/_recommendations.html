@@ -10,6 +10,7 @@
             <div>
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-semibold text-content-primary">Storage Recommendations</h3>
+                    {{ table_label.metadata_label('Evidence-Based', size='compact') }}
                     {{ info_tip.render('kubernetes-analytics-storage-recommendations-guide',
                                         'Storage Recommendations Guide',
                                         'Use evidence and Namespace ownership to plan expansion, reclamation, and storage recovery explicitly.',

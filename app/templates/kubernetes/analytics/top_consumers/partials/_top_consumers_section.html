@@ -40,6 +40,7 @@
                         <p class="text-xs font-semibold uppercase tracking-wide text-kaori-primary">Resource Footprint</p>
                         <div class="flex flex-wrap items-center gap-2">
                             <h3 class="mt-1 text-base font-semibold text-content-primary">Find the consumers that matter</h3>
+                            {{ table_label.metadata_label('Consumer Rankings', size='compact') }}
                             {{ info_tip.render('kubernetes-analytics-top_consumers-rankings-guide',
                                                         'Find the consumers that matter Guide',
                                                         'Resource lenses are independent; compare ranked CPU, memory, pod, and PVC demand with the correct units.',
@@ -181,6 +182,7 @@
                         <div class="min-w-0">
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="text-base font-semibold text-content-primary">Consumer Recommendations</h2>
+                                {{ table_label.metadata_label('Evidence-Based', size='compact') }}
                                 {{ info_tip.render('kubernetes-analytics-top_consumers-recommendations-guide',
                                                                 'Consumer Recommendations Guide',
                                                                 'Validate sustained demand, workload ownership, and resource configuration before resizing consumers.',
