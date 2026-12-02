@@ -69,7 +69,8 @@ def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, An
             JobExecution.job_type == 'report_storage', JobExecution.operation == 'recover_same_target',
             JobExecution.scope_key == 's3-recovery',
         ).order_by(JobExecution.created_at.desc()).limit(20)).all()
-        job = next((item for item in jobs if (item.payload_json or {}).get('epoch') == selected.epoch), None)
+        job = next((item for item in jobs if 'reconnect_report_id' not in (item.payload_json or {})
+                    and (item.payload_json or {}).get('epoch') == selected.epoch), None)
         return {
             'epoch': selected.epoch, 'references': references,
             'historical_handling': historical_presentation(selected) if selected.source == 'committed' else {},
