@@ -181,7 +181,9 @@ def _current_plan(
         raise _deny()
     summary = job.result_summary_json
     if (
-        summary.get('plan_fingerprint') != expected_fingerprint
+        type(summary.get('connection_id')) is not int
+        or summary['connection_id'] != connection_id
+        or summary.get('plan_fingerprint') != expected_fingerprint
         or summary.get('host_registry_fingerprint') != registry.inventory_fingerprint
         or summary.get('mutation_authorized') is not False
         or summary.get('execution_status') != 'blocked'
@@ -193,7 +195,7 @@ def _current_plan(
         or re.fullmatch(r'sha256:[a-f0-9]{64}', summary['execution_environment_digest']) is None
         or any(
             not isinstance(summary.get(field), str) or _HEX.fullmatch(summary[field]) is None
-            for field in ('inventory_fingerprint', 'host_access_fingerprint')
+            for field in ('inventory_fingerprint', 'host_access_fingerprint', 'inventory_store_binding')
         )
     ):
         raise _deny()
@@ -215,6 +217,10 @@ def _approval_record(
         or not _actor(checker_id)
         or maker == checker_id
         or not _valid_window(window, now=now, plan_expiry=expiry)
+        or type(summary.get('connection_id')) is not int
+        or summary['connection_id'] != job.integration_instance_id
+        or not isinstance(summary.get('inventory_store_binding'), str)
+        or _HEX.fullmatch(summary['inventory_store_binding']) is None
     ):
         raise _deny()
     return {
@@ -224,6 +230,7 @@ def _approval_record(
         'plan_job_public_id': job.public_id,
         'plan_fingerprint': summary['plan_fingerprint'],
         'inventory_fingerprint': summary['inventory_fingerprint'],
+        'inventory_store_binding': summary['inventory_store_binding'],
         'host_registry_fingerprint': summary['host_registry_fingerprint'],
         'host_access_fingerprint': summary['host_access_fingerprint'],
         'source_sha': summary['source_sha'],
