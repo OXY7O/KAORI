@@ -3,6 +3,9 @@
         <legend class="px-1 text-xs font-semibold text-content-primary">Historical Artifact Handling</legend>
         <p class="text-xs text-content-secondary">{{ historical.count }} report(s) at the previous S3 destination: {{ historical.bucket }} / {{ historical.prefix }}</p>
         <p class="text-xs text-content-muted break-all">{{ historical.endpoint_url }}</p>
+        {% if historical.revision %}
+            <p class="text-xs text-content-muted">Scope: current S3 revision only. Other retained destinations remain unchanged.</p>
+        {% endif %}
         <input type="hidden" name="historical_scope" value="{{ historical.scope }}">
         <label class="flex items-start gap-2 rounded-lg border border-outline-subtle p-2">
             <input type="radio" name="historical_handling" value="retain" checked>
