@@ -424,6 +424,10 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
                 'Storage endpoint is outside approved outbound origins.': 'The endpoint is not an approved outbound origin.',
                 'Storage outbound trust material differs.': 'The approved TLS trust material does not match.',
                 'Storage outbound authority changed.': 'Outbound storage policy changed. Retry after review.',
+                'Upload the approved CA certificate for this destination.': 'Upload the approved CA certificate for this destination.',
+                'Custom CA file is only allowed with Custom CA Trust.': 'Select Custom CA Trust before uploading a certificate.',
+                'Uploaded CA certificate differs from approved endpoint trust.': 'The uploaded CA differs from the approved endpoint certificate bundle.',
+                'Invalid storage CA file.': 'Choose one nonempty public PEM certificate file (maximum 1 MiB).',
                 'Choose a valid storage TLS trust mode.': 'Choose System CA Trust or Custom CA Trust.',
                 'Storage TLS trust mode differs from approved endpoint trust.': 'The selected TLS trust mode differs from approved endpoint trust. Review the endpoint policy.',
                 'Storage CA bundle is unqualified.': 'The deployment CA bundle is invalid.',
@@ -467,6 +471,22 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
     }.get(stage, 'The configuration request could not be completed.')
 
 
+def _submitted_storage_ca() -> bytes | None:
+    """Read one bounded public CA file; never trust its filename or store it separately."""
+    if set(request.files) - {'ca_file'} or len(request.files.getlist('ca_file')) > 1:
+        raise ValueError('Invalid storage CA file.')
+    upload = request.files.get('ca_file')
+    if upload is None:
+        return None
+    limit = 1024 * 1024
+    content = upload.stream.read(limit + 1)
+    if not upload.filename and not content:
+        return None
+    if not upload.filename or not content or len(content) > limit:
+        raise ValueError('Invalid storage CA file.')
+    return content
+
+
 def _configure_development_s3() -> ResponseReturnValue:
     """Save an encrypted candidate and queue its verification and activation in one action."""
     session.pop('report_storage_configuration_failure', None)
@@ -492,6 +512,8 @@ def _configure_development_s3() -> ResponseReturnValue:
             raise ValueError('Invalid S3 configuration.')
         stage = 'historical_acknowledgement'
         validate_historical_acknowledgement(request.form)
+        stage = 'candidate_target'
+        uploaded_ca = _submitted_storage_ca()
         stage = 'selection'
         selection = runtime_status_selection('report')
         if selection is None or selection.source not in {'legacy', 'committed'}:
@@ -501,7 +523,10 @@ def _configure_development_s3() -> ResponseReturnValue:
         db.session.flush()
         stage = 'candidate_target'
         decision = parse_historical_choice(request.form, selection, target_backend='s3', target_revision=revision)
-        stage_candidate_target('report', revision, trust_mode=request.form['trust_mode'])
+        stage_candidate_target(
+            'report', revision, trust_mode=request.form['trust_mode'],
+            uploaded_ca=uploaded_ca, require_custom_ca_file=True,
+        )
         from app.reports.storage.legacy_reader import stage_original_reader
         if decision['mode'] == 'retain':
             retained_reader_revision = stage_original_reader(
