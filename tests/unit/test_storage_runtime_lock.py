@@ -201,8 +201,17 @@ def test_canonical_storage_dispatch_uses_shared_domain_ownership(postgres, job_t
 
 def test_canonical_dispatch_denied_while_storage_fenced(postgres):
     _, connection = postgres
-    runtime_lock.require_runtime_open.side_effect = RuntimeError('Transition pending')
-    with pytest.raises(RuntimeError, match='Transition pending'):
+    runtime_lock.require_runtime_open.side_effect = runtime_lock.StorageRuntimeFenced('Transition pending')
+    with pytest.raises(runtime_lock.StorageJobDispatchDeferred, match='dispatch deferred'):
         with runtime_lock.storage_job_dispatch_guard('report_generation', 'cluster'):
             pytest.fail('Fenced producer entered')
     assert connection.execute.call_count == 2
+
+
+def test_dispatch_uncertain_unlock_is_not_classified_as_deferred(postgres):
+    _, connection = postgres
+    connection.execute.return_value.scalar.side_effect = [True, False]
+    with pytest.raises(runtime_lock.StorageRuntimeBusy, match='ownership was lost'):
+        with runtime_lock.storage_job_dispatch_guard('report_generation', 'cluster'):
+            pass
+    connection.invalidate.assert_called_once()
