@@ -2,12 +2,14 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
+from shutil import disk_usage
+from typing import Any
 from uuid import uuid4
 
 from flask import current_app
 
 from app.artifact_storage.artifact_binding import build_artifact_binding
-from app.artifact_storage.binding_migration import _registry_rows
+from app.artifact_storage.binding_migration import _read_local_digest, _registry_rows
 from app.artifact_storage.local_profile import (
     CommittedLocalStorage, _canonical_root, _roots_overlap, _verify_local, local_profile_digest,
 )
@@ -50,6 +52,59 @@ def prepare_local_directory(value: str) -> Path:
     return _canonical_root(root)
 
 
+class ReportLocalRelocationError(ValueError):
+    """Bounded, non-secret preflight failure for the Report configuration job."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+def _preflight_local_relocation(
+    source: CommittedLocalStorage, target: CommittedLocalStorage, inventory: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Qualify every registered source and destination before any artifact copy.
+
+    Matching destination copies can be reused. Free space is a preflight
+    estimate, not a reservation; the actual copy and commit remain guarded.
+    """
+    if not inventory:
+        return {}
+    if source.root_dir.samefile(target.root_dir):
+        raise ReportLocalRelocationError('report_local_relocation_conflict')
+    digests: dict[str, str] = {}
+    required = 0
+    target_device = target.root_dir.stat().st_dev
+    for item in inventory:
+        key, size = item['key'], item['size']
+        try:
+            original = source.build_download_path(key)
+            digest = _read_local_digest(source, key, size)
+        except (OSError, ValueError) as exc:
+            raise ReportLocalRelocationError('report_local_relocation_source') from exc
+        if key in digests or target.root_dir in original.parents:
+            raise ReportLocalRelocationError('report_local_relocation_conflict')
+        try:
+            destination = target.build_download_path(key)
+            parent = destination.parent
+            while not parent.exists():
+                parent = parent.parent
+            if not parent.is_dir() or parent.stat().st_dev != target_device:
+                raise ValueError('Destination filesystem differs.')
+            if destination.exists():
+                if (destination.stat().st_nlink != 1 or original.samefile(destination)
+                        or _read_local_digest(target, key, size) != digest):
+                    raise ValueError('Destination content differs.')
+            else:
+                required += size
+        except (OSError, ValueError) as exc:
+            raise ReportLocalRelocationError('report_local_relocation_conflict') from exc
+        digests[key] = digest
+    if required > disk_usage(target.root_dir).free:
+        raise ReportLocalRelocationError('report_local_relocation_capacity')
+    return digests
+
+
 def stage_development_local_path(value: str, *, actor_id: int, committed: bool) -> StorageLocalProfile:
     """Verify and persist a Local root; keep existing registered files readable."""
     require_exclusive_runtime_lock('report')
@@ -61,11 +116,12 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
     _verify_local(root)
     rows = _registry_rows('report')
     inventory = _report_inventory('', 'local', rows=rows)
+    previous_revision = profile.revision if profile is not None else None
     if old_root != root:
+        source, target = CommittedLocalStorage(old_root), CommittedLocalStorage(root)
+        digests = _preflight_local_relocation(source, target, inventory)
         for item in inventory:
-            _copy_verified_object(
-                CommittedLocalStorage(old_root), CommittedLocalStorage(root), item['key'], item['size'], None,
-            )
+            _copy_verified_object(source, target, item['key'], item['size'], digests[item['key']])
     revision = profile.revision if profile is not None and old_root == root else uuid4().hex
     digest = local_profile_digest('report', revision, root)
     if profile is None:
@@ -88,6 +144,8 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
         user_id=actor_id, event_type='report_storage_local_qualification', status='success',
         title='Report Local Storage Verified',
         message='The configured directory passed write, read and cleanup verification.',
-        metadata={'revision': revision, 'reference_count': len(inventory)},
+        metadata={'revision': revision, 'previous_revision': previous_revision,
+                  'reference_count': len(inventory), 'relocated': old_root != root,
+                  'qualified_bytes': sum(item['size'] for item in inventory)},
     )
     return profile
