@@ -386,3 +386,30 @@ def test_report_storage_modal_waits_for_actual_worker_outcome():
     assert 'Verifying Storage' in html
     assert 'Verify &amp; Save' not in html
     assert 'name="local_path"' not in html
+
+@pytest.mark.parametrize(('stage', 'exception', 'expected'), [
+    ('authorization', ValueError, 'session'),
+    ('input', ValueError, 'settings'),
+    ('selection', ValueError, 'Refresh'),
+    ('audit', RuntimeError, 'PostgreSQL'),
+    ('dispatch', RuntimeError, 'dispatcher'),
+    ('dispatch', type('JobWorkerUnavailable', (RuntimeError,), {}), 'maintenance worker'),
+    ('dispatch', type('JobQuotaExceeded', (RuntimeError,), {}), 'active job limit'),
+    ('dispatch', type('StorageJobDispatchDeferred', (RuntimeError,), {}), 'Storage is busy'),
+])
+def test_report_configuration_submission_failure_is_actionable_and_redacted(stage, exception, expected):
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
+                  and node.name == '_configuration_submit_failure')
+    logger = Mock()
+    classes = {name: type(name, (RuntimeError,), {}) for name in (
+        'JobWorkerUnavailable', 'JobQuotaExceeded', 'StorageJobDispatchDeferred',
+    )}
+    if exception.__name__ in classes:
+        classes[exception.__name__] = exception
+    namespace = {'logger': logger, **classes}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
+    result = namespace['_configuration_submit_failure'](stage, exception('synthetic-private-value'))
+    assert expected in result
+    assert 'synthetic-private-value' not in result
+    assert 'synthetic-private-value' not in repr(logger.warning.call_args)
