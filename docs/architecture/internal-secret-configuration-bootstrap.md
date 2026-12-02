@@ -1230,10 +1230,10 @@ proof for both domains, drains and commits independent Local profiles,
 then exercises committed Local → S3 → rollback to Local, retained
 Report/Archive content and manifest checksum verification, fresh worker
 processes without any domain ENV, and committed Report defaults.
-The Report artifact probe uses the exact registry-bound writer, not a
-full application report rendering job. This mode uses mapped fixture
-schema, not a production Alembic migration or independent offline Archive
-restore; those remain separately required. The older legacy adapter and
+The initial Report artifact probe used the exact registry-bound writer.
+The extended fixture below replaces it with canonical inventory CSV
+generation and adds independent offline Archive object recovery. Mapped
+fixture schema is not a production Alembic migration. The older legacy adapter and
 PostgreSQL restore mode remains available without the switch. A missing
 marker or cleanup failure denies fixture qualification.
 
@@ -1254,7 +1254,7 @@ exact selector revision/epoch for each domain, historical Report content,
 and canonical Archive verification of retained data, manifest and
 supplements. The outer runner rejects missing Local/S3 convergence markers.
 These are source-level qualification requirements, not executed evidence;
-offline Archive recovery, full Report generation, native admission and ENV
+the independently executed offline recovery, native admission and ENV
 retirement remain independent gates.
 
 The committed runner also requires a trusted, locally available MinIO Client
@@ -1284,3 +1284,19 @@ contract. Committed Report readiness uses the code-owned 120-second freshness
 bound and 600-second Redis TTL regardless of legacy overrides; legacy readiness
 retains its existing configurable bounds. These changes do not retire scheduler
 routing, policy migration fallbacks, or deployment ENV ahead of qualification.
+
+#### Canonical generated Report lifecycle qualification (#5821)
+
+The committed fixture now seeds two isolated Kubernetes cluster identities
+and exact committed inventory generations in PostgreSQL. It dispatches a
+real Nodes Inventory CSV job through the existing Reports worker, after
+canonical active readiness verification, at the initial Local, active S3
+and rolled-back Local boundaries. The canonical download service must return
+a ready, registry-bound artifact with exactly the selected current-generation
+node and no stale or other-cluster data. The generated binary then enters
+the existing Archive retention engine, and independent maintenance and
+Reports workers re-verify every retained Report and Archive. The additional
+`CANONICAL_REPORT_GENERATION_DOWNLOAD` marker is mandatory; source-only
+changes do not assert that it passed. PDF/XLSX and broader report families,
+native migration/startup and operator Apply/Rollback still require their
+separate acceptance evidence.
