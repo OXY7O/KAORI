@@ -66,8 +66,8 @@
                             <i data-lucide="refresh-cw" class="h-4 w-4"></i>
                         </span>
                         <div class="min-w-0">
-                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Regeneration In Progress</h2>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">The verified artifact remains available while the latest regeneration attempt is running.</p>
+                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Generation In Progress</h2>
+                            <p class="mt-1 text-xs leading-5 text-content-secondary">The verified artifact remains available while the latest generation attempt is running.</p>
                         </div>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
@@ -87,7 +87,7 @@
                             <i data-lucide="shield-check" class="h-4 w-4"></i>
                         </span>
                         <div class="min-w-0">
-                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Latest Regeneration Failed</h2>
+                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Latest Generation Failed</h2>
                             <p class="mt-1 text-xs leading-5 text-content-secondary">The latest attempt failed, but the previously verified artifact is still available for download.</p>
                         </div>
                     </div>
@@ -179,7 +179,7 @@
                     </span>
                     <div>
                         <h2 class="text-sm font-semibold leading-5 text-status-critical-text">Generated Artifact Missing</h2>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">The report is Ready, but its referenced artifact could not be found. Regenerate the artifact or review report storage.</p>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary">The report is Ready, but its referenced artifact could not be found. Review original storage access. Generating a new revision does not recover the missing artifact.</p>
                     </div>
                 </div>
             </section>
@@ -287,7 +287,7 @@
                             </span>
                             <div class="min-w-0">
                                 <p class="text-xs font-semibold text-content-primary">Governed Evidence Scope</p>
-                                <p class="mt-1 text-xs leading-5 text-content-muted">Regeneration creates a new publication revision with the same scope and period selection. Earlier artifacts remain separate.</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">Generate New Revision uses the same scope and period selection with a new evidence request. It does not reproduce the original data. Earlier artifacts remain separate.</p>
                             </div>
                         </div>
                     </div>
@@ -498,7 +498,7 @@
                                         class="{{ primary_action_classes if not payload.report.can_download_artifact and not payload.report.can_restore_report else table_ui.action_classes() }}"
                                         {% if not payload.report.can_download_artifact and not payload.report.can_restore_report %}data-generated-detail-primary-action="regenerate"{% endif %}>
                                     <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
-                                    <span data-operation-submit-label>{{ 'Regenerate' if payload.report.can_download_artifact else payload.report.generate_artifact_label }}</span>
+                                    <span data-operation-submit-label>{{ payload.report.generate_artifact_label }}</span>
                                 </button>
                             </form>
                         {% endif %}
@@ -615,7 +615,7 @@
                                           aria-hidden="true"><i data-lucide="split" class="h-4 w-4"></i></span>
                                     <div>
                                         <p class="text-xs font-semibold text-content-primary">Artifact and Attempt Are Independent</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-muted">Artifact availability is evaluated independently from the latest generation attempt. A failed regeneration does not invalidate a previously verified retained artifact.</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-muted">Artifact availability is evaluated independently from the latest generation attempt. A failed new revision does not invalidate a previously verified retained artifact.</p>
                                     </div>
                                 </div>
                             {% endif %}
@@ -640,7 +640,7 @@
                             <div>
                                 <h3 id="generated-detail-definition-title"
                                     class="text-sm font-semibold leading-5 text-content-primary">Persisted Report Definition</h3>
-                                <p class="mt-1 text-xs leading-5 text-content-muted">Content selection and governed evidence scope reused by regeneration.</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">Content selection and governed evidence scope reused by new revisions.</p>
                             </div>
                             {{ table_label.metadata_label(payload.report.sections_count ~ ' Sections', 'list-checks') }}
                         </div>
@@ -677,7 +677,7 @@
                                      data-generated-definition-scope-section="true">
                                 <div class="px-4 pt-4 sm:px-5">
                                     <p class="text-xs font-semibold text-content-primary">Evidence Scope</p>
-                                    <p class="mt-1 text-xs leading-5 text-content-muted">Persisted runtime boundary reused for regeneration.</p>
+                                    <p class="mt-1 text-xs leading-5 text-content-muted">Persisted scope reused for new revisions.</p>
                                 </div>
                                 <dl class="mt-3 grid gap-px bg-outline-subtle sm:grid-cols-2 xl:grid-cols-4"
                                     data-generated-definition-scope="true">
@@ -716,7 +716,7 @@
                                     </span>
                                     <div class="min-w-0">
                                         <p class="text-xs font-semibold text-content-primary">Governed Evidence Scope</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-muted">Regeneration reuses the persisted scope and does not silently broaden the infrastructure asset, secondary scope, period, or selected sections.</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-muted">A new revision reuses the persisted scope, period selection and sections, but requests a new evidence window. Download or Restore Historical Access retrieves the original artifact instead.</p>
                                     </div>
                                 </div>
                             </section>
