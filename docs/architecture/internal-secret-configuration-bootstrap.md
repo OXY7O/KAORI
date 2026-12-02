@@ -1301,3 +1301,19 @@ Reports workers re-verify every retained Report and Archive. The additional
 changes do not assert that it passed. PDF/XLSX and broader report families,
 native migration/startup and operator Apply/Rollback still require their
 separate acceptance evidence.
+
+#### Cross-process drain and recovery matrix (#5821)
+
+The existing disposable qualification dispatches Generated Report archival
+through the canonical Maintenance Worker and requires terminal JobExecution
+success, retained checksums, and exact worker PID identity. Before the forward
+S3 transition, a separate fixture worker must demonstrate shared/shared
+admission and shared/exclusive contention for each domain. After preparation,
+wrong token and stale epoch are denied, an intentionally injected Archive
+failure and interrupted Report drain deny worker operations, and explicit
+recovery requalifies the exact prior Local target. Old transition tokens and
+old-epoch Report readiness cannot admit the recovered runtime; all retained
+bytes and Archive checksums must remain available. The three new markers are
+mandatory. These are disposable fault-injection and concurrency requirements,
+not permission to activate an existing installation or a claim of executed
+runtime evidence.
