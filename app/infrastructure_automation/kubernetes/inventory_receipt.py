@@ -7,9 +7,11 @@ readback receipt. No provider request, token hydration, SSH or execution.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.orm import defer, joinedload
 
@@ -57,6 +59,7 @@ def _provider_origin(provider: IntegrationInstance, receipt: dict[str, Any]) -> 
         row = (
             OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id))
             .filter_by(integration_instance_id=provider.id)
+            .populate_existing()
             .one_or_none()
         )
         if row is None or row.cluster_id != receipt.get('cluster_id'):
@@ -66,6 +69,7 @@ def _provider_origin(provider: IntegrationInstance, receipt: dict[str, Any]) -> 
         row = (
             VaultInstance.query.options(defer(VaultInstance.secret_id))
             .filter_by(integration_instance_id=provider.id)
+            .populate_existing()
             .one_or_none()
         )
         if row is None or not row.verify_ssl or row.namespace or receipt.get('mount') not in (row.kv2_mounts or ()):
@@ -119,6 +123,55 @@ def _observed_qualified(value: object, now: datetime | None) -> bool:
         return False
     timestamp = now if now is not None else datetime.now(UTC)
     return observed.tzinfo is not None and timestamp.tzinfo is not None and observed <= timestamp
+
+
+def plan_inventory_store_binding(
+    receipt: object, *, connection_id: int, facts: dict[str, Any], now: datetime,
+) -> str | None:
+    """Bind historical KV document identity to canonical preflight facts.
+
+    The committed preflight caller must independently rederive and validate
+    the current inventory document and provider record. No live lease or
+    execution authorization follows from this sanitized Plan identity.
+    """
+    if (
+        not isinstance(receipt, dict)
+        or not _qualified_receipt_shape(receipt, connection_id)
+        or receipt.get('ansible_inventory_parser') != 'verified'
+        or not _observed_qualified(receipt.get('observed_at'), now)
+        or not isinstance(receipt.get('provider_origin_sha256'), str)
+        or re.fullmatch(r'[a-f0-9]{64}', receipt['provider_origin_sha256']) is None
+        or not isinstance(receipt.get('mount'), str)
+        or not receipt['mount']
+        or not isinstance(receipt.get('cluster_id'), str)
+    ):
+        return None
+    try:
+        if str(UUID(receipt['cluster_id'])) != receipt['cluster_id']:
+            return None
+    except ValueError:
+        return None
+    for receipt_key, fact_key in (
+        ('source_repository', 'repository'), ('source_sha', 'source_sha'),
+        ('host_registry_fingerprint', 'host_registry_fingerprint'),
+        ('pod_cidr', 'pod_cidr'), ('service_cidr', 'service_cidr'),
+    ):
+        if (
+            not isinstance(receipt.get(receipt_key), str)
+            or not receipt[receipt_key]
+            or receipt[receipt_key] != facts.get(fact_key)
+        ):
+            return None
+    # Reobserving the same immutable document is not a new inventory generation.
+    identity = {
+        'schema': 'kaori.kubespray.plan_inventory_store_binding.v1',
+        'connection_id': connection_id,
+        **{key: receipt[key] for key in (
+            'provider_id', 'provider_key', 'provider_origin_sha256', 'cluster_id',
+            'mount', 'version', 'fingerprint', 'ansible_core_version',
+        )},
+    }
+    return digest(identity)
 
 
 def review_inventory_receipt(
@@ -196,7 +249,7 @@ def committed_inventory_receipt_review(connection: IntegrationInstance) -> Inven
         )
     if not isinstance(receipt, dict) or type(receipt.get('provider_id')) is not int:
         return _blocked('unqualified', 'Stored inventory evidence must be requalified.')
-    provider = db.session.get(IntegrationInstance, receipt['provider_id'])
+    provider = db.session.get(IntegrationInstance, receipt['provider_id'], populate_existing=True)
     if provider is None:
         return _blocked('provider_changed', 'Registered provider identity is unavailable.')
     endpoint = _provider_origin(provider, receipt)
@@ -209,6 +262,7 @@ def committed_inventory_receipt_review(connection: IntegrationInstance) -> Inven
         assignments = (
             AutomationInventoryAssignment.query.options(joinedload(AutomationInventoryAssignment.host))
             .filter_by(integration_instance_id=connection.id, enabled=True)
+            .populate_existing()
             .order_by(AutomationInventoryAssignment.id.asc())
             .limit(257)
             .all()
