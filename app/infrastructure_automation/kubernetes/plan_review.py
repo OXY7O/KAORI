@@ -128,7 +128,10 @@ def build_kubespray_plan_review(
     if not isinstance(access, str) or re.fullmatch(r'[a-f0-9]{64}', access) is None:
         return KubesprayPlanReview('blocked', 'HOST_ACCESS_FINGERPRINT_REQUIRED')
     inventory_binding = plan_inventory_store_binding(
-        metadata.get('local_inventory_store_receipt'), connection_id=connection.id, facts=facts, now=timestamp,
+        metadata.get('local_inventory_store_receipt'),
+        connection_id=connection.id,
+        facts=facts,
+        now=timestamp,
     )
     if inventory_binding is None:
         return KubesprayPlanReview('blocked', 'PROVIDER_INVENTORY_UNQUALIFIED')
