@@ -405,7 +405,7 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
         return 'The active job limit has been reached. Retry when an active job finishes.'
     if isinstance(error, StorageJobDispatchDeferred):
         return 'Storage is busy. Retry after the current storage operation finishes.'
-    if stage in {'candidate_save', 'candidate_target'} and type(error) is ValueError:
+    if stage in {'historical_acknowledgement', 'candidate_save', 'candidate_target'} and type(error) is ValueError:
         # Only known, fixed exception arguments map to fixed public messages.
         # Never reflect arbitrary exception text or submitted values.
         if len(error.args) == 1 and isinstance(error.args[0], str):
@@ -454,6 +454,7 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
     return {
         'authorization': 'Your session cannot authorize this storage change.',
         'input': 'The submitted storage settings are invalid. Check the fields and retry.',
+        'historical_acknowledgement': 'Review the historical artifact handling choice and acknowledgement.',
         'local_destination': 'Choose a writable Report folder inside KAORI artifact-storage.',
         'selection': 'The storage configuration changed or another configuration job is active. Refresh and retry.',
         'candidate': 'The S3 configuration could not be saved or qualified.',
@@ -477,7 +478,9 @@ def _configure_development_s3() -> ResponseReturnValue:
         stage = 'input'
         fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
                   'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key'}
-        from app.reports.storage.historical_handling import FORM_FIELDS, parse_historical_choice
+        from app.reports.storage.historical_handling import (
+            FORM_FIELDS, parse_historical_choice, validate_historical_acknowledgement,
+        )
 
         reader_fields = {'legacy_access_key_id', 'legacy_secret_access_key'}
         submitted = set(request.form)
@@ -485,6 +488,8 @@ def _configure_development_s3() -> ResponseReturnValue:
                 or (submitted & reader_fields not in (set(), reader_fields))
                 or any(len(request.form.getlist(key)) != 1 for key in submitted)):
             raise ValueError('Invalid S3 configuration.')
+        stage = 'historical_acknowledgement'
+        validate_historical_acknowledgement(request.form)
         stage = 'selection'
         selection = runtime_status_selection('report')
         if selection is None or selection.source not in {'legacy', 'committed'}:
@@ -493,10 +498,9 @@ def _configure_development_s3() -> ResponseReturnValue:
         revision = save_candidate(request.form)
         db.session.flush()
         stage = 'candidate_target'
+        decision = parse_historical_choice(request.form, selection, target_backend='s3', target_revision=revision)
         stage_candidate_target('report', revision)
         from app.reports.storage.legacy_reader import stage_original_reader
-
-        decision = parse_historical_choice(request.form, selection, target_backend='s3', target_revision=revision)
         if decision['mode'] == 'retain':
             retained_reader_revision = stage_original_reader(
                 access_key=request.form.get('legacy_access_key_id', ''),
@@ -732,7 +736,9 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             fields.add('local_path')
         if simple and backend != 'local':
             raise ValueError('Use the S3 configuration form.')
-        from app.reports.storage.historical_handling import FORM_FIELDS, parse_historical_choice
+        from app.reports.storage.historical_handling import (
+            FORM_FIELDS, parse_historical_choice, validate_historical_acknowledgement,
+        )
 
         submitted = set(request.form)
         allowed = fields | FORM_FIELDS if simple else fields
@@ -742,6 +748,8 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             raise ValueError('Invalid recovery input.')
         local_path = request.form['local_path'].strip() if simple else None
         if simple:
+            stage = 'historical_acknowledgement'
+            validate_historical_acknowledgement(request.form)
             from app.reports.storage.local_configuration import validate_local_directory_boundary
 
             stage = 'local_destination'
