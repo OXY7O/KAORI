@@ -147,3 +147,30 @@ def test_disconnected_reader_never_probes_or_falls_back(monkeypatch):
     monkeypatch.setattr(export, 'storage_runtime_lock', lambda *_: nullcontext())
     success, message, path = export.get_download_file_path(7)
     assert success is False and path is None and 'disconnected' in message
+
+
+def test_committed_s3_to_local_detaches_exact_reviewed_revision(historical, monkeypatch):
+    _, row, session, audit = historical
+    from app.artifact_storage import artifact_binding
+
+    selection = RuntimeSelection('committed', 's3', 'a' * 32, 7, 'b' * 64)
+    profile = handling.cutover.legacy_report_destination()
+    monkeypatch.setattr(handling.cutover, 'require_custodied_generation', lambda *_: SimpleNamespace(
+        **profile, approved_target_digest=selection.target_digest,
+    ))
+    binding = {'revision': selection.revision, 'backend': 's3', 'domain': 'report',
+               'target_digest': selection.target_digest, 'object_keys': ['reports/old.pdf']}
+    row.storage_binding = binding
+    monkeypatch.setattr(artifact_binding, 'build_artifact_binding', lambda *a, **k: binding)
+    values = _decision(selection)
+    decision = handling.parse_historical_choice(values, selection, target_backend='local', target_revision=None)
+    assert handling.stage_historical_disconnect(
+        selection, decision, target_backend='local', target_revision=None, actor_id=9,
+    ) == 1
+    assert row.storage_disconnect['original_binding'] == binding
+    assert row.storage_disconnect['source_epoch'] == 7
+    assert row.file_path is None and row.storage_binding is None
+    assert row.status == 'ready'
+    session.commit.assert_not_called()
+    session.delete.assert_not_called()
+    audit.assert_called_once()
