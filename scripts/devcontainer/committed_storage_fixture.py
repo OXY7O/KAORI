@@ -7,6 +7,7 @@ synthetic workers. This is not an operator activation endpoint.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
@@ -23,13 +24,14 @@ from sqlalchemy import text
 
 from app.artifact_storage.database_cutover import candidate_digest, stage_candidate_target
 from app.artifact_storage.local_reconciliation import commit_reconciled_local_pair, prepare_reconciled_local_pair
-from app.artifact_storage.runtime_lock import runtime_status_selection, storage_runtime_lock
-from app.artifact_storage.runtime_writer import open_committed_writer
+from app.artifact_storage.runtime_lock import runtime_status_selection
 from app.artifact_storage.transition_coordinator import (
     commit_prepared_selection, prepare_committed_rollback, prepare_committed_transition,
 )
 from app.extensions.db import db
 from app.models.archive import ArchiveArtifact
+from app.models.cluster import Cluster
+from app.models.inventory import ClusterInventory, NodeInventory
 from app.models.lifecycle import DataLifecyclePolicy
 from app.models.report import Report
 from app.models.user import User
@@ -38,10 +40,12 @@ from app.platform_operations.data_lifecycle.retention.service import (
 )
 from app.platform_operations.data_lifecycle.storage_candidate import save_candidate as save_archive_candidate
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
+from app.reports.catalog import get_report_type_spec
 from app.reports.domain_policy import get_report_domain_policy, stage_report_domain_policy
+from app.reports.export.service import get_download_file_path
+from app.reports.jobs.service import enqueue_report_generation
 from app.reports.storage.database_candidate import save_candidate as save_report_candidate
 from app.reports.storage.jobs import enqueue_report_storage_candidate_verification, enqueue_report_storage_verification
-from app.reports.storage.service import build_report_record_download_path
 from app.reports.storage.state import (
     get_shared_report_storage_status, get_storage_config_fingerprint, require_published_report_storage_status,
 )
@@ -127,26 +131,70 @@ def _rollback(domain, actor):
     require(_active(domain).backend == 'local')
 
 
-def _publish_report(backend):
-    source = ROOT / ('committed-source-' + uuid4().hex + '.txt')
-    payload = ('KAORI committed ' + backend + ' ' + uuid4().hex).encode()
-    source.write_bytes(payload)
-    with storage_runtime_lock('report'):
-        with open_committed_writer('report') as writer:
-            stored = writer.save_file(source, 'reports/fixture/' + source.name, content_type='text/plain')
-            require(stored.backend == backend)
-            report = Report(name='Synthetic committed report', report_type='fixture',
-                            output_format='txt', status='ready', file_path=stored.uri,
-                            file_size_bytes=stored.size_bytes, storage_binding=writer.binding())
-            db.session.add(report)
-            db.session.commit()
-            identity = report.id
-    # Deliberately backdate only this synthetic record to exercise the real retention engine.
+def _seed_inventory():
+    """Persist bounded source evidence; no live Kubernetes provider access."""
+    for table in (ClusterInventory.__table__, NodeInventory.__table__):
+        table.create(db.engine, checkfirst=True)
+    selected = Cluster(name='fixture-selected-cluster', environment='development')
+    other = Cluster(name='fixture-other-cluster', environment='development')
+    db.session.add_all([selected, other])
+    db.session.flush()
+    now = datetime.now(UTC)
+    db.session.add_all([
+        ClusterInventory(cluster_id=selected.id, collected_at=now),
+        ClusterInventory(cluster_id=other.id, collected_at=now),
+        NodeInventory(cluster_id=selected.id, node_name='fixture-selected-node', status='Ready',
+                      role='Worker', cpu=4, memory='8Gi', collected_at=now),
+        NodeInventory(cluster_id=selected.id, node_name='fixture-stale-node', status='Ready',
+                      collected_at=now - timedelta(days=1)),
+        NodeInventory(cluster_id=other.id, node_name='fixture-other-node', status='Ready', collected_at=now),
+    ])
+    identity = selected.id
+    db.session.commit()
+    return identity
+
+
+def _download_report(identity):
+    ready, _, path = get_download_file_path(identity)
+    require(ready and path is not None)
+    return path.read_bytes()
+
+
+def _publish_report(celery, backend, actor, cluster_id):
+    """Dispatch the actual inventory CSV renderer through canonical Jobs."""
+    spec = get_report_type_spec('node_inventory')
+    report = Report(
+        name='Committed fixture node inventory ' + uuid4().hex,
+        report_type=spec.value, report_domain=spec.domain, source_kind=spec.source_kind,
+        cluster_id=cluster_id, scope_asset_type=spec.scope_asset_type, scope_asset_id=cluster_id,
+        scope_asset_label_snapshot='fixture-selected-cluster', period='snapshot',
+        output_format='csv', status='requested', sections=list(spec.default_sections),
+        generated_by_id=actor, generated_by_username_snapshot='fixture-operator',
+    )
+    db.session.add(report)
+    db.session.commit()
+    identity = report.id
+    dispatch = enqueue_report_generation(report, requested_by_user_id=actor, trigger_type='manual')
+    require(dispatch.created and dispatch.job is not None)
+    job_id = dispatch.job.id
+    result = celery.AsyncResult(dispatch.job.celery_task_id).get(timeout=90)
+    require(result.get('status') == 'ready' and result.get('report_id') == identity)
+    db.session.remove()
+    report = db.session.get(Report, identity)
+    require(report is not None and report.status == 'ready' and report.job_execution_id == job_id)
+    require(report.file_path == result.get('file_path') and report.file_path.startswith(backend + ':'))
+    require(report.storage_binding['backend'] == backend)
+    payload = _download_report(identity)
+    require(len(payload) == report.file_size_bytes)
+    rows = list(csv.DictReader(payload.decode('utf-8-sig').splitlines()))
+    require(len(rows) == 1 and rows[0]['record_type'] == 'inventory_asset')
+    require(rows[0]['selected_cluster'] == 'fixture-selected-cluster')
+    require('fixture-selected-node' in rows[0].values())
+    require('fixture-stale-node' not in rows[0].values() and 'fixture-other-node' not in rows[0].values())
+    # Deliberately backdate only this disposable generated record.
     db.session.execute(text('UPDATE reports SET updated_at = :age WHERE id = :identity'),
                        {'age': datetime.now(UTC) - timedelta(days=10), 'identity': identity})
     db.session.commit()
-    require(build_report_record_download_path(db.session.get(Report, identity)).read_bytes() == payload)
-    source.unlink()
     return identity, hashlib.sha256(payload).hexdigest()
 
 
@@ -178,15 +226,14 @@ def consumer_probe(report_ids, archive_ids):
             for domain, selection in selections.items()
         },
         'verified_archives': verified_archives,
-        'reports': [hashlib.sha256(build_report_record_download_path(db.session.get(Report, i)).read_bytes()).hexdigest()
-                    for i in report_ids],
+        'reports': [hashlib.sha256(_download_report(i)).hexdigest() for i in report_ids],
         'archives': [hashlib.sha256(get_archive_download_path(i, kind='manifest')[1].read_bytes()).hexdigest()
                      for i in archive_ids],
         'domain_env_absent': not any(k.startswith(('REPORT_', 'ARCHIVE_', 'GENERATED_REPORT_')) for k in os.environ),
     }
 
 
-def _verify_worker_convergence(app, inputs, actor, reports, archives, backend):
+def _publish_and_verify_worker_convergence(app, inputs, actor, cluster_id, reports, archives, backend):
     selections = {}
     for domain in _DOMAINS:
         selection = _active(domain)
@@ -204,6 +251,9 @@ def _verify_worker_convergence(app, inputs, actor, reports, archives, backend):
         require(readiness is not None and readiness.get('readback_verified') is True
                 and readiness.get('cleanup_confirmed') is True)
         require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
+        reports.append(_publish_report(celery, backend, actor, cluster_id))
+        archives.append(_archive(backend, actor))
+        db.session.remove()
         pids = set()
         for queue in ('maintenance', 'reports'):
             evidence = celery.send_task(
@@ -255,6 +305,7 @@ def main():
                 username='fixture-operator', email='fixture@example.invalid',
             ).returning(User.id)).scalar_one()
             db.session.commit()
+            cluster_id = _seed_inventory()
             revisions = {}
             for domain in _DOMAINS:
                 access, secret = _credentials(inputs, domain)
@@ -305,36 +356,28 @@ def main():
         reports, archives = [], []
         with make_committed_app(inputs, legacy=False).app_context() as ctx:
             stage = 'LOCAL_REPORT_ARCHIVE_READBACK'
-            reports.append(_publish_report('local'))
-            archives.append(_archive('local', actor))
+            _publish_and_verify_worker_convergence(ctx.app, inputs, actor, cluster_id, reports, archives, 'local')
             mark(stage)
-            stage = 'ENV_FREE_LOCAL_WORKER_CONVERGENCE'
-            _verify_worker_convergence(ctx.app, inputs, actor, reports, archives, 'local')
-            mark(stage)
+            mark('ENV_FREE_LOCAL_WORKER_CONVERGENCE')
             stage = 'COMMITTED_S3_REPORT_ARCHIVE_READBACK'
             for domain in _DOMAINS:
                 _switch(domain, 's3', revisions[domain], actor)
-            reports.append(_publish_report('s3'))
-            archives.append(_archive('s3', actor))
+            _publish_and_verify_worker_convergence(ctx.app, inputs, actor, cluster_id, reports, archives, 's3')
             mark(stage)
+            mark('ENV_FREE_S3_WORKER_CONVERGENCE')
             stage = 'RETAINED_LOCAL_READBACK'
             expected_reports = [digest for _, digest in reports]
             expected_archives = [digest for _, digest in archives]
             evidence = consumer_probe([i for i, _ in reports], [i for i, _ in archives])
             require(evidence['reports'] == expected_reports and evidence['archives'] == expected_archives)
             mark(stage)
-            stage = 'ENV_FREE_S3_WORKER_CONVERGENCE'
-            _verify_worker_convergence(ctx.app, inputs, actor, reports, archives, 's3')
-            mark(stage)
             stage = 'COMMITTED_ROLLBACK'
             for domain in _DOMAINS:
                 _rollback(domain, actor)
-            reports.append(_publish_report('local'))
-            archives.append(_archive('local', actor))
+            _publish_and_verify_worker_convergence(ctx.app, inputs, actor, cluster_id, reports, archives, 'local')
             mark(stage)
-            stage = 'ENV_FREE_WORKER_CONVERGENCE'
-            _verify_worker_convergence(ctx.app, inputs, actor, reports, archives, 'local')
-            mark(stage)
+            mark('ENV_FREE_WORKER_CONVERGENCE')
+            mark('CANONICAL_REPORT_GENERATION_DOWNLOAD')
             stage = 'COMMITTED_DOMAIN_POLICY'
             policy = get_report_domain_policy()
             require(policy['source'] == 'committed' and policy['schedule_timezone'] == 'Asia/Jakarta'
