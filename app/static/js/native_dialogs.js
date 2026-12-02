@@ -102,6 +102,24 @@
         window.renderKaoriIcons?.()
     })
 
+    // A rejected S3 submission swaps feedback only. The browser retains
+    // non-secret form values; never round-trip credentials through HTML.
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const choice = event.detail?.elt
+        if (!(choice instanceof HTMLElement) || !choice.matches('[data-storage-configuration-choice]')) return
+        if (choice.closest('dialog')?.querySelector('[data-report-s3-configuration-submit].htmx-request')) {
+            event.preventDefault()
+        }
+    })
+    document.addEventListener('htmx:afterRequest', (event) => {
+        const form = event.detail?.elt
+        if (!(form instanceof HTMLFormElement) || !form.matches('[data-report-s3-configuration-submit]')) return
+        form.querySelectorAll('input[type="password"]').forEach((input) => {
+            input.value = ''
+        })
+        window.renderKaoriIcons?.()
+    })
+
     // Opt-in for credential forms: discard unsaved inputs on Close or Escape.
     document.addEventListener('close', (event) => {
         const dialog = event.target
