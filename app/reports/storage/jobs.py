@@ -191,3 +191,27 @@ def enqueue_report_storage_recovery(
         status='queued' if created else 'reused', message='Report storage recovery requested.',
         job=job, created=created,
     )
+
+
+def enqueue_historical_report_reconnect(
+    *, report_id: int, scope: str, reader_revision: str | None, epoch: int,
+    requested_by_user_id: int, auth_generation: int,
+) -> RegisteredJobDispatchResult:
+    """Reuse the canonical maintenance recovery task; no credentials in the job."""
+    payload = {'reconnect_report_id': report_id, 'reconnect_scope': scope,
+               'reader_revision': reader_revision, 'epoch': epoch, 'auth_generation': auth_generation}
+    job, created = enqueue_canonical_job(
+        task=recover_report_storage_task, task_kwargs={},
+        job_type='report_storage', operation='recover_same_target',
+        queue_name=get_report_storage_verification_queue_name(), workload_class='standard',
+        requested_by_user_id=requested_by_user_id, scope_type='report_storage_backend',
+        scope_key='s3-recovery', resource_group='report-storage:s3-recovery',
+        parameters=payload, payload=payload, max_attempts=1,
+        dispatch_options=JobDispatchOptions(
+            soft_time_limit_seconds=240, hard_time_limit_seconds=300, require_registered_worker=True,
+        ),
+    )
+    return RegisteredJobDispatchResult(
+        status='queued' if created else 'reused', message='Historical report recovery requested.',
+        job=job, created=created,
+    )
