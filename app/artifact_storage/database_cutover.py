@@ -65,15 +65,27 @@ _CA_CERTIFICATES = re.compile(
 
 
 def _read_legacy_ca(domain: str) -> bytes | None:
-    if os.getenv('AWS_CA_BUNDLE'):
+    ambient = os.getenv('AWS_CA_BUNDLE')
+    development_report = bool(ambient and _development_report_target_admission(domain))
+    if ambient and not development_report:
         raise ValueError('Unexpected ambient AWS trust configuration.')
     ca_path = current_app.config.get(f'{domain.upper()}_S3_CA_BUNDLE')
+    if development_report:
+        # Adopt the existing DEV trust only for the declared legacy destination.
+        # Explicit domain trust takes precedence, just as in the legacy SDK.
+        legacy_report_destination()
+        ca_path = ca_path or ambient
     if not ca_path:
         return None
-    with Path(str(ca_path)).open('rb') as stream:
+    path = Path(str(ca_path))
+    if development_report and not path.is_absolute():
+        raise ValueError('Storage CA bundle is unqualified.')
+    with path.open('rb') as stream:
         content = stream.read(_MAX_CA_BYTES + 1)
     if not content or len(content) > _MAX_CA_BYTES:
         raise ValueError('Storage CA bundle is unqualified.')
+    if development_report:
+        _validate_ca_material(content)
     return content
 
 
@@ -295,7 +307,8 @@ def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
     if _has_committed_runtime_authority(domain) or (
         _development_report_target_admission(domain) and row.approved_target_digest is not None
     ):
-        if os.getenv('AWS_CA_BUNDLE'):
+        # DEV Report uses explicit committed SDK trust, never the ambient path.
+        if os.getenv('AWS_CA_BUNDLE') and not _development_report_target_admission(domain):
             raise ValueError('Unexpected ambient AWS trust configuration.')
         if row.approved_target_digest is None:
             raise ValueError('Committed runtime requires independently admitted candidate trust.')
@@ -591,7 +604,7 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
         raise ValueError('Historical read-only generation cannot grant writer authority.')
     if domain not in _MODELS or not _REVISION.fullmatch(row.revision):
         raise ValueError('Unqualified storage generation.')
-    if os.getenv('AWS_CA_BUNDLE'):
+    if os.getenv('AWS_CA_BUNDLE') and not _development_report_target_admission(domain):
         raise ValueError('Unexpected ambient AWS trust configuration.')
     profile = {
         'endpoint_url': row.endpoint_url, 'bucket': row.bucket, 'region': row.region,
