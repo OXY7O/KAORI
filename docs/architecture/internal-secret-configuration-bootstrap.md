@@ -1389,3 +1389,8 @@ retention domain while fenced. It requires pre-publication deferral, unchanged
 JobExecution count and an empty dedicated broker. The
 `FENCED_CANONICAL_PRODUCERS_DENIED` marker is mandatory; it does not represent
 a real deployment-wide producer shutdown.
+
+
+### DEV Report Local relocation preflight
+
+The existing UI-owned Local relocation checks the entire bounded registry inventory under exclusive Report ownership before copying any report: exact source size/content, destination identity, conflicts and available filesystem capacity for missing copies. Matching independent copies may be reused; an estimate does not reserve disk space. Actual copy uses the preflight content digest, verifies source and destination again, and keeps original files. Profile and committed bindings change only in the caller transaction. A failed transaction may leave qualified copies on disk but does not authorize their deletion. The job reports bounded, non-secret capacity/source/conflict failure codes. This does not authorize production relocation, old-root deletion, cross-filesystem mount admission, unbounded migration or exact previous-root rollback.
