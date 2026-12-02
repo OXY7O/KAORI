@@ -15,9 +15,9 @@
                 <label class="block min-w-0">
                     {{ form_field.label_row("Storage Location") }}
                     <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
-                           placeholder="/mnt/kaori/reports" class="{{ form_field.input_classes() }}">
+                           placeholder="{{ managed_local_root|default(candidate_local_location, true) }}" class="{{ form_field.input_classes() }}">
                 </label>
-                <p class="my-2 text-xs text-content-muted">Use an absolute directory accessible to the web and worker containers.</p>
+                <p class="my-2 text-xs text-content-muted">Use a dedicated directory under KAORI's built-in artifact-storage location. External storage paths are not supported.</p>
             </form>
         {% elif active_backend == 'local' %}
             <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_local_verify_url }}">
