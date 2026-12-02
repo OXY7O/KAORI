@@ -16,6 +16,31 @@ from app.models.storage_runtime import StorageRuntimeAuthority
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
+def require_transition_quiescence() -> None:
+    """Reject a non-quiescent committed operation estate.
+
+    Match the existing native database-transition preflight's active-job
+    and generating-report boundary and include incomplete Archive writes.
+    This check is not a broker or producer drain; callers still need the
+    independently admitted stopped/drained deployment.
+    """
+    from app.models.archive import ACTIVE_ARCHIVE_STATUSES, ArchiveArtifact
+    from app.models.job import JobExecution
+    from app.models.report import Report
+    from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
+
+    if (
+        db.session.scalar(select(JobExecution.id).where(
+            JobExecution.status.in_(ACTIVE_JOB_STATUSES),
+        ).limit(1)) is not None
+        or db.session.scalar(select(Report.id).where(Report.status == 'generating').limit(1)) is not None
+        or db.session.scalar(select(ArchiveArtifact.id).where(
+            ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES),
+        ).limit(1)) is not None
+    ):
+        raise ValueError('Operation estate is not quiescent.')
+
+
 def _locked_state(domain: str, expected_epoch: int) -> StorageRuntimeAuthority:
     require_exclusive_runtime_lock(domain)
     row = db.session.scalars(select(StorageRuntimeAuthority).where(

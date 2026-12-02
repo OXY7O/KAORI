@@ -14,6 +14,7 @@ from app.reports.catalog import ReportContractError, validate_report_instance
 from app.reports.export.artifacts import get_report_artifact_format
 from app.reports.export.formatting import slugify
 from app.reports.reference import report_reference_filename
+from app.reports.storage.health import get_render_staging_path
 from app.reports.storage.naming import build_report_object_key
 from app.reports.storage.service import (
     build_report_download_path,
@@ -209,10 +210,5 @@ def build_report_output_path(report: Report) -> Path:
 
 
 def get_report_staging_dir() -> Path:
-    configured_path = current_app.config.get('REPORT_RENDER_STAGING_DIR')
-    if configured_path:
-        staging_dir = Path(configured_path)
-        if not staging_dir.is_absolute():
-            staging_dir = Path(current_app.root_path).parent / staging_dir
-        return staging_dir
-    return Path(current_app.instance_path) / 'report-render-staging'
+    """Use the same authority-aware managed scratch path as storage health."""
+    return get_render_staging_path()

@@ -7,6 +7,7 @@ from flask import Flask
 
 from app.artifact_storage import database_cutover, local_profile, runtime_lock
 from app.artifact_storage.runtime_state import RuntimeSelection
+from app.reports.export.service import get_report_staging_dir
 from app.reports.storage import health
 
 
@@ -78,4 +79,17 @@ def test_committed_scratch_paths_ignore_domain_env(monkeypatch, tmp_path, backen
     ))
     with app.app_context():
         assert health.get_render_staging_path() == tmp_path / 'report-render-staging'
+        assert get_report_staging_dir() == tmp_path / 'report-render-staging'
         assert health.get_download_cache_path() == tmp_path / 'committed-artifact-cache'
+
+
+def test_legacy_report_render_path_preserved(monkeypatch, tmp_path):
+    app = Flask(__name__, instance_path=str(tmp_path))
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('legacy', None, None, 0),
+    ))
+    with app.app_context():
+        assert get_report_staging_dir() == tmp_path / 'report-render-staging'
+        app.config['REPORT_RENDER_STAGING_DIR'] = str(tmp_path / 'legacy')
+        assert get_report_staging_dir() == tmp_path / 'legacy'
+

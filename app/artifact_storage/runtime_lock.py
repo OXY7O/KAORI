@@ -8,7 +8,7 @@ ORM commits. This is a cooperative fence, not durable activation authority.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from threading import Lock
@@ -17,7 +17,7 @@ from typing import ParamSpec, TypeVar
 from flask import current_app
 from sqlalchemy import text
 
-from app.artifact_storage.runtime_state import RuntimeSelection, read_runtime_status, require_runtime_open
+from app.artifact_storage.runtime_state import RuntimeSelection, StorageRuntimeFenced, read_runtime_status, require_runtime_open
 from app.extensions.db import db
 
 _P = ParamSpec('_P')
@@ -31,6 +31,10 @@ _LOCAL_LOCKS = {domain: Lock() for domain in _DOMAINS}
 
 class StorageRuntimeBusy(RuntimeError):
     """The requested operation cannot safely enter the storage runtime."""
+
+
+class StorageJobDispatchDeferred(RuntimeError):
+    """Storage admission denied before canonical job creation or publication."""
 
 
 @contextmanager
@@ -140,6 +144,30 @@ def storage_runtime_pair_lock() -> Iterator[None]:
     with storage_runtime_lock('archive', exclusive=True):
         with _storage_runtime_lock('report', exclusive=True, paired=True):
             yield
+
+
+@contextmanager
+def storage_job_dispatch_guard(job_type: str, scope_key: str | None) -> Iterator[None]:
+    """Serialize canonical storage job publication against a domain drain.
+
+    Hold the existing shared runtime ownership through the committed job row
+    and broker dispatch. Generated Report retention also reads Report source
+    artifacts; acquire Report before Archive, as in the retention engine.
+    Other canonical jobs do not acquire storage locks.
+    """
+    if job_type in {'report_generation', 'report_schedule', 'report_storage'}:
+        domains = ('report',)
+    elif job_type == 'data_lifecycle':
+        domains = ('report', 'archive') if scope_key == 'generated_report' else ('archive',)
+    else:
+        domains = ()
+    with ExitStack() as stack:
+        try:
+            for domain in domains:
+                stack.enter_context(storage_runtime_lock(domain))
+        except (StorageRuntimeBusy, StorageRuntimeFenced) as exc:
+            raise StorageJobDispatchDeferred('Storage transition in progress; dispatch deferred.') from exc
+        yield
 
 
 def require_runtime_lock(domain: str) -> None:

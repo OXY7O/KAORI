@@ -6,6 +6,7 @@ from typing import Any
 from celery import shared_task
 from flask import current_app
 
+from app.artifact_storage.runtime_lock import StorageJobDispatchDeferred
 from app.extensions.db import db
 from app.models.user import User
 from app.platform_operations.data_lifecycle.retention.domains import get_archive_domain
@@ -204,6 +205,10 @@ def run_scheduled_retention_task(self) -> dict[str, Any]:
                 'job_execution_id': job.id,
                 'task_id': job.celery_task_id,
             }
+        except StorageJobDispatchDeferred:
+            db.session.rollback()
+            # No JobExecution was created, so the persisted schedule stays due.
+            results[domain_name] = {'status': 'storage_transition_deferred'}
         except Exception as exc:
             db.session.rollback()
             logger.exception('Scheduled retention dispatch failed for %s.', domain_name)

@@ -1230,10 +1230,10 @@ proof for both domains, drains and commits independent Local profiles,
 then exercises committed Local → S3 → rollback to Local, retained
 Report/Archive content and manifest checksum verification, fresh worker
 processes without any domain ENV, and committed Report defaults.
-The Report artifact probe uses the exact registry-bound writer, not a
-full application report rendering job. This mode uses mapped fixture
-schema, not a production Alembic migration or independent offline Archive
-restore; those remain separately required. The older legacy adapter and
+The initial Report artifact probe used the exact registry-bound writer.
+The extended fixture below replaces it with canonical inventory CSV
+generation and adds independent offline Archive object recovery. Mapped
+fixture schema is not a production Alembic migration. The older legacy adapter and
 PostgreSQL restore mode remains available without the switch. A missing
 marker or cleanup failure denies fixture qualification.
 
@@ -1245,3 +1245,147 @@ artifacts are not moved. The independent recovery custody, public Apply /
 Rollback admission, actual report generation, and final ENV removal gates
 remain open until real runtime evidence exists. No validation marker is
 asserted merely by merging this source.
+
+The committed fixture requires fresh, independently started maintenance and
+Reports worker processes at all three active boundaries (initial Local, S3,
+and rolled-back Local). Each boundary requires the canonical Report strong
+verification receipt (readback, cleanup, exact readiness fingerprint),
+exact selector revision/epoch for each domain, historical Report content,
+and canonical Archive verification of retained data, manifest and
+supplements. The outer runner rejects missing Local/S3 convergence markers.
+These are source-level qualification requirements, not executed evidence;
+the independently executed offline recovery, native admission and ENV
+retirement remain independent gates.
+
+The committed runner also requires a trusted, locally available MinIO Client
+image (`--mc-image`); it resolves and records the immutable image ID without
+pulling. The client provisions a distinct Archive-only GetObject identity on
+the disposable Archive provider with the fixture TLS CA. The native checkpoint
+catalog query is shared with the runner through
+`deploy/server/archive-recovery-catalog.sql`. After the committed lifecycle
+fixture exits, the runner exports the actual catalog from PostgreSQL, builds a
+private checksum-covered catalog envelope and stops both PostgreSQL instances
+and Redis. The existing offline recovery CLI must recover the retained S3
+archive data, manifest and all supplements; the same reader must independently
+succeed on HeadObject and be denied PutObject and DeleteObject. Missing evidence
+fails the committed qualification. This exercises the offline object-recovery
+contract, not full native checkpoint/instance/database restoration; no runtime
+PASS or deployment admission is claimed from these changes alone.
+
+#### Committed Report publication and readiness consumers (#5822)
+
+The actual export staging consumer now uses the same authority-aware path
+resolver as storage health; the committed writer cannot inherit a legacy
+render staging path. The legacy configured path is preserved until migration.
+PDF, analytical CSV and analytical XLSX classification consume the same
+persisted Report domain policy instead of consulting the obsolete PDF ENV
+setting independently. Inventory tabular classification retains its existing
+contract. Readiness timing and scheduler routing remain unchanged until cadence,
+freshness and TTL can be admitted together. Generated Report retention settings
+must be explicitly persisted and qualified before removing migration fallbacks;
+changing destructive retention thresholds implicitly is not authorized. These
+changes do not retire deployment ENV ahead of qualification.
+
+#### Canonical generated Report lifecycle qualification (#5821)
+
+The committed fixture now seeds two isolated Kubernetes cluster identities
+and exact committed inventory generations in PostgreSQL. It dispatches a
+real Nodes Inventory CSV job through the existing Reports worker, after
+canonical active readiness verification, at the initial Local, active S3
+and rolled-back Local boundaries. The canonical download service must return
+a ready, registry-bound artifact with exactly the selected current-generation
+node and no stale or other-cluster data. The generated binary then enters
+the existing Archive retention engine, and independent maintenance and
+Reports workers re-verify every retained Report and Archive. The additional
+`CANONICAL_REPORT_GENERATION_DOWNLOAD` marker is mandatory; source-only
+changes do not assert that it passed. PDF/XLSX and broader report families,
+native migration/startup and operator Apply/Rollback still require their
+separate acceptance evidence.
+
+#### Cross-process drain and recovery matrix (#5821)
+
+The existing disposable qualification dispatches Generated Report archival
+through the canonical Maintenance Worker and requires terminal JobExecution
+success, retained checksums, and exact worker PID identity. Before the forward
+S3 transition, a separate fixture worker must demonstrate shared/shared
+admission and shared/exclusive contention for each domain. After preparation,
+wrong token and stale epoch are denied, an intentionally injected Archive
+failure and interrupted Report drain deny worker operations, and explicit
+recovery requalifies the exact prior Local target. Old transition tokens and
+old-epoch Report readiness cannot admit the recovered runtime; all retained
+bytes and Archive checksums must remain available. The three new markers are
+mandatory. These are disposable fault-injection and concurrency requirements,
+not permission to activate an existing installation or a claim of executed
+runtime evidence.
+
+#### Committed operation-estate quiescence (#5821)
+
+The internal single-domain and paired-Local coordinator now checks the
+committed job registry and incomplete Report/Archive lifecycle records before
+preparing or selecting a backend. It follows the native transition preflight's
+existing global active-job and generating-Report exclusion, adds the canonical
+active Archive status set, and repeats the check before selection commit.
+A rejection before intent leaves the prior authority unchanged; a rejection
+during selection rolls back the staged selection and preserves the existing
+durable fence. This is defense in depth for the existing drained-deployment
+contract, not a broker drain, a producer freeze or an operator admission
+receipt. Explicit recovery of an interrupted fence remains independently
+qualified and is not silently changed into automatic activation.
+
+The disposable matrix also persists a fixture-only queued JobExecution to
+prove that an idle advisory lock does not authorize a transition with a
+non-quiescent job estate. Preparation must deny without changing active
+authority; selection must deny while preserving the exact drain. For each
+domain a fixture-only timestamp injection expires its persisted target
+receipt: selection must reject that exact stale-proof error, and explicit
+renewal must retain the same target and estate fingerprints. The additional
+`STALE_STORAGE_PROOF_AND_ACTIVE_ESTATE_DENIED` marker is mandatory; real
+provider fault injection and scheduler/producer freeze remain separate.
+
+#### Canonical storage producer fencing (#5821)
+
+Canonical JobExecution creation and broker publication now hold the same
+shared storage runtime advisory ownership as the corresponding consumers.
+Report generation, Report schedule dispatch and Report storage jobs use
+Report ownership; Data Lifecycle jobs use Archive ownership, with Generated
+Report retention additionally holding Report ownership in the existing
+consumer lock order. Report generation holds ownership through its final
+registry association commit. A durable drain or exclusive transition denies
+new canonical storage dispatch before worker inspection, job creation or
+broker publication. Other job types retain their existing dispatcher behavior.
+This closes the cooperating canonical producer race, but does not prove
+external producer shutdown, existing broker drain, delivery convergence or
+live activation admission.
+
+Report schedule occurrences now acquire the shared producer guard before
+creating the run or changing its next due time, and keep it through dispatch
+and final association. A transition admission denial skips scheduled
+occurrences without advancing their due time and rejects a manual request.
+Scheduled Data Lifecycle dispatch reports a bounded transition deferral
+without emitting a retention failure or recording a dispatched occurrence.
+Only failure while acquiring ownership is classified as a pre-publication
+deferral; an uncertain release after a job was committed remains an error.
+
+#### Independent S3 credential rotation qualification (#5821)
+
+The same isolated MinIO Client provisions a distinct scoped non-root replacement
+writer per domain on the disposable providers. Canonical candidate Jobs verify
+the exact new revisions while the old S3 writers remain selected. The internal
+coordinator performs an explicit same-target rotation and atomic historical
+reader repin; the fixture checks the peer selector is unchanged, generates
+new Report and Archive objects under the rotated writers, and verifies retained
+content through separate workers. Explicit rollback to the previous S3 writers
+must preserve the rotated historical bindings; a subsequent explicit Local
+switch must keep both S3 archives available. Offline recovery uses an independent
+read-only Archive identity to recover both S3 archives from the actual catalog
+with PostgreSQL and Redis stopped. Old synthetic writers are retained for
+rollback; credential revocation or live provider rotation is not authorized.
+The committed runner's bounded timeout accommodates the expanded matrix.
+No executed qualification is claimed by these source changes.
+
+The durable-fence matrix additionally invokes the actual canonical dispatcher
+for Report generation, Generated Report retention and an Archive-only
+retention domain while fenced. It requires pre-publication deferral, unchanged
+JobExecution count and an empty dedicated broker. The
+`FENCED_CANONICAL_PRODUCERS_DENIED` marker is mandatory; it does not represent
+a real deployment-wide producer shutdown.

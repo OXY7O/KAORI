@@ -34,7 +34,7 @@ from app.artifact_storage.local_profile import (
 )
 from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock, storage_runtime_pair_lock
 from app.artifact_storage.service import resolve_app_path
-from app.artifact_storage.transition_intent import stage_transition_intent
+from app.artifact_storage.transition_intent import require_transition_quiescence, stage_transition_intent
 from app.artifact_storage.transition_readiness import (
     require_requested_target_readiness,
     stage_requested_target_readiness,
@@ -230,6 +230,7 @@ def prepare_reconciled_local_pair(
     _require_pair_arguments(expected_epochs, retained_revisions)
     with storage_runtime_pair_lock():
         try:
+            require_transition_quiescence()
             tokens = {
                 domain: stage_transition_intent(
                     domain, backend='local', revision=None, expected_epoch=expected_epochs[domain], actor_id=actor_id,
@@ -257,6 +258,7 @@ def resume_reconciled_local_pair(
         raise ValueError('Exact paired transition tokens are required.')
     with storage_runtime_pair_lock():
         try:
+            require_transition_quiescence()
             result = _stage_pair(tokens, epochs, retained_revisions, actor_id=actor_id)
             db.session.commit()
             return result
@@ -277,6 +279,7 @@ def commit_reconciled_local_pair(
         raise ValueError('Exact paired transition tokens are required.')
     with storage_runtime_pair_lock():
         try:
+            require_transition_quiescence()
             roots = {}
             for domain in _DOMAINS:
                 state = _locked_authority(domain, tokens[domain], epochs[domain])
@@ -290,6 +293,7 @@ def commit_reconciled_local_pair(
                     domain, transition_id=tokens[domain], expected_epoch=epochs[domain], actor_id=actor_id,
                 ) for domain in _DOMAINS
             }
+            require_transition_quiescence()
             db.session.commit()
             return receipts
         except Exception:

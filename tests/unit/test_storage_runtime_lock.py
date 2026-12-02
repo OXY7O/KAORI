@@ -178,3 +178,40 @@ def test_pair_contention_releases_first_domain(postgres):
     assert [call.args[1]['key'] for call in connection.execute.call_args_list] == [
         'kaori:storage-runtime:archive', 'kaori:storage-runtime:report', 'kaori:storage-runtime:archive',
     ]
+
+@pytest.mark.parametrize(('job_type', 'scope_key', 'domains'), [
+    ('report_generation', 'cluster', ['report']),
+    ('report_schedule', 'due', ['report']),
+    ('report_storage', 's3-candidate', ['report']),
+    ('data_lifecycle', 'generated_report', ['report', 'archive']),
+    ('data_lifecycle', 'operational_activity', ['archive']),
+    ('data_lifecycle', 's3', ['archive']),
+    ('inventory', 'cluster', []),
+])
+def test_canonical_storage_dispatch_uses_shared_domain_ownership(postgres, job_type, scope_key, domains):
+    _, connection = postgres
+    with runtime_lock.storage_job_dispatch_guard(job_type, scope_key):
+        for domain in domains:
+            runtime_lock.require_runtime_lock(domain)
+        assert connection.execute.call_count == len(domains)
+    assert [call.args[1]['key'] for call in connection.execute.call_args_list] == [
+        f'kaori:storage-runtime:{domain}' for domain in [*domains, *reversed(domains)]
+    ]
+
+
+def test_canonical_dispatch_denied_while_storage_fenced(postgres):
+    _, connection = postgres
+    runtime_lock.require_runtime_open.side_effect = runtime_lock.StorageRuntimeFenced('Transition pending')
+    with pytest.raises(runtime_lock.StorageJobDispatchDeferred, match='dispatch deferred'):
+        with runtime_lock.storage_job_dispatch_guard('report_generation', 'cluster'):
+            pytest.fail('Fenced producer entered')
+    assert connection.execute.call_count == 2
+
+
+def test_dispatch_uncertain_unlock_is_not_classified_as_deferred(postgres):
+    _, connection = postgres
+    connection.execute.return_value.scalar.side_effect = [True, False]
+    with pytest.raises(runtime_lock.StorageRuntimeBusy, match='ownership was lost'):
+        with runtime_lock.storage_job_dispatch_guard('report_generation', 'cluster'):
+            pass
+    connection.invalidate.assert_called_once()
