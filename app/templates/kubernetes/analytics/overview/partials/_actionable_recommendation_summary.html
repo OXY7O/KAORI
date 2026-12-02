@@ -1,8 +1,17 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% import "analytics/components/_analysis_surfaces.html" as overview_surface %}
 {% import "kubernetes/analytics/components/_scoped_link.html" as scoped_link %}
 {% set overview_actions_guide %}
-    {{ table_label.metadata_label('Cross-Domain', size='compact') }}
+    {{ info_tip.render('kubernetes-analytics-overview-actions-guide',
+        'Actionable Recommendation Summary Guide',
+        'Prioritize source-qualified operational recommendations without treating missing worker evidence as a healthy result.',
+        items=[
+        'Review critical recommendations first, then warnings, with ownership and rollback context.',
+        'Counts summarize committed analytical evidence; no automatic remediation is launched here.',
+        'Use the originating domain tab to verify the underlying finding.'
+        ],
+        placement='right', variant='guide') }}
 {% endset %}
 {% set summary = payload.actionable_recommendations %}
 {% set summary_tone = table_label.semantic_tone(summary.tone or summary.status)|trim %}
