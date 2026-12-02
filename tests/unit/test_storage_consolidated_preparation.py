@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.artifact_storage import active_readiness, transition_coordinator
+from app.artifact_storage import active_readiness, transition_coordinator, transition_intent
 from app.artifact_storage.runtime_state import RuntimeSelection
 
 
@@ -33,6 +33,7 @@ def preparation(monkeypatch):
     db.session.new = db.session.dirty = db.session.deleted = []
     monkeypatch.setattr(transition_coordinator, 'db', db)
     monkeypatch.setattr(transition_coordinator, 'storage_runtime_lock', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(transition_coordinator, 'require_transition_quiescence', Mock())
     monkeypatch.setattr(transition_coordinator, 'stage_transition_intent', Mock(return_value=('a' * 32, {})))
     monkeypatch.setattr(transition_coordinator, '_registry_rows', Mock(return_value=[]))
     monkeypatch.setattr(transition_coordinator, 'stage_managed_local_profile', Mock())
@@ -66,3 +67,50 @@ def test_failure_preserves_durable_fence(preparation):
     db.session.rollback.assert_called_once()
     failure.assert_called_once_with('report', transition_id='a' * 32, expected_epoch=1, actor_id=1)
     assert db.session.commit.call_count == 2
+
+@pytest.mark.parametrize('observations', [(7,), (None, 7), (None, None, 'archive')])
+def test_non_quiescent_operation_estate_denied(monkeypatch, observations):
+    session = Mock()
+    session.scalar.side_effect = observations
+    monkeypatch.setattr(transition_intent, 'db', SimpleNamespace(session=session))
+    with pytest.raises(ValueError, match='not quiescent'):
+        transition_intent.require_transition_quiescence()
+    assert session.scalar.call_count == len(observations)
+
+
+def test_quiescent_operation_estate_admitted(monkeypatch):
+    session = Mock()
+    session.scalar.side_effect = [None, None, None]
+    monkeypatch.setattr(transition_intent, 'db', SimpleNamespace(session=session))
+    transition_intent.require_transition_quiescence()
+    assert session.scalar.call_count == 3
+
+
+def test_preparation_rejects_active_estate_before_intent(preparation):
+    db, failure = preparation
+    transition_coordinator.require_transition_quiescence.side_effect = ValueError('Operation estate is not quiescent.')
+    with pytest.raises(ValueError, match='not quiescent'):
+        _prepare()
+    transition_coordinator.stage_transition_intent.assert_not_called()
+    failure.assert_not_called()
+    db.session.commit.assert_not_called()
+    db.session.rollback.assert_called_once()
+
+
+def test_commit_rechecks_estate_after_staging(monkeypatch):
+    db = Mock()
+    db.session.new = db.session.dirty = db.session.deleted = []
+    monkeypatch.setattr(transition_coordinator, 'db', db)
+    monkeypatch.setattr(transition_coordinator, 'storage_runtime_lock', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(transition_coordinator, 'require_transition_quiescence', Mock(
+        side_effect=[None, ValueError('Operation estate is not quiescent.')],
+    ))
+    stage = Mock(return_value={'domain': 'report'})
+    monkeypatch.setattr(transition_coordinator, '_stage_prepared_selection', stage)
+    with pytest.raises(ValueError, match='not quiescent'):
+        transition_coordinator.commit_prepared_selection(
+            'report', transition_id='a' * 32, expected_epoch=1, actor_id=1,
+        )
+    stage.assert_called_once()
+    db.session.commit.assert_not_called()
+    db.session.rollback.assert_called_once()
