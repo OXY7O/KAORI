@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from flask import current_app
 
-from app.artifact_storage.artifact_binding import build_artifact_binding
+from app.artifact_storage.artifact_binding import build_artifact_binding, require_exact_binding
 from app.artifact_storage.binding_migration import _read_local_digest, _registry_rows
 from app.artifact_storage.local_profile import (
     CommittedLocalStorage, _canonical_root, _roots_overlap, _verify_local, local_profile_digest,
@@ -117,7 +117,23 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
     rows = _registry_rows('report')
     inventory = _report_inventory('', 'local', rows=rows)
     previous_revision = profile.revision if profile is not None else None
-    if old_root != root:
+    by_id = {row.id: row for row in rows}
+    if committed:
+        # A relocation must not repair or silently overwrite an unqualified
+        # historical identity. Validate against the current profile first.
+        for item in inventory:
+            require_exact_binding(
+                'report', 'local', by_id[item['id']].storage_binding, object_keys=[item['key']],
+            )
+    if old_root == root:
+        # A synthetic probe alone does not prove the retained files still exist.
+        storage = CommittedLocalStorage(root)
+        for item in inventory:
+            try:
+                _read_local_digest(storage, item['key'], item['size'])
+            except (OSError, ValueError) as exc:
+                raise ReportLocalRelocationError('report_local_relocation_source') from exc
+    else:
         if committed:
             from app.artifact_storage.credential_repin import _require_no_pending_cleanup
 
@@ -139,7 +155,6 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
         profile.verified_at = datetime.now(UTC)
     db.session.flush()
     if committed:
-        by_id = {row.id: row for row in rows}
         for item in inventory:
             by_id[item['id']].storage_binding = build_artifact_binding(
                 'report', 'local', revision=revision, object_keys=[item['key']],
