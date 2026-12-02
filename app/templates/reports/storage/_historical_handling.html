@@ -15,10 +15,13 @@
             <input type="radio" name="historical_handling" value="disconnect">
             <span><span class="block text-xs font-semibold text-content-primary">Disconnect Historical Storage</span><span class="block text-xs text-content-muted">Keep records and original files, but disable their downloads. New reports use the new destination.</span></span>
         </label>
-        <label class="flex items-start gap-2 text-xs text-content-secondary">
-            <input type="checkbox" name="historical_ack" value="true">
-            <span>For Disconnect only: I understand these historical downloads will be unavailable. New reports may contain different data.</span>
-        </label>
+        <div data-report-historical-acknowledgement hidden>
+            <label class="flex items-start gap-2 text-xs text-content-secondary">
+                <input type="checkbox" name="historical_ack" value="true" disabled>
+                <span>I understand these historical downloads will be unavailable. New reports may contain different data.</span>
+            </label>
+            <p class="mt-1 text-xs text-content-muted">Acknowledgement is required before Verify &amp; Save.</p>
+        </div>
     </fieldset>
 {% elif historical.unavailable|default(false) %}
     {{ operational_callout.render('Historical Scope Needs Review', 'The previous storage scope could not be qualified. Disconnect is unavailable.', icon='triangle-alert', tone='warning', compact_message=true) }}
