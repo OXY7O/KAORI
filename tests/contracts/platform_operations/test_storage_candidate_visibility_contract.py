@@ -458,3 +458,42 @@ def test_report_storage_actor_lock_targets_only_users(relative_path):
 
         with pytest.raises(StatementCaptured):
             store.get(User, 1, with_for_update={'of': User}, populate_existing=True)
+
+
+@pytest.mark.parametrize(('state', 'title'), [
+    ('success', 'Report Storage Saved'),
+    ('warning', 'Report Storage Verification Incomplete'),
+    ('failed', 'Report Storage Configuration Failed'),
+])
+def test_report_storage_terminal_modal_stops_polling(state, title):
+    env = _storage_form_environment()
+    html = env.get_template('form').render(
+        candidate_title_id='candidate', candidate_simple_flow=True,
+        candidate_active_backend='local', candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_local_apply={'epoch': 0}, candidate_editable=True,
+        configuration_result={'state': state, 'title': title, 'message': 'Persisted result',
+                              'icon': 'info', 'tone': 'info'},
+    )
+    assert title in html
+    assert 'data-report-storage-configuration-terminal' in html
+    assert 'data-report-storage-configuration-poll' not in html
+    assert 'Verify &amp; Save' not in html
+    assert '>Done</button>' in html
+    assert ('Edit Settings' in html) is (state != 'success')
+
+
+@pytest.mark.parametrize(('status', 'summary', 'expected'), [
+    ('succeeded', {'outcome': 'committed', 'active_verification_required': False}, 'success'),
+    ('succeeded', {'outcome': 'committed', 'active_verification_required': True}, 'warning'),
+    ('succeeded', {'active_verification_required': False}, 'failed'),
+    ('failed', {}, 'failed'),
+])
+def test_report_storage_terminal_result_requires_committed_evidence(status, summary, expected):
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
+                  and node.name == '_configuration_result')
+    namespace = {'JobExecution': object}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
+    result = namespace['_configuration_result'](SimpleNamespace(status=status, result_summary_json=summary))
+    assert result['state'] == expected

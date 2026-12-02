@@ -105,6 +105,8 @@
                 window.htmx?.trigger(poll, 'htmx:abort')
                 poll.remove()
                 window.location.replace(url.href)
+            } else if (dialog.matches('[data-report-storage-configuration-terminal]')) {
+                window.location.replace(url.href)
             }
         }
         dialog.querySelectorAll('form').forEach((form) => form.reset())
