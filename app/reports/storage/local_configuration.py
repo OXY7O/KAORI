@@ -118,6 +118,10 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
     inventory = _report_inventory('', 'local', rows=rows)
     previous_revision = profile.revision if profile is not None else None
     if old_root != root:
+        if committed:
+            from app.artifact_storage.credential_repin import _require_no_pending_cleanup
+
+            _require_no_pending_cleanup('report', rows)
         source, target = CommittedLocalStorage(old_root), CommittedLocalStorage(root)
         digests = _preflight_local_relocation(source, target, inventory)
         for item in inventory:
