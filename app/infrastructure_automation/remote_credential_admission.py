@@ -15,8 +15,10 @@ from hashlib import sha256
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from sqlalchemy import select, text
 
 from app.access.scope_policy import lock_explicit_permissions
+from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_activation_request import (
     _ACK_ACTION,
@@ -43,6 +45,8 @@ from app.integrations.secrets_management.secrets_pki.providers.credential_versio
     canonical_statement,
     verify_statement,
 )
+from app.models.audit import AuditEvent
+from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.security.authority_files import read_authority_file
 
 _SCHEMA = 'kaori.automation.remote_credential_transition_admission.v1'
@@ -341,3 +345,107 @@ def _transition_measurement_current(snapshot: _TransitionMeasurementSnapshot) ->
         )
     except Exception:
         return False
+
+
+_CONSUMPTION_TARGET = 'automation_remote_transition_consumption'
+_CONSUMPTION_ACTION = 'automation.remote.transition_consumption_staged'
+
+
+def _transition_unconsumed(snapshot: _TransitionMeasurementSnapshot, *, request_fingerprint: str) -> bool:
+    """Lock the canonical request before checking any consumption marker.
+
+    The caller must already own the canonical transition transaction and
+    locks. An absent marker alone is never evidence of admission.
+    """
+    try:
+        session = db.session()
+        if (
+            not _digest(request_fingerprint)
+            or not session.in_transaction()
+            or session.new
+            or session.dirty
+            or session.deleted
+            or session.get_bind().dialect.name != 'postgresql'
+            or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
+        ):
+            return False
+        request = _latest_request(snapshot.connection_id)
+        if (
+            request is None
+            or request.action != _ACTION
+            or request.actor_user_id != snapshot.maker_id
+            or not isinstance(request.metadata_json, dict)
+            or request.metadata_json.get('request_fingerprint') != request_fingerprint
+            or canonical_statement(request.metadata_json) != snapshot.request_wire
+        ):
+            return False
+        existing = session.execute(
+            select(AuditEvent.id)
+            .where(
+                AuditEvent.target_type == _CONSUMPTION_TARGET,
+                AuditEvent.target_id == request_fingerprint,
+            )
+            .limit(1)
+        ).first()
+        return existing is None
+    except Exception:
+        return False
+
+
+def _stage_transition_consumption(
+    *,
+    snapshot: _TransitionMeasurementSnapshot,
+    review: RemoteCredentialTransitionReview,
+    receipt: TransitionAdmissionReceipt,
+    request_fingerprint: str,
+    replacement_fingerprint: str,
+) -> str | None:
+    """Stage the exact non-authorizing consumption marker in the same transaction.
+
+    A future admitted owner must combine this marker with permanent canonical
+    revision state, revocation and retention protection. This module never
+    commits or dispatches; the current rehearsal always rolls back.
+    """
+    if (
+        not _transition_unconsumed(snapshot, request_fingerprint=request_fingerprint)
+        or not _digest(replacement_fingerprint)
+        or type(receipt) is not TransitionAdmissionReceipt
+        or receipt.execution_authorized is not False
+        or receipt.mutation_authorized is not False
+        or not _digest(receipt.fingerprint)
+    ):
+        return None
+    now = datetime.now(UTC)
+    deadline = min(snapshot.deadline, snapshot.measurement.expires_at, review.expires_at, receipt.expires_at)
+    if not receipt.issued_at <= now < deadline:
+        return None
+    material = {
+        'schema_version': 1,
+        'status': 'transition_consumption_staged',
+        'connection_id': snapshot.connection_id,
+        'maker_id': snapshot.maker_id,
+        'checker_id': snapshot.checker_id,
+        'request_fingerprint': request_fingerprint,
+        'transition_fingerprint': review.fingerprint,
+        'admission_fingerprint': receipt.fingerprint,
+        'measurement_fingerprint': snapshot.measurement.fingerprint,
+        'replacement_fingerprint': replacement_fingerprint,
+        'recorded_at': now.isoformat(),
+        'expires_at': deadline.isoformat(),
+        'runtime_activation_authorized': False,
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
+    fingerprint = payload_fingerprint(material)
+    db.session.add(
+        AuditEvent(
+            actor_user_id=snapshot.checker_id,
+            target_type=_CONSUMPTION_TARGET,
+            target_id=request_fingerprint,
+            action=_CONSUMPTION_ACTION,
+            summary='Credential transition consumption candidate staged; no execution authority.',
+            metadata_json={**material, 'consumption_fingerprint': fingerprint},
+        )
+    )
+    db.session.flush()
+    return fingerprint

@@ -11,7 +11,9 @@ from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import _latest_revision
 from app.infrastructure_automation.remote_credential_admission import (
     _capture_transition_measurement,
+    _stage_transition_consumption,
     _transition_measurement_current,
+    _transition_unconsumed,
     read_transition_admission,
 )
 from app.infrastructure_automation.remote_credential_readback import _review_replacement_readback
@@ -124,7 +126,9 @@ def _rehearse(
                 worker_identity=worker_identity,
                 runtime_identity=runtime_identity,
             )
-            if measurement is None:
+            if measurement is None or not _transition_unconsumed(
+                measurement, request_fingerprint=request_fingerprint
+            ):
                 raise _deny()
         now = datetime.now(UTC)
         if now >= review.expires_at:
@@ -218,6 +222,23 @@ def _rehearse(
             or datetime.now(UTC) >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
         ):
             raise _deny()
+        if independent_admission:
+            if admission is None or measurement is None:
+                raise _deny()
+            consumption = _stage_transition_consumption(
+                snapshot=measurement,
+                review=review,
+                receipt=admission,
+                request_fingerprint=request_fingerprint,
+                replacement_fingerprint=result.fingerprint,
+            )
+            if (
+                consumption is None
+                or not _transition_measurement_current(measurement)
+                or read_admission() != admission
+                or datetime.now(UTC) >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
+            ):
+                raise _deny()
         return result.fingerprint
     except Exception:
         raise _deny() from None

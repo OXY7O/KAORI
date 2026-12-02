@@ -22,6 +22,7 @@ from app.infrastructure_automation.remote_credential_transition import (
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
+from app.models.audit import AuditEvent
 from app.models.notification import Notification
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 
@@ -104,7 +105,7 @@ def postgres_rehearsal(monkeypatch):
             'connection_id': provider_id,
             'maker_id': actor,
             'checker_id': checker,
-            'request_fingerprint': 'a' * 64,
+            'request_fingerprint': sha256(unique.encode('ascii')).hexdigest(),
             'worker_identity': 'automation@fixture',
             'runtime_identity': 'container:fixture',
         }
@@ -254,7 +255,7 @@ def test_independent_transition_receipt_exact_scope(signed_admission, drift):
         assert result is None
 
 
-@pytest.mark.parametrize('failure', ['none', 'missing', 'revoked', 'measurement_revoked'])
+@pytest.mark.parametrize('failure', ['none', 'missing', 'revoked', 'measurement_revoked', 'consumed'])
 def test_postgres_independent_receipt_rehearsal_rolls_back(postgres_rehearsal, signed_admission, monkeypatch, failure):
     session, review, kwargs = postgres_rehearsal
     checker = kwargs['checker_id']
@@ -262,9 +263,35 @@ def test_postgres_independent_receipt_rehearsal_rolls_back(postgres_rehearsal, s
         before = _snapshot(session, review, checker)
     fixture = signed_admission(review, kwargs, datetime.now(UTC))
     deadline = datetime.now(UTC) + timedelta(seconds=30)
+    request_record = {'request_fingerprint': kwargs['request_fingerprint']}
+    with session.begin():
+        session.add(
+            AuditEvent(
+                actor_user_id=kwargs['maker_id'],
+                target_type='automation_remote_activation_request',
+                target_id=str(kwargs['connection_id']),
+                action=admission._ACTION,
+                summary='Synthetic locked request fixture',
+                metadata_json=request_record,
+            )
+        )
+        if failure == 'consumed':
+            session.add(
+                AuditEvent(
+                    actor_user_id=checker,
+                    target_type=admission._CONSUMPTION_TARGET,
+                    target_id=kwargs['request_fingerprint'],
+                    action=admission._CONSUMPTION_ACTION,
+                    summary='Synthetic previously consumed request',
+                )
+            )
     snapshot = SimpleNamespace(
         deadline=deadline,
-        measurement=SimpleNamespace(expires_at=deadline),
+        measurement=SimpleNamespace(expires_at=deadline, fingerprint='b' * 64),
+        connection_id=kwargs['connection_id'],
+        maker_id=kwargs['maker_id'],
+        checker_id=checker,
+        request_wire=canonical_statement(request_record),
     )
     monkeypatch.setattr(service, '_capture_transition_measurement', lambda *args, **kw: snapshot)
     monkeypatch.setattr(service, '_transition_measurement_current', lambda *args: failure != 'measurement_revoked')
@@ -287,10 +314,17 @@ def test_postgres_independent_receipt_rehearsal_rolls_back(postgres_rehearsal, s
     else:
         with pytest.raises(AutomationPilotDenied):
             service.rehearse_independent_remote_credential_replacement(**kwargs)
-    assert len(calls) == (0 if failure == 'missing' else 1)
+    assert len(calls) == (0 if failure in ('missing', 'consumed') else 1)
     assert not session.in_transaction()
     with session.begin():
         assert _snapshot(session, review, checker) == before
+        markers = session.scalars(
+            select(AuditEvent).where(
+                AuditEvent.target_type == admission._CONSUMPTION_TARGET,
+                AuditEvent.target_id == kwargs['request_fingerprint'],
+            )
+        ).all()
+        assert len(markers) == (1 if failure == 'consumed' else 0)
 
 
 @pytest.mark.parametrize(
@@ -334,3 +368,61 @@ def test_post_replacement_measurement_keeps_exact_ledger(monkeypatch, drift):
 
     monkeypatch.setattr(admission, '_verify_receipt', verify)
     assert admission._transition_measurement_current(snapshot) is (drift == 'none')
+
+
+def test_postgres_committed_consumption_marker_rejects_replay(postgres_rehearsal):
+    session, review, kwargs = postgres_rehearsal
+    now = datetime.now(UTC)
+    deadline = now + timedelta(seconds=30)
+    request_record = {'request_fingerprint': kwargs['request_fingerprint']}
+    with session.begin():
+        session.add(
+            AuditEvent(
+                actor_user_id=kwargs['maker_id'],
+                target_type='automation_remote_activation_request',
+                target_id=str(kwargs['connection_id']),
+                action=admission._ACTION,
+                summary='Synthetic locked request fixture',
+                metadata_json=request_record,
+            )
+        )
+    snapshot = admission._TransitionMeasurementSnapshot(
+        canonical_statement(request_record),
+        b'{}',
+        b'{}',
+        RuntimeMeasurementEvidence('b' * 64, now, deadline),
+        kwargs['connection_id'],
+        kwargs['maker_id'],
+        kwargs['checker_id'],
+        now,
+        deadline,
+    )
+    receipt = admission.TransitionAdmissionReceipt('c' * 64, now, deadline)
+    values = {
+        'snapshot': snapshot,
+        'review': review,
+        'receipt': receipt,
+        'request_fingerprint': kwargs['request_fingerprint'],
+        'replacement_fingerprint': 'f' * 64,
+    }
+    with session.begin():
+        before = _snapshot(session, review, kwargs['checker_id'])
+        fingerprint = admission._stage_transition_consumption(**values)
+        assert fingerprint is not None
+        assert admission._stage_transition_consumption(**values) is None
+    # Only the synthetic audit marker commits; actual grants remain unchanged.
+    with session.begin():
+        assert _snapshot(session, review, kwargs['checker_id']) == before
+        assert admission._stage_transition_consumption(**values) is None
+        reissued = admission.TransitionAdmissionReceipt('d' * 64, now, deadline)
+        assert admission._stage_transition_consumption(**(values | {'receipt': reissued})) is None
+        row = session.scalars(
+            select(AuditEvent).where(
+                AuditEvent.target_type == admission._CONSUMPTION_TARGET,
+                AuditEvent.target_id == kwargs['request_fingerprint'],
+            )
+        ).one()
+        assert row.metadata_json is not None
+        assert row.metadata_json['consumption_fingerprint'] == fingerprint
+        assert row.metadata_json['execution_authorized'] is False
+        assert row.metadata_json['mutation_authorized'] is False

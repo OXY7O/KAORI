@@ -938,3 +938,22 @@ consumption across transaction boundaries, and the independent authority
 issuer remain unimplemented. Tests exercise synthetic ledger and
 measurement drift and PostgreSQL rollback; actual remote host execution
 remains prohibited until separately admitted.
+
+### Transaction-owned one-time consumption candidate (#5562)
+
+Lock the exact existing activation request row before checking a
+consumption marker keyed by the request fingerprint, not the reissuable
+receipt fingerprint. Stage the redacted transition, receipt, measurement,
+replacement and earliest-deadline correlation in the canonical AuditEvent
+ledger within the same transaction after SQL/audit/readback. Any prior
+marker for that request denies, even if malformed or carrying a different
+receipt. Recheck receipt and measurement after marker flush. Rehearsal
+always rolls back, including the marker. A disposable PostgreSQL test
+commits only a synthetic marker and proves subsequent requests with the
+same fingerprint (including a reissued receipt) deny; grants are unchanged.
+
+The marker is a candidate secondary replay fence, not durable admission
+by itself. Audit retention, canonical revision ancestry, concurrent
+consumption, independent revocation and continuing admitted currentness
+must be qualified before a permanent grant transition. No new migration,
+issuer, task, provider access or live execution is introduced.
