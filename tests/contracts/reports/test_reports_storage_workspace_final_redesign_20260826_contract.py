@@ -18,7 +18,7 @@ def hero_metadata_count(source: str) -> int:
 def test_storage_overview_uses_posture_target_access_coverage_governance_hierarchy() -> None:
     source = read('app/templates/reports/storage/index.html')
     overview = source.split("{% if payload.workspace == 'overview' %}", 1)[1].split(
-        "{% elif payload.workspace == 'integrity' %}", 1
+        "{% elif payload.workspace == 'configuration' %}", 1
     )[0]
 
     assert 'data-storage-overview-layout="dense-posture-grid"' in overview
@@ -125,7 +125,7 @@ def test_schedule_registry_and_runs_use_canonical_filter_surface() -> None:
 def test_storage_overview_uses_dense_two_by_two_information_grid_without_duplicate_summary_metrics() -> None:
     source = read('app/templates/reports/storage/index.html')
     overview = source.split("{% if payload.workspace == 'overview' %}", 1)[1].split(
-        "{% elif payload.workspace == 'integrity' %}", 1
+        "{% elif payload.workspace == 'configuration' %}", 1
     )[0]
 
     assert 'data-storage-overview-layout="dense-posture-grid"' in overview

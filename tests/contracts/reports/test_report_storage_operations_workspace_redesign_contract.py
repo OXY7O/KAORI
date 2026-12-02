@@ -55,13 +55,16 @@ def test_storage_page_uses_balanced_hero_and_contract_first_workspace() -> None:
 def test_storage_workspace_reuses_minimal_focus_navigation_and_canonical_table_presentation() -> None:
     template = read('app/templates/reports/storage/index.html')
 
-    assert 'components/workspace_tabs.html' in template
-    assert 'workspace_tabs.render_navigation' in template
-    assert 'workspace_tabs.header_band_classes()' in template
-    assert 'header=true' in template
-    assert template.index('workspace_tabs.render_navigation') < template.index('page_hero.shell_classes()')
+    assert 'components/framed_workspace_tabs.html' in template
+    assert 'framed_workspace_tabs.render_navigation' in template
+    assert 'section_intro.render' in template
+    assert template.index('page_hero.shell_classes()') < template.index('section_intro.render')
+    assert template.index('section_intro.render') < template.index('framed_workspace_tabs.render_navigation')
+    assert "hx_target='#report-storage-workspace'" in template
+    assert "hx_select='#report-storage-workspace'" in template
     assert 'content_tabs.render_links' not in template
-    assert "('overview', 'Storage Overview'" in template
+    assert "('overview', 'Overview'" in template
+    assert "('configuration', 'Configuration'" in template
     assert "('integrity', 'Integrity & Verification'" in template
     assert "('retention', 'Lifecycle Governance'" in template
     assert 'components/table.html' in template
@@ -93,6 +96,7 @@ def test_storage_workspace_normalization_is_deterministic() -> None:
     normalize = symbols['normalize_storage_workspace']
 
     assert normalize(None) == 'overview'
+    assert normalize('configuration') == 'configuration'
     assert normalize('integrity') == 'integrity'
     assert normalize('RETENTION') == 'retention'
     assert normalize('unknown-workspace') == 'overview'
@@ -234,8 +238,9 @@ def test_storage_overview_uses_active_backend_connection_contract_not_field_card
     assert 'Object Key Contract' in template
 
     overview = template.split("{% if payload.workspace == 'overview' %}", 1)[1].split(
-        "{% elif payload.workspace == 'integrity' %}", 1
+        "{% elif payload.workspace == 'configuration' %}", 1
     )[0]
+    assert "reports/storage/_database_candidate.html" not in overview
     assert '{% set active_items = [' not in overview
     assert 'Backend Contract' not in overview
     assert 'data-storage-posture="summary"' in overview
