@@ -1,4 +1,3 @@
-{% import "components/info_tip.html" as info_tip %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "components/table_label.html" as table_label %}
@@ -12,10 +11,7 @@
     'Projected capacity posture, available forecast evidence, and the operating boundary used by every resource tab.',
     'chart-no-axes-combined',
     forecast_payload.method_label|default('Forecast Model'),
-    title_accessory=table_label.metadata_label('Model Evidence', size='compact') ~ info_tip.render('kubernetes-analytics-forecast-overview-guide',
-    'Forecast Overview Guide',
-    'Qualify forecast risk against selected history, methodology, observed capacity baseline, and projected threshold timing.',
-    placement='right', variant='guide')
+    title_accessory=table_label.metadata_label('Model Evidence', size='compact')
     ) %}
     <div class="{{ analysis_surface.evidence_shell_classes() }}">
         <div class="{{ analysis_surface.metric_grid_classes(4) }}">
