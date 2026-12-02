@@ -13,6 +13,7 @@ from app.access.authentication.mfa.service import require_personal_factor_assura
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
+from app.artifact_storage.runtime_lock import development_report_storage
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.user import User
@@ -89,7 +90,8 @@ def storage() -> ResponseReturnValue:
             logger.warning('Report Local apply metadata is unavailable.')
     response = make_response(render_template(
         'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
-        database_candidate=candidate, candidate_editable=login_fresh() and not current_user.is_external,
+        database_candidate=candidate,
+        candidate_editable=not current_user.is_external and (login_fresh() or development_report_storage()),
         report_domain_policy=report_domain_policy, local_apply=local_apply,
         managed_local_root=str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
     ))
@@ -251,14 +253,20 @@ def publish_storage_candidate() -> ResponseReturnValue:
     return response
 
 
-def _candidate_actor() -> User:
-    """Reuse the existing local fresh-primary assurance boundary."""
+def _candidate_actor(*, allow_development_reauthentication: bool = False) -> User:
+    """Require fresh primary proof on every storage mutation.
+
+    In DEV, the submitted current password provides that proof even when
+    Flask-Login has marked an otherwise admitted session nonfresh. Do not
+    promote global session freshness or change other domain policies.
+    """
     validate_csrf(request.form.get('csrf_token'))
     actor_id = int(current_user.id)
     presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
     actor = db.session.get(User, actor_id, with_for_update=True, populate_existing=True)
     if (
-        not login_fresh() or actor is None or not actor.is_active or actor.is_external
+        (not login_fresh() and not (allow_development_reauthentication and development_report_storage()))
+        or actor is None or not actor.is_active or actor.is_external
         or actor.id != presented_id or actor.auth_session_version != generation
         or not actor.has_permission('reports.manage_storage')
     ):
@@ -272,7 +280,7 @@ def _candidate_actor() -> User:
 def save_database_storage_candidate() -> ResponseReturnValue:
     """Persist an encrypted, inactive candidate and audit in one transaction."""
     try:
-        actor = _candidate_actor()
+        actor = _candidate_actor(allow_development_reauthentication=True)
         fields = {
             'csrf_token', 'current_password', 'revision', 'endpoint_url', 'bucket', 'region',
             'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
@@ -285,8 +293,6 @@ def save_database_storage_candidate() -> ResponseReturnValue:
             raise ValueError('Invalid candidate input.')
         adopting = submitted == adoption_fields
         if adopting:
-            from app.artifact_storage.runtime_lock import development_report_storage
-
             if development_report_storage():
                 raise ValueError('Enter the S3 credential pair directly in development.')
             if request.form['adopt_existing'] != 'true' or request.form['revision'] != '':
@@ -320,7 +326,7 @@ def save_database_storage_candidate() -> ResponseReturnValue:
 def verify_database_storage_candidate() -> ResponseReturnValue:
     """Queue verification with a revision only, never credential material."""
     try:
-        actor = _candidate_actor()
+        actor = _candidate_actor(allow_development_reauthentication=True)
         fields = {'csrf_token', 'current_password', 'revision'}
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid candidate verification input')
@@ -406,7 +412,7 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
     from app.reports.storage.recovery import recovery_presentation
 
     try:
-        actor = _candidate_actor()
+        actor = _candidate_actor(allow_development_reauthentication=True)
         revision = request.form['revision']
         backend = request.form.get('backend', 's3')
         posture = recovery_presentation(revision, backend=backend)
