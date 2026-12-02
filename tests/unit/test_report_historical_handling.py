@@ -174,3 +174,36 @@ def test_committed_s3_to_local_detaches_exact_reviewed_revision(historical, monk
     session.commit.assert_not_called()
     session.delete.assert_not_called()
     audit.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'values, expected',
+    [
+        ({}, 'retain'),
+        ({'historical_handling': 'retain'}, 'retain'),
+        ({'historical_handling': 'disconnect', 'historical_ack': 'true'}, 'disconnect'),
+    ],
+)
+def test_early_acknowledgement_accepts_explicit_choice(values, expected):
+    assert handling.validate_historical_acknowledgement(values) == expected
+
+
+@pytest.mark.parametrize(
+    'values, message',
+    [
+        ({'historical_handling': 'disconnect'}, 'Acknowledge the loss'),
+        ({'historical_handling': 'disconnect', 'historical_ack': 'false'}, 'Acknowledge the loss'),
+        ({'historical_handling': 'retain', 'historical_ack': 'true'}, 'Choose a valid'),
+        ({'historical_handling': 'invalid'}, 'Choose a valid'),
+        (
+            {'historical_handling': 'disconnect', 'historical_ack': 'true', 'legacy_access_key_id': 'synthetic'},
+            'Leave original reader credentials empty',
+        ),
+    ],
+)
+def test_early_acknowledgement_rejects_invalid_choice_without_storage_io(values, message, monkeypatch):
+    scope = Mock(side_effect=AssertionError('Unexpected historical scope lookup'))
+    monkeypatch.setattr(handling, '_scope', scope)
+    with pytest.raises(ValueError, match=message):
+        handling.validate_historical_acknowledgement(values)
+    scope.assert_not_called()

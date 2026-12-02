@@ -90,21 +90,28 @@ def historical_presentation(selection: RuntimeSelection | None) -> dict[str, Any
         return {'unavailable': True}
 
 
+def validate_historical_acknowledgement(values: Mapping[str, str]) -> str:
+    """Validate the operator decision before saving or qualifying a target."""
+    choice = values.get('historical_handling', 'retain')
+    ack = values.get('historical_ack', '')
+    if choice not in {'retain', 'disconnect'} or (choice == 'retain' and ack):
+        raise ValueError('Choose a valid historical artifact handling option.')
+    if choice == 'disconnect':
+        if ack != 'true':
+            raise ValueError('Acknowledge the loss of historical download access.')
+        if values.get('legacy_access_key_id') or values.get('legacy_secret_access_key'):
+            raise ValueError('Leave original reader credentials empty when disconnecting.')
+    return choice
+
+
 def parse_historical_choice(
     values: Mapping[str, str], selection: RuntimeSelection, *, target_backend: str, target_revision: str | None,
 ) -> dict[str, str]:
     """Reject stale acknowledgement before queueing. Never accept client-provided object identities."""
-    choice = values.get('historical_handling', 'retain')
-    supplied = values.get('historical_scope', '')
-    ack = values.get('historical_ack', '')
-    if choice not in {'retain', 'disconnect'} or (choice == 'retain' and ack):
-        raise ValueError('Choose a valid historical artifact handling option.')
+    choice = validate_historical_acknowledgement(values)
     if choice == 'retain':
         return {'mode': 'retain'}
-    if ack != 'true':
-        raise ValueError('Acknowledge the loss of historical download access.')
-    if values.get('legacy_access_key_id') or values.get('legacy_secret_access_key'):
-        raise ValueError('Leave original reader credentials empty when disconnecting.')
+    supplied = values.get('historical_scope', '')
     scope, _ = _scope(selection)
     if not scope or supplied != scope['scope']:
         raise ValueError('Historical report scope changed. Reopen the dialog and review.')
