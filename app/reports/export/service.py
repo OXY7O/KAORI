@@ -80,6 +80,9 @@ def generate_report_artifact(
         if getattr(report, 'storage_disconnect', None) is not None:
             db.session.rollback()
             return False, 'Historical report access was disconnected. Create a new report instead.'
+        if report.file_path:
+            db.session.rollback()
+            return False, 'Published reports require a new publication revision. Existing artifact preserved.'
         validate_report_instance(report)
         artifact_format = get_report_artifact_format(report.output_format)
         report.status = 'generating'
