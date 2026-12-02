@@ -197,9 +197,15 @@ availability or health of their measurements.
 Reuse `table_label.status_label` or `table_label.metadata_label` and
 `info_tip.render(..., variant='guide')`. The Guide is always last in the
 same wrapping title group. Shared overview/readiness callers combine both
-safe macro results through the existing title accessory. Workspace view
-counts and the health-signal count remain metadata-only where no Guide is
-defined. Unavailable snapshots use the existing Unknown status before Guide,
+safe macro results through the existing title accessory. All eight workspace headers and Operational Health Summary pair their
+existing count with a contextual Guide. Primary filtered-record headers use
+the filtered pagination total when defined; otherwise use neutral record
+evidence metadata. Ranking panels count displayed ranked rows. Nested metric
+labels, form fields, modal subheadings, and loading skeletons are not primary
+section headers and retain their own presentation contracts. Unavailable snapshots use the existing Unknown status before Guide,
 never an inferred healthy state. Preserve detached scope/actions, timestamps,
 body interpretation, source semantics and lazy loading. This scoped parity
 rule supersedes the earlier metadata-only or Guide-only substitutions.
+
+Structured Metrics Source warnings display only the operator-facing description
+(or a neutral fallback), never a serialized mapping or permission metadata.
