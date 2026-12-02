@@ -1382,3 +1382,10 @@ with PostgreSQL and Redis stopped. Old synthetic writers are retained for
 rollback; credential revocation or live provider rotation is not authorized.
 The committed runner's bounded timeout accommodates the expanded matrix.
 No executed qualification is claimed by these source changes.
+
+The durable-fence matrix additionally invokes the actual canonical dispatcher
+for Report generation, Generated Report retention and an Archive-only
+retention domain while fenced. It requires pre-publication deferral, unchanged
+JobExecution count and an empty dedicated broker. The
+`FENCED_CANONICAL_PRODUCERS_DENIED` marker is mandatory; it does not represent
+a real deployment-wide producer shutdown.
