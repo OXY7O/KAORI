@@ -399,12 +399,47 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
         return 'The active job limit has been reached. Retry when an active job finishes.'
     if isinstance(error, StorageJobDispatchDeferred):
         return 'Storage is busy. Retry after the current storage operation finishes.'
+    if stage in {'candidate_save', 'candidate_target'} and type(error) is ValueError:
+        # Only known, fixed exception arguments map to fixed public messages.
+        # Never reflect arbitrary exception text or submitted values.
+        if len(error.args) == 1 and isinstance(error.args[0], str):
+            reason = {
+                'Storage endpoint differs from the deployment target.': 'Endpoint URL differs from the approved deployment target.',
+                'Storage bucket differs from the deployment target.': 'Bucket differs from the approved deployment target.',
+                'Storage region differs from the deployment target.': 'Region differs from the approved deployment target.',
+                'Storage prefix differs from the deployment target.': 'Object Prefix differs from the approved deployment target.',
+                'Storage addressing style differs from the deployment target.': 'Addressing Style differs from the approved deployment target.',
+                'Storage target is unqualified.': 'The deployment storage target is incomplete or invalid.',
+                'Archive and Report targets must be independent.': 'Report and Archive storage require separate buckets.',
+                'Storage targets must be independent.': 'Report and Archive storage require separate buckets.',
+                'Committed storage targets must be independent.': 'Report and Archive storage require separate buckets.',
+                'Independent storage outbound authority is unavailable.': 'Deployment outbound storage policy is unavailable.',
+                'Storage outbound authority is unqualified.': 'Deployment outbound storage policy is invalid.',
+                'Storage endpoint is outside approved outbound origins.': 'The endpoint is not an approved outbound origin.',
+                'Storage outbound trust material differs.': 'The approved TLS trust material does not match.',
+                'Storage outbound authority changed.': 'Outbound storage policy changed. Retry after review.',
+                'Storage CA bundle is unqualified.': 'The deployment CA bundle is invalid.',
+                'Storage CA bundle must contain only PEM certificates.': 'The deployment CA bundle must contain only certificates.',
+                'Unexpected ambient AWS trust configuration.': 'Review the deployment AWS TLS trust configuration.',
+                'Use an HTTPS S3 endpoint without credentials or path.': 'Enter an HTTPS endpoint without credentials or a URL path.',
+                'Invalid S3 profile.': 'Review bucket, region, prefix and addressing style.',
+                'Exact Report S3 credential material could not be qualified.': 'Enter a complete valid S3 credential pair.',
+                'Enter raw S3 credentials.': 'Enter the original S3 credential pair.',
+                'Candidate changed; reload before replacing.': 'The saved configuration changed. Reopen the dialog before retrying.',
+                'Candidate revision changed.': 'The saved configuration changed. Reopen the dialog before retrying.',
+            }.get(error.args[0])
+            if reason:
+                return reason
+    if stage == 'candidate_target' and isinstance(error, OSError):
+        return 'Deployment TLS or outbound policy material is unavailable.'
     return {
         'authorization': 'Your session cannot authorize this storage change.',
         'input': 'The submitted storage settings are invalid. Check the fields and retry.',
         'local_destination': 'Choose a writable Report folder inside KAORI artifact-storage.',
         'selection': 'The storage configuration changed or another configuration job is active. Refresh and retry.',
         'candidate': 'The S3 configuration could not be saved or qualified.',
+        'candidate_save': 'The S3 candidate could not be saved. Review the settings and credential pair.',
+        'candidate_target': 'The S3 target could not be qualified. Review deployment target and trust policy.',
         'audit': 'The configuration request could not be recorded in PostgreSQL.',
         'dispatch': 'The configuration job could not be queued. Check the maintenance worker and job dispatcher.',
     }.get(stage, 'The configuration request could not be completed.')
@@ -415,6 +450,8 @@ def _configure_development_s3() -> ResponseReturnValue:
     session.pop('report_storage_configuration_failure', None)
     job_id = None
     stage = 'authorization'
+    partial_feedback = (request.headers.get('HX-Request') == 'true'
+                        and request.headers.get('HX-Target') == 'report-database-candidate-title-feedback')
     try:
         actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=True)
         stage = 'input'
@@ -426,9 +463,10 @@ def _configure_development_s3() -> ResponseReturnValue:
         selection = runtime_status_selection('report')
         if selection is None or selection.source not in {'legacy', 'committed'}:
             raise ValueError('Storage configuration is busy.')
-        stage = 'candidate'
+        stage = 'candidate_save'
         revision = save_candidate(request.form)
         db.session.flush()
+        stage = 'candidate_target'
         stage_candidate_target('report', revision)
         actor_id, generation = actor.id, actor.auth_session_version
         stage = 'audit'
@@ -450,13 +488,17 @@ def _configure_development_s3() -> ResponseReturnValue:
     except Exception as exc:
         db.session.rollback()
         message = _configuration_submit_failure(stage, exc)
-        session['report_storage_configuration_failure'] = message
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_storage_database_candidate', status='error',
             title='Report Storage Configuration Failed', message=message,
             metadata={'outcome': 'configuration_rejected', 'feedback_delivery': 'activity_center'},
             queue_feedback=False,
         )
+        if partial_feedback and stage not in {'audit', 'dispatch'}:
+            return make_response(render_template(
+                'reports/storage/_configuration_rejection.html', configuration_failure_message=message,
+            ), 200, {'Cache-Control': 'no-store, max-age=0'})
+        session['report_storage_configuration_failure'] = message
     else:
         record_operational_activity(
             user_id=actor_id, event_type='report_storage_database_candidate', status='info',
@@ -465,10 +507,14 @@ def _configure_development_s3() -> ResponseReturnValue:
             metadata={'outcome': 'configuration_queued', 'job_execution_id': job_id,
                       'feedback_delivery': 'activity_center'}, queue_feedback=False,
         )
-    return make_response(redirect(url_for('reports.storage', workspace='overview',
-                                          configure_backend='s3', open_configuration='1',
-                                          configuration_job=job_id, configuration_failed='1' if job_id is None else None), code=303),
-                         303, {'Cache-Control': 'no-store, max-age=0'})
+    destination = url_for('reports.storage', workspace='overview', configure_backend='s3',
+                          open_configuration='1', configuration_job=job_id,
+                          configuration_failed='1' if job_id is None else None)
+    if partial_feedback:
+        # A committed candidate may have a new revision even if dispatch fails.
+        # Reload from persisted authority rather than reuse the old form revision.
+        return make_response('', 200, {'HX-Redirect': destination, 'Cache-Control': 'no-store, max-age=0'})
+    return make_response(redirect(destination, code=303), 303, {'Cache-Control': 'no-store, max-age=0'})
 
 
 def _candidate_actor(*, allow_development_reauthentication: bool = False,
