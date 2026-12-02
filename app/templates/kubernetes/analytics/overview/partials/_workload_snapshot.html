@@ -15,7 +15,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.workload_snapshot.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('workload', 'Workload Governance Snapshot', 'The Analytics worker has not committed workload evidence for the selected cluster and time range.', icon='boxes', title_accessory=overview_workload_guide) }}
+    {{ overview_surface.snapshot_unavailable('workload', 'Workload Governance Snapshot', 'The Analytics worker has not committed workload evidence for the selected cluster and time range.', icon='boxes', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_workload_guide) }}
 {% else %}
     {% set workload = payload.workload_snapshot %}
     {% set workload_tone = table_label.semantic_tone(workload.tone or workload.status)|trim %}

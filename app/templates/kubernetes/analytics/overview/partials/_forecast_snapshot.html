@@ -17,7 +17,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.forecast_snapshot.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('forecast', 'Forecast & Trend Snapshot', 'The Analytics worker has not committed forecast evidence for the selected cluster and forecast history window.', icon='chart-spline', title_accessory=overview_forecast_guide) }}
+    {{ overview_surface.snapshot_unavailable('forecast', 'Forecast & Trend Snapshot', 'The Analytics worker has not committed forecast evidence for the selected cluster and forecast history window.', icon='chart-spline', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_forecast_guide) }}
 {% else %}
     {% set forecast = payload.forecast_snapshot %}
     {% set risk_count = forecast.risk_count|default(0)|int %}
