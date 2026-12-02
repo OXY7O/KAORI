@@ -1245,3 +1245,14 @@ artifacts are not moved. The independent recovery custody, public Apply /
 Rollback admission, actual report generation, and final ENV removal gates
 remain open until real runtime evidence exists. No validation marker is
 asserted merely by merging this source.
+
+The committed fixture requires fresh, independently started maintenance and
+Reports worker processes at all three active boundaries (initial Local, S3,
+and rolled-back Local). Each boundary requires the canonical Report strong
+verification receipt (readback, cleanup, exact readiness fingerprint),
+exact selector revision/epoch for each domain, historical Report content,
+and canonical Archive verification of retained data, manifest and
+supplements. The outer runner rejects missing Local/S3 convergence markers.
+These are source-level qualification requirements, not executed evidence;
+offline Archive recovery, full Report generation, native admission and ENV
+retirement remain independent gates.
