@@ -782,6 +782,8 @@ def _serialize_report(
 
     return {
         'id': report.id,
+        'revision_number': getattr(report, 'revision_number', 1),
+        'has_revision_series': bool(getattr(report, 'revision_series', None)),
         'name': report.name,
         'report_type': format_report_type(
             report.report_type,
