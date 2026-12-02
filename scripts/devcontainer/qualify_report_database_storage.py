@@ -7,6 +7,7 @@ no pulls, existing mounts, ports, deployment credentials or profile changes.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -101,6 +102,117 @@ def await_ready(args):
         time.sleep(1)
 
 
+def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, inputs):
+    """Use canonical catalog query, independent provider identity and stopped DB/broker."""
+    query = checked(['git', '-C', str(ROOT), 'show',
+                     revision + ':deploy/server/archive-recovery-catalog.sql']).decode()
+    raw = checked(['docker', 'exec', pg, 'psql', '-X', '-At', '-v', 'ON_ERROR_STOP=1',
+                   '-U', 'fixture', '-d', 'fixture', '-c', query])
+    catalog = json.loads(raw)
+    rows = [row for row in catalog['archives'] if row['backend'] == 's3']
+    require(catalog['schema_version'] == 1 and len(rows) == 1)
+    row = rows[0]
+    require(row['binding']['domain'] == 'archive' and row['supplements'])
+    require(re.fullmatch(r'[a-f0-9-]{36}', row['id']) is not None)
+    ca_bytes = ca.read_bytes()
+    ca_digest = hashlib.sha256(ca_bytes).hexdigest()
+    require(row['ca_sha256'] == ca_digest)
+    target = {
+        'endpoint_url': 'https://fixture-archive-s3:9000', 'bucket': 'fixture-archives',
+        'region': 'us-east-1', 'prefix': 'archives', 'force_path_style': True,
+    }
+    require(all(row['locator'].get('s3_' + key) == value for key, value in target.items()))
+    reader = {
+        **target, 'schema_version': 1, 'domain': 'archive', 'ca_sha256': ca_digest,
+        'access_key_id': secrets.token_hex(16), 'secret_access_key': secrets.token_hex(24),
+    }
+    require(len({*inputs.values(), reader['access_key_id'], reader['secret_access_key']}) == len(inputs) + 2)
+
+    # This client is pinned, confined to the disposable network and has no host mount.
+    config = '/tmp/mc'
+    checked(['docker', 'exec', mc, 'mkdir', '-p', config + '/certs/CAs'])
+    checked(['docker', 'exec', '-i', mc, '/bin/sh', '-ec', 'umask 077; cat > "$1"',
+             'fixture', config + '/certs/CAs/fixture.crt'], data=ca_bytes)
+    command = ['docker', 'exec', mc, 'mc', '--config-dir', config]
+    checked([*command, 'alias', 'set', 'fixture', target['endpoint_url'],
+             inputs['archive_access_key'], inputs['archive_secret_key'], '--api', 'S3v4', '--path', 'on'])
+    policy = json.dumps({
+        'Version': '2012-10-17',
+        'Statement': [{'Effect': 'Allow', 'Action': ['s3:GetObject'],
+                       'Resource': ['arn:aws:s3:::fixture-archives/archives/*']}],
+    }).encode()
+    checked(['docker', 'exec', '-i', mc, '/bin/sh', '-ec', 'umask 077; cat > "$1"',
+             'fixture', '/tmp/archive-reader-policy.json'], data=policy)
+    checked([*command, 'admin', 'policy', 'create', 'fixture', 'fixture-recovery',
+             '/tmp/archive-reader-policy.json'])
+    checked([*command, 'admin', 'user', 'add', 'fixture', reader['access_key_id'], reader['secret_access_key']])
+    checked([*command, 'admin', 'policy', 'attach', 'fixture', 'fixture-recovery',
+             '--user', reader['access_key_id']])
+
+    custody = PRIVATE + '/offline-recovery'
+    checked(['docker', 'exec', app, '/bin/sh', '-ec', 'umask 077; mkdir "$1"', 'fixture', custody])
+
+    def private_file(name, content):
+        checked(['docker', 'exec', '-i', app, '/bin/sh', '-ec', 'umask 077; cat > "$1"',
+                 'fixture', custody + '/' + name], data=content)
+
+    checkpoint_format = b'native-server-v2\n'
+    private_file('archive-recovery-catalog.json', raw)
+    private_file('checkpoint-format', checkpoint_format)
+    private_file('SHA256SUMS', (
+        hashlib.sha256(checkpoint_format).hexdigest() + '  checkpoint-format\n' +
+        hashlib.sha256(raw).hexdigest() + '  archive-recovery-catalog.json\n'
+    ).encode())
+    private_file('reader.json', json.dumps(reader).encode())
+    private_file('ca.crt', ca_bytes)
+
+    # Neither application PostgreSQL instance nor the broker can service recovery.
+    checked(['docker', 'stop', pg, recovery_pg, redis], timeout=90)
+    for cid in (pg, recovery_pg, redis):
+        require(checked(['docker', 'inspect', '--format', '{{.State.Running}}', cid]).strip() == b'false')
+    result = checked(['docker', 'exec', '-w', PRIVATE + '/source', app,
+                      'python', '-m', 'app.artifact_storage.offline_archive_recovery',
+                      '--catalog', custody + '/archive-recovery-catalog.json',
+                      '--reader', custody + '/reader.json', '--archive-id', row['id'],
+                      '--output', custody + '/recovered', '--ca', custody + '/ca.crt'], timeout=180)
+    count = 2 + len(row['supplements'])
+    require(result.decode().strip() ==
+            f'ARCHIVE_OFFLINE_RECOVERY=PASS; verified_objects={count}; database_unchanged=true')
+
+    # Prove provider authorization, not merely that the CLI avoids mutation.
+    # All keys are disposable; the deletion target is deliberately nonexistent.
+    probe = """
+import json
+import sys
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+reader = json.load(sys.stdin)
+client = boto3.client(
+    's3', endpoint_url=reader['endpoint_url'], region_name=reader['region'],
+    aws_access_key_id=reader['access_key_id'], aws_secret_access_key=reader['secret_access_key'],
+    verify=sys.argv[1], config=Config(s3={'addressing_style': 'path'}, connect_timeout=2,
+                                    read_timeout=3, retries={'total_max_attempts': 1}),
+)
+try:
+    client.head_object(Bucket=reader['bucket'], Key=sys.argv[2])
+    for operation in (lambda: client.put_object(Bucket=reader['bucket'], Key=sys.argv[3], Body=b'fixture'),
+                      lambda: client.delete_object(Bucket=reader['bucket'], Key=sys.argv[3])):
+        try:
+            operation()
+        except ClientError as exc:
+            if exc.response['Error']['Code'] != 'AccessDenied':
+                raise
+        else:
+            raise ValueError('Recovery reader unexpectedly has mutation permission')
+finally:
+    client.close()
+"""
+    checked(['docker', 'exec', '-i', app, 'python', '-c', probe, custody + '/ca.crt',
+             row['data_key'], 'archives/fixture-reader-denied-' + uuid4().hex],
+            data=json.dumps(reader).encode())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app-image', required=True, help='Trusted local KAORI development image reference/ID')
@@ -108,7 +220,11 @@ def main():
     parser.add_argument('--s3-image', required=True, help='Trusted local MinIO server image reference/ID')
     parser.add_argument('--redis-image', required=True, help='Trusted local Redis 7 server image reference/ID')
     parser.add_argument('--committed', action='store_true', help='Qualify durable Report/Archive selectors with separate providers')
+    parser.add_argument('--mc-image', help='Trusted local MinIO Client image (required with --committed)')
+
     args = parser.parse_args()
+    if args.committed and not args.mc_image:
+        parser.error('--committed requires --mc-image for independent read-only Archive recovery')
     markers = COMMITTED_MARKERS if args.committed else MARKERS
     stage = 'LOCAL_IMAGES'
     network = None
@@ -121,6 +237,7 @@ def main():
         app_image, postgres_image, s3_image, redis_image = map(
             image_id, (args.app_image, args.postgres_image, args.s3_image, args.redis_image),
         )
+        mc_image = image_id(args.mc_image) if args.committed else None
         stage = 'TRACKED_SOURCE'
         revision = checked(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']).decode().strip()
         require(re.fullmatch(r'[a-f0-9]{40}', revision) is not None)
@@ -128,13 +245,16 @@ def main():
                  'scripts/devcontainer/qualify_report_database_storage.py',
                  'scripts/devcontainer/report_database_fixture.py',
                  'scripts/devcontainer/report_database_fixture_worker.py',
-                 'scripts/devcontainer/committed_storage_fixture.py'])
+                 'scripts/devcontainer/committed_storage_fixture.py',
+                 'deploy/server/archive-recovery-catalog.sql'])
         print('FIXTURE_RUN_ID=' + suffix, flush=True)
         print('FIXTURE_SOURCE_SHA=' + revision, flush=True)
         print('FIXTURE_APP_IMAGE_ID=' + app_image, flush=True)
         print('FIXTURE_POSTGRES_IMAGE_ID=' + postgres_image, flush=True)
         print('FIXTURE_S3_IMAGE_ID=' + s3_image, flush=True)
         print('FIXTURE_REDIS_IMAGE_ID=' + redis_image, flush=True)
+        if mc_image is not None:
+            print('FIXTURE_MC_IMAGE_ID=' + mc_image, flush=True)
         inputs = {'db_password': secrets.token_hex(24), 'recovery_password': secrets.token_hex(24),
                   'access_key': secrets.token_hex(16), 'secret_key': secrets.token_hex(24)}
         if args.committed:
@@ -200,10 +320,18 @@ def main():
                 ], s3_image, ['server', '/data', '--certs-dir', '/certs',
                               '--address', ':9000', '--console-address', ':9001'], env=archive_env)
                 checked(['docker', 'cp', str(certs), archive_s3 + ':/certs'])
+            mc = None
+            if mc_image is not None:
+                mc = create('fixture-mc', [
+                    '--user', '1000:1000', '--read-only', '--cap-drop', 'ALL',
+                    '--tmpfs', '/tmp:rw,nosuid,size=32m,mode=1777',
+                    '-e', 'HOME=/tmp', '--entrypoint', '/bin/sh',
+                ], mc_image, ['-c', 'exec sleep infinity'])
             redis = create('fixture-redis', [
                 '--tmpfs', '/data:rw,nosuid,size=128m',
             ], redis_image, ['redis-server', '--save', '', '--appendonly', 'no'])
-            checked(['docker', 'start', pg, recovery_pg, s3, redis, *([archive_s3] if archive_s3 else [])])
+            checked(['docker', 'start', pg, recovery_pg, s3, redis,
+                     *([archive_s3] if archive_s3 else []), *([mc] if mc else [])])
             stage = 'ISOLATED_APPLICATION'
             app = create('fixture-app', [
                 '--user', '1000:1000', '--read-only', '--cap-drop', 'ALL',
@@ -268,6 +396,10 @@ def main():
             lines = run_phase([], json.dumps(inputs).encode())
             if args.committed:
                 require(all(marker + '=PASS' in lines for marker in markers))
+                stage = 'INDEPENDENT_ARCHIVE_OFFLINE_RECOVERY'
+                require(mc is not None)
+                qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, inputs)
+                print('INDEPENDENT_ARCHIVE_OFFLINE_RECOVERY=PASS', flush=True)
                 passed = True
             else:
                 require('RECOVERY_LOCAL_CHECKPOINT=PASS' in lines)
