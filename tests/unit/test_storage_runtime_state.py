@@ -38,7 +38,7 @@ def intent(monkeypatch):
     row = SimpleNamespace(
         active_source='legacy', phase='idle', epoch=0, transition_id=None,
         requested_backend=None, requested_revision=None, updated_at=None,
-        active_backend=None, active_revision=None,
+        active_backend=None, active_revision=None, target_readiness=None,
     )
     session = MagicMock()
     session.scalars.return_value.one_or_none.return_value = row
@@ -118,4 +118,18 @@ def test_failed_transition_retains_target_and_cannot_be_aborted(intent):
         transition_intent.stage_pre_activation_abort(
             'report', transition_id=token, expected_epoch=2, actor_id=1,
         )
+    session.commit.assert_not_called()
+
+
+def test_abort_denies_prepared_target_receipt(intent):
+    row, session, _, _, _ = intent
+    token, _ = transition_intent.stage_transition_intent(
+        'report', backend='local', revision=None, expected_epoch=0, actor_id=1,
+    )
+    row.target_readiness = {'verified': True}
+    with pytest.raises(ValueError, match='cannot be aborted'):
+        transition_intent.stage_pre_activation_abort(
+            'report', transition_id=token, expected_epoch=1, actor_id=1,
+        )
+    assert row.phase == 'draining'
     session.commit.assert_not_called()

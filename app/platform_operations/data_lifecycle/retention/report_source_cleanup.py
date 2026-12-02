@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import json
 from collections.abc import Iterator
+from copy import deepcopy
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -175,8 +176,8 @@ def _verify_source(backend: ArtifactStorageBackend, key: str, item: dict[str, An
 
 def _receipt(artifact: ArchiveArtifact, report: Report, item: dict[str, Any]) -> dict[str, Any]:
     return {
-        'schema_version': 1, 'record_id': report.id, 'source_binding': report.storage_binding,
-        'source_uri': report.file_path, 'archive_binding': artifact.storage_binding,
+        'schema_version': 1, 'record_id': report.id, 'source_binding': deepcopy(report.storage_binding),
+        'source_uri': report.file_path, 'archive_binding': deepcopy(artifact.storage_binding),
         'archive_manifest_checksum': artifact.manifest_checksum_sha256,
         'copy_key': item['object_key'], 'copy_checksum': item['checksum_sha256'],
     }
@@ -217,7 +218,7 @@ def cleanup_committed_reports(archive_id: str, domain: Any, policy: RetentionPol
                         backend=archive_reader, object_key=item['object_key'],
                         expected_size=item['size_bytes'], expected_checksum=item['checksum_sha256'],
                     )
-            archive_identity = (artifact.storage_binding, artifact.checksum_sha256, artifact.manifest_checksum_sha256)
+            archive_identity = (deepcopy(artifact.storage_binding), artifact.checksum_sha256, artifact.manifest_checksum_sha256)
             for record_id, snapshot in records.items():
                 artifact = _locked_archive(archive_id, policy)
                 if (

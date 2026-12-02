@@ -30,10 +30,10 @@ def prepare_initial_transition(
     if db.session.new or db.session.dirty or db.session.deleted:
         raise RuntimeError('Storage transition requires an isolated transaction.')
     with storage_runtime_lock(domain, exclusive=True):
-        token, _ = stage_transition_intent(
-            domain, backend=backend, revision=revision, expected_epoch=expected_epoch, actor_id=actor_id,
-        )
         try:
+            token, _ = stage_transition_intent(
+                domain, backend=backend, revision=revision, expected_epoch=expected_epoch, actor_id=actor_id,
+            )
             db.session.commit()
         except Exception:
             db.session.rollback()
@@ -59,8 +59,8 @@ def prepare_initial_transition(
             db.session.rollback()
             # If the preparation commit was ambiguous, marking failure still
             # preserves the drain fence and any bindings already committed.
-            stage_transition_failure(domain, transition_id=token, expected_epoch=epoch, actor_id=actor_id)
             try:
+                stage_transition_failure(domain, transition_id=token, expected_epoch=epoch, actor_id=actor_id)
                 db.session.commit()
             except Exception:
                 db.session.rollback()

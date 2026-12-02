@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import contextmanager
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -66,11 +66,18 @@ def committed_report_status(
     from app.reports.storage.state import get_shared_report_storage_status
 
     if selection.source == 'fenced':
+        if expected_fingerprint is not None:
+            raise RuntimeError('Storage runtime transition is fenced.')
         return _status(backend_name, False, fenced=True)
     try:
         fingerprint = committed_fingerprint('report', selection, backend_name)
-        if expected_fingerprint is not None and expected_fingerprint != fingerprint:
-            raise ValueError('Committed storage readiness identity changed.')
+    except (OSError, ValueError, RuntimeError):
+        if expected_fingerprint is not None:
+            raise
+        return _status(backend_name, False)
+    if expected_fingerprint is not None and expected_fingerprint != fingerprint:
+        raise RuntimeError('Committed storage readiness identity changed.')
+    try:
         status = get_shared_report_storage_status(backend_name)
         if (
             status is not None and status.get('config_fingerprint') == fingerprint
@@ -78,6 +85,9 @@ def committed_report_status(
             and status.get('readback_verified') is True
             and status.get('cleanup_confirmed') is True
             and status.get('write_available') is True
+            and status.get('read_available') is True
+            and status.get('available') is True
+            and status.get('state') == 'ready'
         ):
             return status
         return {**_status(backend_name, False), 'config_fingerprint': fingerprint}
