@@ -8,6 +8,7 @@ from celery.exceptions import CeleryError
 from flask import current_app
 from kombu.exceptions import OperationalError as KombuOperationalError
 
+from app.artifact_storage.runtime_lock import storage_job_dispatch_guard
 from app.models.job import JobExecution
 from app.platform_operations.jobs.definitions.base import RegisteredJobDispatchResult
 from app.platform_operations.jobs.service import create_or_attach_job, mark_job_failed, require_generic_job_creation
@@ -120,47 +121,48 @@ def enqueue_canonical_job(
     """
     # Reject before worker inspection, persistence or broker side effects.
     require_generic_job_creation(operation)
-    options = dispatch_options or JobDispatchOptions()
-    require_registered_worker = options.require_registered_worker
-    if require_registered_worker:
-        ensure_task_registered_for_queue(task=task, queue_name=queue_name)
+    with storage_job_dispatch_guard(job_type, scope_key):
+        options = dispatch_options or JobDispatchOptions()
+        require_registered_worker = options.require_registered_worker
+        if require_registered_worker:
+            ensure_task_registered_for_queue(task=task, queue_name=queue_name)
 
-    job, created = create_or_attach_job(
-        job_type=job_type,
-        operation=operation,
-        queue_name=queue_name,
-        workload_class=workload_class,
-        requested_by_user_id=requested_by_user_id,
-        integration_type=integration_type,
-        integration_instance_id=integration_instance_id,
-        scope_type=scope_type,
-        scope_key=scope_key,
-        resource_group=resource_group,
-        parameters=parameters,
-        payload=payload,
-        max_attempts=max_attempts,
-        priority=priority,
-    )
-    if not created:
-        return job, False
-    if not job.celery_task_id:
-        raise RuntimeError('Canonical job does not have a Celery task identifier.')
-    try:
-        apply_options: dict[str, Any] = {
-            'kwargs': {**task_kwargs, 'job_execution_id': job.id},
-            'task_id': job.celery_task_id,
-            'queue': queue_name,
-            'priority': job.priority,
-        }
-        if options.soft_time_limit_seconds is not None:
-            apply_options['soft_time_limit'] = max(int(options.soft_time_limit_seconds), 1)
-        if options.hard_time_limit_seconds is not None:
-            apply_options['time_limit'] = max(int(options.hard_time_limit_seconds), 1)
-        cast(Task, task).apply_async(**apply_options)
-    except Exception as exc:
-        mark_job_failed(job.celery_task_id, error=exc, error_code='dispatch_failed')
-        raise
-    return job, True
+        job, created = create_or_attach_job(
+            job_type=job_type,
+            operation=operation,
+            queue_name=queue_name,
+            workload_class=workload_class,
+            requested_by_user_id=requested_by_user_id,
+            integration_type=integration_type,
+            integration_instance_id=integration_instance_id,
+            scope_type=scope_type,
+            scope_key=scope_key,
+            resource_group=resource_group,
+            parameters=parameters,
+            payload=payload,
+            max_attempts=max_attempts,
+            priority=priority,
+        )
+        if not created:
+            return job, False
+        if not job.celery_task_id:
+            raise RuntimeError('Canonical job does not have a Celery task identifier.')
+        try:
+            apply_options: dict[str, Any] = {
+                'kwargs': {**task_kwargs, 'job_execution_id': job.id},
+                'task_id': job.celery_task_id,
+                'queue': queue_name,
+                'priority': job.priority,
+            }
+            if options.soft_time_limit_seconds is not None:
+                apply_options['soft_time_limit'] = max(int(options.soft_time_limit_seconds), 1)
+            if options.hard_time_limit_seconds is not None:
+                apply_options['time_limit'] = max(int(options.hard_time_limit_seconds), 1)
+            cast(Task, task).apply_async(**apply_options)
+        except Exception as exc:
+            mark_job_failed(job.celery_task_id, error=exc, error_code='dispatch_failed')
+            raise
+        return job, True
 
 
 def dispatch_registered_job(
