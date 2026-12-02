@@ -717,3 +717,25 @@ def test_s3_precommit_rejection_swaps_feedback_without_echoing_form():
     script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
     assert "[data-report-s3-configuration-submit].htmx-request" in script
     assert "form.querySelectorAll('input[type=\"password\"]')" in script
+
+
+def test_simple_s3_form_shows_separate_original_reader_only_when_needed():
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    candidate = {'revision': '', 'status': 'Not configured', 'historical_reader': {
+        'required': True, 'endpoint_url': 'https://storage.example.invalid',
+        'bucket': 'old-bucket', 'prefix': 'reports',
+    }}
+    html = env.get_template('form').render(
+        database_candidate=candidate, candidate_editable=True, candidate_title_id='candidate',
+        candidate_simple_flow=True, candidate_active_backend='local', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
+    )
+    assert 'Original S3 Reports' in html
+    assert 'name="legacy_access_key_id"' in html
+    assert 'name="legacy_secret_access_key"' in html
+    assert 'old-bucket' in html
+    assert 'name="secret_access_key"' in html
