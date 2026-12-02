@@ -42,6 +42,7 @@
     <dialog id="{{ candidate_title_id }}-dialog"
             data-kaori-native-dialog
             data-storage-configuration-dialog
+            {% if candidate_simple_flow|default(false) %}data-storage-configuration-clean-url{% endif %}
             data-kaori-dialog-reset-forms
             {% if candidate_modal_open|default(false) %}data-kaori-dialog-auto-open{% endif %}
             aria-labelledby="{{ candidate_title_id }}-dialog-title"
@@ -52,7 +53,7 @@
                     {{ integration_ui.palette_icon('database-cog', 'brand', size='lg') }}
                     <div class="min-w-0">
                         <h2 id="{{ candidate_title_id }}-dialog-title" class="text-lg font-semibold text-content-primary">Configure {{ candidate_domain_label|default('Storage') }}</h2>
-                        <p class="mt-1 text-xs leading-5 text-content-muted">Manage the backend configuration and committed verification evidence.</p>
+                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ 'Select and verify the report storage destination.' if candidate_simple_flow|default(false) else 'Manage the backend configuration and committed verification evidence.' }}</p>
                     </div>
                 </div>
                 <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}" aria-label="Close Storage Configuration">
@@ -82,7 +83,14 @@
                         {% endfor %}
                     </nav>
                     {% if candidate_simple_flow|default(false) %}
-                        {% include 'reports/storage/_simple_configuration.html' %}
+                        {% if configuration_job|default(none) %}
+                            {% include 'reports/storage/_configuration_status.html' %}
+                        {% else %}
+                            {% if configuration_failed|default(false) %}
+                                {{ operational_callout.render('Verification Incomplete', 'Review the storage settings and readiness, then retry.', icon='triangle-alert', tone='warning') }}
+                            {% endif %}
+                            {% include 'reports/storage/_simple_configuration.html' %}
+                        {% endif %}
                     {% elif selected_backend == 'local' %}
                         <section class="rounded-lg border border-outline-subtle" aria-label="Local Storage Configuration">
                             <header class="border-b border-outline-subtle px-4 py-3">
@@ -346,7 +354,22 @@
             </div>
             <footer class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
                 <p class="text-xs leading-5 text-content-muted">Configuration and verification actions are audited.</p>
-                <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>
+                {% if candidate_simple_flow|default(false) %}
+                    <div class="flex flex-wrap items-center justify-end gap-2">
+                        <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Cancel</button>
+                        {% if configuration_job|default(none) or candidate_local_apply.job_active %}
+                            <button type="button" disabled class="{{ action_button.classes('primary') }}">
+                                <i data-lucide="loader-circle" class="h-4 w-4 animate-spin" aria-hidden="true"></i> Verifying…
+                            </button>
+                        {% elif candidate_editable and ((selected_backend == 'local' and candidate_local_apply) or (selected_backend == 's3' and database_candidate is not none)) %}
+                            <button type="submit" form="{{ candidate_title_id }}-configuration-form" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
+                        {% elif selected_backend == 'local' and active_backend == 'local' and candidate_local_verify_url is defined %}
+                            <button type="submit" form="{{ candidate_title_id }}-configuration-form" class="{{ action_button.classes('secondary') }}">Verify Storage</button>
+                        {% endif %}
+                    </div>
+                {% else %}
+                    <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }}">Close</button>
+                {% endif %}
             </footer>
         </section>
     </dialog>
