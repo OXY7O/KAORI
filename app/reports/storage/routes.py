@@ -413,7 +413,7 @@ def _candidate_actor(*, allow_development_reauthentication: bool = False,
     validate_csrf(request.form.get('csrf_token'))
     actor_id = int(current_user.id)
     presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
-    actor = db.session.get(User, actor_id, with_for_update=True, populate_existing=True)
+    actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
     if (
         (not login_fresh() and not (allow_development_reauthentication and development_report_storage()))
         or actor is None or not actor.is_active or actor.is_external

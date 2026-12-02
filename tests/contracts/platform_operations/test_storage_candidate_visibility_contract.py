@@ -413,3 +413,48 @@ def test_report_configuration_submission_failure_is_actionable_and_redacted(stag
     assert expected in result
     assert 'synthetic-private-value' not in result
     assert 'synthetic-private-value' not in repr(logger.warning.call_args)
+
+
+@pytest.mark.parametrize('relative_path', [
+    'app/reports/storage/routes.py',
+    'app/reports/storage/recovery.py',
+])
+def test_report_storage_actor_lock_targets_only_users(relative_path):
+    """PostgreSQL must not lock the nullable eager-loaded role join."""
+    from sqlalchemy import event
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import Session
+
+    from app.models.user import User
+
+    tree = ast.parse((ROOT / relative_path).read_text())
+    scope = tree
+    if relative_path.endswith('/routes.py'):
+        scope = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name == '_candidate_actor')
+    actor_get = next(
+        node for node in ast.walk(scope)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) == 'db.session.get'
+        and len(node.args) >= 2
+        and ast.unparse(node.args[0]) == 'User'
+        and ast.unparse(node.args[1]) == 'actor_id'
+        and any(keyword.arg == 'with_for_update' for keyword in node.keywords)
+    )
+    kwargs = {keyword.arg: ast.unparse(keyword.value) for keyword in actor_get.keywords}
+    assert kwargs['with_for_update'] == "{'of': User}"
+    assert kwargs['populate_existing'] == 'True'
+
+    class StatementCaptured(Exception):
+        pass
+
+    with Session() as store:
+        @event.listens_for(store, 'do_orm_execute')
+        def capture(state):
+            sql = str(state.statement.compile(dialect=postgresql.dialect()))
+            assert 'LEFT OUTER JOIN roles' in sql
+            assert sql.endswith('FOR UPDATE OF users')
+            raise StatementCaptured
+
+        with pytest.raises(StatementCaptured):
+            store.get(User, 1, with_for_update={'of': User}, populate_existing=True)
