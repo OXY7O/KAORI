@@ -77,7 +77,7 @@ class CommittedS3Storage(S3ArtifactStorage):
 @contextmanager
 def open_committed_s3(
     domain: str, revision: str, *, cache_root: Path, writable: bool = False,
-    expected_digest: str | None = None,
+    expected_digest: str | None = None, retained_reader: bool = False,
 ) -> Iterator[CommittedS3Storage]:
     """Own TLS material and client lifetime for one exact generation.
 
@@ -85,7 +85,10 @@ def open_committed_s3(
     the cache root and must retain returned downloads for the required lifetime.
     No own-domain ENV destination, credential, CA or timeout is consulted.
     """
-    row = require_custodied_generation(domain, revision, secrets=True)
+    if retained_reader and writable:
+        raise ValueError('Historical reader cannot grant write or purge authority.')
+    row = (require_custodied_generation(domain, revision, secrets=True, retained_reader=True)
+           if retained_reader else require_custodied_generation(domain, revision, secrets=True))
     if expected_digest is not None and row.approved_target_digest != expected_digest:
         raise ValueError('Committed S3 target differs from the artifact binding.')
     access_key, secret_key = _qualified_pair(domain, row)
@@ -100,7 +103,8 @@ def open_committed_s3(
             domain=domain, writable=writable, bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
             prefix=row.prefix, force_path_style=row.force_path_style,
             access_key_id=access_key, secret_access_key=secret_key, cache_dir=cache,
-            ca_bundle=materialize_custodied_ca(domain, row, Path(directory)),
+            ca_bundle=(materialize_custodied_ca(domain, row, Path(directory), retained_reader=True)
+                       if retained_reader else materialize_custodied_ca(domain, row, Path(directory))),
             explicit_tls_trust=True, strict_profile=True,
         )
         try:
