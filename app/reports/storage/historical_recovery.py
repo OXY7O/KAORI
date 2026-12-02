@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 
 from app.artifact_storage import database_cutover as cutover
 from app.artifact_storage.artifact_binding import build_artifact_binding, require_exact_binding
@@ -28,7 +28,11 @@ from app.models.report import Report, ReportStorageCandidate
 from app.models.storage_runtime import StorageRuntimeAuthority
 from app.models.user import User
 from app.platform_operations.notifications.service import stage_operational_activity
-from app.reports.storage.legacy_reader import _require_historical_scope, retained_reader_digest
+from app.reports.storage.legacy_reader import (
+    _require_historical_scope,
+    require_original_reader_reservation,
+    retained_reader_digest,
+)
 
 _FIELDS = ('endpoint_url', 'bucket', 'region', 'prefix', 'force_path_style')
 
@@ -81,18 +85,6 @@ def _same_bucket(row: Any, profile: dict[str, Any]) -> bool:
     )
 
 
-def _require_legacy_reader_reservation(profile: dict[str, Any]) -> None:
-    # Do not invalidate an existing writer generation or its other bound readers.
-    rows = db.session.execute(select(ReportStorageCandidate.endpoint_url).where(
-        ReportStorageCandidate.bucket == profile['bucket'],
-        ReportStorageCandidate.retained_read_only.is_(False),
-        ReportStorageCandidate.approved_target_digest.is_not(None),
-    )).all()
-    if any(https_origin(endpoint, endpoint=True) == https_origin(profile['endpoint_url'], endpoint=True)
-           for (endpoint,) in rows):
-        raise ValueError('Original reader conflicts with an admitted Report writer.')
-
-
 def _original_trust(profile: dict[str, Any]) -> bytes | None:
     # ENV can supply trust only while its exact original destination is declared.
     try:
@@ -132,7 +124,7 @@ def stage_reconnect(
         raise ValueError('Enter raw S3 credentials.')
     db.session.execute(text('SELECT pg_advisory_xact_lock(hashtext(:key))'),
                        {'key': 'kaori:storage-target-authority'})
-    _require_legacy_reader_reservation(profile)
+    require_original_reader_reservation(profile)
     if selection.backend == 's3' and selection.revision:
         active = cutover.require_custodied_generation('report', selection.revision, secrets=True)
         active_pair = cutover._qualified_pair('report', active)
@@ -164,7 +156,7 @@ def _qualify_new_reader(revision: str, profile: dict[str, Any], key: str, size: 
     digest = retained_reader_digest(row, require_verified=False)
     if {name: getattr(row, name) for name in _FIELDS} != profile or row.verified_target_digest is not None:
         raise ValueError('Original reader revision differs.')
-    _require_legacy_reader_reservation(profile)
+    require_original_reader_reservation(profile)
     if cutover._trust_digest(_original_trust(profile)) != cutover._trust_digest(row.approved_ca_bundle):
         raise ValueError('Original reader trust changed.')
     pair = cutover._qualified_pair('report', row)
