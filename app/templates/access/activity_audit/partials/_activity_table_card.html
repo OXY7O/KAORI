@@ -3,6 +3,7 @@
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/loading_bar.html" as loading_bar %}
+{% set audit_sync = '#activity-audit-records:replace' if embedded|default(false) else 'closest section:replace' %}
 <section id="activity-register-workspace"
          class="{{ '' if embedded|default(false) else table_ui.block_classes(allow_overflow=true) }}">
     <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
@@ -34,7 +35,7 @@
                     {{ registry_ui.clear_filters_link('access.activity_audit.index',
                         'activity-register-workspace', 'operational-activity-loading',
                         pagination.per_page, table_ui.action_classes(),
-                        query_params={'view': 'activity', 'time_range': '7d'}) }}
+                        query_params={'view': 'activity', 'time_range': '7d'}, sync=audit_sync) }}
                 {% endif %}
             </div>
         </div>
@@ -44,7 +45,7 @@
         {% call registry_ui.filter_form('access.activity_audit.index',
             'activity-register-workspace', 'operational-activity-loading',
             pagination.per_page, form_id='operational-activity-filter-form',
-            aria_label='Activity Register filters') %}
+            aria_label='Activity Register filters', sync=audit_sync) %}
             <input type="hidden" name="view" value="activity">
             <div>
                 <label class="{{ table_ui.filter_label_classes() }}" for="activity-search">Search Activity</label>
