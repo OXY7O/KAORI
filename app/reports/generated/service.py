@@ -13,6 +13,8 @@ from sqlalchemy import (
     select,
 )
 
+from app.artifact_storage.artifact_binding import require_exact_binding
+from app.artifact_storage.runtime_lock import runtime_selection, storage_runtime_lock
 from app.common.job_execution_presentation import present_job_execution
 from app.common.pagination import (
     PER_PAGE_OPTIONS,
@@ -133,7 +135,7 @@ def get_generated_reports_payload(
     summary_cards = get_summary_cards()
     has_pending_reports = _has_pending_reports_for_filters(selected_filters)
     unavailable_artifacts = sum(
-        1 for item in reports if item.get('file_path') and not bool(item.get('storage_reachable', True))
+        1 for item in reports if item.get('file_path') and item.get('storage_reachable') is False
     )
     if not bool(backend_status.get('available', False)):
         storage_notice = str(backend_status.get('description') or '').strip() or (
@@ -143,8 +145,8 @@ def get_generated_reports_payload(
     elif unavailable_artifacts:
         storage_notice = (
             f'{unavailable_artifacts} artifact(s) on this page could not be verified because '
-            'their storage backend is unreachable. Report records remain available; download '
-            'actions stay paused until connectivity returns.'
+            'their storage access is unavailable or unqualified. Report records remain available; download '
+            'actions for affected references are paused until storage is restored.'
         )
     else:
         storage_notice = None
@@ -716,6 +718,7 @@ def _serialize_report(
         if verify_artifact
         else _summarize_report_file_reference(
             report.file_path,
+            storage_binding=report.storage_binding,
             active_backend_status=active_backend_status,
         )
     )
@@ -738,11 +741,13 @@ def _serialize_report(
     can_download_artifact = (
         report.status in ['ready', 'archived']
         and bool(report.file_path)
-        and bool(artifact_access.get('reachable', False))
         and (
-            file_exists
-            if bool(artifact_access.get('verified', verify_artifact))
-            else artifact_access.get('state') == 'referenced'
+            (bool(artifact_access.get('reachable', False)) and (
+                file_exists
+                if bool(artifact_access.get('verified', verify_artifact))
+                else artifact_access.get('state') == 'referenced'
+            ))
+            or (not verify_artifact and artifact_access.get('state') == 'retained_reference')
         )
     )
     scope_asset_type = str(getattr(report, 'scope_asset_type', '') or '')
@@ -822,7 +827,7 @@ def _serialize_report(
         ),
         'file_path': report.file_path or '',
         'file_exists': file_exists,
-        'storage_reachable': bool(artifact_access['reachable']),
+        'storage_reachable': artifact_access['reachable'],
         'artifact_access': artifact_access,
         'file_state': file_state,
         'storage_backend': storage_location['backend'],
@@ -843,6 +848,7 @@ def _serialize_report(
 def _summarize_report_file_reference(
     file_path: str | None,
     *,
+    storage_binding: object = None,
     active_backend_status: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return list-safe artifact state without per-row object-storage HEAD checks.
@@ -875,6 +881,18 @@ def _summarize_report_file_reference(
             'verified': False,
         }
 
+    if storage_binding is not None:
+        # Qualify committed metadata without opening a provider or loading credentials.
+        # Active readiness cannot describe another backend or historical revision.
+        state, reachable = _summarize_bound_reference(
+            file_path, backend_name, storage_location['object_key'], storage_binding,
+        )
+        if state != 'active_reference':
+            return {
+                'exists': False, 'reachable': reachable, 'backend': backend_name,
+                'backend_label': storage_location['backend_label'], 'state': state, 'verified': False,
+            }
+
     if active_backend_status is not None and backend_name == _get_active_storage_backend_name():
         backend_status = dict(active_backend_status)
     else:
@@ -891,6 +909,27 @@ def _summarize_report_file_reference(
         'state': 'referenced' if reachable else 'unavailable',
         'verified': False,
     }
+
+
+def _summarize_bound_reference(
+    file_path: str, backend: str, key: str, binding: object,
+) -> tuple[str, bool | None]:
+    try:
+        if file_path != f'{backend}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
+        with storage_runtime_lock('report'):
+            selection = runtime_selection('report')
+            if selection.source != 'committed':
+                raise ValueError('Committed report authority is unavailable.')
+            identity = require_exact_binding('report', backend, binding, object_keys=[key])
+            if (selection.backend == backend and selection.target_digest == identity['target_digest']
+                    and (backend != 's3' or selection.revision == identity['revision'])):
+                return 'active_reference', None
+            # Historical metadata is qualified, but current reachability is unknown.
+            # The guarded detail/download route checks the exact bound object.
+            return 'retained_reference', None
+    except Exception:
+        return 'unavailable', False
 
 
 def _get_status_meta(
@@ -1358,6 +1397,13 @@ def _get_file_state(
 ) -> dict[str, str]:
     file_exists = bool(artifact_access.get('exists'))
     storage_reachable = bool(artifact_access.get('reachable', True))
+
+    if artifact_access.get('state') == 'retained_reference':
+        return {
+            'label': 'Retained Reference',
+            'description': 'Historical binding is qualified; exact availability is checked on detail or download.',
+            'tone': 'gray', 'icon': 'archive',
+        }
 
     if report.file_path and not storage_reachable:
         return {
