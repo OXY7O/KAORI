@@ -10,7 +10,8 @@ from sqlalchemy import select
 
 from app.artifact_storage.binding_migration import stage_initial_artifact_bindings
 from app.artifact_storage.database_cutover import (
-    candidate_digest, latest_candidate, qualification_digest, require_verified_committed_generation,
+    candidate_digest, latest_candidate, matches_legacy_report_destination, qualification_digest,
+    require_verified_committed_generation,
 )
 from app.artifact_storage.local_profile import stage_managed_local_profile, require_local_profile
 from app.artifact_storage.retained_readers import _report_inventory
@@ -28,12 +29,17 @@ from app.models.user import User
 from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_revision, require_candidate_target
 
 
+class RetainedReportQualificationRequired(ValueError):
+    """The original unbound S3 estate is not independently qualified."""
+
+
 def _references(revision: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     require_candidate_revision(revision)
     target = require_verified_committed_generation('report', revision)
     s3 = _report_inventory(target.prefix)
-    if s3 and qualification_digest('report', target) != target.approved_target_digest:
-        raise ValueError('Retained S3 reports require the original destination.')
+    if s3 and (not matches_legacy_report_destination(target)
+               or qualification_digest('report', target) != target.approved_target_digest):
+        raise RetainedReportQualificationRequired('Retained S3 reports require the original destination.')
     return s3, _report_inventory('', 'local')
 
 
@@ -148,8 +154,10 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 if source == 'legacy':
                     local = _report_inventory('', 'local')
                     if _report_inventory(''):
-                        if candidate is None:
-                            raise ValueError('Verify the original S3 configuration to retain existing reports.')
+                        if candidate is None or not matches_legacy_report_destination(candidate):
+                            raise RetainedReportQualificationRequired(
+                                'Qualify the original retained S3 reports before activating a new destination.',
+                            )
                         retained_revision = candidate.revision
                         _references(retained_revision)
             token, _ = stage_transition_intent(
