@@ -352,8 +352,8 @@ def _configuration_result(job: JobExecution) -> dict[str, str]:
                 'message': 'Configuration was saved but active verification failed. Review readiness before retrying.',
                 'icon': 'triangle-alert', 'tone': 'warning'}
     message = {
-        'report_local_destination_unmanaged': 'Choose a dedicated Report directory under the built-in KAORI artifact-storage location. External locations are not supported yet.',
-        'report_local_destination_unavailable': 'The selected storage directory is unavailable or not writable. Check access or choose another managed location.',
+        'report_local_destination_unmanaged': 'External paths are not allowed. Use KAORI artifact-storage.',
+        'report_local_destination_unavailable': 'The folder is unavailable or not writable. Choose an accessible folder.',
         'report_local_relocation_capacity': 'The destination has insufficient free space for retained reports. Choose another location or free capacity.',
         'report_local_relocation_conflict': 'The destination conflicts with retained report files or filesystem identity. Select a dedicated location.',
         'report_local_relocation_source': 'A retained Local report is missing, unreadable or differs in size. Restore the affected file before retrying.',
@@ -394,7 +394,7 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
     return {
         'authorization': 'Your session cannot authorize this storage change.',
         'input': 'The submitted storage settings are invalid. Check the fields and retry.',
-        'local_destination': 'Choose an accessible dedicated Report directory under KAORI built-in artifact-storage. External paths are not supported.',
+        'local_destination': 'Choose a writable Report folder inside KAORI artifact-storage.',
         'selection': 'The storage configuration changed or another configuration job is active. Refresh and retry.',
         'candidate': 'The S3 configuration could not be saved or qualified.',
         'audit': 'The configuration request could not be recorded in PostgreSQL.',
