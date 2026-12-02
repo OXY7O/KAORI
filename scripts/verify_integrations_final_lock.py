@@ -827,6 +827,18 @@ def main() -> int:
         'Integration Domain Coverage must not report 0-of-0 target domains as Ready',
         errors,
     )
+    require(
+        "table_label.metadata_label(table_label.count_text(stats.total, 'Target')" in integration_overview
+        and "info_tip.render('integration-provider-catalog-guide'" in integration_overview
+        and "info_tip.render('integration-domain-coverage-guide'" in integration_overview
+        and "info_tip.render('integration-runtime-overview-guide'" in runtime_overview
+        and 'lg:row-span-5 lg:grid lg:grid-rows-subgrid lg:gap-y-0' in integration_overview
+        and all(f'data-provider-card-track="{track}"' in integration_overview for track in (
+            'identity', 'metrics', 'coverage', 'attention', 'action'
+        )),
+        'Integrations Overview must retain scoped Guides and aligned provider card tracks',
+        errors,
+    )
     runtime_header = runtime_overview.split('</header>', 1)[0]
     require(
         "'components/states/_empty_state.html'" in runtime_overview

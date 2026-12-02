@@ -113,6 +113,8 @@ def test_personal_preference_boundaries_live_in_active_workspaces() -> None:
 def test_system_information_is_explicitly_read_only_and_traceable() -> None:
     main = read('app/templates/settings/general/partials/_system_information.html')
     assert 'Release Identity' in main
+    assert "table_label.metadata_label('Runtime: ' ~ system_information.environment, 'container')" in main
+    assert 'Runtime mode is not proof of the configured deployment environment or release acceptance.' in main
     assert 'Read-Only Metadata' in main
     assert 'Build Reference' in main
     assert 'Build Date' in main

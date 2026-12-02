@@ -1,0 +1,165 @@
+"""Native paired checkpoint must not be accepted by the ENV recovery path."""
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_native_checkpoint_reuses_quiesced_capture_and_checksums():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-checkpoint)\n', 1)[1].split('  backup)', 1)[0]
+    assert 'verify_registration' in action
+    assert 'verify_app' in action
+    qualification = source.split('qualify_native_checkpoint_material() {', 1)[1].split('case "$action" in', 1)[0]
+    assert 'retired application secret assignments' in qualification
+    assert 'qualify_native_checkpoint_material' in action
+    assert 'read_protected_material' in source
+    assert 'native-startup-compare --compare' in source
+    assert action.index('stop_writers') < action.index('\n    checkpoint\n')
+    assert 'manifest+=(checkpoint-format startup-versions web-port)' in source
+    assert 'sha256sum "${manifest[@]}"' in source
+    assert 'native checkpoint is not an ENV restore input' in source
+
+
+def test_legacy_native_backup_restore_still_refused():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'backup|restore) abort "native paired recovery/upgrade' in source
+
+
+def test_lifecycle_shell_syntax():
+    result = subprocess.run(
+        ['bash', '-n', str(ROOT / 'scripts/devcontainer/lifecycle.sh')],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_native_manifest_excludes_raw_env_and_validates_before_receipt():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    checkpoint = source.split('checkpoint() {', 1)[1].split('validate_backup() {', 1)[0]
+    native, legacy = checkpoint.split('  else\n', 1)
+    assert 'cp "$root/.env"' not in native
+    assert 'cp "$root/.env" "$backup_dir/application.env"' in legacy
+    assert 'manifest=(application.env "${manifest[@]}")' in legacy
+    assert checkpoint.index('sha256sum -c --status SHA256SUMS') < checkpoint.index('mv -T -- "$pointer"')
+    assert 'checkpoint file is incomplete or not private' in checkpoint
+    assert source.count('\n  native-checkpoint)\n') == 1
+    assert source.count('\n  backup)\n') == 1
+    assert source.count('\n  upgrade)\n') == 1
+    assert source.count('\n  restore)\n') == 1
+
+
+def test_native_data_restore_reuses_existing_restore_without_startup():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-restore-data)\n', 1)[1].split('  restore)\n', 1)[0]
+    assert 'native-recovery' in action
+    assert 'validate_native_backup' in action
+    assert 'verify_peer_inactive' in action
+    assert action.index('validate_native_backup') < action.index('restore_payloads')
+    assert '! -e "$state/native-restore-pending"' in action
+    assert 'native-restore-data-ready' in action
+    assert 'up -d' not in action
+    assert 'installed-source" >' not in action
+    restore = source.split('restore_payloads() {', 1)[1].split('if [[ "$(cat "$state/install-mode")" = native ]]; then', 1)[0]
+    assert restore.index(': > "$state/native-restore-pending"') < restore.index('pg_restore -U postgres')
+    assert 'restore_keys' in restore
+
+
+def test_native_checkpoint_validation_precedes_restore_and_rejects_legacy():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    validator = source.split('validate_native_backup() {', 1)[1].split('case "$action" in', 1)[0]
+    assert 'sha256sum "${manifest[@]}" | cmp -s - SHA256SUMS' in validator
+    assert 'native-v1' in validator
+    assert 'source-sha' in validator
+    assert 'separate loopback port' in validator
+    assert 'stop all source target containers' in validator
+    assert 'application.env' not in validator
+
+
+def test_native_recovery_preparation_never_starts_provider():
+    source = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text()
+    assert 'mode=native-recovery' in source
+    recovery = source.split('if [[ "$mode" = recovery || "$mode" = native-recovery ]]; then', 1)[1].split('fi\n', 1)[0]
+    assert 'recovery-prepared' in recovery
+    assert 'exit 0' in recovery
+    assert 'up -d' not in recovery
+    compose = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text()
+    assert '[[ "$mode" = native || "$mode" = native-recovery ]]' in compose
+
+
+def test_native_material_recovery_preserves_original_identity():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-recover-material)\n', 1)[1].split('  native-restore-data)\n', 1)[0]
+    assert 'native-restore-data-ready' in action
+    assert 'original recovery source must remain stopped' in action
+    assert 'unseal_existing_native' in action
+    assert 'bao operator init' not in action
+    unseal = source.split('unseal_existing_native() {', 1)[1].split('qualify_native_checkpoint_material() {', 1)[0]
+    assert 'bao operator unseal' in unseal
+    assert 'verify_native_ready' in unseal
+    assert action.index('native-material-attempted"') < action.index('native-startup-recover --recover')
+    assert 'up -d --no-deps --no-recreate secret-store' in action
+    assert 'native-material-ready' in action
+    assert 'role reconciliation and application admission still pending' in action
+
+
+def test_native_recovery_admission_requires_role_and_registration_before_publication():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-admit-recovery)\n', 1)[1].split('  native-recover-material)\n', 1)[0]
+    assert 'native-material-ready' in action
+    assert action.index('native-admission-attempted"') < action.index('native-runtime-reconcile --reconcile-runtime')
+    assert action.index('native-runtime-reconcile --reconcile-runtime') < action.index('up -d --no-deps workspace')
+    assert action.index('verify_app') < action.index('native-recovery-admitted')
+    assert action.index('verify_registration') < action.index('native-recovery-admitted')
+    assert action.index('installed-source.tmp" "$state/installed-source"') < action.index('rm -- "$state/native-restore-pending"')
+    assert 'life bootstrap' not in action
+    assert 'db-first-run' not in action
+    assert 'up -d --no-deps workspace' in action
+    assert 'workers remain stopped' in action
+
+
+def test_native_prepare_preflights_checkpoint_before_allocating_resources():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    prepare = source.split('case "$action" in', 1)[1].split('[[ -d "$state"', 1)[0]
+    assert 'validate_native_backup "$2" "$1"' in prepare
+    assert prepare.index('validate_native_backup "$2" "$1"') < prepare.index('exec bash')
+    validator = source.split('validate_native_backup() {', 1)[1].split('case "$action" in', 1)[0]
+    assert 'check_port "$recovery_port"' in validator
+    assert 'cat "$state/web-port"' not in validator
+
+
+def test_native_upgrade_retains_paired_checkpoint_and_requires_compatibility():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  upgrade)\n', 1)[1].split('  native-stop-failed-upgrade)\n', 1)[0]
+    assert 'merge-base --is-ancestor' in action
+    assert 'native upgrade changes deployment or startup authority' in action
+    assert 'existing migration history changed' in action
+    assert action.index('qualify_native_checkpoint_material') < action.index('stop_writers')
+    assert action.index('\n    checkpoint\n') < action.index('git -C "$root" switch --detach')
+    assert 'db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only' in action
+    assert action.index('NATIVE_MIGRATION_GRAPH=PASS') < action.index('db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only')
+    assert 'current <= ancestry' in action
+    assert action.index('verify_registration', action.index('unseal_existing_native')) < action.index('installed-source.tmp')
+    assert 'worker-recreate-pending' in action
+
+
+def test_failed_upgrade_shutdown_retains_checkpoint_without_downgrade():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-stop-failed-upgrade)\n', 1)[1].split('  native-admit-recovery)\n', 1)[0]
+    assert 'upgrade-checkpoint' in action
+    assert 'label=com.docker.compose.project=$project' in action
+    assert 'docker_local stop "${ids[@]}"' in action
+    assert 'git switch' not in action
+    assert 'restore into a new target' in action
+
+
+def test_partial_recovery_shutdown_preserves_receipts_and_data():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    action = source.split('  native-stop-failed-recovery)\n', 1)[1].split('  native-stop-failed-upgrade)\n', 1)[0]
+    assert 'recovery-prepared' in action
+    assert 'prepared-source' in action
+    assert 'native-restore-pending' in action
+    assert 'docker_local stop "${ids[@]}"' in action
+    assert 'docker_local rm' not in action
+    assert 'rm --' not in action
+    assert 'no retry or deletion authorized' in action

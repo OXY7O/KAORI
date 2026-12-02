@@ -117,3 +117,12 @@ def test_reports_route_applies_payload_normalizer() -> None:
     routes_source = ROUTES_PATH.read_text()
     assert 'from app.reports.overview.presentation import normalize_reports_overview_payload' in routes_source
     assert 'payload = normalize_reports_overview_payload(get_reports_overview_payload())' in routes_source
+
+
+def test_reports_overview_route_allowlists_workspace_tab_and_preserves_payload() -> None:
+    source = ROUTES_PATH.read_text()
+    assert "active_tab = request.args.get('tab', 'coverage').strip()" in source
+    assert "if active_tab not in ('coverage', 'estate', 'automation'):" in source
+    assert "active_tab = 'coverage'" in source
+    assert 'active_tab=active_tab,' in source
+    assert 'payload=payload,' in source

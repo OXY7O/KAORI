@@ -1,0 +1,538 @@
+"""Create-only native startup provisioning for a genuinely new isolated target.
+
+No application ENV import, Flask app factory, registered provider ID or root
+token delivery to runtime consumers. A partial attempt is retained for review.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+from collections.abc import Callable
+from getpass import getpass
+from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
+from typing import Any
+from uuid import UUID
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
+from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
+    read_exact_material,
+    runtime_token,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    CHECKPOINT_MOUNT, CHECKPOINT_POLICY, acquire_checkpoint_token, checkpoint_workload_enrollment,
+)
+from app.security import flask_signing_key, integration_keyring_material, resolver_signing_key
+from app.security.protected_startup_material import parse_version, read_protected_material
+from app.security.runtime_connection_material import (
+    DATABASE_DATA_PATH, DATABASE_SCHEMA, REDIS_DATA_PATH, REDIS_SCHEMA,
+    qualify_database_payload, qualify_redis_payload,
+)
+
+OUTPUT = Path('/run/kaori/native-startup')
+DB_ROOT = Path('/run/kaori/postgres-runtime.input')
+REDIS_ROOT = Path('/run/kaori/redis-auth.input')
+CHECKPOINT_SCOPE = 'checkpoint-identity'
+CHECKPOINT_DATA_PATH = 'kaori-config/data/deployment/checkpoint-identity'
+CHECKPOINT_SCHEMA = 'kaori.secrets.kv2.checkpoint_identity.v1'
+SERVER_REDIS_INDICES = {'REDIS_URL': 0, 'CELERY_BROKER_URL': 1,
+                        'RATELIMIT_STORAGE_URI': 2, 'CELERY_RESULT_BACKEND': 3}
+
+
+def _require(condition: bool) -> None:
+    if not condition:
+        raise RuntimeError('Native first provisioning denied; inspect target without exposing material.')
+
+
+def _private_file(path: Path) -> str:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'r', encoding='utf-8') as stream:
+        info = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                 and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 8192)
+        return stream.read(8193)
+
+
+def _server_target() -> None:
+    _require(os.getenv('APP_ENV') == 'production')
+    _require(bool(re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
+                               os.getenv('KAORI_SERVER_NATIVE_TARGET', ''))))
+
+
+def _server_redis_password() -> str:
+    lines = _private_file(REDIS_ROOT).splitlines()
+    _require(len(lines) == 1 and lines[0].startswith('REDIS_PASSWORD='))
+    password = lines[0].partition('=')[2]
+    _require(bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password)))
+    return password
+
+
+def _server_database(payload: object) -> str:
+    raw = qualify_database_payload(payload)
+    url = urlsplit(raw)
+    _require(url.scheme == 'postgresql' and url.hostname == 'postgres'
+             and url.port == 5432 and url.path == '/kaori' and not url.fragment)
+    lines = _private_file(DB_ROOT).splitlines()
+    _require(len(lines) == 1 and lines[0].startswith('KAORI_RUNTIME_PASSWORD='))
+    password = lines[0].partition('=')[2]
+    _require(bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password))
+             and unquote(url.password or '') == password)
+    return raw
+
+
+def _server_redis(payload: object) -> dict[str, str | None]:
+    values = qualify_redis_payload(payload)
+    expected = _server_redis_password()
+    for key, index in SERVER_REDIS_INDICES.items():
+        value = values[key]
+        _require(isinstance(value, str))
+        url = urlsplit(value or '')
+        _require(url.scheme == 'redis' and url.hostname == 'redis'
+                 and url.port == 6379 and url.path == f'/{index}'
+                 and url.username == '' and unquote(url.password or '') == expected)
+    return values
+
+
+def _fresh_payloads(*, server: bool = False) -> dict[str, tuple[str, Callable[[object], object], dict[str, Any]]]:
+    # PostgreSQL role is independently generated before OpenBao's storage is
+    # initialized; the new runtime DSN is constructed from that role, never .env.
+    lines = _private_file(DB_ROOT).splitlines()
+    if server:
+        _require(len(lines) == 1 and lines[0].startswith('KAORI_RUNTIME_PASSWORD='))
+    values = dict(line.split('=', 1) for line in lines)
+    _require(set(values) == {'KAORI_RUNTIME_PASSWORD'})
+    password = values['KAORI_RUNTIME_PASSWORD']
+    _require(len(password) >= 32)
+    if server:
+        _require(bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password)))
+    payloads = {
+        'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload,
+            {'schema': flask_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
+        'integration-keyring': (integration_keyring_material.DATA_PATH, integration_keyring_material.qualify_keyring_payload,
+            {'schema': integration_keyring_material.SCHEMA, 'current': base64.urlsafe_b64encode(os.urandom(32)).decode(), 'previous': []}),
+        'resolver-signing': (resolver_signing_key.DATA_PATH, resolver_signing_key.qualify_signing_payload,
+            {'schema': resolver_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
+        'postgresql-runtime': (DATABASE_DATA_PATH, qualify_database_payload,
+            {'schema': DATABASE_SCHEMA, 'DATABASE_URL': f'postgresql://kaori_runtime:{quote(password, safe="")}@{"postgres" if server else "db"}:5432/kaori'}),
+    }
+    if server:
+        redis_password = _server_redis_password()
+        _require(redis_password != password)
+        path, _, payload = payloads['postgresql-runtime']
+        payloads['postgresql-runtime'] = (path, _server_database, payload)
+        payloads['redis-clients'] = (
+            REDIS_DATA_PATH, _server_redis,
+            {'schema': REDIS_SCHEMA, **{
+                key: f'redis://:{quote(redis_password, safe="")}@redis:6379/{index}'
+                for key, index in SERVER_REDIS_INDICES.items()
+            }},
+        )
+    return payloads
+
+
+def _policy(path: str, *, write: bool) -> str:
+    return bootstrap._policy(
+        ('auth/token/lookup-self', ('read',)),
+        (path.replace('/data/', '/metadata/'), ('read',)),
+        (path, ('create', 'read') if write else ('read',)),
+    )
+
+
+def _create_exact_policy(transport: KV2HTTPTransport, root: str, name: str, policy: str) -> None:
+    path = '/v1/sys/policies/acl/' + name
+    current = bootstrap._data(transport, root, path)
+    if current is None:
+        bootstrap._write(transport, root, path, {'policy': policy})
+    current = bootstrap._data(transport, root, path)
+    _require(current is not None and bootstrap._policy_matches(current, policy))
+
+
+def _checkpoint_key(payload: object, cluster_id: str) -> rsa.RSAPrivateKey:
+    _require(isinstance(payload, dict))
+    if not isinstance(payload, dict):
+        raise RuntimeError('Invalid checkpoint identity.')
+    _require(set(payload) == {'schema', 'cluster_id', 'signing_key'} and
+             payload['schema'] == CHECKPOINT_SCHEMA and payload['cluster_id'] == cluster_id)
+    raw = payload['signing_key']
+    if not isinstance(raw, str) or not 1 <= len(raw) <= 8192:
+        raise RuntimeError('Invalid checkpoint identity.')
+    key = serialization.load_pem_private_key(raw.encode('ascii'), password=None)
+    if not isinstance(key, rsa.RSAPrivateKey) or key.key_size != 3072:
+        raise RuntimeError('Invalid checkpoint identity.')
+    return key
+
+
+def _startup_read_scopes(*, server: bool) -> dict[str, tuple[str, Callable[[object], object]]]:
+    scopes = {
+        'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload),
+        'integration-keyring': (integration_keyring_material.DATA_PATH, integration_keyring_material.qualify_keyring_payload),
+        'resolver-signing': (resolver_signing_key.DATA_PATH, resolver_signing_key.qualify_signing_payload),
+        'postgresql-runtime': (DATABASE_DATA_PATH, qualify_database_payload),
+    }
+    if server:
+        scopes['postgresql-runtime'] = (DATABASE_DATA_PATH, _server_database)
+        scopes['redis-clients'] = (REDIS_DATA_PATH, _server_redis)
+    return scopes
+
+
+def _enroll_checkpoint(transport: KV2HTTPTransport, root: str, cluster_id: str,
+                       key: rsa.RSAPrivateKey, *, server: bool) -> None:
+    scopes = _startup_read_scopes(server=server)
+    rules = [('auth/token/lookup-self', ('read',))]
+    for path, _ in scopes.values():
+        rules.extend([(path.replace('/data/', '/metadata/'), ('read',)), (path, ('read',))])
+    policy = bootstrap._policy(*rules)
+    enrollment = checkpoint_workload_enrollment(cluster_id=cluster_id, key=key.public_key())
+    _require(enrollment.mount == CHECKPOINT_MOUNT)
+    mounts = bootstrap._data(transport, root, '/v1/sys/auth')
+    _require(mounts is not None and CHECKPOINT_MOUNT + '/' not in mounts)
+    _create_exact_policy(transport, root, CHECKPOINT_POLICY, policy)
+    mount = '/v1/auth/' + enrollment.mount
+    bootstrap._write(transport, root, '/v1/sys/auth/' + enrollment.mount, {'type': 'jwt'})
+    bootstrap._write(transport, root, mount + '/config', enrollment.config)
+    bootstrap._write(transport, root, mount + '/role/' + enrollment.role, enrollment.role_config)
+    for path, expected in ((mount + '/config', enrollment.config), (mount + '/role/' + enrollment.role, enrollment.role_config)):
+        actual = bootstrap._data(transport, root, path)
+        _require(actual is not None and all(actual.get(name) == value for name, value in expected.items()))
+    token = acquire_checkpoint_token(transport, cluster_id=cluster_id, key=key)
+    runtime_token(transport, token, policy=CHECKPOINT_POLICY)
+    # The checkpoint identity cannot read its own signing material or mutate KV.
+    code, _ = transport._request('/v1/' + CHECKPOINT_DATA_PATH, token=token, kv2_version=1)
+    _require(code == 403)
+
+
+def provision(cluster_id: str, root: str, *, server: bool = False, native_workload: bool = False) -> None:
+    if server:
+        _server_target()
+    else:
+        _require(os.getenv('APP_ENV') == 'development')
+    _require(str(UUID(cluster_id)) == cluster_id)
+    info = OUTPUT.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+             and stat.S_IMODE(info.st_mode) == 0o700 and not any(OUTPUT.iterdir()))
+    transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
+        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
+    _require(authority is not None and authority.get('policies') == ['root'])
+    # Server provisioning is create-only on a virgin provider. Preflight
+    # independent input and all owned policy names before any provider write.
+    pending = bootstrap._plan(transport, root)
+    payloads = {}
+    if server:
+        payloads = _fresh_payloads(server=True)
+        for _, qualify, payload in payloads.values():
+            qualify(payload)
+        _require(len(pending) == len(bootstrap.KV_MOUNTS) + len(bootstrap.AUTH_MOUNTS)
+                 + len(bootstrap.POLICIES) + len(bootstrap.ROLES))
+        for scope in payloads:
+            for suffix in ('publish', 'read'):
+                _require(bootstrap._data(transport, root,
+                    f'/v1/sys/policies/acl/kaori-startup-{scope}-{suffix}') is None)
+    # Reuse canonical mount/role/policy plan; registration remains after schema.
+    for path, payload in pending:
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        bootstrap._write(transport, root, path, payload)
+    _require(not bootstrap._plan(transport, root))
+    if not server:
+        payloads = _fresh_payloads()
+    if native_workload:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        signer = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                   serialization.NoEncryption()).decode('ascii')
+        payloads[CHECKPOINT_SCOPE] = (CHECKPOINT_DATA_PATH, lambda value: _checkpoint_key(value, cluster_id),
+            {'schema': CHECKPOINT_SCHEMA, 'cluster_id': cluster_id, 'signing_key': signer})
+    # Preflight every exact scope before any secret writes.
+    for scope, (path, qualify, payload) in payloads.items():
+        qualify(payload)
+        metadata = path.replace('/data/', '/metadata/')
+        _require(bootstrap._data(transport, root, '/v1/' + metadata) is None)
+        _create_exact_policy(transport, root, f'kaori-startup-{scope}-publish', _policy(path, write=True))
+        _create_exact_policy(transport, root, f'kaori-startup-{scope}-read', _policy(path, write=False))
+    recovered: dict[str, object] = {}
+    for scope, (path, qualify, payload) in payloads.items():
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        policy = f'kaori-startup-{scope}-publish'
+        code, result = transport._request('/v1/auth/token/create', method='POST', token=root,
+            payload={'policies': [policy], 'no_default_policy': True, 'ttl': '5m',
+                     'explicit_max_ttl': '5m', 'renewable': False, 'type': 'service'})
+        auth = result.get('auth')
+        _require(code == 200 and isinstance(auth, dict))
+        token = auth.get('client_token')
+        accessor = auth.get('accessor')
+        _require(isinstance(token, str) and bool(token) and isinstance(accessor, str) and bool(accessor))
+        try:
+            runtime_token(transport, token, policy=policy)
+            code, result = transport._request('/v1/' + path, method='POST', token=token,
+                payload={'options': {'cas': 0}, 'data': payload})
+            _require(code == 200 and result.get('data', {}).get('version') == 1)
+            def exact(value: object) -> object:
+                qualify(value)
+                _require(value == payload)
+                return value
+            recovered[scope] = read_exact_material(transport, token, 1, cluster_id,
+                data_path=path, metadata_path=path.replace('/data/', '/metadata/'), qualify=exact)
+        finally:
+            bootstrap._write(transport, root, '/v1/auth/token/revoke-accessor', {'accessor': accessor})
+    if native_workload:
+        _enroll_checkpoint(transport, root, cluster_id, _checkpoint_key(recovered[CHECKPOINT_SCOPE], cluster_id), server=server)
+        print('NATIVE_CHECKPOINT_WORKLOAD_ENROLLED=PASS; operator-only identity')
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    for scope, material in recovered.items():
+        fd = os.open(OUTPUT / f'{scope}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump({'version': 1, 'material': material}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+    count = len(payloads) - int(native_workload)
+    print(f'NATIVE_STARTUP_PROVISIONED=PASS {count}/{count}; exact version 1, no material displayed')
+
+
+def _recovery_versions(references: list[str], *, server: bool = False) -> dict[str, int]:
+    expected = {
+        'FLASK_OPENBAO_VERSION': 'flask-signing',
+        'INTEGRATION_OPENBAO_VERSION': 'integration-keyring',
+        'RESOLVER_OPENBAO_VERSION': 'resolver-signing',
+        'DATABASE_OPENBAO_VERSION': 'postgresql-runtime',
+    }
+    if server:
+        expected['REDIS_OPENBAO_VERSION'] = 'redis-clients'
+    versions: dict[str, int] = {}
+    _require(len(references) == len(expected))
+    for reference in references:
+        key, separator, value = reference.partition('=')
+        _require(separator == '=' and key in expected and expected[key] not in versions)
+        version = parse_version(value)
+        _require(str(version) == value)
+        versions[expected[key]] = version
+    _require(set(versions) == set(expected.values()))
+    return versions
+
+
+def recover(cluster_id: str, root: str, references: list[str], *, compare_only: bool = False,
+            server: bool = False) -> None:
+    """Re-deliver or compare exact KV values using existing read-only policies."""
+    if server:
+        _server_target()
+    else:
+        _require(os.getenv('APP_ENV') == 'development')
+    _require(str(UUID(cluster_id)) == cluster_id)
+    versions = _recovery_versions(references, server=server)
+    info = OUTPUT.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+             and stat.S_IMODE(info.st_mode) == 0o700 and (compare_only or not any(OUTPUT.iterdir())))
+    transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
+        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
+    _require(authority is not None and authority.get('policies') == ['root'])
+    scopes = _startup_read_scopes(server=server)
+    if not compare_only:
+        mounts = bootstrap._data(transport, root, '/v1/sys/auth')
+        _require(mounts is not None)
+        checkpoint_metadata = bootstrap._data(transport, root, '/v1/' + CHECKPOINT_DATA_PATH.replace('/data/', '/metadata/'))
+        checkpoint_policy = bootstrap._data(transport, root, '/v1/sys/policies/acl/' + CHECKPOINT_POLICY)
+        if CHECKPOINT_MOUNT + '/' in mounts or checkpoint_metadata is not None or checkpoint_policy is not None:
+            _require(CHECKPOINT_MOUNT + '/' in mounts and checkpoint_metadata is not None and checkpoint_policy is not None)
+            scopes[CHECKPOINT_SCOPE] = (CHECKPOINT_DATA_PATH, lambda value: _checkpoint_key(value, cluster_id))
+            versions[CHECKPOINT_SCOPE] = 1
+    # Do not repair, create, publish or update restored provider policies/KV.
+    for scope, (path, _) in scopes.items():
+        policy = f'kaori-startup-{scope}-read'
+        current = bootstrap._data(transport, root, '/v1/sys/policies/acl/' + policy)
+        _require(current is not None and bootstrap._policy_matches(current, _policy(path, write=False)))
+    recovered: dict[str, object] = {}
+    for scope, (path, qualify) in scopes.items():
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        policy = f'kaori-startup-{scope}-read'
+        code, result = transport._request('/v1/auth/token/create', method='POST', token=root,
+            payload={'policies': [policy], 'no_default_policy': True, 'ttl': '5m',
+                     'explicit_max_ttl': '5m', 'renewable': False, 'type': 'service'})
+        auth = result.get('auth')
+        _require(code == 200 and isinstance(auth, dict))
+        token = auth.get('client_token')
+        accessor = auth.get('accessor')
+        _require(isinstance(token, str) and bool(token) and isinstance(accessor, str) and bool(accessor))
+        try:
+            runtime_token(transport, token, policy=policy)
+
+            def exact(value: object) -> object:
+                qualify(value)
+                return value
+
+            recovered[scope] = read_exact_material(transport, token, versions[scope], cluster_id,
+                data_path=path, metadata_path=path.replace('/data/', '/metadata/'), qualify=exact)
+        finally:
+            bootstrap._write(transport, root, '/v1/auth/token/revoke-accessor', {'accessor': accessor})
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    if CHECKPOINT_SCOPE in recovered:
+        checkpoint_token = acquire_checkpoint_token(transport, cluster_id=cluster_id,
+            key=_checkpoint_key(recovered[CHECKPOINT_SCOPE], cluster_id))
+        runtime_token(transport, checkpoint_token, policy=CHECKPOINT_POLICY)
+    if compare_only:
+        for scope, material in recovered.items():
+            local = read_protected_material(str(OUTPUT / f'{scope}.json'), version=versions[scope])
+            _require(local == material)
+        print(f'NATIVE_STARTUP_EQUIVALENCE=PASS {len(scopes)}/{len(scopes)}; no material displayed')
+        return
+    for scope, material in recovered.items():
+        fd = os.open(OUTPUT / f'{scope}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump({'version': versions[scope], 'material': material}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+    count = len(scopes) - int(CHECKPOINT_SCOPE in scopes)
+    print(f'NATIVE_STARTUP_RECOVERED=PASS {count}/{count}; exact native versions; no material displayed')
+
+
+def compare_native(cluster_id: str, references: list[str], *, server: bool = False) -> None:
+    """Normal backup/upgrade comparison: read only through enrolled operator identity."""
+    if server:
+        _server_target()
+    else:
+        _require(os.getenv('APP_ENV') == 'development')
+    versions = _recovery_versions(references, server=server)
+    _require(str(UUID(cluster_id)) == cluster_id)
+    info = OUTPUT.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and
+             stat.S_IMODE(info.st_mode) == 0o700 and bool(os.statvfs(OUTPUT).f_flag & os.ST_RDONLY))
+    path = OUTPUT / (CHECKPOINT_SCOPE + '.json')
+    identity = path.lstat()
+    _require(stat.S_ISREG(identity.st_mode) and identity.st_nlink == 1)
+    key = _checkpoint_key(read_protected_material(str(path), version=1), cluster_id)
+    transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
+        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
+    token = acquire_checkpoint_token(transport, cluster_id=cluster_id, key=key)
+    runtime_token(transport, token, policy=CHECKPOINT_POLICY)
+    scopes = _startup_read_scopes(server=server)
+    for scope, (data_path, qualify) in scopes.items():
+        def exact(value: object) -> object:
+            qualify(value)
+            return value
+
+        material = read_exact_material(transport, token, versions[scope], cluster_id,
+            data_path=data_path, metadata_path=data_path.replace('/data/', '/metadata/'), qualify=exact)
+        _require(read_protected_material(str(OUTPUT / f'{scope}.json'), version=versions[scope]) == material)
+    runtime_token(transport, token, policy=CHECKPOINT_POLICY)
+    print(f'NATIVE_STARTUP_EQUIVALENCE=PASS {len(scopes)}/{len(scopes)}; native workload; no material displayed')
+
+
+def _local_recovery_password(payload: object) -> str:
+    from sqlalchemy.engine import make_url
+
+    url = make_url(qualify_database_payload(payload))
+    _require(url.drivername == 'postgresql' and url.host == 'db' and url.port == 5432
+             and url.database == 'kaori' and not url.query)
+    password = url.password
+    _require(isinstance(password, str) and len(password) >= 32)
+    return password
+
+
+def reconcile_runtime(version: int) -> None:
+    """Only the isolated target's runtime role is reconciled to native material."""
+    import psycopg2
+    from psycopg2.extensions import encrypt_password
+
+    _require(os.getenv('APP_ENV') == 'development')
+    payload = read_protected_material(str(OUTPUT / 'postgresql-runtime.json'), version=version)
+    password = _local_recovery_password(payload)
+    values = dict(line.split('=', 1) for line in _private_file(Path('/run/kaori/recovery-db-admin.env')).splitlines())
+    _require(set(values) == {'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD'})
+    _require(bool(values['POSTGRES_PASSWORD']) and password != values['POSTGRES_PASSWORD'])
+    settings = dict(host='db', port=5432, dbname='kaori', connect_timeout=5,
+                    sslmode='verify-full', sslrootcert='/run/kaori/openbao-ca.crt')
+    admin = psycopg2.connect(**settings, user='postgres', password=values['POSTGRES_PASSWORD'])
+    try:
+        with admin:
+            with admin.cursor() as cursor:
+                cursor.execute("""
+                    SELECT current_user = 'postgres', current_database() = 'kaori',
+                           NOT pg_is_in_recovery(),
+                           r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+                               OR r.rolreplication OR r.rolbypassrls OR r.rolinherit),
+                           NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid),
+                           NOT has_schema_privilege('kaori_runtime', 'public', 'CREATE'),
+                           to_regclass('public.alembic_version') IS NOT NULL
+                    FROM pg_roles r WHERE r.rolname = 'kaori_runtime'
+                """)
+                row = cursor.fetchone()
+                _require(bool(row and all(row)))
+                # Disable session statement/parameter logging; send a SCRAM verifier,
+                # never the native plaintext password, in the ALTER ROLE statement.
+                cursor.execute("SET LOCAL log_statement = 'none'")
+                cursor.execute("SET LOCAL log_min_error_statement = 'panic'")
+                cursor.execute("SET LOCAL log_parameter_max_length = 0")
+                cursor.execute("SET LOCAL log_parameter_max_length_on_error = 0")
+                verifier = encrypt_password(password, 'kaori_runtime', admin, algorithm='scram-sha-256')
+                cursor.execute('ALTER ROLE kaori_runtime PASSWORD %s', (verifier,))
+    finally:
+        admin.close()
+    runtime = psycopg2.connect(**settings, user='kaori_runtime', password=password)
+    try:
+        with runtime.cursor() as cursor:
+            cursor.execute("SELECT current_user = 'kaori_runtime', current_database() = 'kaori'")
+            row = cursor.fetchone()
+            _require(bool(row and all(row)))
+    finally:
+        runtime.close()
+    print('NATIVE_RUNTIME_ROLE=PASS; restricted role authenticated; no credential displayed')
+
+
+def main() -> None:
+    try:
+        if len(sys.argv) == 3 and sys.argv[1] == '--reconcile-runtime':
+            reconcile_runtime(parse_version(sys.argv[2]))
+            return
+        if len(sys.argv) in (3, 4) and sys.argv[-1] == '--installer-stdin':
+            _require(not sys.stdin.isatty())
+            server = sys.argv[1] == '--server-provision'
+            _require(len(sys.argv) == (4 if server else 3))
+            root = sys.stdin.readline(4098).removesuffix('\n')
+            _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
+            provision(sys.argv[2] if server else sys.argv[1], root, server=server, native_workload=True)
+            return
+        if len(sys.argv) >= 2 and sys.argv[1] in ('--compare', '--server-compare'):
+            server = sys.argv[1] == '--server-compare'
+            _require(len(sys.argv) == (8 if server else 7))
+            compare_native(sys.argv[2], sys.argv[3:], server=server)
+            return
+        _require(sys.stdin.isatty())
+        if len(sys.argv) >= 2 and sys.argv[1] in ('--server-provision', '--server-recover', '--server-legacy-compare'):
+            _server_target()
+            action = sys.argv[1]
+            _require(len(sys.argv) == (3 if action == '--server-provision' else 8))
+            cluster_id = sys.argv[2]
+            _require(str(UUID(cluster_id)) == cluster_id)
+            target = os.environ['KAORI_SERVER_NATIVE_TARGET']
+            _require(input(f'Confirm isolated server target {target}: ') == target)
+            root = getpass('Transient native operator root token: ')
+            if action == '--server-provision':
+                provision(cluster_id, root, server=True)
+            else:
+                recover(cluster_id, root, sys.argv[3:], compare_only=action == '--server-legacy-compare', server=True)
+            return
+        if len(sys.argv) == 7 and sys.argv[1] in ('--recover', '--legacy-compare'):
+            recover(sys.argv[2], getpass('Transient native operator root token: '), sys.argv[3:],
+                    compare_only=sys.argv[1] == '--legacy-compare')
+        else:
+            _require(len(sys.argv) == 2)
+            provision(sys.argv[1], getpass('Transient native bootstrap root token: '))
+    except Exception:
+        raise SystemExit('ABORT: native startup delivery incomplete; preserve target and review native state.') from None
+
+
+if __name__ == '__main__':
+    main()

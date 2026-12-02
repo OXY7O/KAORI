@@ -12,16 +12,18 @@ def test_long_identity_context_uses_shared_responsive_summary_variant() -> None:
     shared = read('app/templates/components/details/_detail_content.html')
     modal = read('app/static/js/detail_rows.js')
 
-    assert "layout='target-wide', pinned=false" in detail
+    assert "layout='balanced', pinned=false, preview_index=1" in detail
     assert "('Target', item.target_name, item.target_type)" in detail
     assert "('Recorded', item.created_at|user_datetime, item.created_label)" in detail
     assert "('Evidence', 'Activity Register', 'Notification-backed')" in detail
-    assert "layout='default', pinned=true" in shared
+    assert "layout='default', pinned=true, preview_index=none" in shared
     assert 'data-kaori-summary-layout="unified"' in shared
     assert 'grid min-w-0 gap-px overflow-hidden rounded-lg border border-outline-subtle' in shared
     assert "'xl:col-span-2' if target_wide and loop.index0 == 1" in shared
     assert 'min-w-0 bg-surface-card px-4 py-3 sm:px-5 sm:py-3.5' in shared
+    assert 'data-kaori-summary-layout="balanced"' in shared
     assert 'data-kaori-summary-layout="target-wide"' in shared
+    assert 'sm:grid-cols-2 xl:grid-cols-4' in shared
     assert '{% if pinned %}data-resource-detail-summary{% endif %}' in shared
     assert '[overflow-wrap:anywhere]' in shared
     assert "shell.querySelector(':scope > [data-resource-detail-summary]')" in modal
@@ -35,12 +37,16 @@ def test_failure_summary_uses_wrapped_evidence_text_and_labelled_rows() -> None:
     outcome = detail[start:end]
     assert 'Recorded Outcome' in outcome
     assert 'data-activity-recorded-outcome-text' in outcome
-    assert 'rounded-lg bg-surface-elevated' in outcome
+    assert 'divide-y divide-outline-subtle' in outcome
+    assert 'rounded-lg bg-surface-elevated' not in outcome
     assert 'whitespace-pre-wrap break-words' in outcome
     assert '[overflow-wrap:anywhere]">{{ item.failure_summary }}</p>' in outcome
     assert 'truncate' not in outcome and 'line-clamp' not in outcome
     assert 'Recorded Impact' in outcome
-    assert 'border-t border-outline-subtle pt-3' in outcome
+    assert outcome.count('min-w-0 px-4 py-3') >= 3
+    assert 'data-activity-recorded-context-row' in outcome
+    assert 'detail_ui.stacked_detail_row(evidence.label, evidence.value)' in outcome
+    assert 'detail_ui.evidence_grid(item.failure_context' not in outcome
     assert 'rounded-lg border border-outline-subtle bg-surface-elevated px-4 py-3.5' not in outcome
     assert '{% if item.failure_context %}' in outcome
     assert 'No separate failure-context fields are available' in outcome
@@ -54,8 +60,8 @@ def test_context_uses_full_width_trace_style_rows_for_long_identity_text() -> No
     context = detail[start:end]
     assert 'grid min-w-0 gap-px bg-outline-subtle sm:grid-cols-2' in context
     assert context.count('<dl class="divide-y divide-outline-subtle">') == 2
-    assert context.count('<dt class="text-xs font-medium text-content-muted">') == 5
-    assert context.count('[overflow-wrap:anywhere]') == 5
+    assert context.count('<dt class="text-xs font-medium text-content-muted">') == 6
+    assert context.count('[overflow-wrap:anywhere]') == 6
     assert 'Actor & Access' in context
     assert 'Target Context' in context
     assert 'sm:grid-cols-3' not in context
@@ -63,6 +69,7 @@ def test_context_uses_full_width_trace_style_rows_for_long_identity_text() -> No
         "{{ item.user_email or 'Not recorded' }}",
         '{{ item.user_role }}',
         '{{ item.user_auth_source }}',
+        '{{ item.target_name }}',
         '{{ item.target_type }}',
         '{{ item.module_label }}',
     ):

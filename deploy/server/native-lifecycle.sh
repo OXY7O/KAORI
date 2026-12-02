@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# Isolated native server qualification, not an active release deployment.
+set +x
+set +a
+unset bootstrap_root init_json parsed material
+set -Eeuo pipefail
+umask 077
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+action="$1"
+shift
+identity=("$1" "$2" "$3")
+requested_checkpoint="${4:-}"
+case "$action" in
+  --native-report-database-prepare|--native-report-database-check-prepared|--native-report-database-activate|--native-report-database-rollback) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{32}$ ]] || { echo "Exact Report database revision required" >&2; exit 1; }; report_database_revision="$4";;
+  --native-restore|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
+  --native-upgrade|--native-resume-install) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
+  *) [[ $# -eq 3 ]] || exit 1 ;;
+esac
+source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
+command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 and flock required'
+[[ -d "$KAORI_STATE_DIR" && ! -L "$KAORI_STATE_DIR" &&
+   "$(readlink -f -- "$KAORI_STATE_DIR")" = "$KAORI_STATE_DIR" &&
+   "$(stat -c %a "$KAORI_STATE_DIR")" = 700 &&
+   "$(stat -c %u "$KAORI_STATE_DIR")" = "$(id -u)" ]] ||
+  fail 'qualification state must be private and operator owned'
+# Candidate scripts and exact immutable image must come from the same checkout.
+checkout_sha="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+expected_checkout="$sha"
+if [[ "$action" = --native-resume-install ]]; then expected_checkout="${next_identity[1]}"; fi
+[[ "$checkout_sha" = "$expected_checkout" ]] &&
+  git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet &&
+  [[ -z "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard)" ]] ||
+  fail 'exact clean source required for qualification'
+lock="$KAORI_STATE_DIR/native-lifecycle.lock"
+[[ ! -L "$lock" ]] || fail 'unsafe lifecycle lock'
+if [[ ! -e "$lock" ]]; then (set -o noclobber; : > "$lock") 2>/dev/null || true; fi
+[[ -f "$lock" && ! -L "$lock" && "$(stat -c %u:%a:%h "$lock")" = 0:600:1 ]] || fail 'unsafe lifecycle lock'
+exec 8<>"$lock"
+flock -n 8 || fail 'another qualification lifecycle action is active'
+source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+[[ "$lock" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] || fail 'locked target changed during preflight'
+fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
+# Never write or supersede the governed active receipt in candidate mode.
+for receipt in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image" "$KAORI_STATE_DIR/previous-image"; do
+  [[ ! -e "$receipt" && ! -L "$receipt" ]] || fail 'active or previous governed release exists'
+done
+pending="$KAORI_STATE_DIR/native-install-pending"
+qualified="$KAORI_STATE_DIR/native-qualified"
+workers=(worker registry-security-worker maintenance-worker runtime-worker validation-worker analytics-worker
+  reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker)
+app=(web "${workers[@]}" beat)
+infrastructure=(postgres redis secret-store)
+confirm() {
+  [[ -t 0 && -t 1 ]] || fail 'private interactive terminal required'
+  read -r -p "$1 [type $project]: " answer
+  [[ "$answer" = "$project" ]] || fail 'target confirmation rejected'
+}
+# Bind non-secret config and candidate release inputs to this qualified source.
+profile="$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)"
+binding="$project $sha $image $profile"
+record() {
+  local target="$1" data="$2" tmp
+  tmp="$(mktemp "$KAORI_STATE_DIR/.native-receipt.XXXXXX")"
+  printf '%s\n' "$data" > "$tmp"
+  chmod 600 "$tmp"
+  ln -- "$tmp" "$target" || fail 'receipt already exists'
+  rm -- "$tmp"
+}
+require_qualified() {
+  [[ ! -e "$KAORI_STATE_DIR/archive-activation-pending" && ! -L "$KAORI_STATE_DIR/archive-activation-pending" ]] || fail 'pending Archive activation; inspect before ordinary lifecycle operations'
+  [[ ! -e "$KAORI_STATE_DIR/report-activation-pending" && ! -L "$KAORI_STATE_DIR/report-activation-pending" ]] || fail 'pending Report activation; inspect before any ordinary lifecycle operation'
+  [[ ! -e "$KAORI_STATE_DIR/native-upgrade-pending" && ! -L "$KAORI_STATE_DIR/native-upgrade-pending" ]] || fail 'pending upgrade; no ordinary lifecycle action'
+  [[ ! -e "$KAORI_STATE_DIR/native-recovery-fence" && ! -L "$KAORI_STATE_DIR/native-recovery-fence" ]] || fail 'source fenced by independent recovery; no activation'
+  [[ ! -e "$pending" && ! -L "$pending" && -f "$qualified" && ! -L "$qualified" &&
+     "$(stat -c %a:%h "$qualified")" = 600:1 && "$(stat -c %u "$qualified")" = "$(id -u)" ]] ||
+    fail 'missing qualification or pending transaction; preserve state'
+  read -r recorded_project recorded_sha recorded_image recorded_profile cluster extra < "$qualified"
+  [[ "$recorded_project $recorded_sha $recorded_image $recorded_profile" = "$binding" &&
+     -z "$extra" && "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'qualified release/profile identity mismatch'
+  if [[ "$report_active" = true ]]; then
+    [[ "$(grep -c "^KAORI_REPORT_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'active Report cluster differs from qualified identity'
+  fi
+  if [[ "$archive_active" = true ]]; then
+    [[ "$(grep -c "^KAORI_ARCHIVE_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'active Archive cluster differs from qualified identity'
+  fi
+}
+native() {
+  "${compose[@]}" exec secret-store env BAO_ADDR=https://secret-store:8200 BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
+}
+native_input() {
+  "${compose[@]}" exec -T secret-store env -u BAO_TOKEN -u VAULT_TOKEN BAO_ADDR=https://secret-store:8200 \
+    BAO_CACERT=/openbao/config/tls/ca.crt bao "$@"
+}
+# The native init result never reaches stdout, argv, Docker ENV or a file.
+# Display only the five recovery shares to the confirmed independent custodian.
+initialize_native_provider() {
+  local init_json parsed
+  local -a material
+  [[ -t 0 && -t 1 && -w /dev/tty ]] || return 1
+  init_json=$(native_input operator init -key-shares=5 -key-threshold=3 -format=json) || return 1
+  parsed=$(printf '%s' "$init_json" | python3 -c 'import json,re,sys
+try:
+    data=json.load(sys.stdin)
+    shares=data["unseal_keys_b64"]
+    root=data["root_token"]
+    assert len(shares)==5 and len(set(shares))==5
+    assert all(re.fullmatch(r"[A-Za-z0-9+/=]+",s) for s in shares)
+    assert re.fullmatch(r"[!-~]{1,4096}",root)
+    print(root,*shares,sep="\n")
+except Exception:
+    raise SystemExit("Native initialization response invalid; preserve target.") from None
+') || return 1
+  unset init_json
+  mapfile -t material < <(printf '%s\n' "$parsed")
+  unset parsed
+  [[ ${#material[@]} = 6 ]] || return 1
+  bootstrap_root="${material[0]}"
+  printf 'Independent custody: retain these five unseal shares separately (3 required).\n' > /dev/tty
+  printf '%s\n' "${material[@]:1}" > /dev/tty
+  local answer
+  read -r -p 'Type CUSTODY to confirm independent share custody: ' answer
+  [[ "$answer" = CUSTODY ]] || return 1
+  local i
+  for i in 1 2 3; do
+    printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null 2>&1 || return 1
+  done
+  unset material
+}
+
+observe() {
+  local status rc=0 parsed
+  status=$("${compose[@]}" exec -T secret-store env BAO_ADDR=https://secret-store:8200 \
+    BAO_CACERT=/openbao/config/tls/ca.crt bao status -format=json 2>/dev/null) || rc=$?
+  [[ "$rc" = 0 || "$rc" = 2 ]] || return 1
+  parsed="$(python3 -c 'import json,sys
+d=json.load(sys.stdin)
+assert type(d["initialized"]) is bool and type(d["sealed"]) is bool
+print(str(d["initialized"]).lower(),str(d["sealed"]).lower(),d.get("cluster_id") or "-")' <<< "$status")" || return 1
+  read -r initialized sealed observed_cluster <<< "$parsed"
+}
+wait_provider() {
+  for _ in {1..30}; do
+    if observe; then return 0; fi
+    sleep 2
+  done
+  fail 'provider status unavailable'
+}
+unseal() {
+  local attempt
+  wait_provider
+  [[ "$initialized" = true ]] || fail 'provider must already be initialized'
+  for ((attempt=0; attempt<5; attempt++)); do
+    [[ "$sealed" = true ]] || break
+    native operator unseal
+    observe || fail 'unseal status unavailable'
+  done
+  [[ "$initialized" = true && "$sealed" = false &&
+     "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'unseal incomplete; preserve original custody'
+}
+wait_infra() {
+  local service cid state
+  for service in postgres redis; do
+    state=
+    for _ in {1..60}; do
+      cid=$("${compose[@]}" ps -q "$service")
+      if [[ -n "$cid" ]]; then
+        state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$cid")"
+        [[ "$state" = healthy ]] && break
+      fi
+      sleep 3
+    done
+    [[ "$state" = healthy ]] || fail "$service did not become healthy"
+  done
+  "${compose[@]}" exec -T redis sh -ec '
+    test "$(REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw ping 2>/dev/null)" = PONG
+    test "$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null)" != PONG
+  ' || fail 'authenticated Redis or anonymous denial failed'
+}
+verify_registration() {
+  registration_result=$("${compose[@]}" run --rm --no-deps --pull never -T native-registration \
+    flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster") || fail 'registration verification failed'
+  printf '%s\n' "$registration_result"
+}
+compare_startup_material() {
+  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
+    "${compose[@]}" run --rm --no-deps --pull never -T native-startup-compare --server-compare "$cluster" "${refs[@]}"
+  elif grep -Fxq 'REGISTRATION_AUTH_METHOD=approle' <<< "${registration_result:-}"; then
+    "${compose[@]}" run --rm --no-deps --pull never native-startup-compare --server-legacy-compare "$cluster" "${refs[@]}"
+  else
+    fail 'registration authentication method unqualified'
+  fi
+}
+verify_container_identity() {
+  local service cid expected network
+  for service in "${infrastructure[@]}" "${app[@]}"; do
+    cid=$("${compose[@]}" ps -a -q "$service")
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || fail "missing or duplicate container: $service"
+    case "$service" in
+      postgres) expected="$KAORI_POSTGRES_IMAGE" ;;
+      redis) expected="$KAORI_REDIS_IMAGE" ;;
+      secret-store) expected="$KAORI_SECRET_STORE_IMAGE" ;;
+      *) expected="$image" ;;
+    esac
+    [[ "$(docker inspect --format '{{.Config.Image}}' "$cid")" = "$expected" &&
+       "$(docker inspect --format '{{.Image}}' "$cid")" = "$(docker image inspect --format '{{.Id}}' "$expected")" &&
+       "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" = "$project" ]] ||
+      fail "container identity mismatch: $service"
+    network="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$cid")"
+    [[ "$network" = "$KAORI_NETWORK_NAME" ]] || fail "unexpected network: $service"
+  done
+  # Named persistence must be the actual mounted storage, not merely an
+  # independently existing volume bearing the same project label.
+  local service_volume service_mount
+  for service in postgres redis "${app[@]}"; do
+    cid=$("${compose[@]}" ps -a -q "$service")
+    case "$service" in
+      postgres) service_volume="$KAORI_POSTGRES_VOLUME"; service_mount=/var/lib/postgresql/data ;;
+      redis) service_volume="$KAORI_REDIS_VOLUME"; service_mount=/data ;;
+      *) service_volume="$KAORI_INSTANCE_VOLUME"; service_mount=/app/instance ;;
+    esac
+    [[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$service_mount"'"}}{{.Type}}:{{.Name}}{{end}}{{end}}' "$cid")" = "volume:$service_volume" ]] ||
+      fail "persistent mount identity mismatch: $service"
+  done
+  local volume
+  for volume in "$KAORI_INSTANCE_VOLUME" "$KAORI_POSTGRES_VOLUME" "$KAORI_REDIS_VOLUME"; do
+    [[ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$volume")" = "$project" ]] ||
+      fail 'volume ownership mismatch'
+  done
+  [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_NETWORK_NAME")" = "$project" ]] ||
+    fail 'network ownership mismatch'
+}
+verify_active_report_consumers() {
+  [[ "$report_active" = true ]] || return 0
+  local service
+  for service in web maintenance-worker reports-worker; do
+    "${compose[@]}" exec -T "$service" flask --app run:app report-credentials-store --action "$1" ||
+      fail "active Report consumer verification failed: $service"
+  done
+  echo "NATIVE_REPORT_CONSUMERS=PASS 3/3 ($1)"
+}
+verify_active_archive_consumers() {
+  [[ "$archive_active" = true ]] || return 0
+  local service
+  for service in web maintenance-worker; do
+    "${compose[@]}" exec -T "$service" flask --app run:app archive-credentials-store --action "$1" ||
+      fail "active Archive consumer verification failed: $service"
+  done
+  echo "NATIVE_ARCHIVE_CONSUMERS=PASS 2/2 ($1)"
+}
+verify_before_beat() {
+  local attempt
+  for attempt in {1..12}; do
+    if bash "$SCRIPT_DIR/verify.sh" --native-before-beat "${identity[@]}"; then
+      verify_active_report_consumers verify-active
+      verify_active_archive_consumers verify-active
+      verify_database_report_consumers
+      return 0
+    fi
+    sleep 3
+  done
+  fail 'worker/web admission incomplete; Beat remains stopped'
+}
+verify_all() {
+  [[ "$observed_cluster" = "$cluster" && "$sealed" = false ]] || fail 'provider identity or seal mismatch'
+  "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+  verify_registration
+  bash "$SCRIPT_DIR/verify.sh" --native-candidate "${identity[@]}"
+  verify_active_report_consumers verify-runtime
+  verify_active_archive_consumers verify-runtime
+  verify_database_report_consumers
+}
+check_virgin() {
+  [[ ! -e "$pending" && ! -L "$pending" && ! -e "$qualified" && ! -L "$qualified" ]] ||
+    fail 'existing qualification or partial attempt; no automatic replay'
+  [[ "${KAORI_BUNDLED_FRESH_BOOTSTRAP:-}" = true && "${KAORI_BUNDLED_SCHEMA_CUTOVER:-false}" = false ]] ||
+    fail 'explicit virgin bootstrap required; no existing cutover'
+  [[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" &&
+     -z "$(find "$KAORI_NATIVE_STARTUP_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+    fail 'existing containers or startup material'
+  for resource in "$KAORI_INSTANCE_VOLUME" "$KAORI_POSTGRES_VOLUME" "$KAORI_REDIS_VOLUME"; do
+    if docker volume inspect "$resource" >/dev/null 2>&1; then fail 'existing target volume'; fi
+  done
+  if docker network inspect "$KAORI_NETWORK_NAME" >/dev/null 2>&1; then fail 'existing target network'; fi
+  for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
+    [[ "$(grep -c "^${prefix}_OPENBAO_VERSION=1$" "$KAORI_NATIVE_STARTUP_ENV_FILE")" = 1 &&
+       "$(grep -c "^${prefix}_OPENBAO_VERSION=" "$KAORI_NATIVE_STARTUP_ENV_FILE")" = 1 ]] ||
+      fail 'fresh provisioning requires exact version 1 selectors'
+  done
+}
+drain() {
+  # Human confirms external writers are fenced before web/Beat are stopped.
+  "${compose[@]}" stop web beat
+  "${compose[@]}" exec -T worker python -c '
+from celery_worker import celery_app
+i=celery_app.control.inspect(timeout=10)
+r=[i.active(),i.reserved(),i.scheduled()]
+assert all(isinstance(x,dict) and len(x)==10 and all(v==[] for v in x.values()) for x in r)
+assert all(set(x)==set(r[0]) for x in r)
+print("NATIVE_WORKER_DRAIN=PASS 10/10")
+' || fail 'workers not drained; web/Beat remain stopped'
+  assert_broker_empty
+  "${compose[@]}" stop "${workers[@]}"
+  # Recheck after worker shutdown: late requeue and Redis visibility-timeout
+  # bookkeeping are not safe to discard from the paired checkpoint.
+  assert_broker_empty
+}
+assert_broker_empty() {
+  "${compose[@]}" exec -T redis sh -ec '
+    export REDISCLI_AUTH="$REDIS_PASSWORD"
+    n=$(redis-cli --raw -n 1 EVAL '"'"'local n=0; for _,k in ipairs(redis.call("KEYS","*")) do local t=redis.call("TYPE",k).ok; if t=="list" then n=n+redis.call("LLEN",k) elseif t=="hash" and string.sub(k,-7)=="unacked" then n=n+redis.call("HLEN",k) elseif t=="zset" and string.sub(k,-13)=="unacked_index" then n=n+redis.call("ZCARD",k) end end; return n'"'"' 0)
+    test "$n" = 0
+  ' || fail 'broker has ready or unacknowledged messages; no purge'
+}
+source "$SCRIPT_DIR/native-report-candidate.sh"
+source "$SCRIPT_DIR/native-archive-candidate.sh"
+source "$SCRIPT_DIR/native-ldap-candidate.sh"
+source "$SCRIPT_DIR/native-recovery.sh"
+source "$SCRIPT_DIR/native-upgrade.sh"
+source "$SCRIPT_DIR/native-resume-install.sh"
+# Database-selected candidate is intentionally one bounded trial. Do not
+# admit ordinary restart, backup/restore, upgrade or provider mutations.
+if [[ "$report_database_profile" = true ]]; then
+  case "$action" in
+    --native-report-database-rollback|--native-doctor|--native-stop) ;;
+    *) fail 'database Report candidate lifecycle limited to retained-reader rollback, doctor and stop' ;;
+  esac
+fi
+case "$action" in
+  --native-resume-install) resume_pending_install ;;
+  --native-report-publish) publish_native_report_candidate ;;
+  --native-report-verify) verify_native_report_candidate ;;
+  --native-report-stage) stage_native_report_activation ;;
+  --native-report-database-prepare) prepare_report_database_checkpoint ;;
+  --native-report-database-check-prepared) check_report_database_prepared ;;
+  --native-report-database-activate) transition_report_database_candidate s3-write ;;
+  --native-report-database-rollback) transition_report_database_candidate local-write-retain-s3 ;;
+  --native-report-activate) activate_native_report ;;
+  --native-archive-publish) publish_native_archive_candidate ;;
+  --native-archive-verify) verify_native_archive_candidate ;;
+  --native-archive-activate) activate_native_archive ;;
+  --native-ldap-publish) run_native_ldap_candidate publish ;;
+  --native-ldap-verify) run_native_ldap_candidate verify-candidate ;;
+  --native-backup) capture_native_checkpoint ;;
+  --native-restore) restore_native_checkpoint ;;
+  --native-resume) resume_native_checkpoint ;;
+  --native-upgrade) upgrade_native_candidate ;;
+  --native-rollback) restore_native_checkpoint ;;
+  --native-stop-failed-upgrade) stop_failed_native_upgrade ;;
+  --native-install)
+    [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
+    [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
+    check_virgin
+    confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
+    record "$pending" "$binding"
+    trap 'echo "Native install incomplete; preserve target and pending receipt. No automatic replay." >&2' ERR
+    "${compose[@]}" up -d --no-deps --pull never postgres redis
+    wait_infra
+    "${compose[@]}" run --rm --no-deps --pull never -T native-db-roles
+    "${compose[@]}" run --rm --no-deps --pull never native-storage prepare
+    "${compose[@]}" up -d --no-deps --pull never secret-store
+    wait_provider
+    [[ "$initialized" = false && "$sealed" = true ]] || fail 'expected virgin uninitialized provider'
+    printf 'Independent recovery-share custody required. Never record this terminal.\n'
+    read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
+    [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+    initialize_native_provider || fail 'native initial bootstrap interrupted; use independent recovery custody'
+    observe && [[ "$initialized" = true && "$sealed" = false &&
+      "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail 'native initialization or unseal not verified'
+    cluster="$observed_cluster"
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-startup-provision --server-provision "$cluster" --installer-stdin
+    "${compose[@]}" run --rm --no-deps --pull never -T validate
+    "${compose[@]}" run --rm --no-deps --pull never -T migrate
+    "${compose[@]}" run --rm --no-deps --pull never db-bootstrap-admin
+    "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+    # Static application credentials use the existing encrypted database boundary.
+    # Fresh Local installation needs neither planned LDAP IDs nor optional S3 signers.
+    # Existing native registration, checkpoint custody and root retirement remain.
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
+      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin
+    unset bootstrap_root
+    echo 'OPTIONAL_STATIC_CREDENTIAL_ENROLLMENT=NOT_REQUIRED; UI configuration remains separately qualified'
+    verify_registration
+    version_refs
+    compare_startup_material
+    "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
+    verify_before_beat
+    "${compose[@]}" up -d --no-deps --pull never beat
+    verify_container_identity
+    verify_all
+    record "$qualified" "$binding $cluster"
+    rm -- "$pending"
+    echo 'NATIVE_SERVER_INSTALL=PASS; isolated qualification only; human login and scheduled execution still required'
+    ;;
+  --native-start)
+    require_qualified
+    verify_container_identity
+    [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'start requires fully stopped target'
+    confirm 'Start the exact stopped qualified target without recreation'
+    invalidate_latest_checkpoint
+    "${compose[@]}" start postgres redis
+    wait_infra
+    "${compose[@]}" start secret-store
+    unseal
+    [[ "$observed_cluster" = "$cluster" ]] || fail 'provider identity mismatch'
+    "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+    verify_registration
+    "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+    "${compose[@]}" start web "${workers[@]}"
+    # Wait for actual web and worker startup before final verification.
+    for _ in {1..30}; do
+      if "${compose[@]}" exec -T web python -c 'import urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:5000/health/ready",headers={"Host":"localhost"}),timeout=5).read()' >/dev/null 2>&1; then break; fi
+      sleep 3
+    done
+    verify_before_beat
+    "${compose[@]}" start beat
+    verify_all
+    echo 'NATIVE_SERVER_START=PASS; no release activation'
+    echo 'CREDENTIAL_DURABILITY=NOT_ADMITTED'
+    ;;
+  --native-stop)
+    require_qualified
+    verify_container_identity
+    confirm 'Stop qualified target; external writers fenced and broker ready to drain'
+    drain
+    "${compose[@]}" stop secret-store postgres redis
+    [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'target still has running containers'
+    echo 'NATIVE_SERVER_STOP=PASS'
+    ;;
+  --native-registration-recover)
+    require_qualified
+    verify_container_identity
+    for service in "${app[@]}"; do
+      running=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service") || fail 'cannot inspect recovery writer state'
+      [[ -z "$running" ]] || fail 'application writers must be stopped before recovery'
+    done
+    confirm 'Recover existing registration; external writers fenced and independent native custody confirmed'
+    invalidate_latest_checkpoint
+    "${compose[@]}" start postgres redis secret-store
+    wait_infra
+    unseal
+    [[ "$observed_cluster" = "$cluster" ]] || fail 'provider identity mismatch'
+    "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+    "${compose[@]}" run --rm --no-deps --pull never native-registration \
+      flask --app run:app rotate-internal-openbao-registration --server-recovery --cluster-id "$cluster"
+    verify_registration
+    "${compose[@]}" stop secret-store postgres redis
+    running=$(docker ps -q --filter "label=com.docker.compose.project=$project") || fail 'cannot inspect recovered target state'
+    [[ -z "$running" ]] || fail 'unexpected running target service'
+    echo 'NATIVE_REGISTRATION_RECOVERY=PASS; target stopped; explicit start required; lifetime admission separate'
+    ;;
+  --native-doctor)
+    require_qualified
+    observe || fail 'provider status unavailable'
+    # Doctor uses existing verification; no storage provisioning or app recreation.
+    verify_container_identity
+    verify_all
+    echo 'NATIVE_SERVER_DOCTOR=PASS; actual scheduled execution is separate evidence'
+    echo 'CREDENTIAL_DURABILITY=NOT_ADMITTED; core readiness is not lifetime evidence'
+    ;;
+  *) fail 'unsupported lifecycle action' ;;
+esac

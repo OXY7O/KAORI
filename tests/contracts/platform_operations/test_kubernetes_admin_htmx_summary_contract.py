@@ -23,7 +23,6 @@ def test_administration_mutations_refresh_hero_overview_and_posture():
         'kubernetes-admin-overview-metric-3',
         'kubernetes-admin-overview-metric-4',
         'kubernetes-admin-overview-metric-1',
-        'kubernetes-admin-control-count',
         'kubernetes-admin-controls-list',
     ):
         if fragment.startswith('kubernetes-admin-overview-metric-'):
@@ -31,7 +30,8 @@ def test_administration_mutations_refresh_hero_overview_and_posture():
         else:
             assert 'id="' + fragment + '"' in (page + overview)
         assert 'id="' + fragment + '"' in partial
-    assert partial.count('hx-swap-oob="innerHTML"') == 12
+    assert partial.count('hx-swap-oob="innerHTML"') == 11
+    assert 'kubernetes-admin-control-count' not in overview + partial
 
 
 def test_admin_overview_tab_navigation_preserves_current_url_parameters():
@@ -173,13 +173,13 @@ def test_kubernetes_admin_controls_heading_is_inside_shared_card() -> None:
 
     # The approved section header (title, short copy and dynamic badge) belongs
     # INSIDE the shared Operational Section Card, not above a second shell.
-    start = overview.index("'Managed Administration Controls',")
+    start = overview.index("'Managed Administration Controls',", overview.index('{% endset %}', overview.index('{% set controls_badge %}')))
     description = overview.index('Manage Secret Reveal prerequisites and Namespace access policies.', start)
     badge = overview.index('header_badge=controls_badge', description)
     contents = overview.index('id="kubernetes-admin-controls-list"', badge)
     close = overview.index('{% endcall %}', contents)
     assert start < description < badge < contents < close
-    assert overview.count("'Managed Administration Controls'") == 2  # Title + aria-label
+    assert overview.count("'Managed Administration Controls'") == 3  # Title + aria-label + Guide title
     assert "body_classes='p-0'" in overview[start:contents]
     assert 'kubernetes-admin-controls-title' not in overview
     assert "'Administration Coverage'," in overview
@@ -197,8 +197,10 @@ def test_kubernetes_admin_navigation_uses_inventory_shell_spacing() -> None:
 
     # Inventory is server-route navigation; Administration is two Alpine
     # panels, but both share Tab Style 1 and the same shell rhythm.
-    assert '<div class="mb-4 min-w-0">' in index
-    assert '<div class="mb-4 min-w-0"' in app_shell
+    for source in (index, app_shell):
+        assert 'workspace_tabs.header_band_classes()' in source
+        assert 'data-kaori-page-navigation-header' in source
+        assert 'header=true' in source
     assert 'workspace_tabs.render_navigation(' in app_shell
     assert index.count('workspace_tabs.render(') == 1
     assert 'data-kaori-tab-variant="integrated-workspace"' in tabs
@@ -291,7 +293,8 @@ def test_managed_controls_are_a_compact_operator_brief() -> None:
     assert 'id="kubernetes-admin-overview-status"' in overview
     assert 'header_badge=overview_posture' in overview
     assert 'Counts represent committed KAORI configuration.' in overview
-    assert 'id="kubernetes-admin-control-count"' in overview
+    assert 'kubernetes-admin-control-count' not in overview + oob
+    assert 'kubernetes-admin-overview-metric-1' in oob
     assert 'id="kubernetes-admin-controls-list" hx-swap-oob="innerHTML"' in oob
 
 
@@ -436,7 +439,7 @@ def test_secret_reveal_controlled_content_tabs_preserve_security_and_scope() -> 
     assert "('policies', 'Namespace Policies', 'boxes', none," in workspace
     assert "('policies', 'Namespace Policies', 'boxes', namespace_summary.total" not in workspace
     # Only the tab badge is removed; the unfiltered total stays explicitly scoped in the header.
-    assert "table_label.metadata_label(namespace_summary.total ~ ' Total Namespaces', icon='list-filter')" in namespace
+    assert "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')" in namespace
     assert 'result_count=namespace_summary.total' not in namespace
     assert "request.values.get('view') == 'policies'" in workspace
     assert "view='prerequisites'" in workspace
@@ -577,7 +580,7 @@ def test_namespace_policy_editor_uses_full_width_companion_row() -> None:
     assert table.count('table_ui.action_classes()') >= 3
     assert 'macro action_classes(' in shared
     assert 'header_actions=namespace_policy_header_actions' in section
-    assert "table_label.metadata_label(namespace_summary.total ~ ' Total Namespaces', icon='list-filter')" in section
+    assert "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')" in section
     assert 'id="secret-reveal-live-source"' in section
     assert "'secret-reveal-namespace-loading'" in section
     assert 'hx-target="#secret-reveal-namespace-table-content"' in section

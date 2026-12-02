@@ -27,7 +27,7 @@ Storage, Registry, Secrets Management and Source Control) omit the Domain
 Operating Boundary footer and retain domain-specific guidance in the shared
 workspace header; Secrets Management also uses that Guide. Overview omits
 the Connection and Authority Boundary and Coverage Boundary panels, with
-their content retained in Portfolio Snapshot and Domain Coverage Guides.
+their content retained in workspace-owned Guides (Provider Catalog, Runtime Overview and Domain Coverage; #5742 supersedes the Portfolio Snapshot Guide placement).
 Notification Channels retains its existing Delivery Records Guide per
 #5314 and the accepted footer removal. Provider landing pages retain their
 existing compact overview and registry Guidance. This does not retire
@@ -776,3 +776,11 @@ upgrade, worker/concurrent DB test or official admission has been inferred
 from source implementation; retain disabled-by-default recovery and explicit
 at-least-once / remote-acknowledgment limitations. Never conflate provider
 Retry-After, channel validation status or human receipt.
+
+## Notification Channel lifecycle semantic indicators (#5740, 2026-12-01)
+
+The Active/Archived framed workspace tabs approved in #2768 / #2770 use the existing optional semantic indicator tuple, matching Access #5718 / #5721. Active displays the canonical, unfiltered committed active-channel posture (`payload.posture.label`), independent of registry filters or pagination; Archived displays `Read-only`, describing terminal lifecycle authority even for an empty archive. Neither indicator is a result count or a live provider probe. Preserve server route/HTMX ownership, shared badge geometry, permission and lifecycle enforcement. Level-3 Navigation remains badge-free per #5728. No additional queries or shared component changes.
+
+## Integration Overview — scoped Guides and provider card alignment (#5742, 2026-12-01)
+
+Portfolio Snapshot uses the canonical non-interactive total-target metadata label and retains its four committed metrics and permission-scoped Review Jobs action. Each framed workspace owns its title Guide: Provider Catalog retains the former Snapshot definitions and authority guidance, Runtime Overview explains persisted health versus readiness, and Domain Coverage retains its existing authority Guide. No generic boundary panels are restored. Provider Catalog uses five responsive shared grid tracks per desktop row: identity, Registered/Ready metrics, Ready Coverage, conditional attention and action. Empty attention retains an empty shared track without fabricated status; natural wrapping and single-column stacking remain supported. No provider data, readiness, routes, RBAC or HTMX changes. Browser geometry and executable validation remain required before acceptance.

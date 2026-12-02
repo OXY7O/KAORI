@@ -1,5 +1,5 @@
-{% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "components/info_tip.html" as info_tip %}
+{% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "kubernetes/analytics/components/_evidence_record_list.html" as evidence_list %}
 {% import "kubernetes/analytics/components/_record_detail_modal.html" as record_detail_modal %}
 {% import "kubernetes/analytics/components/_record_filter_bar.html" as record_filter %}
@@ -19,6 +19,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-semibold text-content-primary">Tenant Quota Analysis</h3>
+                    {{ table_label.metadata_label('Namespace Quotas', size='compact') }}
                     {{ info_tip.render('kubernetes-analytics-workload-tenant-quota-section-guide',
                                         'Tenant Quota Analysis Guide',
                                         'Namespace quota evidence and effective demand come from committed governance and provider observations.',
@@ -52,6 +53,7 @@
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
                             <h3 class="text-base font-semibold text-content-primary">Tenant Quota Records</h3>
+                            {{ table_label.metadata_label('Committed Records', size='compact') }}
                             {{ info_tip.render('kubernetes-analytics-workload-tenant-quota-records-guide',
                                                         'Tenant Quota Records Guide',
                                                         'Filter committed Namespace quota records and inspect independent ResourceQuota evidence without making live provider changes.',

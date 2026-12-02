@@ -70,7 +70,10 @@ class GoogleOidcAdapter:
                     'grant_type': 'authorization_code',
                 },
                 timeout=request_timeout_seconds(provider),
+                allow_redirects=False,
             )
+            if 300 <= response.status_code < 400:
+                raise SsoProviderError('Identity provider token endpoint returned an unexpected redirect.')
             response.raise_for_status()
             raw_id_token = response.json().get('id_token')
             if not raw_id_token:

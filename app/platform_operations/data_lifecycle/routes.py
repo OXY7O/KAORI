@@ -1,10 +1,32 @@
 from __future__ import annotations
 
-from flask import Blueprint, abort, render_template, request, send_file
-from flask.typing import ResponseReturnValue
-from flask_login import current_user
+from datetime import UTC, datetime
 
+from flask import (
+    Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file, session, url_for,
+)
+from flask.typing import ResponseReturnValue
+from flask_login import current_user, login_fresh
+from flask_wtf.csrf import validate_csrf
+
+from app.access.authentication.mfa.service import require_personal_factor_assurance
+from app.access.authentication.session import parse_authenticated_user_identifier
 from app.access.rbac.decorators import permission_required
+from app.artifact_storage.database_cutover import stage_candidate_target
+from app.artifact_storage.legacy_adoption import legacy_adoption_values
+from app.extensions.db import db
+from app.extensions.limiter import limiter
+from app.models.user import User
+from app.platform_operations.data_lifecycle.storage_candidate import (
+    candidate_presentation,
+    require_candidate_target,
+    save_candidate,
+)
+from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
+from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
+from app.platform_operations.notifications.feedback import queue_operational_feedback
+from app.platform_operations.notifications.service import stage_operational_activity, record_operational_activity
+
 from app.platform_operations.data_lifecycle.presentation import build_workspace_context
 from app.platform_operations.data_lifecycle.retention.domains import DOMAIN_FACTORIES
 from app.platform_operations.data_lifecycle.service import (
@@ -60,6 +82,22 @@ def _context(*, feedback: dict | None = None, preview: bool = False) -> dict:
 @permission_required('platform_operations.view_data_lifecycle')
 def index() -> ResponseReturnValue:
     context = _context()
+    # Storage is a complete workspace, not a policy/history fragment. Resolve
+    # its permission-scoped metadata before handling those fragment targets.
+    if context.get('active_tab') == 'storage':
+        if current_user.has_permission('platform_operations.manage_data_lifecycle'):
+            try:
+                context['database_candidate'] = candidate_presentation()
+            except Exception:
+                db.session.rollback()
+                current_app.logger.warning('Archive S3 candidate metadata is unavailable.')
+                context['database_candidate'] = None
+            context['candidate_editable'] = login_fresh() and not current_user.is_external
+        return make_response(
+            render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
+            200,
+            {'Cache-Control': 'no-store, max-age=0'},
+        )
     if request.headers.get('HX-Request') == 'true':
         target = request.headers.get('HX-Target')
         if target == 'data-lifecycle-history':
@@ -135,3 +173,117 @@ def download(archive_id: str) -> ResponseReturnValue:
     except PermissionError:
         abort(403, description='Source-specific archive export has not been admitted.')
     return send_file(path, as_attachment=True, download_name=path.name)
+
+
+def _storage_candidate_actor() -> User:
+    validate_csrf(request.form.get('csrf_token'))
+    presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+    actor = db.session.get(User, int(current_user.id), with_for_update=True, populate_existing=True)
+    if (
+        not login_fresh() or actor is None or not actor.is_active or actor.is_external
+        or actor.id != presented_id or actor.auth_session_version != generation
+        or not actor.has_permission('platform_operations.manage_data_lifecycle')
+    ):
+        raise ValueError('Unqualified actor.')
+    require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
+    return actor
+
+
+@bp.post('/storage/database-candidate')
+@permission_required('platform_operations.manage_data_lifecycle')
+@limiter.limit('5 per minute', methods=['POST'])
+def save_storage_candidate() -> ResponseReturnValue:
+    try:
+        actor = _storage_candidate_actor()
+        fields = {
+            'csrf_token', 'current_password', 'revision', 'endpoint_url', 'bucket', 'region',
+            'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
+        }
+        adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
+        submitted = set(request.form)
+        if submitted not in (fields, adoption_fields) or any(
+            len(request.form.getlist(key)) != 1 for key in submitted
+        ):
+            raise ValueError('Invalid candidate input.')
+        adopting = submitted == adoption_fields
+        if adopting:
+            if request.form['adopt_existing'] != 'true' or request.form['revision'] != '':
+                raise ValueError('Legacy adoption requires an empty candidate.')
+            revision = save_candidate(legacy_adoption_values('archive'))
+        else:
+            revision = save_candidate(request.form)
+        feedback = stage_operational_activity(
+            user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
+            title='Archive S3 Configuration Adopted' if adopting else 'Archive S3 candidate saved',
+            message='Independent encrypted candidate saved; active Archive storage is unchanged.',
+            metadata={'revision': revision, 'outcome': 'legacy_adopted' if adopting else 'saved', 'feedback_delivery': 'toast'},
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='archive_storage_database_candidate', status='error',
+            title='Archive Storage Configuration Rejected',
+            message='Configuration or authorization was rejected. No new revision was saved.',
+            metadata={'outcome': 'save_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        queue_operational_feedback(feedback)
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
+
+
+@bp.post('/storage/database-candidate/verify')
+@permission_required('platform_operations.manage_data_lifecycle')
+@limiter.limit('5 per minute', methods=['POST'])
+def verify_storage_candidate() -> ResponseReturnValue:
+    try:
+        actor = _storage_candidate_actor()
+        fields = {'csrf_token', 'current_password', 'revision'}
+        if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid verification input.')
+        revision = request.form['revision']
+        target_bound = stage_candidate_target('archive', revision)
+        require_candidate_target(revision)
+        actor_id = actor.id
+        stage_operational_activity(
+            user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
+            title='Archive S3 candidate verification requested',
+            message='Synthetic checksum verification requested; retention and historical artifacts are unchanged.',
+            metadata={'revision': revision, 'outcome': 'verification_requested',
+                      'target_authority_committed': target_bound},
+        )
+        db.session.commit()
+        job, created = enqueue_canonical_job(
+            task=verify_archive_storage_candidate_task,
+            task_kwargs={'revision': revision},
+            job_type='data_lifecycle', operation='verify_storage_candidate',
+            queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
+            workload_class='maintenance', requested_by_user_id=actor_id,
+            resource_group='archive-storage:s3-candidate',
+            scope_type='archive_storage_candidate', scope_key='s3',
+            parameters={'revision': revision}, payload={'revision': revision},
+            max_attempts=1,
+            dispatch_options=JobDispatchOptions(
+                soft_time_limit_seconds=90, hard_time_limit_seconds=120, require_registered_worker=True,
+            ),
+        )
+    except Exception:
+        db.session.rollback()
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='archive_storage_database_candidate', status='error',
+            title='Archive Storage Verification Rejected',
+            message='Verification could not be requested. Review configuration and authorization before retrying.',
+            metadata={'outcome': 'verification_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        record_operational_activity(
+            user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
+            title='Archive Storage Verification Queued' if created else 'Archive Storage Verification Already Active',
+            message='The worker owns verification of the saved revision. Active storage is unchanged.',
+            metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
+                      'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
+            queue_feedback=True,
+        )
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})

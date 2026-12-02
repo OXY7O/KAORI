@@ -93,7 +93,7 @@ def test_operations_evidence_and_drift_guides_keep_results_filters_and_ownership
         Environment(autoescape=True).parse(source)
         assert source.count(f"'{guide_id}'") == 1
         assert "variant='guide'" in source
-        assert 'title_extra=title_info' in source
+        assert 'title_extra=title_info' in source or 'guide=title_info' in source
         assert f'result_count={total}' in source
         assert 'header_actions=header_actions' in source
         assert 'registry_ui.filter_form(' in source
@@ -518,9 +518,8 @@ def test_capsule_drift_info_tip_and_reconciliation_decision_cards() -> None:
         assert 'info_tip.render(' in source
         assert info_id in source
         assert "variant='guide'" in source
-        assert 'title_extra=title_info' in source
+        assert 'guide=title_info' in source
         assert 'result_count=' in source
-        assert source.index('title_extra=title_info') < source.index('result_count=')
         assert 'data-kaori-native-dialog' in source
         assert "table_label.metadata_label('Provider Write', icon='server-cog')" in source
         assert "table_label.metadata_label('Commit Only', icon='file-check-2')" in source
@@ -536,3 +535,41 @@ def test_capsule_drift_info_tip_and_reconciliation_decision_cards() -> None:
         assert source.count('name="csrf_token" value="{{ csrf_token() }}"') == 2
         assert 'data-kaori-dialog-close' in source
         assert 'table_ui.action_classes()' in source
+
+
+def test_tenant_operations_tab_counts_and_registry_guides() -> None:
+    from jinja2 import Environment
+
+    page = read('app/templates/kubernetes/tenant/operations.html')
+    Environment(autoescape=True).parse(page)
+    for pagination, label in (
+        ('capsule_tenant_quota_drift_pagination', 'Drift'),
+        ('capsule_shared_drift_pagination', 'Drift'),
+        ('operations_drift_pagination', 'Drift'),
+        ('operations_access_pagination', 'Grant'),
+        ('operations_provider_pagination', 'Tenant'),
+    ):
+        assert f"table_label.count_text({pagination}.total_items, '{label}')" in page
+        assert f'{pagination} is defined and {pagination} is not none' in page
+    for filename, pagination in (
+        ('_capacity_decisions.html', 'capacity_decision_pagination'),
+        ('_operations_access_reconciliation_registry.html', 'operations_access_pagination'),
+        ('_operations_provider_registry.html', 'operations_provider_pagination'),
+    ):
+        source = (PARTIALS / filename).read_text(encoding='utf-8')
+        Environment(autoescape=True).parse(source)
+        assert f'result_count={pagination}.total_items' in source
+        assert 'guide=' in source and "variant='guide'" in source
+    for filename in (
+        '_capsule_tenant_quota_drift.html',
+        '_capsule_shared_allocation_drift.html',
+        '_operations_drift_registry.html',
+        '_operations_access_reconciliation_registry.html',
+        '_operations_provider_registry.html',
+    ):
+        source = (PARTIALS / filename).read_text(encoding='utf-8')
+        assert source.count("'tenant-operations-workspace'") == 3
+    access = (PARTIALS / '_operations_access_reconciliation_registry.html').read_text(encoding='utf-8')
+    assert 'min-w-[1100px]' not in access
+    assert 'min-w-[760px] !table-fixed xl:min-w-0' in access
+    assert 'overflow-x-auto' in access

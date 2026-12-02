@@ -1,6 +1,6 @@
 import logging
 
-from flask import Blueprint, render_template, url_for
+from flask import Blueprint, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from werkzeug.exceptions import HTTPException
 
@@ -37,6 +37,10 @@ from app.reports.schedules.routes import (
     update_schedule,
 )
 from app.reports.storage.routes import (
+    publish_storage_candidate,
+    save_database_storage_candidate,
+    save_report_domain_policy,
+    verify_database_storage_candidate,
     scan_storage_integrity,
     storage,
     storage_verification_status,
@@ -73,6 +77,9 @@ def handle_reports_exception(exc: Exception) -> ResponseReturnValue:
 @reports_bp.route('/')
 @permission_required('reports.view')
 def overview() -> ResponseReturnValue:
+    active_tab = request.args.get('tab', 'coverage').strip()
+    if active_tab not in ('coverage', 'estate', 'automation'):
+        active_tab = 'coverage'
     try:
         payload = normalize_reports_overview_payload(get_reports_overview_payload())
     except HTTPException:
@@ -89,6 +96,7 @@ def overview() -> ResponseReturnValue:
     return render_template(
         'reports/overview/index.html',
         payload=payload,
+        active_tab=active_tab,
     )
 
 
@@ -298,6 +306,13 @@ reports_bp.add_url_rule(
 )
 
 reports_bp.add_url_rule(
+    '/storage/report-policy',
+    endpoint='save_report_domain_policy',
+    view_func=save_report_domain_policy,
+    methods=['POST'],
+)
+
+reports_bp.add_url_rule(
     '/storage/verify',
     endpoint='verify_storage',
     view_func=verify_storage,
@@ -322,4 +337,26 @@ reports_bp.add_url_rule(
     methods=[
         'POST',
     ],
+)
+
+
+reports_bp.add_url_rule(
+    '/storage/publish-candidate',
+    endpoint='publish_storage_candidate',
+    view_func=publish_storage_candidate,
+    methods=['POST'],
+)
+
+
+reports_bp.add_url_rule(
+    '/storage/database-candidate',
+    endpoint='save_database_storage_candidate',
+    view_func=save_database_storage_candidate,
+    methods=['POST'],
+)
+reports_bp.add_url_rule(
+    '/storage/database-candidate/verify',
+    endpoint='verify_database_storage_candidate',
+    view_func=verify_database_storage_candidate,
+    methods=['POST'],
 )

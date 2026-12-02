@@ -23,7 +23,6 @@ def test_storage_overview_uses_posture_target_access_coverage_governance_hierarc
 
     assert 'data-storage-overview-layout="dense-posture-grid"' in overview
     for heading in (
-        'Storage Posture',
         'Storage Target',
         'Access &amp; Readiness',
         'Artifact Coverage',
@@ -47,7 +46,6 @@ def test_storage_integrity_uses_posture_actions_latest_verification_and_referenc
 
     assert 'data-storage-integrity-layout="posture-actions-results"' in integrity
     for heading in (
-        'Integrity Posture',
         'Verification Actions',
         'Latest Verification',
         'Reference Integrity',
@@ -131,16 +129,19 @@ def test_storage_overview_uses_dense_two_by_two_information_grid_without_duplica
     assert 'data-storage-overview-layout="dense-posture-grid"' in overview
     assert 'data-storage-overview-main-grid="target-readiness"' in overview
     assert 'data-storage-overview-bottom-grid="coverage-governance"' in overview
-    assert 'data-storage-posture-summary="compact-cards"' in overview
+    assert 'data-storage-posture-summary="compact-cards"' in source
+    assert 'data-storage-posture-summary="compact-cards"' not in overview
+    assert 'gap-px bg-outline-subtle sm:grid-cols-2 lg:grid-cols-4' in source
+    assert 'Report Storage Posture' in source
     assert 'data-storage-artifact-evidence="coverage-contract"' in overview
     assert 'data-storage-governance-contract="compact"' in overview
 
     # The top strip owns the numeric posture metrics; coverage below explains provenance,
     # so Ready Reports / Tracked Size must not be repeated inside Artifact Coverage.
     coverage = overview.split('data-storage-artifact-evidence="coverage-contract"', 1)[1].split('</section>', 1)[0]
-    assert 'Coverage Source' in coverage
-    assert 'Reference Scope' in coverage
-    assert 'Backend Enumeration' in coverage
+    assert 'Local References' in coverage
+    assert 'S3 References' in coverage
+    assert 'Reference Coverage' in coverage
     assert 'Ready Reports' not in coverage
     assert 'Tracked Size' not in coverage
 
@@ -148,3 +149,24 @@ def test_storage_overview_uses_dense_two_by_two_information_grid_without_duplica
     assert 'Configuration Source' in governance
     assert 'Object Key Contract' in governance
     assert 'data-storage-object-key-contract="readable"' in governance
+
+
+def test_storage_posture_follows_each_workspace_and_overview_has_one_shell() -> None:
+    source = read('app/templates/reports/storage/index.html')
+    posture = source.split("{% if payload.workspace == 'integrity' %}", 1)[1].split('data-storage-posture="summary"', 1)[0]
+    assert 'Storage Integrity Posture' in posture
+    assert 'Report Lifecycle Posture' in posture
+    assert 'Report Storage Posture' in posture
+    assert 'payload.integrity_execution.result_is_current' in posture
+    assert 'scan.missing + scan.errors if scan else' in posture
+    assert 'payload.retention_policy.retention_days' in posture
+    overview = source.split("{% if payload.workspace == 'overview' %}", 1)[1].split(
+        "{% elif payload.workspace == 'integrity' %}", 1
+    )[0]
+    assert 'data-storage-unified-panel="true"' in overview
+    assert 'table_ui.block_classes()' not in overview
+    assert 'xl:divide-outline-subtle' in overview
+    ownership = read('app/templates/reports/storage/_configuration_ownership.html')
+    assert 'rounded-lg border' not in ownership
+    assert 'payload.configuration_authority' in ownership
+    assert 'payload.s3.endpoint_url' not in ownership

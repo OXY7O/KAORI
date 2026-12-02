@@ -14,6 +14,7 @@ from botocore.credentials import Credentials
 from requests import Response
 
 from app.integrations.storage.object_storage.providers.minio.contracts import MinioQuotaEvidence, MinioUsageEvidence
+from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
 
 RequestGet = Callable[..., Response]
 QuotaApiVersions = Callable[[], tuple[str, str]]
@@ -93,7 +94,7 @@ def _signed_admin_get(
             prepared.url,
             headers=headers,
             timeout=max(int(timeout), 1),
-            verify=verify_ssl,
+            verify=minio_tls_verify(prepared.url, verify_ssl),
             allow_redirects=False,
         )
     except requests.exceptions.SSLError:

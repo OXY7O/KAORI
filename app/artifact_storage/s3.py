@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.artifact_storage.base import ArtifactStat, StoredArtifact
+from app.artifact_storage.transport_policy import ExactS3Origin
 
 
 class S3ArtifactStorage:
@@ -24,6 +25,9 @@ class S3ArtifactStorage:
         connect_timeout_seconds: int = 2,
         read_timeout_seconds: int = 3,
         max_attempts: int = 1,
+        ca_bundle: str | None = None,
+        explicit_tls_trust: bool = False,
+        strict_profile: bool = False,
     ) -> None:
         if not bucket:
             raise RuntimeError('An S3 bucket is required for S3-compatible artifact storage.')
@@ -44,9 +48,17 @@ class S3ArtifactStorage:
         }
         if endpoint := normalize_optional_string(endpoint_url):
             client_kwargs['endpoint_url'] = endpoint
+        if ca_bundle or explicit_tls_trust:
+            client_kwargs['verify'] = ca_bundle or True
 
         normalized_access_key = normalize_optional_string(access_key_id)
         normalized_secret_key = normalize_optional_string(secret_access_key)
+        if strict_profile and (
+            not normalized_access_key or not normalized_secret_key
+            or not endpoint_url or not endpoint_url.startswith('https://')
+            or not explicit_tls_trust
+        ):
+            raise ValueError('Committed S3 profile requires explicit credentials and TLS.')
         if normalized_access_key and normalized_secret_key:
             client_kwargs['aws_access_key_id'] = normalized_access_key
             client_kwargs['aws_secret_access_key'] = normalized_secret_key
@@ -59,12 +71,26 @@ class S3ArtifactStorage:
                 'mode': 'standard',
             },
         }
-        if force_path_style:
-            config_kwargs['s3'] = {'addressing_style': 'path'}
+        origin_guard = None
+        if strict_profile:
+            if endpoint_url is None:
+                raise ValueError('Committed S3 endpoint is required.')
+            origin_guard = ExactS3Origin(endpoint_url, bucket, path_style=force_path_style)
+            # Do not inherit HTTP(S)_PROXY or provider endpoint overrides.
+            config_kwargs['proxies'] = {}
+            config_kwargs['ignore_configured_endpoint_urls'] = True
+        if force_path_style or strict_profile:
+            config_kwargs['s3'] = {'addressing_style': 'path' if force_path_style else 'virtual'}
         client_kwargs['config'] = BotoCoreConfig(**config_kwargs)
 
         self.client = boto3.client('s3', **client_kwargs)
         self._client_error = ClientError
+        if origin_guard is not None:
+            try:
+                self.client.meta.events.register_first('before-send.s3.*', origin_guard.before_send)
+            except Exception:
+                self.client.close()
+                raise
 
     def save_file(
         self,

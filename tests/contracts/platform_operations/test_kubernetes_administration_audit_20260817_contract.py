@@ -75,32 +75,50 @@ def test_kubernetes_administration_no_cluster_and_namespace_states_are_canonical
     assert has_jinja_assignment(namespace, 'empty_state_title', 'No Live Namespace Available')
 
 
-def test_kubernetes_administration_summaries_use_title_adjacent_shared_guides() -> None:
+def test_kubernetes_administration_uses_nonredundant_labels_and_scoped_guides() -> None:
     overview = read('app/templates/platform_operations/kubernetes/_overview_workspace.html')
     reveal = read('app/templates/platform_operations/kubernetes/_secret_reveal_workspace.html')
+    cluster = read('app/templates/platform_operations/kubernetes/secret_reveal/_cluster_workspace.html')
+    namespace = read('app/templates/platform_operations/kubernetes/secret_reveal/_namespace_policy_section.html')
+    oob = read('app/templates/platform_operations/kubernetes/_summary_oob.html')
     card = read('app/templates/components/operational_section_card.html')
     guide = read('app/templates/components/info_tip.html')
 
-    for source, guide_id, badge in (
-        (
-            overview,
-            'kubernetes-administration-coverage-guide',
-            'table_label.status_indicator_label(administration_status_label, administration_status_tone)',
-        ),
-        (
-            reveal,
-            'kubernetes-secret-reveal-configuration-guide',
-            "table_label.status_indicator_label('Global Gate Enabled' if global_reveal_enabled",
-        ),
-    ):
+    for source in (overview, reveal, cluster, namespace, oob):
         Environment().parse(source)
-        assert '{% import "components/info_tip.html" as info_tip %}' in source
-        assert source.count("variant='guide'") == 1
-        badge_position = source.index(badge)
-        trigger_position = source.index(f"'{guide_id}'")
-        assert badge_position < trigger_position < source.index('{% endset %}', trigger_position)
-        assert "placement='right'" in source
-        assert 'header_badge=' in source
+    for summary in (
+        overview.split('{% set overview_posture %}', 1)[1].split('{% endset %}', 1)[0],
+        reveal.split('{% set global_gate_badge %}', 1)[1].split('{% endset %}', 1)[0],
+    ):
+        assert 'info_tip.render(' not in summary
+        assert 'table_label.metadata_label(' not in summary
+        assert summary.count('table_label.status_indicator_label(') == 1
+        assert 'table_label.status_indicator_label(' in summary
+
+    controls = overview.split('{% set controls_badge %}', 1)[1].split('{% endset %}', 1)[0]
+    assert "info_tip.render('kubernetes-administration-controls-guide'" in controls
+    assert 'table_label.metadata_label(' not in controls
+    assert 'kubernetes-admin-control-count' not in overview + oob
+    assert 'administration_control_count' in overview
+    assert 'id="kubernetes-admin-overview-metric-1"' in oob
+    assert 'id="kubernetes-admin-controls-list" hx-swap-oob="innerHTML"' in oob
+    assert 'info_tip.render(' not in oob
+    assert "info_tip.render('kubernetes-secret-reveal-readiness-guide'" in cluster
+    assert cluster.index('>Readiness Controls</h3>') < cluster.index('kubernetes-secret-reveal-readiness-guide')
+    source = namespace.split('<section id="secret-reveal-namespace-section"', 1)[0]
+    assert "table_label.metadata_label('Kubernetes API', icon='server')" in source
+    assert "table_label.status_indicator_label('Current' if namespace_source.available" in source
+    policy = namespace.split('{% set namespace_policy_title_extra %}', 1)[1].split('{% endset %}', 1)[0]
+    assert 'namespace_summary.enabled' not in policy
+    assert policy.count('table_label.metadata_label(') == 1
+    assert "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace')" in policy
+    assert "table_label.status_label(namespace_summary.missing ~ ' Missing', 'warning')" in policy
+    assert "table_label.status_label(namespace_summary.unknown ~ ' Unknown', 'unknown')" in policy
+    assert "info_tip.render('kubernetes-secret-reveal-namespace-policies-guide'" in policy
+    for scoped in (controls, cluster, policy):
+        assert scoped.count("variant='guide'") == 1
+        assert "placement='right'" in scoped
+        assert 'Kubernetes RBAC' in scoped
 
     assert 'flex flex-wrap items-center gap-2' in card
     assert '{% if header_badge %}{{ header_badge }}{% endif %}' in card
@@ -110,8 +128,8 @@ def test_kubernetes_administration_summaries_use_title_adjacent_shared_guides() 
     assert 'Counts represent committed KAORI configuration.' in overview
     assert 'Configured prerequisites and policies do not prove live access.' in reveal
     assert 'Kubernetes RBAC' in reveal
-    assert "info_tip.render('kubernetes-administration-coverage-guide'" in overview
-    assert "info_tip.render('kubernetes-secret-reveal-configuration-guide'" in reveal
+    assert 'Global Reveal Remains Disabled' in reveal
+    assert 'Live Namespace Source Unavailable' in namespace
 
 
 def test_kubernetes_secret_boundary_copy_fits_compact_desktop_columns() -> None:

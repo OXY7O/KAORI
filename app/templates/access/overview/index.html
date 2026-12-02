@@ -12,7 +12,7 @@
                 <div class="{{ page_hero.content_classes() }}">
                     {% call page_hero.intro('shield-check', 'Access', 'users-round') %}
                         <h1 class="{{ page_hero.title_classes() }}">Overview</h1>
-                        <p class="mt-2 {{ page_hero.description_classes() }}">Review identity, authorization, and administrative audit posture.</p>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Review identity, authentication, authorization, and audit posture.</p>
                         <div class="{{ page_hero.metadata_row_classes() }}">
                             {{ page_hero.meta_label('layers', 'Domain-Owned Summaries') }}
                             {{ page_hero.meta_label('shield-check', 'Permission Scoped') }}
@@ -42,31 +42,30 @@
         </section>
         {% call operational_section.render(
             'Workspace Posture',
-            'Each Access workspace keeps its own authority; this overview reuses its canonical posture instead of redefining health.',
+            'Review the operational state of Access workspaces using their own authority and committed evidence.',
             'radar',
             header_badge=table_label.status_indicator_label(access_overview.overall_status_label, access_overview.overall_status_tone),
             body_classes='bg-surface-page p-4 sm:p-5'
             ) %}
-            <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                 {% for workspace in access_overview.workspaces %}
-                    <article class="group flex flex-col rounded-xl border border-outline-default bg-surface-card shadow-sm transition hover:border-outline-strong hover:shadow-md md:min-h-[20rem] {{ workspace.grid_classes }} {% if access_overview.workspace_count is odd and loop.last %}md:col-span-2{% endif %}">
-                        <div class="flex items-start justify-between gap-4 p-5">
+                    <article class="group flex min-w-0 flex-col rounded-xl border border-outline-default bg-surface-card transition hover:border-outline-strong md:row-span-5 md:grid md:grid-rows-subgrid md:gap-y-0">
+                        <div class="flex flex-wrap items-start justify-between gap-2 px-4 pt-4">
                             <div class="flex min-w-0 items-start gap-3">
-                                <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
+                                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
                                       aria-hidden="true">
                                     <i data-lucide="{{ workspace.icon }}" class="h-5 w-5"></i>
                                 </span>
                                 <div class="min-w-0">
-                                    <p class="text-xs font-semibold text-content-muted">Control {{ '%02d'|format(loop.index) }}</p>
-                                    <h3 class="mt-1 text-base font-semibold text-content-primary">{{ workspace.label }}</h3>
+                                    <h3 class="text-base font-semibold text-content-primary">{{ workspace.label }}</h3>
                                 </div>
                             </div>
                             {{ table_label.status_indicator_label(workspace.status_label, workspace.status_tone) }}
                         </div>
-                        <p class="px-5 text-sm leading-6 text-content-secondary">{{ workspace.description }}</p>
-                        <dl class="mt-5 grid grid-cols-1 divide-y divide-outline-subtle border-y border-outline-subtle bg-surface-subtle sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                        <p class="px-4 pt-2 text-xs leading-5 text-content-secondary">{{ workspace.description }}</p>
+                        <dl class="mt-3 grid grid-cols-1 divide-y divide-outline-subtle border-y border-outline-subtle sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                             {% for icon, label, value, full_label in workspace.metrics %}
-                                <div class="flex min-w-0 flex-col px-3 py-3 sm:py-4">
+                                <div class="flex min-w-0 flex-col px-3 py-2.5">
                                     <dt class="flex min-w-0 flex-1 items-start gap-1.5 text-xs font-semibold leading-5 text-content-muted"
                                         title="{{ full_label }}">
                                         <i data-lucide="{{ icon }}"
@@ -75,15 +74,14 @@
                                         <span class="min-w-0 break-words" aria-hidden="true">{{ label }}</span>
                                         <span class="sr-only">{{ full_label }}</span>
                                     </dt>
-                                    <dd class="mt-1 text-lg font-semibold leading-6 text-content-primary">
+                                    <dd class="mt-1 break-words text-sm font-semibold leading-5 [overflow-wrap:anywhere] {% if workspace.key == 'activity-audit' and label == 'Attention · 24H' and value > 0 %}text-status-warning-text{% else %}text-content-primary{% endif %}">
                                         {{ value }}
                                     </dd>
                                 </div>
                             {% endfor %}
                         </dl>
-                        <p class="px-5 pt-4 text-xs leading-5 text-content-muted">{{ workspace.supporting_text }}</p>
-                        <div class="mt-auto flex items-center justify-between gap-3 p-5">
-                            <span class="text-xs font-medium text-content-muted">{{ workspace.boundary_label }}</span>
+                        <p class="px-4 pt-3 text-xs leading-5 text-content-muted">{{ workspace.supporting_text }}</p>
+                        <div class="mt-auto flex flex-wrap items-end justify-end gap-2 px-4 pb-4 pt-3 md:mt-0">
                             {{ section_link_button.render(url_for(workspace.action_endpoint) , workspace.action_label, icon='arrow-right') }}
                         </div>
                     </article>
@@ -102,7 +100,9 @@
                             <article class="bg-surface-card p-5">
                                 <div class="flex items-start justify-between gap-3">
                                     <div class="flex min-w-0 items-center gap-3">
-                                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-outline-default bg-surface-subtle text-xs font-semibold text-content-primary">{{ '%02d'|format(loop.index) }}</span>
+                                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary dark:text-kaori-accent" aria-hidden="true">
+                                            <i data-lucide="{{ boundary.icon }}" class="h-4 w-4"></i>
+                                        </span>
                                         <h3 class="text-sm font-semibold text-content-primary">{{ boundary.title }}</h3>
                                     </div>
                                     {{ table_label.status_indicator_label(boundary.status_label, boundary.status_tone) }}

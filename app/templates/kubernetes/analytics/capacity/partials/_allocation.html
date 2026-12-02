@@ -1,5 +1,5 @@
-{% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "components/info_tip.html" as info_tip %}
+{% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "kubernetes/analytics/components/_resource_pressure_lane.html" as resource_pressure_lane %}
 {% import "kubernetes/analytics/capacity/partials/_helpers.html" as capacity_ui %}
 {% import "components/progress_bar.html" as progress_bar %}
@@ -11,6 +11,7 @@
         <div>
             <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-lg font-semibold text-content-primary">Cluster Resource Allocation &amp; Headroom</h3>
+                {{ table_label.metadata_label('Allocatable Capacity', size='compact') }}
                 {{ info_tip.render('kubernetes-analytics-capacity-allocation-guide',
                                 'Cluster Resource Allocation & Headroom Guide',
                                 'Compare allocatable, requested, used, and residual resources; requests do not equal real-time consumption.',

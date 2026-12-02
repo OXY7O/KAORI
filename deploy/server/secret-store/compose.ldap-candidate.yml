@@ -1,0 +1,102 @@
+# Explicit one-shot LDAP operator jobs; never selected by ordinary runtime.
+x-ldap-env: &ldap-env
+  APP_ENV: production
+  WAIT_FOR_DB: "false"
+  KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+  KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+  KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+  INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+  INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+x-ldap-operator: &ldap-operator
+  profiles: [operator-bootstrap]
+  image: ${KAORI_IMAGE:?Supply immutable candidate image}
+  env_file:
+    - ${KAORI_APP_ENV_FILE:?Supply current portable configuration}
+    - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply exact startup selectors}
+    - ${KAORI_RELEASE_ENV_FILE:?Supply immutable release identity}
+  networks: [kaori_production]
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+x-flask-signing: &flask-signing
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/flask-signing.json
+  target: /run/kaori/startup/flask-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+x-integration-keyring: &integration-keyring
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/integration-keyring.json
+  target: /run/kaori/startup/integration-keyring.json
+  read_only: true
+  bind:
+    create_host_path: false
+x-resolver-signing: &resolver-signing
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/resolver-signing.json
+  target: /run/kaori/startup/resolver-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+x-postgresql-runtime: &postgresql-runtime
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/postgresql-runtime.json
+  target: /run/kaori/startup/postgresql-runtime.json
+  read_only: true
+  bind:
+    create_host_path: false
+x-redis-clients: &redis-clients
+  type: bind
+  source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/redis-clients.json
+  target: /run/kaori/startup/redis-clients.json
+  read_only: true
+  bind:
+    create_host_path: false
+x-provider-ca: &provider-ca
+  type: bind
+  source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply provider CA}
+  target: /run/kaori/operator-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+services:
+  native-ldap-publisher:
+    <<: *ldap-operator
+    environment:
+      <<: *ldap-env
+      KAORI_LDAP_NATIVE_OPERATOR: publish
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+      - *provider-ca
+      - type: bind
+        source: ${KAORI_LDAP_CANDIDATE_PUBLISHER:?Supply independent publisher identity}
+        target: /run/kaori/identity-publication/${KAORI_LDAP_CANDIDATE_ID:?Supply exact instance}/publisher.pem
+        read_only: true
+        bind:
+          create_host_path: false
+  native-ldap-reader:
+    <<: *ldap-operator
+    environment:
+      <<: *ldap-env
+      KAORI_LDAP_NATIVE_OPERATOR: verify-candidate
+      KAORI_LDAP_NATIVE_CANDIDATE: "true"
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+      - *provider-ca
+      - type: bind
+        source: ${KAORI_LDAP_CANDIDATE_READER:?Supply independent reader identity}
+        target: /run/kaori/identity-openbao/${KAORI_LDAP_CANDIDATE_ID:?Supply exact instance}/secret-id
+        read_only: true
+        bind:
+          create_host_path: false

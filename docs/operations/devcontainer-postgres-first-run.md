@@ -2,6 +2,70 @@
 
 **Authority:** #1427 and the #1405 immutable Capsule ledger contract. **Scope:** trusted, disposable **local** `kaori-dev` on Docker Desktop. This is not the production/DBA provisioning procedure. Do not apply any local bootstrap command to external PostgreSQL.
 
+## Primary Development DevContainer schema migration (#5747)
+
+For an existing primary VS Code DevContainer, run the product CLI from the
+repository checkout on Linux/WSL or native Windows PowerShell. Keep the database and Redis running; drain
+application writers and retain an appropriate backup before approving DDL.
+
+```bash
+./kaori migrate --check
+./kaori migrate
+```
+
+On Windows, use native Python 3 and Docker Desktop in Linux-container mode
+from the same repository checkout (not a WSL shell):
+
+```powershell
+py -3 scripts/devcontainer/migrate.py --check
+py -3 scripts/devcontainer/migrate.py
+```
+
+If the Windows Python launcher is absent, use an existing native Python 3
+installation with `python` instead of `py -3`. This is the same adapter,
+not a separate migration implementation. It preserves native Windows/UNC
+paths and admits only the local Docker Desktop named pipes and Linux engine.
+For an existing Windows/OneDrive checkout whose protected files are readable
+from Windows but not WSL, use this native host path; do not elevate, change
+permissions or recreate credentials to bypass the WSL access boundary.
+
+The first command runs the existing database source resolver and checks the
+current Alembic revision against the checkout graph without schema mutation.
+The second repeats preflight and calls the existing operator-only
+`db-bootstrap --upgrade-only` service, preserving restricted runtime grants,
+RBAC synchronization and immutable ledger verification. Neither command
+starts/recreates dependencies, deletes orphans, initializes OpenBao, or changes
+credential custody. A failed migration must be inspected before retry.
+
+The adapter uses the four primary DevContainer Compose files, explicit
+`kaori-dev` project identity and the checkout's existing ignored configuration.
+In OpenBao mode it translates known UNC bind paths from the current WSL
+distribution to existing Linux files only in the child process environment;
+foreign or missing UNC sources fail closed. No persistent .env, permission,
+key or envelope rewrite is performed. The Windows VS Code configuration is
+preserved. For WSL, run within the owning distribution with WSL_DISTRO_NAME
+available. Run as the owning host user, outside the DevContainer, without
+switching to a root login shell. The adapter checks readability of existing
+Compose files and both PostgreSQL role credential files before invoking Docker.
+It reports the affected relative file name or missing WSL distribution identity
+without emitting raw Compose diagnostics, file contents, or bind path values.
+If host file access is denied, restore authorized access through the existing
+host filesystem/Windows ACL procedure below; do not weaken permissions or
+regenerate credentials. Host Python 3 and local Docker Compose are required for the migration adapter. The wrapper
+does not rebuild images or migrate automatically during reopen. If dependencies
+are stale, rebuild the existing development image using the same overlays.
+Use isolated native `./kaori upgrade` for separately installed targets, not
+this primary DevContainer command.
+
+Manual UAT on 2026-12-01 demonstrated the four new credential migrations,
+runtime grants, RBAC (5 roles, 72 permissions), and immutable ledger guard
+after explicit Compose overlay and WSL path correction. This is baseline
+evidence, not acceptance of the new wrapper; wrapper UAT remains required.
+
+## Configuration boundary
+
+The workflow below describes the simple ENV-compatible first-run mode. An existing admitted OpenBao runtime uses protected PostgreSQL material and read-only existing-schema admission; it never recreates the retired application ENV. A virgin isolated native-first candidate is available through [FRESH_INSTALL.md](../../deploy/server/secret-store/FRESH_INSTALL.md) (#5629). Do not use the default fixed-project initializer or legacy recovery commands for that isolated target. See [environment configuration](environment-configuration.md).
+
 ## Standard operator workflow
 
 1. Open the Windows or Linux checkout in VS Code and run **Dev Containers →

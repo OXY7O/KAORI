@@ -1,5 +1,6 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/info_tip.html" as info_tip %}
 {% set storage_verified = lifecycle.storage.last_verified_at and lifecycle.storage.status in ['verified', 'ready'] %}
 {% set storage_pending = lifecycle.storage.status in ['reachable', 'ready', 'configured'] and not storage_verified %}
 {% set storage_tone = 'normal' if storage_verified else ('info' if storage_pending else 'warning') %}
@@ -8,13 +9,30 @@
         <div class="flex items-start gap-3">
             <span class="{{ table_ui.block_icon_classes() }}"><i data-lucide="hard-drive" class="h-5 w-5"></i></span>
             <div>
-                <h2 class="{{ table_ui.block_title_classes() }}">Archive Storage</h2>
+                <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="{{ table_ui.block_title_classes() }}">Archive Storage</h2>
+                    {{ table_label.metadata_label('Storage Contract', icon='hard-drive') }}
+                    {{ info_tip.render('data-lifecycle-archive-storage-guide',
+                                       'Archive Storage',
+                                       'Inspect the shared active archive target and the maintenance execution contract.',
+                                       items=[
+                                       'A reachable target does not prove archive integrity. Verified evidence requires archive and manifest checksum verification.',
+                                       'Candidate configuration and synthetic verification do not replace active storage or change historical artifacts.',
+                                       'Retention execution depends on the maintenance worker and dispatcher; enabled policy and permitted scheduling are required for automatic runs.',
+                                       'Worker runtime, retries, and cancellation remain canonical in Jobs & Executions.'
+                                       ],
+                                       placement='right',
+                                       variant='guide') }}
+                </div>
                 <p class="{{ table_ui.block_description_classes() }}">Shared archive target, verification evidence, and lifecycle execution dependencies.</p>
             </div>
         </div>
         {{ table_label.status_label(lifecycle.storage.status_label, storage_tone, 'database') }}
     </div>
     <div class="space-y-4 p-5 lg:p-6">
+        {% if lifecycle.database_candidate is defined %}
+            {% include 'platform_operations/data_lifecycle/partials/_storage_candidate.html' %}
+        {% endif %}
         <section class="border-b border-outline-subtle pb-4"
                  aria-label="Archive storage posture">
             <div class="grid gap-1 sm:grid-cols-2 xl:grid-cols-4 xl:divide-x xl:divide-outline-subtle">

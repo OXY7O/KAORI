@@ -1,0 +1,234 @@
+"""Storage configuration visibility and fail-closed rendering (#5762)."""
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from jinja2 import DictLoader, Environment
+
+ROOT = Path(__file__).resolve().parents[3]
+ROUTE = ROOT / 'app/platform_operations/data_lifecycle/routes.py'
+SHARED = ROOT / 'app/templates/components/storage_candidate_form.html'
+
+
+@pytest.mark.parametrize('target', [None, 'data-lifecycle-history', 'data-lifecycle-domain-workspace'])
+@pytest.mark.parametrize('allowed', [True, False])
+@pytest.mark.parametrize('unavailable', [True, False])
+def test_archive_storage_response_retains_permission_scoped_candidate(target, allowed, unavailable):
+    source = ast.parse(ROUTE.read_text())
+    index = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == 'index')
+    index.decorator_list = []
+    index.returns = None
+    candidate = Mock(side_effect=RuntimeError('unavailable')) if unavailable else Mock(return_value={'revision': ''})
+    rollback = Mock()
+    render = Mock(side_effect=lambda template, **kwargs: (template, kwargs))
+    context = {'active_tab': 'storage'}
+    namespace = {
+        '_context': lambda: context,
+        'request': SimpleNamespace(headers={'HX-Request': 'true', 'HX-Target': target} if target else {}),
+        'current_user': SimpleNamespace(has_permission=lambda _: allowed, is_external=False),
+        'candidate_presentation': candidate,
+        'db': SimpleNamespace(session=SimpleNamespace(rollback=rollback)),
+        'current_app': SimpleNamespace(logger=Mock()),
+        'login_fresh': lambda: True,
+        'render_template': render,
+        'make_response': lambda *args: args,
+    }
+    exec(compile(ast.Module(body=[index], type_ignores=[]), str(ROUTE), 'exec'), namespace)
+    response = namespace['index']()
+    assert response[0][0].endswith('/index.html')
+    assert response[2]['Cache-Control'] == 'no-store, max-age=0'
+    if allowed:
+        candidate.assert_called_once_with()
+        assert context['database_candidate'] == (None if unavailable else {'revision': ''})
+        assert context['candidate_editable'] is True
+        assert rollback.call_count == int(unavailable)
+    else:
+        candidate.assert_not_called()
+        assert 'database_candidate' not in context
+        rollback.assert_not_called()
+
+
+def _storage_form_environment():
+    return Environment(loader=DictLoader({
+        'form': SHARED.read_text(),
+        'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}{% macro select_classes() %}{% endmacro %}',
+        'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
+        'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
+        'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
+        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes="") %}{{ title }} {{ description }}{% endmacro %}',
+    }), autoescape=True)
+
+
+@pytest.mark.parametrize(
+    'candidate,editable,active,selected,has_form',
+    [
+        (None, True, 's3', 's3', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 'local', 's3', True),
+        ({'revision': '', 'status': 'Not configured'}, False, 's3', 's3', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 'local', 'local', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 's3', 'local', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 'local', 'invalid', False),
+        ({'revision': '', 'status': 'Not configured'}, True, 's3', 'invalid', True),
+        ({'revision': '', 'status': 'Not configured'}, True, 'unknown', 'invalid', False),
+    ],
+)
+def test_shared_form_distinguishes_configuration_choice_and_active_backend(candidate, editable, active, selected, has_form):
+    env = _storage_form_environment()
+    html = env.get_template('form').render(
+        database_candidate=candidate, candidate_editable=editable,
+        candidate_title='S3 Configuration Candidate', candidate_title_id='candidate',
+        candidate_description='Inactive candidate', candidate_save_url='/save',
+        candidate_active_backend=active, candidate_selected_backend=selected,
+        candidate_local_url='/storage?configure_backend=local', candidate_s3_url='/storage?configure_backend=s3',
+        csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert ('name="access_key_id"' in html) is has_form
+    assert ('name="secret_access_key"' in html) is has_form
+    assert ('Configuration unavailable' in html) is (candidate is None)
+    assert 'data-storage-configuration-dialog' in html
+    assert 'data-kaori-dialog-open' in html
+    assert 'data-kaori-dialog-close' in html
+    assert 'data-kaori-dialog-reset-forms' in html
+    assert ('Save Configuration' in html) is has_form
+    assert 'data-storage-configuration-choice="local"' in html
+    assert 'data-storage-configuration-choice="s3"' in html
+    assert 'href="/storage?configure_backend=local"' in html
+    assert 'href="/storage?configure_backend=s3"' in html
+    assert ('Local Transition Required' in html) is ((selected if selected in ('local', 's3') else active) == 'local' and active != 'local')
+    assert ('Active: Local' in html) is (active == 'local')
+    assert ('Active: S3-compatible' in html) is (active == 's3')
+    assert ('Sign out from the account menu' in html) is (not editable and selected == 's3')
+    if not editable and selected == 's3':
+        assert 'disabled' in html and 'Endpoint URL' in html
+        assert 'action="/save"' not in html
+    assert 'Selected for configuration' not in html
+    assert ('Local Storage Configuration' in html) is ((selected if selected in ('local', 's3') else active) == 'local')
+
+
+def test_both_storage_templates_include_defined_candidate_even_on_metadata_failure():
+    report = (ROOT / 'app/templates/reports/storage/index.html').read_text()
+    archive = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage.html').read_text()
+    assert "{% if database_candidate is defined %}" in report
+    assert "{% include 'reports/storage/_database_candidate.html' %}" in report
+    assert '{% if lifecycle.database_candidate is defined %}' in archive
+
+
+def test_configuration_choice_preserves_domain_routes_and_post_redirects():
+    report = (ROOT / 'app/templates/reports/storage/_database_candidate.html').read_text()
+    archive = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_candidate.html').read_text()
+    for template in (report, archive):
+        assert "request.args.get('configure_backend', candidate_active_backend)" in template
+        assert "configure_backend='local'" in template
+        assert "configure_backend='s3'" in template
+    assert "payload.active_backend" in report
+    assert "config.get('ARCHIVE_STORAGE_BACKEND', 'unknown')" in archive
+    report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
+    archive_routes = ROUTE.read_text()
+    assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
+    assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
+    assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
+
+
+@pytest.mark.parametrize(
+    'status,approved,editable,verify,refresh',
+    [
+        ('Verification required', True, True, True, False),
+        ('Verified candidate', True, True, True, False),
+        ('Synthetic candidate verified', True, True, True, False),
+        ('Target approval required', False, True, False, False),
+        ('Queued', True, True, False, True),
+        ('Verifying', True, True, False, True),
+        ('Verification required', True, False, False, False),
+    ],
+)
+def test_saved_revision_verification_controls_are_authority_scoped(status, approved, editable, verify, refresh):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={
+            'revision': 'a' * 32, 'selected_revision': 'b' * 32,
+            'status': status, 'target_approved': approved,
+            'endpoint_url': 'https://storage.example.test',
+            'bucket': 'candidate-bucket', 'region': 'us-east-1',
+        },
+        candidate_editable=editable,
+        candidate_title_id='candidate',
+        candidate_description='Inactive configuration',
+        candidate_save_url='/save', candidate_verify_url='/verify',
+        candidate_active_backend='local', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_approval_message='Approval required.',
+        csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert ('action="/verify"' in html) is verify
+    assert ('Refresh Verification' in html) is refresh
+    assert ('Target Approval Required' in html) is (not approved)
+    assert ('action="/save"' in html) is editable
+    assert 'Saved Revision' in html and 'Active Database Revision' in html
+    assert 'a' * 32 in html and 'b' * 32 in html
+    assert 'Backend transition is not available' in html
+    assert 'Apply Backend' not in html
+
+
+@pytest.mark.parametrize('active', ['local', 's3'])
+def test_local_view_only_exposes_active_verification_link(active):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='candidate',
+        candidate_active_backend=active, candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_local_location='/managed/storage' if active == 'local' else None,
+        candidate_local_verify_href='/evidence', candidate_local_verify_label='View Evidence',
+    )
+    assert 'Local Storage Configuration' in html
+    assert ('href="/evidence"' in html) is (active == 'local')
+    assert ('/managed/storage' in html) is (active == 'local')
+    assert 'name="access_key_id"' not in html
+    assert 'Apply Backend' not in html
+
+
+def test_modal_feedback_preserves_atomic_save_and_sanitized_rejection():
+    for route in ('app/reports/storage/routes.py', 'app/platform_operations/data_lifecycle/routes.py'):
+        source = (ROOT / route).read_text()
+        assert 'feedback = stage_operational_activity(' in source
+        assert 'queue_operational_feedback(feedback)' in source
+        assert source.index('db.session.commit()', source.index('feedback = stage_operational_activity(')) < source.index('queue_operational_feedback(feedback)')
+        assert "'outcome': 'save_rejected'" in source
+        assert "'outcome': 'verification_rejected'" in source
+        assert "'feedback_delivery': 'toast'" in source
+        assert 'code=303' in source
+
+
+def test_legacy_adoption_is_explicit_and_uses_existing_atomic_save():
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured', 'legacy_adoption_available': True},
+        candidate_editable=True, candidate_title_id='candidate',
+        candidate_active_backend='s3', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert 'Adopt Existing Configuration' in html
+    assert 'name="adopt_existing" value="true"' in html
+    for route in ('app/reports/storage/routes.py', 'app/platform_operations/data_lifecycle/routes.py'):
+        source = (ROOT / route).read_text()
+        assert "revision = save_candidate(legacy_adoption_values(" in source
+        assert "'legacy_adopted' if adopting else 'saved'" in source
+
+
+@pytest.mark.parametrize('active', ['local', 's3'])
+def test_report_managed_destination_is_visible_without_claiming_activation(active):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_title_id='candidate',
+        candidate_active_backend=active, candidate_selected_backend='local',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        candidate_local_location='/instance/artifact-storage/report',
+        candidate_local_location_label='Managed Destination (Planned)',
+        candidate_local_active_location='/legacy' if active == 'local' else None,
+    )
+    assert '/instance/artifact-storage/report' in html
+    assert 'Managed Destination (Planned)' in html
+    assert ('Current Active Local Location' in html) is (active == 'local')
+    assert ('/legacy' in html) is (active == 'local')
+    assert 'Apply Backend' not in html
+    assert 'name="access_key_id"' not in html

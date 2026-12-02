@@ -1,4 +1,4 @@
-"""Tenant Capacity Governance UAT: query-backed Overview / Budget tabs and full registry."""
+"""Tenant Capacity Governance UAT: persistent overview and query-backed policy / budget tabs."""
 
 from pathlib import Path
 
@@ -22,11 +22,13 @@ def test_allocation_tabs_follow_membership_query_backed_navigation_standard() ->
     assert 'workspace_tabs.render_query_tabs(' in workspace
     assert 'workspace_tabs.render_query_tabs(' in membership
     assert 'tenant-capacity-allocation-tabs' in workspace
-    assert 'hx-select="#tenant-capacity-allocation-tabs"' in workspace
+    assert 'hx-select="#resource-profile-workspace"' in workspace
     assert "active_allocation_view == 'budget'" in workspace
-    assert "('overview', 'Tenant Allocation Overview'" in workspace
+    assert "('policy', 'Capacity Policy'" in workspace
     assert "('budget', 'Allocation Budget'" in workspace
-    assert '_tenant_allocation_overview.html' in workspace
+    assert workspace.index('_tenant_allocation_overview.html') < workspace.index('workspace_tabs.render_query_tabs(')
+    assert "('policy', 'Capacity Policy'" in workspace
+    assert "table_label.count_text(capacity_pagination.total_items, 'Cluster')" in workspace
     assert '_allocation_budget_registry.html' in workspace
     assert workspace.count('data-tenant-capacity-policy-form') == 1
 
@@ -68,7 +70,7 @@ def test_budget_cluster_registry_expands_reusable_resource_evidence() -> None:
     assert "bar.key == 'storage_bytes'" in detail
     assert 'No Matching Clusters' in registry
     assert 'hx-post' not in registry + detail
-    assert 'name="allocation_view" value="overview"' in overview
+    assert 'name="allocation_view" value="{{ active_allocation_view }}"' in overview
 
 
 def test_budget_how_it_works_uses_existing_native_dialog_beside_contributions() -> None:
@@ -117,7 +119,7 @@ def test_budget_filters_are_server_backed_and_preserved_in_pagination() -> None:
     assert "context['capacity_state_options']" in capacity
     assert "context['capacity_evidence_options']" in capacity
     assert "context['active_allocation_view'] = allocation_view" in capacity
-    assert "allocation_view not in {'overview', 'budget'}" in capacity
+    assert "allocation_view not in {'policy', 'budget'}" in capacity
     assert "capacity_resource not in {'', 'cpu', 'memory_bytes', 'pods', 'storage_bytes'}" in capacity
     assert 'name="allocation_view" value="budget"' in registry
     assert 'name="allocation_cluster_id"' in registry
@@ -126,7 +128,7 @@ def test_budget_filters_are_server_backed_and_preserved_in_pagination() -> None:
     assert "per_page_param='capacity_per_page'" in registry
     assert 'capacity_items, capacity_pagination = paginate_sequence(' in capacity
     assert "capacity_rows = [item for item in capacity_rows if item['state'] == capacity_state]" in capacity
-    assert "allocation_view == 'overview' and selected is not None" in capacity
+    assert "selected is not None" in capacity
     assert "page=args.get('capacity_page', 1, type=int) or 1" in capacity
     assert "per_page=args.get('capacity_per_page', 5, type=int) or 5" in capacity
 
@@ -143,3 +145,16 @@ def test_no_mutation_or_fabricated_headroom_in_budget_table() -> None:
     assert 'Logical Storage is an admission ceiling' in detail
     assert "'state': 'Unknown' if key != 'storage_bytes' else 'Not Governed'" in calculations
     assert 'def build_tenant_allocation_bars(' in calculations
+
+
+def test_capacity_workspace_refreshes_overview_and_budget_count_together() -> None:
+    workspace = read('_capacity_governance.html')
+    registry = read('_allocation_budget_registry.html')
+    overview = read('_tenant_allocation_overview.html')
+    assert "hx_target='#resource-profile-workspace'" in workspace
+    assert 'hx-select="#resource-profile-workspace"' in overview
+    assert "'resource-profile-workspace'," in registry
+    assert "guide=title_info" in registry
+    assert overview.index("table_label.count_text(allocation_overview.bars|length, 'Indicator')") < overview.index(
+        'tenant-allocation-overview-guide'
+    )

@@ -1,5 +1,5 @@
-{% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "components/info_tip.html" as info_tip %}
+{% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "kubernetes/analytics/components/_interactive_forecast_chart.html" as forecast_chart %}
 {% import "components/progress_bar.html" as progress_bar %}
@@ -26,10 +26,7 @@
         'sparkles',
         initial_tab,
         allowed_tabs,
-        title_accessory=info_tip.render('kubernetes-analytics-forecast-workspace-guide',
-        'Resource Forecast Workspace Guide',
-        'Compare CPU, memory, storage, and pod projections with history and recommendations; distinguish projected and measured values.',
-        placement='right', variant='guide')
+        title_accessory=table_label.metadata_label(allowed_tabs|length ~ ' Views', size='compact')
         ) %}
         <template id="forecast-chart-data" data-kaori-json-payload>{{ forecast_payload.chart|default({}, true) |tojson }}</template>
         {% for resource_key, resource_label, resource_icon in resource_tabs[:4] %}
@@ -54,6 +51,7 @@
                                 <div class="min-w-0">
                                     <div class="flex flex-wrap items-center gap-2">
                                         <h3 class="text-lg font-semibold text-content-primary">{{ item.label }} Forecast</h3>
+                                        {{ table_label.metadata_label('Projected Utilization', size='compact') }}
                                         {{ info_tip.render('kubernetes-analytics-forecast-resource-' ~ resource_key ~ '-guide',
                                                                                 item.label ~ ' Forecast Guide',
                                                                                 'Each projected resource uses committed historical samples and a resource-specific capacity denominator; Unknown quality remains explicit.',
@@ -201,6 +199,7 @@
                         <div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <h3 class="text-lg font-semibold text-content-primary">Trend Analysis</h3>
+                                {{ table_label.metadata_label('Historical Trend', size='compact') }}
                                 {{ info_tip.render('kubernetes-analytics-forecast-trend-guide',
                                                                 'Trend Analysis Guide',
                                                                 'Compare measured history with projected direction and source coverage; a projection is not a provider observation.',
@@ -317,6 +316,7 @@
                         <div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <h3 class="text-lg font-semibold text-content-primary">Forecast Recommendations</h3>
+                                {{ table_label.metadata_label('Evidence-Based', size='compact') }}
                                 {{ info_tip.render('kubernetes-analytics-forecast-recommendations-guide',
                                                                 'Forecast Recommendations Guide',
                                                                 'Plan capacity actions only after validating confidence, horizon, threshold timing, and owner.',

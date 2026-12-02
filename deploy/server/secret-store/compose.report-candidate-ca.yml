@@ -1,0 +1,12 @@
+# Private S3 CA for explicit candidate verification only; no normal service mounts.
+services:
+  native-report-candidate:
+    environment:
+      AWS_CA_BUNDLE: /run/kaori/report-s3/ca.crt
+    volumes:
+      - type: bind
+        source: ${KAORI_REPORT_CANDIDATE_CA_FILE:?Supply approved public S3 CA}
+        target: /run/kaori/report-s3/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false

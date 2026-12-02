@@ -1,6 +1,6 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% import "analytics/components/_analysis_surfaces.html" as overview_surface %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "kubernetes/analytics/components/_scoped_link.html" as scoped_link %}
 {% set overview_actions_guide %}
     {{ info_tip.render('kubernetes-analytics-overview-actions-guide',
@@ -29,8 +29,8 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h2 class="text-base font-semibold text-content-primary">Actionable Recommendation Summary</h2>
-                    {{ overview_actions_guide }}
                     {{ table_label.status_label(summary.status|replace('_', ' ') |title, summary_tone) }}
+                    {{ overview_actions_guide }}
                 </div>
                 <p class="mt-1 text-xs leading-5 text-content-secondary">Consolidated action counts across all Kubernetes Analytics domains.</p>
             </div>

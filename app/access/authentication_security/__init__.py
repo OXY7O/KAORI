@@ -28,6 +28,7 @@ from app.access.authentication.mfa.policy import MfaPolicyMode
 from app.access.authentication.mfa.service import mfa_enrolled, mfa_policy_mode
 from app.access.authentication.session import clear_authenticated_session, parse_authenticated_user_identifier
 from app.access.authentication.session_lifecycle import SessionPolicy
+from app.access.authentication_security.presentation import security_policy_summary, security_tab_badges
 from app.access.rbac.decorators import permission_required
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -65,10 +66,15 @@ def index():
     tabs = tuple(
         (key, label, icon, url_for('access.authentication_security.index', tab=key)) for key, label, icon in _TABS
     )
-    submenu_tabs = tuple((key, label, icon, None, href) for key, label, icon, href in tabs)
     row = db.session.get(AuthenticationSecurityPolicy, 1)
+    mfa_mode = mfa_policy_mode()
+    bot_mode = row.bot_mode if row is not None else 'disabled'
+    lockout_mode = row.lockout_mode if row is not None else 'disabled'
+    tab_badges = security_tab_badges(mfa_mode, bot_mode, lockout_mode)
+    security_summary = security_policy_summary(mfa_mode, bot_mode, lockout_mode)
+    submenu_tabs = tuple((key, label, icon, href, tab_badges.get(key)) for key, label, icon, href in tabs)
     context = {
-        'lockout_mode': row.lockout_mode if row is not None else 'disabled',
+        'lockout_mode': lockout_mode,
         'lockout_revision': row.lockout_revision if row is not None else 1,
         'lockout_initialized': row is not None,
         'lockout_monitor_allowed': bool(current_app.config.get('AUTH_LOCKOUT_MONITOR_ALLOWED')),
@@ -76,7 +82,7 @@ def index():
         'can_manage_lockout': bool(
             current_user.has_permission('identity_providers.manage') and current_user.auth_source == 'database'
         ),
-        'bot_mode': row.bot_mode if row is not None else 'disabled',
+        'bot_mode': bot_mode,
         'bot_provider_key': row.bot_provider_key if row is not None else 'cloudflare_turnstile',
         'bot_site_key': row.bot_site_key if row is not None else '',
         'bot_hostname': row.bot_hostname if row is not None else '',
@@ -85,8 +91,9 @@ def index():
         'active_tab': active_tab,
         'tabs': tabs,
         'submenu_tabs': submenu_tabs,
+        'security_summary': security_summary,
         'mfa_modes': tuple(mode.value for mode in MfaPolicyMode),
-        'mfa_policy_mode': mfa_policy_mode(),
+        'mfa_policy_mode': mfa_mode,
         'session_policy': SessionPolicy.from_record(row),
         'can_manage_authentication_security': current_user.has_permission('identity_providers.manage'),
         'bot_providers': bot_provider_definitions(),

@@ -17,6 +17,17 @@ fail() {
   exit 1
 }
 
+native_candidate=false
+before_beat=false
+if [[ "${1:-}" == '--native-candidate' || "${1:-}" == '--native-before-beat' ]]; then
+  if [[ "$1" = --native-before-beat ]]; then before_beat=true; fi
+  shift
+  # Reuse the exact read-only native preflight and its Compose selection.
+  source "$SCRIPT_DIR/native-preflight.sh" "$@"
+  native_candidate=true
+  KAORI_EXPECTED_IMAGE="$KAORI_IMAGE"
+  restart_check=true
+else
 if [[ "${1:-}" == '--restart-check' ]]; then
   restart_check=true
   shift
@@ -46,12 +57,17 @@ kaori_validate_target_config || fail "configured runtime target identity is unsa
 load_current_release_identity || fail 'current release identity is unavailable'
 compose=(docker compose --env-file "$KAORI_DEPLOY_ENV_FILE" -f "$BASE_COMPOSE" -f "$SERVER_COMPOSE")
 "${compose[@]}" config --quiet || fail 'Compose configuration is invalid'
+fi
 
 application_services=(
   web worker registry-security-worker maintenance-worker runtime-worker validation-worker analytics-worker
   reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker beat
 )
+if [[ "$before_beat" = true ]]; then
+  application_services=("${application_services[@]:0:11}")
+fi
 services=(postgres redis "${application_services[@]}")
+if [[ "$native_candidate" = true ]]; then services+=(secret-store); fi
 printf '⏳ UAT verification · checking web, ten workers, Beat, PostgreSQL and Redis container states\n'
 
 for service in "${services[@]}"; do
@@ -71,6 +87,11 @@ for service in postgres redis; do
   [[ "$published_ports" != *'HostPort'* ]] || fail "$service unexpectedly publishes a host port"
 done
 printf '✅ PostgreSQL / Redis private and healthy\n'
+if [[ "$native_candidate" = true ]]; then
+  provider_cid="$("${compose[@]}" ps -q secret-store)"
+  [[ "$(docker inspect --format '{{.Config.Image}}' "$provider_cid")" = "$KAORI_SECRET_STORE_IMAGE" ]] || fail 'provider image mismatch'
+  [[ "$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$provider_cid")" != *HostPort* ]] || fail 'provider unexpectedly publishes a port'
+fi
 
 web_cid="$("${compose[@]}" ps -q web)"
 web_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$web_cid")"
@@ -85,13 +106,20 @@ if [[ -n "$KAORI_EXPECTED_IMAGE" ]]; then
     cid="$("${compose[@]}" ps -q "$service")"
     configured_image="$(docker inspect --format '{{.Config.Image}}' "$cid")"
     [[ "$configured_image" == "$KAORI_EXPECTED_IMAGE" ]] || fail "$service is not running expected immutable image"
+    if [[ "$native_candidate" = true ]]; then
+      [[ "$(docker inspect --format '{{.Image}}' "$cid")" = "$(docker image inspect --format '{{.Id}}' "$KAORI_EXPECTED_IMAGE")" ]] || fail "$service actual image ID differs"
+    fi
   done
   printf '🐳 Immutable application image PASS\n'
 fi
 
 printf '⏳ UAT verification · checking exact Beat count and ten target worker queues\n'
 beat_count="$("${compose[@]}" ps -q beat | sed '/^$/d' | wc -l | tr -d ' ')"
-[[ "$beat_count" == '1' ]] || fail "expected exactly one Beat container, found $beat_count"
+if [[ "$before_beat" = true ]]; then
+  [[ "$beat_count" = 0 ]] || fail "Beat must remain stopped before worker admission"
+else
+  [[ "$beat_count" = 1 ]] || fail "expected exactly one Beat container, found $beat_count"
+fi
 
 # Inspect the configured fleet once, and fail closed unless every expected
 # worker reports a nonempty queue list. A global inspect from each container
@@ -102,6 +130,7 @@ worker_services=(
   resolver-execution-worker resolver-maintenance-worker
 )
 expected_nodes=()
+expected_queues=()
 probe_cid=""
 for service in "${worker_services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
@@ -117,10 +146,30 @@ for service in "${worker_services[@]}"; do
     *) node_prefix=celery ;;
   esac
   expected_nodes+=("$node_prefix@$container_hostname")
+  case "$service" in
+    worker) queue=inventory ;;
+    registry-security-worker) key=REGISTRY_SECURITY_CELERY_QUEUE ;;
+    maintenance-worker) key=JOB_MAINTENANCE_CELERY_QUEUE ;;
+    runtime-worker) key=INTEGRATION_RUNTIME_CELERY_QUEUE ;;
+    validation-worker) key=INTEGRATION_VALIDATION_CELERY_QUEUE ;;
+    analytics-worker) key=ANALYTICS_CELERY_QUEUE ;;
+    reports-worker) key=REPORTS_CELERY_QUEUE ;;
+    forecasting-worker) key=FORECASTING_CELERY_QUEUE ;;
+    resolver-execution-worker) key=RESOLVER_EXECUTION_CELERY_QUEUE ;;
+    resolver-maintenance-worker) key=RESOLVER_MAINTENANCE_CELERY_QUEUE ;;
+  esac
+  if [[ "$native_candidate" = true && "$service" != worker ]]; then
+    queue="$(docker exec "$cid" printenv "$key")" || fail "missing configured queue: $service"
+  fi
+  if [[ "$native_candidate" = true ]]; then
+    [[ "$queue" =~ ^[a-zA-Z0-9._-]+$ ]] || fail "invalid single queue: $service"
+    expected_queues+=("$queue")
+  fi
 done
 
 destination_csv="$(IFS=,; printf '%s' "${expected_nodes[*]}")"
 service_csv="$(IFS=,; printf '%s' "${worker_services[*]}")"
+queue_csv="$(IFS=,; printf '%s' "${expected_queues[*]}")"
 if ! queue_response="$(docker exec "$probe_cid" celery --app celery_worker:celery_app inspect \
   --json --timeout=20 --destination="$destination_csv" active_queues 2>/dev/null)"; then
   fail 'targeted Celery active_queues inspection failed'
@@ -134,6 +183,9 @@ import sys
 
 expected = sys.argv[1].split(",")
 services = sys.argv[2].split(",")
+expected_queues = sys.argv[3].split(",") if sys.argv[3] else []
+if expected_queues and (len(expected_queues) != 10 or len(set(expected_queues)) != 10):
+    raise SystemExit("expected ten distinct queues")
 if len(expected) != 10 or len(services) != 10 or len(set(expected)) != len(expected):
     raise SystemExit("duplicate or incomplete expected Celery worker identities")
 try:
@@ -142,7 +194,9 @@ except (ValueError, TypeError):
     raise SystemExit("invalid Celery inspect JSON response") from None
 if not isinstance(actual, dict):
     raise SystemExit("Celery inspect reply must be a node-keyed object")
-for node, service in zip(expected, services, strict=True):
+if expected_queues and set(actual) != set(expected):
+    raise SystemExit("unexpected worker identities")
+for index, (node, service) in enumerate(zip(expected, services, strict=True)):
     queues = actual.get(node)
     if not isinstance(queues, list) or not queues:
         raise SystemExit(f"{service} did not report active queues")
@@ -153,7 +207,9 @@ for node, service in zip(expected, services, strict=True):
         for queue in queues
     ):
         raise SystemExit(f"{service} reported invalid active queues")
-' "$destination_csv" "$service_csv" <<<"$queue_response" ||
+    if expected_queues and [queue["name"] for queue in queues] != [expected_queues[index]]:
+        raise SystemExit(f"{service} queue differs from admitted configuration")
+' "$destination_csv" "$service_csv" "$queue_csv" <<<"$queue_response" ||
   fail 'worker queue readiness admission failed'
 printf '✅ Worker queues and Beat PASS\n'
 # Verify actual database sessions and environment of each running service;
@@ -161,7 +217,9 @@ printf '✅ Worker queues and Beat PASS\n'
 printf '⏳ UAT verification · checking effective PostgreSQL access for every application service\n'
 for service in "${application_services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
-  docker exec "$cid" python scripts/server_database_boundary.py runtime >/dev/null ||
+  # Module execution includes the application root in sys.path, unlike
+  # direct script execution from /app/scripts in the production image.
+  docker exec -w /app "$cid" python -m scripts.server_database_boundary runtime >/dev/null ||
     fail "$service failed PostgreSQL runtime identity/immutable-ledger admission"
 done
 printf '🔒 Every application service has restricted PostgreSQL access PASS\n'

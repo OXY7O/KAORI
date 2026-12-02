@@ -587,3 +587,90 @@ With controlled JIT:
 - Microsoft Active Directory User Naming Attributes: https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
 - Microsoft Active Directory Object Names and Identities: https://learn.microsoft.com/en-us/windows/win32/ad/object-names-and-identities
 - ldap3 TLS documentation: https://ldap3.readthedocs.io/en/latest/ssltls.html
+
+
+## Candidate OpenBao service credential relocation (#5611)
+
+This is a source-only qualification increment under #5206. Existing provider
+records and ENV references remain authoritative until a separate admitted
+cutover. Do not change the form fields or login configuration yet.
+
+| Consumer | Existing secret reference | Candidate independent payload |
+| --- | --- | --- |
+| LDAP service bind / validation / directory search | bind_password_env | ldap_bind_password.v1 |
+| Google OIDC validation / code exchange | client_secret_env | google_oidc_client_secret.v1 |
+| GitHub OAuth validation / code exchange | client_secret_env | github_oauth_client_secret.v1 |
+
+The candidate exact paths are
+`kaori-config/{data,metadata}/identity-providers/<adapter-key>/<persisted-provider-id>`.
+The adapter keys are `ldap`, `google_oidc` and `github_oauth2`. Each
+payload binds the instance key, provider ID, adapter, authentication
+revision, canonical target and principal (LDAP endpoint/bind DN or
+provider-fixed token endpoint/client ID). The scope must be independently
+derived from the current committed provider and deployment, never accepted
+as authority from a supplied payload. Schema qualification does not prove
+native ACL, version freshness, deployment identity or a valid login.
+
+Existing LDAP user bind and strict MFA reauthentication are independent of
+the service bind secret. Browser state, nonce, callback revision fencing,
+explicit identity admission and Local Database recovery stay unchanged.
+Browser availability currently checks ENV presence; configuration and
+presentation retain non-secret reference names. A later implementation
+must reconcile these with committed source/readiness evidence, not perform
+live provider lookups during normal login-page rendering.
+
+Unsaved Test Connection has no persisted provider ID. It cannot access a
+persisted provider's scope by a caller-chosen key or fall back to ENV in
+provider-owned mode. Define separate governed onboarding and edit-proof
+admission before enabling that mode. Because provider updates advance
+authentication_revision, a revision change requires explicit requalification
+of the bound material and an independently reviewed transition procedure;
+do not silently accept an older revision. The candidate resolver implements explicit deployment-owned selection and
+exact native reads for an enabled committed instance. LDAP service binds
+and both browser client-secret loaders select it only in explicit OpenBao
+mode. Publication, revision transition and native delivery/ACL admission
+remain separate gates.
+Retain the independent Local Database recovery path throughout qualification.
+
+Candidate selectors (per persisted numeric provider ID, never a shared ENV
+secret-name map): `KAORI_IDP_<id>_CREDENTIAL_SOURCE=openbao`,
+`KAORI_IDP_<id>_OPENBAO_PROVIDER_ID`, `KAORI_IDP_<id>_OPENBAO_VERSION`,
+`KAORI_IDP_<id>_OPENBAO_ROLE_ID`, `KAORI_IDP_<id>_OPENBAO_SECRET_ID_FILE`.
+The last must be `/run/kaori/identity-openbao/<id>/secret-id`.
+Use independent per-instance AppRoles in candidate mount
+`kaori-identity-approle` with exact policy
+`kaori-identity-<adapter-key>-<id>-read`, bounded nonrenewable token TTL
+<=300s and only exact data/metadata read plus lookup-self. Do not provision
+these native objects until actual ACL and consumer delivery are reviewed.
+The resolver re-reads the enabled committed provider in an independent
+non-writing database session before and after native resolution, compares
+the exact revision and target, and rejects configuration/source changes.
+For LDAP the target binding is the normalized TLS mode followed by a
+colon and the configured trimmed server URI (for example
+`ldaps:ldaps://directory.example.invalid`); the bind DN is the principal.
+Browser bindings use the existing fixed token URL and configured client ID.
+This is not transaction-bound operation admission: the existing final
+authentication proof fence must still be enforced when wiring adapters.
+No implicit ENV fallback, readiness claim, or actual activation is added.
+The shared native reader is also used in Archive candidate #5610; both
+draft branches carry the same helper blob to avoid a dependency on an
+unmerged runtime activation. Consolidate and test the shared change before
+either review merge.
+
+### Candidate adapter wiring and lifecycle limits
+
+Explicit per-ID OpenBao selection uses the shared resolver for LDAP service
+bind, validation and directory search and Google/GitHub client-secret use.
+Unknown modes deny rather than fall back. LDAP service connections in this
+mode disable automatic referrals; browser token POSTs reject redirects.
+SSO button availability checks structural selectors only, without a native
+secret fetch. It is not evidence of native readiness. Existing ENV remains
+the default; Local Database, LDAP user bind and strict MFA are unchanged.
+Unsaved edit Test Connection for a selected provider is blocked; validate
+the committed provider instead. New unsaved provider creation remains ENV
+only. Provider edits still advance authentication revision, including
+disable/re-enable; an old bound KV payload then denies. Do not activate
+until an independently admitted revision transition/rollback procedure,
+operator publication, protected delivery, reference presentation and
+native readiness evidence exist. Legacy reference fields remain for
+compatibility; do not remove ENV custody until all consumers qualify.

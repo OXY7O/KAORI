@@ -17,6 +17,7 @@
                                                 'Read-only release identity, optional build provenance, and curated capabilities.',
                                                 items=[
                                                 'Unavailable build metadata is shown as Not supplied rather than invented.',
+                                                'Runtime mode is not proof of the configured deployment environment or release acceptance.',
                                                 'Secrets, internal endpoints and configuration access are excluded; capabilities do not prove live provider readiness.'
                                                 ],
                                                 placement='right',
@@ -35,7 +36,7 @@
                     <p class="text-sm font-semibold text-content-secondary">{{ system_information.product_name }}</p>
                 </div>
                 <div class="mt-4 flex flex-wrap gap-2">
-                    {{ table_label.metadata_label(system_information.environment, 'container') }}
+                    {{ table_label.metadata_label('Runtime: ' ~ system_information.environment, 'container') }}
                     {{ table_label.metadata_label(system_information.feature_group_count ~ ' Capability Areas', 'blocks') }}
                     {{ table_label.metadata_label(system_information.feature_count ~ ' Capabilities', 'package-check') }}
                 </div>
@@ -159,7 +160,7 @@
             </div>
             <dl class="mt-4 divide-y divide-outline-subtle">
                 {% for icon, title, text in [
-                    ('eye', 'Visible', 'Product version, environment, optional build evidence, and curated capability scope.'),
+                    ('eye', 'Visible', 'Product version, runtime mode, optional build evidence, and curated capability scope.'),
                     ('eye-off', 'Not Exposed', 'Secrets, credentials, database/Redis URLs, and internal endpoints.'),
                     ('lock-keyhole', 'Configuration Access', 'Viewing this reference does not grant administrative or configuration permissions.'),
                     ] %}

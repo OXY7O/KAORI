@@ -253,3 +253,12 @@ behavior. Related authority: foundation #2889, archive child #2890,
 source-security and retention policy #2891, verified compaction and
 permissioned archive lookup #2892. DevContainer functional/security UAT
 and official gates remain pending.
+
+
+## Historical S3 HTTPS locator migration (#5688)
+
+The Development-only operator command `flask --app run:app archive-retention migrate-https-locator --from-endpoint http://minio.example.invalid:9000` previews the exact ready historical HTTP/path-style-false scope against the active HTTPS/path-style-true native Archive target. It refuses other authority, bucket, region, prefix, profile or backend changes. Preview performs no S3 I/O or database mutation.
+
+Before executing, establish a recoverable database backup, pause scheduling, drain and stop all archive writers and purge/verification jobs, stop concurrent web/debugger operations, and independently confirm the same MinIO service and trust chain. Keep the database, Redis and OpenBao available. Execute with the exact preview `--expected-count` and `--expected-fingerprint`, `--execute --confirm-quiescent`. PostgreSQL NOWAIT registry lock and active-row denial are additional safeguards, not substitutes for offline provider-operation fencing.
+
+The command uses only current OpenBao credentials and HTTPS, verifies every data, manifest and supplemental object's size and SHA-256 via the existing storage verifier in a private temporary cache, then atomically updates the registry locator and records the previous locator and scope fingerprint. It does not rewrite original manifests, upload/delete objects, alter object keys, checksums, statuses or cleanup authority. Any mismatch rolls back the registry transaction. Re-run normal archive Verify and permitted download afterward; no production migration or protected admission is implied.

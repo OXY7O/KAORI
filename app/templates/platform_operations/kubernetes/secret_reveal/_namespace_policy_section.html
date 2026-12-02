@@ -2,6 +2,7 @@
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/table.html" as table_ui %}
+{% import "components/info_tip.html" as info_tip %}
 <div id="secret-reveal-live-source"
      class="mb-4 min-w-0 overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
      aria-label="Kubernetes Namespace Source Status">
@@ -10,7 +11,10 @@
             <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                   aria-hidden="true"><i data-lucide="radio-tower" class="h-5 w-5"></i></span>
             <div class="min-w-0">
-                <h3 class="text-sm font-semibold text-content-primary">Live Namespace Source</h3>
+                <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="text-sm font-semibold text-content-primary">Live Namespace Source</h3>
+                    {{ table_label.metadata_label('Kubernetes API', icon='server') }}
+                </div>
                 <p class="mt-1 text-xs leading-5 text-content-secondary">Kubernetes reports Namespace presence; KAORI governs reveal policies.</p>
                 <p class="mt-1 text-xs text-content-muted">Selected cluster: {{ selected_cluster.name }}</p>
             </div>
@@ -42,10 +46,19 @@
          class="{{ table_ui.block_classes() }} shadow-none"
          x-data='{ "query": {{ (namespace_filters.query or '') | tojson }}, "policy": {{ (namespace_filters.policy or 'all') | tojson }} }'>
     {% set namespace_policy_title_extra %}
-        {{ table_label.status_label(namespace_summary.enabled ~ ' Enabled', 'normal') }}
-        {{ table_label.metadata_label(namespace_summary.total ~ ' Total Namespaces', icon='list-filter') }}
+        {{ table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter') }}
         {% if namespace_summary.missing %}{{ table_label.status_label(namespace_summary.missing ~ ' Missing', 'warning') }}{% endif %}
         {% if namespace_summary.unknown %}{{ table_label.status_label(namespace_summary.unknown ~ ' Unknown', 'unknown') }}{% endif %}
+        {{ info_tip.render('kubernetes-secret-reveal-namespace-policies-guide',
+                           'Namespace Policies',
+                           'Kubernetes reports Namespace presence; KAORI owns committed reveal policy configuration.',
+                           [
+                           'Protected clusters and enabled Namespaces reflect committed KAORI policy configuration.',
+                           'A current source snapshot is not proof of Secret access; unavailable source results in unknown live presence.',
+                           'Execution rechecks Namespace policy, user authorization, session verification and Kubernetes RBAC.'
+                           ],
+                           placement='right',
+                           variant='guide') }}
     {% endset %}
     {% set namespace_policy_header_actions %}
         {% set namespace_clear_href = url_for('platform_operations.kubernetes.index', tab='secret-reveal', view='policies', cluster_id=selected_cluster.id, page=1, per_page=namespace_pagination.per_page) %}

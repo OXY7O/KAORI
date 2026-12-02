@@ -43,7 +43,7 @@ routes:
       - generated_report_
       - generated_reports_
   - category: secret_management
-    prefixes: [kubernetes_secret_]
+    prefixes: [kubernetes_secret_, openbao_runtime_expiry_]
   - category: integrations
     exact: [kubernetes_inventory_sync]
     prefixes:

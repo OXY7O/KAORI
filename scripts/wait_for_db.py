@@ -30,7 +30,32 @@ def _env_bool(name: str) -> bool:
 
 
 def _database_url() -> str:
+    source = os.getenv('DATABASE_URL_SOURCE', 'env')
     database_url = (os.getenv('DATABASE_URL') or '').strip()
+    if source == 'protected-file':
+        if os.getenv('APP_ENV') not in ('development', 'production') or os.getenv('DATABASE_URL'):
+            raise RuntimeError('Protected PostgreSQL startup configuration is unqualified.')
+        try:
+            from sqlalchemy.engine import make_url
+
+            if os.getenv('APP_ENV') == 'production':
+                from app.security.native_server_startup import read_native_startup_material
+
+                database_url = read_native_startup_material(os.environ).values['DATABASE_URL']
+            else:
+                from app.security.protected_startup_material import parse_version, read_protected_material
+                from app.security.runtime_connection_material import qualify_database_payload
+
+                version = parse_version(os.getenv('DATABASE_OPENBAO_VERSION'))
+                payload = read_protected_material(os.environ['DATABASE_MATERIAL_FILE'], version=version)
+                database_url = qualify_database_payload(payload)
+            url = make_url(database_url)
+            # psycopg2 expects a native PostgreSQL URI, not SQLAlchemy's driver suffix.
+            return url.set(drivername='postgresql').render_as_string(hide_password=False)
+        except Exception:
+            raise RuntimeError('Protected PostgreSQL startup material is unqualified.') from None
+    if source != 'env':
+        raise RuntimeError('Unsupported PostgreSQL startup source.')
     if not database_url:
         raise RuntimeError('DATABASE_URL is required before waiting for PostgreSQL')
     return database_url
@@ -59,7 +84,7 @@ def _current_migration_heads(database_url: str) -> frozenset[str]:
         connection.close()
 
 
-def _runtime_database_admitted(database_url: str) -> bool:
+def _runtime_database_admitted(database_url: str, *, require_admin: bool = True) -> bool:
     """Fail closed for both DevContainer and governed server runtime sessions."""
     if os.getenv('APP_ENV') not in {'development', 'production'}:
         return True
@@ -82,11 +107,11 @@ def _runtime_database_admitted(database_url: str) -> bool:
                     NOT has_table_privilege(current_user, 'public.alembic_version', 'UPDATE'),
                     NOT has_table_privilege(current_user, 'public.alembic_version', 'DELETE'),
                     NOT has_table_privilege(current_user, 'public.alembic_version', 'TRUNCATE'),
-                    EXISTS (
+                    (NOT %s OR EXISTS (
                         SELECT 1 FROM public.users
                         WHERE is_super_admin = TRUE AND is_active = TRUE
                           AND deleted_at IS NULL
-                    ),
+                    )),
                     (
                         SELECT count(*) = 4
                         FROM pg_trigger t
@@ -100,7 +125,7 @@ def _runtime_database_admitted(database_url: str) -> bool:
                           AND t.tgenabled IN ('O', 'A')
                     )
                 FROM pg_roles r WHERE r.rolname = current_user
-            """)
+            """, (require_admin,))
             result = cursor.fetchone()
             return bool(result and all(result))
 

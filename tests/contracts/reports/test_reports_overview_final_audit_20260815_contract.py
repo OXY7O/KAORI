@@ -63,7 +63,7 @@ def test_reports_overview_uses_operational_reading_and_contract_boundary_not_gen
     assert 'Operational Reading' in posture
     assert 'Performance Tip' not in posture
     assert 'Completion Rate measures resolved requests only' in posture
-    assert 'Report Coverage &amp; Artifact Estate' in estate
+    assert 'Reporting Domain Coverage' in estate
     assert 'Contracts &amp; Automation' in contracts
     assert 'Retained Artifact Mix' in estate
     assert 'Published Contract Families' in contracts
@@ -107,7 +107,9 @@ def test_reports_overview_surfaces_object_storage_without_overclaiming_generate_
 
     object_storage = next(item for item in coverage['domains'] if item['key'] == 'object_storage')
     assert object_storage['status'] == 'Published'
-    assert 'Two canonical Object Storage report contracts are published' in object_storage['description']
+    assert object_storage['description'] == (
+        'Published object storage contracts; evidence-ready analytics candidates.'
+    )
     assert 'Object Storage Inventory Report' not in {item['name'] for item in object_storage['items']}
     assert 'Object Storage Forecast Report' in {item['name'] for item in object_storage['items']}
     assert "'status': 'Published'" in service

@@ -11,7 +11,7 @@ The numeric name is convenient during UI reviews. The semantic key is the stable
 
 ## Purpose
 
-Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs attach visually to the content area and do not render as a separate card or floating block.
+Tab Style 1 provides integrated navigation between peer sections inside one operational workspace. The tabs form a flat navigation row aligned with the application header or owning workspace, without a detached rail, card, or independent shadows.
 
 Use this style when each tab represents a peer view of the same resource scope, operational context, or workspace. This includes server-rendered **level-3 route peers inside one sidebar capability** such as Kubernetes Inventory `Overview · Topology · Nodes · ...`.
 
@@ -41,7 +41,7 @@ Use this style when each tab represents a peer view of the same resource scope, 
 {{ workspace_tabs.render(tabs, prefix='kubernetes-dashboard') }}
 ```
 
-The owning page supplies `activeTab`, `setTab()`, and `moveTab()` state and renders panels with matching IDs.
+The owning page supplies `activeTab`, `setTab()`, and `moveTab()` state and renders panels with matching IDs. For a page-owned above-Hero peer navigator that must retain client-side switching, use `render(..., header=true)` inside `header_band_classes()` with `data-kaori-page-navigation-header`. Kubernetes Administration retains its Alpine state, keyboard semantics, URL state and lazy HTMX hydration. Both client and server header modes share the same class macros and suppress supplementary badges; local mode remains the default.
 
 ## Server-owned route mode
 
@@ -64,16 +64,20 @@ This is the canonical KAORI treatment for route-level level-3 navigation under S
 
 ## Visual contract
 
-- no outer `rounded`, border, background, or shadow shell;
-- one bottom divider shared with the content workspace;
-- horizontal overflow on narrow viewports;
-- `text-sm font-semibold` tab labels;
-- Violet bottom border and text for the active tab;
-- transparent inactive state with restrained hover treatment;
-- no page-local tab geometry.
+- full-width shell-surface header band for level-3 route navigation, a single bottom divider, no enclosing rounded rail or individual tab borders/shadows;
+- Above-Hero peer navigation (`header=true` on either renderer) uses compact rounded controls, 44px minimum interaction height, existing Lucide icons, fixed medium-weight text to prevent width changes when switching routes, and a single soft Violet selected surface without an underline;
+- Level-3 peers display only the icon and route name; no count, posture, status, or supplementary label. Inactive controls remain transparent with restrained hover. The existing badge tuple position is retained for compatibility but never rendered in header mode;
+- local integrated workspace tabs retain their existing active underline, typography and optional badges;
+- horizontal overflow on narrow viewports, natural labels, existing focus indicators and theme tokens;
+- shared class macros own both the compact route header and existing local workspace treatment; no page-local tab geometry;
+- query-backed HTMX variant and Styles 2–4 remain unchanged.
+
+Minimal Focus Navigation refinement #5728 (2026-12-01) supersedes both the solid-Violet rail and the Notification Channels Hero-navigation pilot (#5735/#5737/#5738). The Hero is a page identity and operational posture component, not a route-navigation container. The earlier pilot slot and Hero-only tab surface have been retired. Layout-owned navigation and page-owned Notification Channels / Secrets & PKI Lifecycle use the shared `header_band_classes()` with `render_navigation(..., header=true)` to align with the navbar and the existing page padding. The band remains inside the existing scroll/HTMX boundary; flash messages retain their order and suppress negative top spacing when present. All Level-3 header consumers share the same compact visual treatment, independent of peer count; local client/server workspace consumers keep their existing geometry and badge hooks. Selected state and keyboard focus are distinct: selected uses the soft fill and focus-visible uses the existing inset ring.
 
 ## Do not use
 
 Do not use Tab Style 1 to hide blockers, required fields, errors, primary flows, or content that is not a peer workspace section.
 
 Do not create a new tab style only to change color, radius, or icon placement. A new style must represent a meaningfully different information architecture and must be registered in `TAB_STYLES.md`.
+
+Report Storage (`overview`, `integrity`, `retention`) and Data Lifecycle (`policies`, `history`, `storage`) adopt page-owned server Minimal Focus navigation (#5818). Report Storage preserves its normal URL navigation. Data Lifecycle peer navigation replaces `#data-lifecycle-page` through HTMX so the selected peer and Hero refresh together; subordinate domain and history fragment targets remain unchanged.

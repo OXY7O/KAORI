@@ -42,23 +42,31 @@ def test_storage_page_uses_balanced_hero_and_contract_first_workspace() -> None:
     assert 'Access &amp; Readiness' in template
 
     assert 'data-storage-artifact-evidence="coverage-contract"' in template
-    assert '>References</dt>' in template
+    assert "('files', 'References'" in template
     assert 'Tracked Size' in template
-    assert 'Coverage Source' in template
-    assert 'Backend Enumeration' in template
+    assert 'Local References' in template and 'S3 References' in template
+    assert 'Reference Coverage' in template
     assert 'reports/components/_summary_strip.html' not in template
     assert 'xl:grid-cols-[minmax(0,1fr)_380px]' not in template
     for raw_palette in ('emerald-', 'amber-', 'rose-', 'slate-'):
         assert raw_palette not in template
 
 
-def test_storage_workspace_reuses_analytics_style_content_tabs_and_canonical_table_presentation() -> None:
+def test_storage_workspace_reuses_minimal_focus_navigation_and_canonical_table_presentation() -> None:
     template = read('app/templates/reports/storage/index.html')
 
-    assert 'components/content_tabs.html' in template
-    assert 'content_tabs.render_links' in template
-    assert "data_namespace='storage'" in template
+    assert 'components/workspace_tabs.html' in template
+    assert 'workspace_tabs.render_navigation' in template
+    assert 'workspace_tabs.header_band_classes()' in template
+    assert 'header=true' in template
+    assert template.index('workspace_tabs.render_navigation') < template.index('page_hero.shell_classes()')
+    assert template.index('page_hero.shell_classes()') < template.index('data-storage-posture="summary"')
+    assert template.index('data-storage-posture="summary"') < template.index('section_intro.render')
+    assert template.index('section_intro.render') < template.index('id="report-storage-workspace"')
+    assert 'framed_workspace_tabs.render_navigation' not in template
+    assert 'content_tabs.render_links' not in template
     assert "('overview', 'Storage Overview'" in template
+    assert "('configuration', 'Configuration'" not in template
     assert "('integrity', 'Integrity & Verification'" in template
     assert "('retention', 'Lifecycle Governance'" in template
     assert 'components/table.html' in template
@@ -90,6 +98,7 @@ def test_storage_workspace_normalization_is_deterministic() -> None:
     normalize = symbols['normalize_storage_workspace']
 
     assert normalize(None) == 'overview'
+    assert normalize('configuration') == 'overview'
     assert normalize('integrity') == 'integrity'
     assert normalize('RETENTION') == 'retention'
     assert normalize('unknown-workspace') == 'overview'
@@ -203,7 +212,7 @@ def test_storage_integrity_and_retention_have_single_authoritative_ownership_bou
     assert "url_for('reports.scan_storage_integrity')" in template
 
     assert 'data-storage-retention-layout="lifecycle-governance"' in template
-    assert 'data-storage-retention-summary="policy-strip"' in template
+    assert "'Report Lifecycle Posture'" in template and "'Hot Retention'" in template
     assert 'data-storage-retention-governance="split-boundary"' in template
     assert 'data-storage-lifecycle-handoff="authoritative"' in template
     assert 'Lifecycle Actions Live in Data Lifecycle' in template
@@ -233,9 +242,12 @@ def test_storage_overview_uses_active_backend_connection_contract_not_field_card
     overview = template.split("{% if payload.workspace == 'overview' %}", 1)[1].split(
         "{% elif payload.workspace == 'integrity' %}", 1
     )[0]
+    assert "reports/storage/_database_candidate.html" in overview
+    assert "reports/storage/_configuration_ownership.html" in overview
     assert '{% set active_items = [' not in overview
     assert 'Backend Contract' not in overview
-    assert 'data-storage-posture="summary"' in overview
+    assert 'data-storage-posture="summary"' not in overview
+    assert 'data-storage-posture="summary"' in template
 
 
 def test_storage_verification_is_post_only_and_object_key_copy_is_generic_asset_aware() -> None:
@@ -261,10 +273,10 @@ def test_storage_payload_avoids_inactive_backend_walks_and_duplicate_summary_que
     health = read('app/reports/storage/health.py')
 
     payload = service.split('def get_report_storage_payload(', 1)[1].split('def verify_active_report_storage(', 1)[0]
-    assert (
-        "build_local_storage_health(include_artifact_inventory=False) if backend_name == 'local' else None" in payload
-    )
-    assert "build_s3_storage_health() if backend_name == 's3' else None" in payload
+    assert 'build_report_storage_configuration(backend_name)' in payload
+    assert 'build_local_storage_health(include_artifact_inventory=False)' in health
+    assert 'require_custodied_generation' in health
+    assert 'require_local_profile' in health
     assert 'build_storage_summary_cards' not in service
     assert 'func.sum(case(' in health
     assert 'def count_reports_with_file_path' not in health

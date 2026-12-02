@@ -1,0 +1,237 @@
+"""Committed candidate authority remains separate from active runtime selection."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from datetime import UTC, datetime, timedelta
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from flask import Flask
+
+from app.artifact_storage import database_cutover as cutover
+
+
+@pytest.fixture
+def bound_candidate(monkeypatch):
+    app = Flask(__name__)
+    for domain in ('REPORT', 'ARCHIVE'):
+        for suffix in ('ENDPOINT_URL', 'BUCKET', 'REGION', 'PREFIX', 'FORCE_PATH_STYLE', 'CA_BUNDLE'):
+            monkeypatch.delenv(f'{domain}_S3_{suffix}', raising=False)
+    monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
+    row = SimpleNamespace(
+        revision='a' * 32, endpoint_url='https://storage.example.invalid',
+        bucket='report-bucket', region='us-east-1', prefix='reports',
+        force_path_style=True, approved_target_digest=None, approved_ca_bundle=None, verified_target_digest=None,
+    )
+    session = Mock()
+    session.execute.return_value.all.return_value = []
+    monkeypatch.setattr(cutover, 'db', SimpleNamespace(session=session, engine=SimpleNamespace(
+        dialect=SimpleNamespace(name='postgresql'),
+    )))
+    monkeypatch.setattr(cutover, 'latest_candidate', Mock(return_value=row))
+    return app, row, session
+
+
+def test_commit_exact_destination_then_verify_without_destination_env(bound_candidate):
+    app, row, session = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision) is True
+        assert row.approved_target_digest is not None
+        assert row.verified_target_digest is None
+        assert cutover.stage_candidate_target('report', row.revision) is False
+        for key in ('ENDPOINT_URL', 'BUCKET', 'REGION', 'PREFIX', 'FORCE_PATH_STYLE'):
+            app.config.pop(f'REPORT_S3_{key}')
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+        with pytest.raises(ValueError):
+            cutover.qualification_digest('report', row)
+    session.commit.assert_not_called()
+
+
+@pytest.mark.parametrize('change', ['revision', 'endpoint_url', 'bucket', 'region', 'prefix', 'force_path_style'])
+def test_bound_authority_rejects_changed_generation(bound_candidate, change):
+    app, row, _ = bound_candidate
+    with app.app_context():
+        row.approved_target_digest = cutover._profile_digest('report', row, 'system')
+        setattr(row, change, False if change == 'force_path_style' else 'changed')
+        with pytest.raises(ValueError, match='differs'):
+            cutover.candidate_qualification_digest('report', row)
+
+
+def test_bound_authority_rejects_peer_and_legacy_conflicts(bound_candidate):
+    app, row, session = bound_candidate
+    with app.app_context():
+        row.approved_target_digest = cutover._profile_digest('report', row, 'system')
+        session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
+        with pytest.raises(ValueError, match='independent'):
+            cutover.candidate_qualification_digest('report', row)
+        session.execute.return_value.all.return_value = []
+        app.config['REPORT_S3_ENDPOINT_URL'] = 'https://different.example.invalid'
+        with pytest.raises(ValueError):
+            cutover.candidate_qualification_digest('report', row)
+
+
+def test_unbound_candidate_cannot_grant_new_destination(bound_candidate):
+    app, row, _ = bound_candidate
+    with app.app_context(), pytest.raises(ValueError):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None
+
+
+def test_bound_archive_survives_removal_of_independent_target_declarations(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    row.bucket = 'archive-bucket'
+    row.prefix = 'archives'
+    fields = {
+        'ENDPOINT_URL': row.endpoint_url, 'BUCKET': row.bucket,
+        'REGION': row.region, 'PREFIX': row.prefix, 'FORCE_PATH_STYLE': True,
+    }
+    for key, value in fields.items():
+        name = f'ARCHIVE_S3_{key}'
+        app.config[name] = value
+        monkeypatch.setenv(name, 'true' if value is True else value)
+    with app.app_context():
+        assert cutover.stage_candidate_target('archive', row.revision)
+        for key in fields:
+            name = f'ARCHIVE_S3_{key}'
+            app.config.pop(name)
+            monkeypatch.delenv(name)
+        assert cutover.candidate_qualification_digest('archive', row) == row.approved_target_digest
+        with pytest.raises(ValueError):
+            cutover.qualification_digest('archive', row)
+        monkeypatch.setenv('ARCHIVE_S3_PREFIX', row.prefix)
+        with pytest.raises(ValueError):
+            cutover.candidate_qualification_digest('archive', row)
+
+
+def test_committed_target_does_not_fall_back_from_custom_ca(bound_candidate, tmp_path):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'test-ca.pem'
+    ca.write_bytes(b'synthetic CA identity only')
+    app.config['REPORT_S3_CA_BUNDLE'] = str(ca)
+    with app.app_context():
+        row.approved_target_digest = cutover._profile_digest('report', row, cutover.storage_trust_identity('report'))
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+        ca.write_bytes(b'changed CA identity')
+        with pytest.raises(ValueError, match='differs'):
+            cutover.candidate_qualification_digest('report', row)
+        app.config.pop('REPORT_S3_CA_BUNDLE')
+        with pytest.raises(ValueError, match='differs'):
+            cutover.candidate_qualification_digest('report', row)
+
+
+def test_unbound_legacy_cannot_reuse_peer_committed_destination(bound_candidate):
+    app, row, session = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
+    with app.app_context(), pytest.raises(ValueError, match='independent'):
+        cutover.candidate_qualification_digest('report', row)
+
+
+@pytest.fixture
+def public_ca_pem():
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'KAORI Synthetic Test CA')])
+    now = datetime.now(UTC)
+    return (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+    )
+
+
+def test_private_ca_custody_survives_legacy_file_removal(bound_candidate, tmp_path, public_ca_pem):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'legacy-ca.pem'
+    ca.write_bytes(public_ca_pem)
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_CA_BUNDLE=str(ca),
+    )
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision)
+        assert row.approved_ca_bundle == public_ca_pem
+        proof = row.approved_target_digest
+        app.config.pop('REPORT_S3_CA_BUNDLE')
+        ca.unlink()
+        assert cutover.candidate_qualification_digest('report', row) == proof
+        worker = tmp_path / 'worker'
+        worker.mkdir()
+        path = cutover.materialize_candidate_ca('report', row, worker)
+        assert path == str(worker / 'storage-ca.pem')
+        assert (worker / 'storage-ca.pem').read_bytes() == public_ca_pem
+        assert (worker / 'storage-ca.pem').stat().st_mode & 0o777 == 0o600
+        assert cutover.qualification_digest('report', row) != proof
+
+
+def test_legacy_ca_backfill_denies_mixed_pem(bound_candidate, tmp_path, public_ca_pem):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'mixed.pem'
+    ca.write_bytes(public_ca_pem + b'-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n')
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_CA_BUNDLE=str(ca),
+    )
+    with app.app_context(), pytest.raises(ValueError, match='only PEM certificates'):
+        cutover.stage_candidate_target('report', row.revision)
+    assert row.approved_target_digest is None and row.approved_ca_bundle is None
+
+
+def test_committed_ca_does_not_accept_conflicting_legacy_material(bound_candidate, tmp_path, public_ca_pem):
+    app, row, _ = bound_candidate
+    ca = tmp_path / 'changed.pem'
+    ca.write_bytes(b'other trust')
+    row.approved_ca_bundle = public_ca_pem
+    row.approved_target_digest = cutover._profile_digest('report', row, cutover._trust_digest(public_ca_pem))
+    app.config['REPORT_S3_CA_BUNDLE'] = str(ca)
+    with app.app_context(), pytest.raises(ValueError, match='differs'):
+        cutover.candidate_qualification_digest('report', row)
+
+
+def test_committed_runtime_uses_admitted_destination_not_stale_env(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL='https://obsolete.example.invalid',
+        REPORT_S3_BUCKET='obsolete-bucket',
+        REPORT_S3_CA_BUNDLE='/unavailable/legacy-ca.pem',
+    )
+    monkeypatch.setattr(cutover, '_has_committed_runtime_authority', lambda domain: domain == 'report')
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
+    admission = Mock(return_value=None)
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context():
+        assert cutover.stage_candidate_target('report', row.revision)
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+    admission.assert_called_once_with(row.endpoint_url)
+
+
+def test_committed_runtime_rejects_unapproved_candidate(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    monkeypatch.setattr(cutover, '_has_committed_runtime_authority', lambda domain: domain == 'report')
+    with app.app_context(), pytest.raises(ValueError, match='independently admitted'):
+        cutover.candidate_qualification_digest('report', row)
+
+
+def test_stale_peer_env_does_not_override_committed_peer_custody(bound_candidate, monkeypatch):
+    app, row, session = bound_candidate
+    app.config.update(ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET=row.bucket)
+    monkeypatch.setattr(cutover, '_has_committed_runtime_authority', lambda domain: True)
+    row.approved_target_digest = cutover._profile_digest('report', row, 'system')
+    with app.app_context():
+        assert cutover.candidate_qualification_digest('report', row) == row.approved_target_digest
+        session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
+        with pytest.raises(ValueError, match='independent'):
+            cutover.candidate_qualification_digest('report', row)

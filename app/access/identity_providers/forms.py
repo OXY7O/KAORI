@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from flask import current_app
 from flask_wtf import FlaskForm
-from wtforms import BooleanField, HiddenField, SelectField, StringField, SubmitField, TextAreaField
+from wtforms import BooleanField, HiddenField, PasswordField, SelectField, StringField, SubmitField, TextAreaField
 from wtforms.validators import DataRequired, Length, Optional, ValidationError
 
 from app.access.authentication.identity_provider.adapters.ldap.client import (
@@ -17,6 +17,9 @@ from app.access.authentication.identity_provider.configuration import (
 
 
 class IdentityProviderForm(FlaskForm):
+    # Server-set structural state, not accepted from form data.
+    existing_credential = False
+
     key = StringField('Provider Key', validators=[DataRequired(), Length(max=80)])
     display_name = StringField('Display Name', validators=[DataRequired(), Length(max=150)])
     provider_key = SelectField(
@@ -29,6 +32,7 @@ class IdentityProviderForm(FlaskForm):
     server_uri = StringField('LDAP Server URI', validators=[Optional(), Length(max=500)])
     base_dn = StringField('Base DN', validators=[Optional(), Length(max=500)])
     bind_dn = StringField('Bind DN', validators=[Optional(), Length(max=500)])
+    bind_password = PasswordField('Bind Password', validators=[Length(max=4096)])
     bind_password_env = StringField('Bind Password Environment Variable', validators=[Optional(), Length(max=150)])
     user_filter = StringField('User Search Filter', validators=[Optional(), Length(max=500)])
     tls_mode = SelectField(
@@ -41,8 +45,13 @@ class IdentityProviderForm(FlaskForm):
     display_name_attribute = StringField('Display Name Attribute', validators=[Length(max=100)])
     stable_id_attribute = StringField('Stable ID Attribute', validators=[Length(max=100)])
     client_id = StringField('OAuth / OIDC Client ID', validators=[Optional(), Length(max=255)])
+    client_secret = PasswordField('Client Secret', validators=[Length(max=4096)])
     client_secret_env = StringField('Client Secret Environment Variable', validators=[Optional(), Length(max=150)])
     submit = SubmitField('Save Provider')
+
+    def submitted_service_credential(self) -> str | None:
+        field = self.bind_password if self.definition().configuration_profile == 'ldap' else self.client_secret
+        return field.data or None
 
     def definition(self):
         return provider_definition(str(self.provider_key.data or ''))
@@ -91,12 +100,16 @@ class IdentityProviderForm(FlaskForm):
             return
         definition = self.definition()
         if definition.configuration_profile == 'ldap':
-            required = [self.server_uri.data, self.base_dn.data, self.bind_dn.data, self.bind_password_env.data]
-            if not all(value and str(value).strip() for value in required):
-                raise ValidationError('Enabled LDAP providers require server, base DN, bind DN, and secret reference.')
+            required = [self.server_uri.data, self.base_dn.data, self.bind_dn.data]
+            if not all(value and str(value).strip() for value in required) or not (
+                self.bind_password.data or self.bind_password_env.data or self.existing_credential
+            ):
+                raise ValidationError('Enabled LDAP providers require server, base DN, bind DN, and a service credential.')
         elif definition.configuration_profile == 'browser_client':
-            if not (self.client_id.data and self.client_secret_env.data):
-                raise ValidationError('Enabled browser SSO providers require a client ID and client-secret reference.')
+            if not self.client_id.data or not (
+                self.client_secret.data or self.client_secret_env.data or self.existing_credential
+            ):
+                raise ValidationError('Enabled browser SSO providers require a client ID and client secret.')
 
     def validate_jit_enabled(self, field) -> None:
         if not field.data:

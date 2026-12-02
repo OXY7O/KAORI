@@ -1,0 +1,333 @@
+"""Native server orchestration boundaries."""
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SERVER = ROOT / 'deploy/server'
+
+
+def test_native_install_keeps_pending_before_mutation_and_no_active_release():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    assert install.index('record "$pending"') < install.index('up -d')
+    for token in ('native-db-roles', 'native-storage prepare', 'initialize_native_provider', 'native-startup-provision',
+                  'migrate', 'db-bootstrap-admin', 'db-verify', 'bootstrap-secret-store --apply', 'verify_all'):
+        assert token in install
+    assert install.index('verify_all') < install.index('record "$qualified"') < install.index('rm -- "$pending"')
+    assert 'active or previous governed release exists' in source
+    assert 'docker volume rm' not in source
+    assert 'docker compose down' not in source
+
+
+def test_native_restart_preserves_existing_state_and_reuses_verifier():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    start = source.split('  --native-start)', 1)[1].split('  --native-stop)', 1)[0]
+    assert 'require_qualified' in start
+    assert 'start postgres redis' in start
+    assert 'operator init' not in start
+    assert 'up -d' not in start
+    assert 'verify_all' in start
+    assert '--native-candidate' in (SERVER / 'verify.sh').read_text()
+    assert 'native-lifecycle.sh' in (SERVER / 'deploy.sh').read_text()
+
+
+def test_beat_only_starts_after_worker_and_web_admission():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    assert install.index('verify_before_beat') < install.index('up -d --no-deps --pull never beat')
+    start = source.split('  --native-start)', 1)[1].split('  --native-stop)', 1)[0]
+    assert start.index('verify_before_beat') < start.index('start beat')
+    assert 'verify_container_identity' in start
+    verify = (SERVER / 'verify.sh').read_text()
+    assert '--native-before-beat' in verify
+    assert 'Beat must remain stopped before worker admission' in verify
+
+
+def test_registration_recovery_reuses_exact_isolated_operator_and_leaves_target_stopped():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    recovery = source.split('  --native-registration-recover)', 1)[1].split('  --native-doctor)', 1)[0]
+    assert recovery.index('require_qualified') < recovery.index('rotate-internal-openbao-registration')
+    assert 'application writers must be stopped' in recovery
+    assert '--server-recovery --cluster-id' in recovery
+    assert recovery.index('verify_registration') < recovery.index('stop secret-store postgres redis')
+    assert 'operator init' not in recovery and 'migrate' not in recovery
+    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in source
+
+
+def test_report_database_preparation_reuses_locked_checkpoint_and_keeps_fence():
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    report = (SERVER / 'native-report-candidate.sh').read_text()
+    recovery = (SERVER / 'native-recovery.sh').read_text()
+    deploy = (SERVER / 'deploy.sh').read_text()
+    preflight = (SERVER / 'native-preflight.sh').read_text()
+    assert '--native-report-database-prepare' in deploy
+    assert lifecycle.index('flock -n 8') < lifecycle.index('--native-report-database-prepare) prepare_report_database_checkpoint')
+    assert 'database S3 cutover not admitted' in preflight
+    capture = recovery.split('capture_native_checkpoint() {', 1)[1].split('validate_native_checkpoint() {', 1)[0]
+    assert capture.index("confirm 'Capture paired checkpoint") < capture.index('report_database_before_checkpoint_drain')
+    assert capture.index('report_database_before_checkpoint_drain') < capture.index('\n  drain\n')
+    assert capture.index('\n  drain\n') < capture.index('report_database_after_checkpoint_drain')
+    assert capture.index('report_database_after_checkpoint_drain') < capture.index('stop secret-store')
+    assert capture.index('stop postgres redis') < capture.index('mv -T -- "$pointer"')
+    assert capture.count('if [[ "$action" = --native-report-database-prepare ]]') == 2
+    before = report.split('report_database_before_checkpoint_drain() {', 1)[1].split(
+        'report_database_after_checkpoint_drain() {', 1,
+    )[0]
+    assert 'database-stage' in before
+    assert 'web reports-worker maintenance-worker' in before
+    assert before.index('initial consumer proof differs') < before.index('invalidate_latest_checkpoint')
+    after = report.split('report_database_after_checkpoint_drain() {', 1)[1].split(
+        'prepare_report_database_checkpoint() {', 1,
+    )[0]
+    assert after.index('assert_no_writers') < after.index('run --rm --no-deps --pull never -T web')
+    assert after.count('assert_broker_empty') == 2
+    assert 'post-drain candidate proof differs' in after
+    prepare = report.split('prepare_report_database_checkpoint() {', 1)[1].split(
+        'check_report_database_prepared() {', 1,
+    )[0]
+    assert prepare.index('require_qualified') < prepare.index('capture_native_checkpoint')
+    assert prepare.index('capture_native_checkpoint') < prepare.index('checkpoint manifest differs')
+    assert prepare.index('source must remain stopped') < prepare.index('record "$report_database_receipt"')
+    assert 'report_database_revision $report_database_proof $report_database_stage_hash $checkpoint_hash' in prepare
+    assert 'existing database preparation' in prepare and 'do not replay' in prepare
+    assert 'mv -T' not in prepare and 'up -d' not in prepare
+    start = lifecycle.split('  --native-start)', 1)[1].split('  --native-stop)', 1)[0]
+    assert start.index('invalidate_latest_checkpoint') < start.index('start postgres redis')
+
+
+@pytest.mark.parametrize(('output', 'command_status', 'accepted'), [
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, True),
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'c' * 32 + ' proof=' + 'b' * 64, 0, False),
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=invalid', 0, False),
+    ('extra output\\nREPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, False),
+    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 1, False),
+])
+def test_database_initial_proof_requires_exact_success_marker(output, command_status, accepted):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+source "$1"
+report_database_revision="$2"
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+# Pass synthetic output via positional parameters; actual CLI is never invoked.
+fake_cli() { printf '%s\\n' "$fixture_output"; return "$fixture_status"; }
+fixture_output="$3"
+fixture_status="$4"
+report_database_initial_proof fake_cli
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), 'a' * 32, output, str(command_status),
+    ], capture_output=True, text=True, check=False)
+    if accepted:
+        assert result.returncode == 0
+        assert result.stdout.strip() == 'b' * 64
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+        assert output not in result.stderr
+
+
+def test_database_prepared_revalidation_is_read_only_and_binds_checkpoint():
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    report = (SERVER / 'native-report-candidate.sh').read_text()
+    deploy = (SERVER / 'deploy.sh').read_text()
+    assert '--native-report-database-check-prepared' in deploy
+    assert lifecycle.index('flock -n 8') < lifecycle.index(
+        '--native-report-database-check-prepared) check_report_database_prepared',
+    )
+    prepare = report.split('prepare_report_database_checkpoint() {', 1)[1].split(
+        'check_report_database_prepared() {', 1,
+    )[0]
+    assert prepare.index('capture_native_checkpoint') < prepare.index('report_database_verify_stage')
+    assert prepare.index('report_database_stopped_binding') < prepare.index('record "$report_database_receipt"')
+    check = report.split('check_report_database_prepared() {', 1)[1].split(
+        'require_report_database_recovery_lineage() {', 1,
+    )[0]
+    assert 'require_qualified' in check
+    assert 'report-database-prepared-v2' in check
+    assert 'checkpoint eligibility differs' in check
+    assert 'source was restarted or recreated' in check
+    assert 'checkpoint receipt digest differs' in check
+    assert check.count('report_database_verify_stage') == 2
+    assert check.count('report_database_stopped_binding') == 3
+    assert 'up -d' not in check and 'record "$' not in check and 'mv -T' not in check
+    assert 'database S3 cutover not admitted' in (SERVER / 'native-preflight.sh').read_text()
+
+
+@pytest.mark.parametrize('case', ['stable', 'restarted', 'recreated', 'running', 'failed', 'extra', 'duplicate'])
+def test_database_stopped_binding_detects_changed_or_unqualified_history(case):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+source "$1"
+scenario="$2"
+project=kaori-app-fixture
+infrastructure=(postgres)
+app=(web)
+compose=(fixture_compose)
+printf -v a '%064d' 1
+printf -v b '%064d' 2
+printf -v c '%064d' 3
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+fixture_compose() {
+  if [[ "$4" = postgres ]]; then printf '%s\\n' "$a"
+  elif [[ "$mode" = recreated ]]; then printf '%s\\n' "$c"
+  elif [[ "$mode" = duplicate ]]; then printf '%s\\n' "$a"
+  else printf '%s\\n' "$b"; fi
+}
+docker() {
+  if [[ "$1" = inspect ]]; then
+    local status=exited started=2026-12-01T01:00:00Z
+    if [[ "$mode" = restarted && "$4" = "$b" ]]; then started=2026-12-01T02:00:00Z; fi
+    printf '%s %s %s %s 0\\n' "$4" "$status" "$started" 2026-12-01T03:00:00Z
+  elif [[ "$2" = -q ]]; then
+    if [[ "$mode" = failed ]]; then return 1; fi
+    if [[ "$mode" = running ]]; then printf '%s\\n' "$a"; fi
+    return 0
+  elif [[ "$2" = -aq ]]; then
+    printf '%s\\n' "$a"
+    if [[ "$mode" = recreated ]]; then printf '%s\\n' "$c"
+    elif [[ "$mode" = duplicate ]]; then :
+    else printf '%s\\n' "$b"; fi
+    if [[ "$mode" = extra ]]; then printf '%s\\n' "$c"; fi
+    return 0
+  else return 1; fi
+}
+mode=stable
+before="$(report_database_stopped_binding)"
+mode="$scenario"
+after="$(report_database_stopped_binding)"
+if [[ "$before" = "$after" ]]; then echo SAME; else echo CHANGED; fi
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), case,
+    ], capture_output=True, text=True, check=False)
+    if case in {'stable', 'restarted', 'recreated'}:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == ('SAME' if case == 'stable' else 'CHANGED')
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+
+
+@pytest.mark.parametrize('case', [
+    'valid', 'old-version', 'revision', 'profile', 'receipt-line', 'missing-pointer',
+    'pointer', 'checkpoint', 'stopped', 'failed-observation',
+])
+def test_database_preparation_receipt_denies_stale_or_unqualified_binding(tmp_path, case):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+umask 077
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+report_active=false
+archive_active=false
+printf -v digest '%064d' 1
+printf -v other '%064d' 2
+printf -v report_database_revision '%032d' 1
+binding="kaori-app-fixture $digest fixture/image@sha256:$digest $digest"
+cluster=12345678-1234-4234-9234-123456789abc
+path="$KAORI_STATE_DIR/checkpoint.synthetic"
+receipt="$KAORI_STATE_DIR/report-database-prepared"
+pointer="$KAORI_STATE_DIR/latest-native-checkpoint"
+path_hash="$(printf '%s' "$path" | sha256sum | cut -d ' ' -f1)"
+printf '%s\\n' "$path" > "$pointer"
+version=report-database-prepared-v2
+revision="$report_database_revision"
+recorded_binding="$binding"
+if [[ "$scenario" = old-version ]]; then version=legacy; fi
+if [[ "$scenario" = revision ]]; then printf -v revision '%032d' 2; fi
+if [[ "$scenario" = profile ]]; then recorded_binding="kaori-app-fixture $digest fixture/image@sha256:$digest $other"; fi
+printf '%s\\n' "$version $recorded_binding $cluster $revision $digest $digest $digest $path_hash $digest" > "$receipt"
+if [[ "$scenario" = receipt-line ]]; then printf '\\n' >> "$receipt"; fi
+if [[ "$scenario" = missing-pointer ]]; then rm -- "$pointer"; fi
+if [[ "$scenario" = pointer ]]; then printf '%s\\n' "$path-other" > "$pointer"; fi
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+require_qualified() { :; }
+private_checkpoint_file() { [[ -f "$1" && ! -L "$1" && -s "$1" ]] || fail 'private file absent'; }
+report_database_verify_stage() { :; }
+report_database_check_preparation_binding() { :; }
+verify_container_identity() { :; }
+report_database_checkpoint_binding() {
+  if [[ "$scenario" = checkpoint ]]; then echo "$other"; else echo "$digest"; fi
+}
+report_database_stopped_binding() {
+  if [[ "$scenario" = stopped ]]; then echo "$other"
+  elif [[ "$scenario" = failed-observation ]]; then return 1
+  else echo "$digest"; fi
+}
+check_report_database_prepared
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), str(tmp_path), case,
+    ], capture_output=True, text=True, check=False)
+    if case == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS' in result.stdout
+    else:
+        assert result.returncode != 0
+        assert 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS' not in result.stdout
+
+
+def test_database_transition_requires_recovered_candidate_and_keeps_pending_until_verified():
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    report = (SERVER / 'native-report-candidate.sh').read_text()
+    preflight = (SERVER / 'native-preflight.sh').read_text()
+    deploy = (SERVER / 'deploy.sh').read_text()
+    production = (ROOT / 'scripts/validate_production_env.py').read_text()
+    for action in ('--native-report-database-activate', '--native-report-database-rollback'):
+        assert action in deploy and action in lifecycle
+    assert lifecycle.index('flock -n 8') < lifecycle.index(
+        '--native-report-database-activate) transition_report_database_candidate',
+    )
+    transition = report.split('transition_report_database_candidate() {', 1)[1]
+    assert transition.index('require_report_database_recovery_lineage') < transition.index('record "$transaction"')
+    assert transition.index('check_report_database_prepared') < transition.index('record "$transaction"')
+    assert transition.index('verify-database-rollback-estate') < transition.index('capture_native_checkpoint')
+    assert transition.index('capture_native_checkpoint') < transition.index('record "$transaction"')
+    assert transition.index('record "$transaction"') < transition.index('invalidate_latest_checkpoint')
+    assert transition.index('initial candidate proof changed') < transition.index('report_database_switch_profile')
+    assert transition.index('report_database_switch_profile') < transition.index('invalidate-database-readiness')
+    assert transition.index('invalidate-database-readiness') < transition.index('--force-recreate --wait maintenance-worker')
+    assert transition.index('verify-database-transition-write') < transition.index('--force-recreate --wait web')
+    assert transition.index('verify_before_beat') < transition.index('--force-recreate beat')
+    assert transition.index('verify_all') < transition.index('record "$forward_receipt"')
+    assert transition.index('record "$committed"') < transition.index('rm -- "$transaction"')
+    assert 'No automatic replay or ENV-only rollback' in transition
+    assert 'pg_restore' not in transition and 'docker volume rm' not in transition
+    assert 'database S3 cutover not admitted for governed release' in preflight
+    assert 'report-database-profile-v1' in preflight
+    assert 'database-stage-verify' in preflight and 'cmp -s -- "$KAORI_APP_ENV_FILE"' in preflight
+    assert 'native_report_database_candidate: bool = False' in production
+    assert "if domain != 'REPORT' or not candidate_admitted:" in production
+    assert 'database Report candidate lifecycle limited' in lifecycle
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong-revision', 'wrong-proof', 'extra-output', 'command-failure'])
+def test_database_transition_cli_marker_requires_exact_binding(case):
+    revision, proof = 'a' * 32, 'b' * 64
+    output = f'REPORT_DATABASE_TRANSITION_WRITE=PASS revision={revision} proof={proof}'
+    if case == 'wrong-revision':
+        output = output.replace(revision, 'c' * 32)
+    elif case == 'wrong-proof':
+        output = output.replace(proof, 'c' * 64)
+    elif case == 'extra-output':
+        output += '\\nextra'
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+source "$1"
+report_database_revision="$2"
+proof="$3"
+fixture_output="$4"
+fixture_status="$5"
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+fake_cli() { printf '%b\\n' "$fixture_output"; return "$fixture_status"; }
+report_database_command_proof verify-database-transition-write TRANSITION_WRITE "$proof" fake_cli
+''', 'fixture', str(SERVER / 'native-report-candidate.sh'), revision, proof, output,
+        '1' if case == 'command-failure' else '0',
+    ], capture_output=True, text=True, check=False)
+    if case == 'valid':
+        assert result.returncode == 0
+        assert result.stdout.strip() == output
+    else:
+        assert result.returncode != 0
+        assert not result.stdout

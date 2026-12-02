@@ -79,7 +79,7 @@ def test_generate_report_uses_five_step_guided_wizard_with_final_review() -> Non
     assert 'aria-label="Request readiness"' in source
     assert source.index('data-report-request-summary="true"') < source.index('preview-eligibility-status')
     assert 'Create &amp; Queue Report' in source
-    assert 'grid gap-5 lg:grid-cols-3' in source
+    assert 'mt-5 space-y-4' in source
     assert 'What This Step Controls' in source
     assert 'Publication Readiness' in source
     assert 'Content Contract' in source
@@ -235,7 +235,7 @@ def test_generate_report_typography_and_summary_are_visually_hierarchical() -> N
     assert 'id="preview-report-type"' in source
     assert 'id="preview-cluster"' in source
     assert 'id="preview-output-format"' in source
-    assert 'grid gap-5 lg:grid-cols-3' in source
+    assert 'mt-5 space-y-4' in source
     assert 'Select a specific cluster to load namespace options.' not in source + runtime
     assert 'Cluster selection loads namespace options.' not in source + runtime
     assert 'id="namespace-select-help"' not in source
@@ -259,10 +259,13 @@ def test_scope_filters_are_symmetric_and_use_guidance_instead_of_inline_warning(
     assert "periodModeLabel.textContent = isInventoryReport ? 'Snapshot' : 'Time Range'" in runtime
     assert 'data-generate-scope-tip="true"' in source
     assert 'Scope Contract' in source
-    assert (
-        'Kubernetes reports use one cluster; Object Storage reports use one system; Artifact Registry reports use one Registry integration.'
-        in source
-    )
+    for copy in (
+        'One cluster; optionally narrow by namespace.',
+        'One registered storage system; no cluster or namespace scope.',
+        'One active registry; committed KAORI evidence only.',
+    ):
+        assert copy in source
+        assert copy in runtime
     assert 'All Namespaces' in runtime
     assert 'Select a cluster before queueing.' not in source + runtime
     assert 'id="cluster-guard"' not in source
@@ -326,10 +329,10 @@ def test_every_wizard_section_explains_its_operational_contract() -> None:
         assert guidance in source
 
     assert 'The report type is the authoritative contract.' in source
-    assert 'Asset identity is retained.' in source
+    assert 'Retained Asset Identity' in source
     assert 'Queueing creates a governed report request first.' in source
-    assert 'Only sections published for the selected report type can be submitted.' in source
-    assert 'Ready artifacts follow the Generated Report Data Lifecycle retention policy.' in source
+    assert 'Only published sections are accepted; revalidated before queueing.' in source
+    assert 'Ready artifacts follow retention policy.' in source
     assert 'description.textContent = section.description' in runtime
 
 
@@ -464,8 +467,8 @@ def test_generate_report_runtime_updates_lucide_svg_classes_safely() -> None:
     assert 'readinessOverallIcon.className =' not in runtime
     assert 'readinessSummaryIcon.className =' not in runtime
     assert 'previewEligibilityIcon.className =' not in runtime
-    assert "statusIcon.setAttribute(\n                    'class'," in runtime
-    assert "readinessSummaryIcon.setAttribute(\n                    'class'," in runtime
+    assert 'syncReadinessGlyph(statusIcon, isReady)' in runtime
+    assert 'syncReadinessGlyph(readinessSummaryIcon, isReady)' in runtime
 
 
 def test_wizard_footer_actions_compose_shared_button_variants_and_keep_js_visibility() -> None:
@@ -500,3 +503,116 @@ def test_wizard_footer_actions_compose_shared_button_variants_and_keep_js_visibi
     ):
         assert token in runtime
     assert 'min-h-9 items-center justify-center' not in footer
+
+
+def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_aligned() -> None:
+    from jinja2 import Environment
+
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    Environment().parse(source)
+
+    assert "table_label.count_text(wizard_steps|length, 'Step')" in source
+    assert source.count("info_tip.render('generate-report-wizard-guide'") == 1
+    assert 'sm:grid-cols-2 lg:grid-cols-5' in source
+    assert 'flex h-full min-h-14 w-full items-center' in source
+    assert 'flex h-full min-h-14 w-full items-center' in runtime
+    assert 'grid items-start gap-5 lg:grid-cols-3' not in source
+    assert 'self-start overflow-hidden rounded-xl border border-outline-subtle' not in source
+    assert source.count('min-w-0 bg-surface-card p-4 lg:col-span-4') == 3
+    assert 'Format reference only; the selected contract determines which formats are available.' in source
+    assert 'sm:grid-cols-2 xl:grid-cols-3' in runtime
+    assert "payload.selected_report_type.family == 'inventory' %}xl:grid-cols-3" in source
+    for classes in (
+        'flex min-w-0 items-start gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-4',
+        'focus-within:ring-1 focus-within:ring-kaori-primary/30',
+        'border-t border-outline-subtle pt-3 text-xs leading-5',
+    ):
+        assert classes in source
+        assert classes in runtime
+    summary = source.split('data-report-request-summary="true"', 1)[1].split(
+        'aria-label="Request readiness"', 1
+    )[0]
+    assert 'truncate' not in summary
+    for icon in ('file-text', 'crosshair', 'file-check-2', 'list-checks'):
+        assert f'context_icon_marker("{icon}")' in summary
+    assert '<span aria-hidden="true"> · </span>' in summary
+    assert 'role="status"' in source.split('id="readiness-summary"', 1)[1].split('</div>', 1)[0]
+
+
+def test_generate_review_guidance_and_readiness_glyphs_survive_runtime_updates() -> None:
+    from jinja2 import Environment
+
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    Environment().parse(source)
+
+    assert 'Derived from the selected report type.' in source
+    assert 'Asset and period boundaries.' in source
+    assert 'Asynchronous report lifecycle.' in source
+    for title in ('Save Request', 'Dispatch Generation', 'Track Lifecycle', 'Govern Retention'):
+        assert title in source
+    assert '<ul id="preview-included-sections"' in source
+    assert 'for section in payload.selected_section_options' in source
+    assert 'previewIncludedSections.replaceChildren(' in runtime
+    assert "document.createElement('li')" in runtime
+    assert 'name.textContent = label' in runtime
+    assert 'previewIncludedSections.textContent =' not in runtime
+    assert 'data-readiness-glyph="normal"' in source
+    assert 'data-readiness-glyph="warning"' in source
+    assert '<span id="preview-eligibility-icon"' in source
+    assert '<span id="readiness-summary-icon"' in source
+    assert source.count('<span data-readiness-status-icon') == 2
+    for marker in ('statusIcon', 'readinessSummaryIcon', 'previewEligibilityIcon'):
+        assert f'syncReadinessGlyph({marker}, isReady)' in runtime
+        assert f"{marker}.setAttribute('data-lucide'" not in runtime
+    assert "glyph.classList.toggle('hidden', glyph.dataset.readinessGlyph" in runtime
+
+
+def test_generate_composition_uses_full_width_contracts_and_review() -> None:
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    for step in (1, 2, 5):
+        panel = source.split(f'data-wizard-panel="{step}">', 1)[1].split(
+            '</section>', 1
+        )[0]
+        assert 'mt-5 space-y-4' in panel
+        assert 'self-start' not in panel
+        assert 'grid items-start gap-5 lg:grid-cols-3' not in panel
+    assert 'grid items-start gap-4 md:grid-cols-2' in source
+    assert 'lg:col-span-2' in source
+    assert 'md:col-span-3' in source
+    assert 'sm:grid-cols-2 xl:grid-cols-4' in source
+    assert 'Only published sections are accepted; revalidated before queueing.' in source
+    assert 'list-disc' not in source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
+    assert "table_label.metadata_label(section.label, icon='check', wrap=true)" in source
+    assert "item.className = 'min-w-0 max-w-full'" in runtime
+
+
+def test_generate_aligns_contract_inputs_and_wraps_read_only_section_checklist() -> None:
+    from jinja2 import Environment
+
+    source = read(TEMPLATE)
+    runtime = read(RUNTIME)
+    Environment().parse(source)
+    step = source.split('data-wizard-panel="1">', 1)[1].split('</section>', 1)[0]
+    label_row = 'flex min-h-6 items-center gap-2 text-sm font-semibold text-content-primary'
+    assert step.count(label_row) == 2
+    assert 'All Namespaces covers the cluster; options use committed inventory.' in source
+    checklist = source.split('id="preview-included-sections"', 1)[1].split('</ul>', 1)[0]
+    assert 'role="list"' in checklist
+    assert 'flex flex-wrap items-start gap-2' in checklist
+    assert 'grid-cols-' not in checklist
+    assert 'rounded-md border' not in checklist
+    assert "table_label.metadata_label(section.label, icon='check', wrap=true)" in checklist
+    assert '<template data-preview-section-label-template>' in source
+    assert "table_label.metadata_label('', icon='check', wrap=true)" in source
+    assert "documentRoot.querySelector('[data-preview-section-label-template]')" in runtime
+    assert 'previewSectionLabelTemplate.content.cloneNode(true)' in runtime
+    assert "content.querySelector('.kaori-semantic-label > span')" in runtime
+    assert 'if (selectedLabels.length && previewSectionLabelTemplate)' in runtime
+    assert 'name.textContent = label' in runtime
+    assert 'Track status in Generated Reports.' in source
+    assert 'Ready artifacts follow retention policy.' in source
+    assert 'No sections selected.' in checklist
+    assert 'No sections selected.' in runtime

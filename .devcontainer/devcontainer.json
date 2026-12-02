@@ -3,7 +3,8 @@
   "dockerComposeFile": [
     "../compose.yml",
     "compose.devcontainer.yml",
-    "../secrets/devcontainer/compose.host-overrides.yml"
+    "../secrets/devcontainer/compose.host-overrides.yml",
+    "../secrets/devcontainer/compose.runtime-overrides.yml"
   ],
   "service": "workspace",
   "runServices": [

@@ -24,7 +24,7 @@ The page-level selection authority is `../patterns/PAGE_ARCHETYPE_AND_NAVIGATION
 | Are there peer server-rendered routes that define the current capability workspace? | **Tab Style 1 — Integrated Workspace Tabs** |
 | Are there several closely related content states/sections inside one established route/page? | **Tab Style 4 — Content Tabs** |
 | Are these peer operational domains inside an explicit framed parent workspace? | **Tab Style 2 — Framed Workspace Tabs** |
-| Are these peer sections that define one workspace and attach through a simple divider? | **Tab Style 1 — Integrated Workspace Tabs** |
+| Are these peer sections that define one workspace and attach through a flat integrated navigation row? | **Tab Style 1 — Integrated Workspace Tabs** |
 | Are four measured-resource metric cards a selector for one ranked evidence view? | **Tab Style 5 — Resource Lens Tabs** |
 | Are technical detail categories selected in a vertical navigation rail beside a read-only comparison? | **Tab Style 6 — Vertical Technical Category Tabs** |
 | Does none of the above apply? | **No tabs**; prefer sections, routes, cards, or a detail surface |
@@ -40,13 +40,13 @@ Selection is semantic, not aesthetic. A fifth style is not created to change col
 | Component | `components/workspace_tabs.html` |
 | References | Kubernetes Operations Dashboard |
 | Content relationship | Peer sections within one workspace and one active scope |
-| Surface | Integrated divider; no separate card shell |
+| Surface | Flat header-aligned route navigation with a single soft Violet selected surface, no underline or extra badges; local workspace tabs retain their underline |
 | State | Stored in the URL and preserved through HTMX scope changes |
 | Layout | Horizontal tabs with narrow-screen overflow |
 
-Use Tab Style 1 for operational dashboards and other peer workspace domains where the tab bar is part of the workspace hierarchy. Under Sidebar v2.1, route-level level-3 peers inside one capability also use this style so navigation stays flat and attached rather than floating.
+Use Tab Style 1 for operational dashboards and other peer workspace domains where the tab bar is part of the workspace hierarchy. Under Sidebar v2.1, route-level level-3 peers inside one capability also use this style so navigation stays aligned with the workspace rather than floating.
 
-For server-rendered peer workspaces that need URL persistence, use `render_navigation()` as the canonical URL-backed workspace contract. Do not duplicate tab styling or introduce a second page-local state owner.
+For server-rendered peer workspaces that need URL persistence, use `render_navigation()` as the canonical URL-backed workspace contract. For page-owned client-side peers above the Hero, use `render(..., header=true)` with the same shared header band and visual tokens, retaining the existing Alpine controller. Do not duplicate tab styling or introduce a second page-local state owner.
 
 ## Tab Style 2 — Framed Workspace Tabs
 

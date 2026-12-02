@@ -91,3 +91,9 @@ until a matching inventory job commits the new source generation. Configuration 
 and inventory commits share the system-row lock to avoid cross-generation commits.
 Consumer binding creation, validation, update, and removal are performed from
 the Metrics Source or Alertmanager workspace; MinIO only inventories those bound sources.
+
+## Private HTTPS trust in Development
+
+MinIO Integration endpoint and TLS verification are stored in the existing connection, independently of Report/Archive S3 runtime settings. For an operator-approved private CA, place its public PEM bundle under ignored `secrets/trust/minio/ca.pem` and set `INTEGRATION_MINIO_CA_BUNDLE=/workspace/kaori/secrets/trust/minio/ca.pem` in the local `.env`. Recreate the application and workers using the existing DevContainer lifecycle so each receives the same setting. The explicit CA applies only to MinIO HTTPS connections with TLS verification enabled; the configured path must be absolute, readable and a valid CA bundle. Hostname verification remains enabled. Other providers and Report/Archive storage are unaffected. Do not commit CA files or credentials. Existing HTTP connections are not automatically rewritten.
+
+Edit the existing connection, set the verified HTTPS S3 API origin (not the Console URL), keep Verify TLS Certificate enabled, retain the existing secret if unchanged, Test Connection and Save. Run Full Validation, Runtime Refresh and Inventory Sync; preserve canonical asset identity. No TLS bypass or automatic migration. An explicitly configured CA is provider-wide; use a bundle containing all approved MinIO trust anchors where necessary.

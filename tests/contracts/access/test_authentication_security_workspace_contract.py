@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from jinja2 import Environment
+from jinja2 import Environment, FileSystemLoader
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -37,17 +37,17 @@ def test_authentication_security_does_not_mislabel_inactive_mfa_or_captcha() -> 
     Environment().parse(index)
 
     assert 'components/page_hero.html' in template
-    assert 'components/workspace_tabs.html' in template
-    assert 'workspace_tabs.render_navigation(' in template
-    assert 'workspace_tabs.render_query_tabs(' not in template
-    assert template.index('workspace_tabs.render_navigation(') < template.index('page_hero.shell_classes()')
-    assert template.count('workspace_tabs.render_navigation(') == 1
+    assert 'components/framed_workspace_tabs.html' in template
+    assert 'framed_tabs.render_navigation(' in template
+    assert 'workspace_tabs.render_navigation(' not in template
+    assert template.index('page_hero.shell_classes()') < template.index('framed_tabs.render_navigation(')
+    assert template.count('framed_tabs.render_navigation(') == 1
     assert 'data-authentication-security-submenu' in template
     assert 'hx-sync="this:replace"' in template
     assert "prefix='authentication-security'" in template
     assert "hx_target='#authentication-security-page'" in template
     assert "'submenu_tabs': submenu_tabs" in source('app/access/authentication_security/__init__.py')
-    assert 'None, href) for key, label, icon, href in tabs' in source('app/access/authentication_security/__init__.py')
+    assert 'href, tab_badges.get(key)) for key, label, icon, href in tabs' in source('app/access/authentication_security/__init__.py')
     assert "'Enforced' if bot_mode == 'always' else 'Not Enabled'" in template
     assert "'Configured' if bot_has_secret and bot_site_key and bot_hostname" in template
     assert 'Cloudflare Siteverify' in template
@@ -60,23 +60,23 @@ def test_authentication_security_does_not_mislabel_inactive_mfa_or_captcha() -> 
 
 def test_authentication_security_submenu_uses_shared_server_route_tabs() -> None:
     template = source('app/templates/access/authentication_security/partials/_page_content.html')
-    shared = source('app/templates/components/workspace_tabs.html')
+    shared = source('app/templates/components/framed_workspace_tabs.html')
     route = source('app/access/authentication_security/__init__.py')
     Environment().parse(template)
     assert 'data-authentication-security-submenu' in template
-    assert 'workspace_tabs.render_navigation(' in template
-    assert template.index('workspace_tabs.render_navigation(') < template.index('page_hero.shell_classes()')
-    assert 'workspace_tabs.render_query_tabs(' not in template
-    assert 'data-kaori-tab-variant="integrated-workspace-server"' in shared
+    assert 'framed_tabs.render_navigation(' in template
+    assert template.index('page_hero.shell_classes()') < template.index('framed_tabs.render_navigation(')
+    assert 'workspace_tabs.render_navigation(' not in template
+    assert 'data-kaori-tab-variant="framed-workspace-v2-server"' in shared
     assert 'aria-current="page"' in shared
     assert 'href="{{ tab_href }}"' in shared
-    assert 'hx-swap="outerHTML" hx-push-url="true"' in shared
+    assert 'hx-swap="{{ hx_swap }}" hx-push-url="{{ hx_push_url }}"' in shared
     assert "hx_target='#authentication-security-page'" in template
     assert 'hx-sync="this:replace"' in template
     assert "'submenu_tabs': submenu_tabs" in route
-    assert 'None, href) for key, label, icon, href in tabs' in route
+    assert 'href, tab_badges.get(key)) for key, label, icon, href in tabs' in route
     assert route.count("url_for('access.authentication_security.index', tab=key)") == 1
-    assert template.count('workspace_tabs.render_navigation(') == 1
+    assert template.count('framed_tabs.render_navigation(') == 1
 
 
 def test_authentication_security_workspace_does_not_wrap_its_standard_cards() -> None:
@@ -88,9 +88,10 @@ def test_authentication_security_workspace_does_not_wrap_its_standard_cards() ->
     assert 'aria-label="Authentication Security Workspace">' not in page
     assert 'class="space-y-4 p-5 lg:p-6"' not in page
     assert page.count('assurance.render(') == 5
-    assert page.index('page_hero.shell_classes()') < page.index('data-auth-security-workspace="flat"')
-    assert 'workspace_tabs.render_navigation(' in page
-    assert 'workspace_tabs.render_query_tabs(' not in page
+    assert page.index('page_hero.shell_classes()') < page.index('framed_tabs.render_navigation(')
+    assert page.index('framed_tabs.render_navigation(') < page.index('data-auth-security-workspace="flat"')
+    assert 'framed_tabs.render_navigation(' in page
+    assert 'workspace_tabs.render_navigation(' not in page
 
 
 def test_overview_governance_copy_stays_concise_without_truncation() -> None:
@@ -145,7 +146,7 @@ def test_overview_control_areas_and_operational_boundaries_share_one_section() -
     assert overview.count('Review Bot Protection') == 1
     assert overview.count('Review Session Security') == 1
     assert 'data-auth-security-workspace="flat"' in page
-    assert 'workspace_tabs.render_navigation(' in page
+    assert 'framed_tabs.render_navigation(' in page
     assert page.count('assurance.render(') == 5
 
 
@@ -169,3 +170,45 @@ def test_selected_tab_is_allowlisted_to_prevent_untrusted_template_selection() -
     assert "return requested if requested in supported else 'overview'" in routes
     for key in ('overview', 'mfa', 'bot', 'login-protection', 'sessions'):
         assert f"('{key}'," in routes
+
+
+def test_security_tab_indicators_use_same_committed_modes_as_page_context() -> None:
+    route = source('app/access/authentication_security/__init__.py')
+    assert 'tab_badges = security_tab_badges(mfa_mode, bot_mode, lockout_mode)' in route
+    assert "'mfa_policy_mode': mfa_mode" in route
+    assert "'bot_mode': bot_mode" in route
+    assert "'lockout_mode': lockout_mode" in route
+    assert 'tab_badges.get(key)' in route
+    assert 'security_summary = security_policy_summary(mfa_mode, bot_mode, lockout_mode)' in route
+    assert "'security_summary': security_summary" in route
+
+
+def test_framed_server_badges_match_integration_client_geometry_and_active_state() -> None:
+    environment = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    tabs = environment.get_template('components/framed_workspace_tabs.html').module
+    client = tabs.render([('mfa', 'Multi-Factor Authentication', 'shield-check', 'Optional')])
+    server = tabs.render_navigation(
+        [
+            ('mfa', 'Multi-Factor Authentication', 'shield-check', '/security?tab=mfa', 'Optional'),
+            ('bot', 'Bot Protection', 'bot', '/security?tab=bot', 'Disabled'),
+            ('overview', 'Overview', 'layout-dashboard', '/security?tab=overview'),
+        ],
+        'mfa',
+        prefix='authentication-security',
+        hx_target='#authentication-security-page',
+    )
+    geometry = 'kaori-semantic-label inline-flex min-h-6 items-center rounded-md border px-2 text-xs font-semibold whitespace-nowrap'
+    active = 'border-brand-outline bg-kaori-soft text-kaori-primary dark:text-kaori-accent'
+    inactive = 'border-outline-subtle bg-surface-card text-content-muted'
+    assert geometry in client
+    assert active in client and inactive in client
+    mfa = server.split('id="authentication-security-mfa-nav-badge"', 1)[1].split('</span>', 1)[0]
+    bot = server.split('id="authentication-security-bot-nav-badge"', 1)[1].split('</span>', 1)[0]
+    assert geometry in mfa and geometry in bot
+    assert active in mfa and inactive not in mfa
+    assert inactive in bot and active not in bot
+    assert 'authentication-security-overview-nav-badge' not in server
+    assert server.count('aria-current="page"') == 1
+    assert 'href="/security?tab=mfa"' in server
+    assert 'hx-target="#authentication-security-page"' in server
+    assert 'hx-push-url="true"' in server

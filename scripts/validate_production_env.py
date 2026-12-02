@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from urllib.parse import urlparse
 
@@ -29,6 +30,7 @@ def _contains_placeholder(value: str) -> bool:
     return any(fragment in lowered for fragment in PLACEHOLDER_FRAGMENTS)
 
 
+
 def _validate_int_range(
     errors: list[str],
     name: str,
@@ -48,9 +50,28 @@ def _validate_int_range(
             errors.append(f'{name} must be between {minimum} and {maximum}.')
 
 
-def main() -> int:
+def main(*, native_report_database_candidate: bool = False) -> int:
     errors: list[str] = []
     warnings: list[str] = []
+    # Keep existing non-secret validation; never export resolved material.
+    native_values: dict[str, str] = {}
+    if any(os.getenv(name, 'env') != 'env' for name in (
+        'SECRET_KEY_SOURCE', 'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+        'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'DATABASE_URL_SOURCE', 'REDIS_CONNECTION_SOURCE',
+    )):
+        try:
+            from app.security.native_server_startup import read_native_startup_material
+
+            native_values = read_native_startup_material(os.environ).values
+        except ValueError:
+            print('ERROR: Native production startup material is unqualified.', file=sys.stderr)
+            return 1
+
+    def material_value(name: str) -> str:
+        if name in native_values:
+            return native_values[name]
+        return _value(name)
+
 
     if _value('APP_ENV') != 'production':
         errors.append('APP_ENV must be production.')
@@ -63,13 +84,13 @@ def main() -> int:
     elif image.endswith(':latest') or ':' not in image.rsplit('/', 1)[-1]:
         warnings.append('Use an immutable version or commit-SHA image tag, not an untagged/latest image.')
 
-    secret_key = _value('SECRET_KEY')
+    secret_key = material_value('SECRET_KEY')
     if len(secret_key) < 32:
         errors.append('SECRET_KEY must contain at least 32 characters; 64+ is recommended.')
     elif _contains_placeholder(secret_key):
         errors.append('SECRET_KEY still contains a placeholder value.')
 
-    credential_key = _value('INTEGRATION_CREDENTIAL_KEY')
+    credential_key = material_value('INTEGRATION_CREDENTIAL_KEY')
     if len(credential_key) < 32:
         errors.append('INTEGRATION_CREDENTIAL_KEY must contain at least 32 characters.')
     elif _contains_placeholder(credential_key):
@@ -78,7 +99,7 @@ def main() -> int:
         errors.append('INTEGRATION_CREDENTIAL_KEY must be independent from SECRET_KEY.')
 
     previous_credential_keys = [
-        value.strip() for value in _value('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS').split(',') if value.strip()
+        value.strip() for value in material_value('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS').split(',') if value.strip()
     ]
     for index, previous_key in enumerate(previous_credential_keys, start=1):
         if len(previous_key) < 32:
@@ -112,7 +133,7 @@ def main() -> int:
             'RESOLVER_ENABLED_ACTIONS contains unsupported actions: ' + ', '.join(unknown_resolver_actions) + '.'
         )
     if resolver_actions:
-        resolver_key = _value('RESOLVER_TOKEN_SIGNING_KEY')
+        resolver_key = material_value('RESOLVER_TOKEN_SIGNING_KEY')
         if len(resolver_key) < 32:
             errors.append(
                 'RESOLVER_TOKEN_SIGNING_KEY must contain at least 32 characters when resolver actions are enabled.'
@@ -129,10 +150,12 @@ def main() -> int:
                 'RESOLVER_KUBERNETES_ALLOWED_NAMESPACES is required when Kubernetes resolver actions are enabled.'
             )
 
-    database_url = _value('DATABASE_URL')
+    database_url = material_value('DATABASE_URL')
     if not database_url:
         errors.append('DATABASE_URL is required.')
-    elif urlparse(database_url).scheme not in {'postgresql', 'postgres'}:
+    # Native admission already qualifies the exact PostgreSQL driver and role.
+    # Keep the legacy ENV scheme contract unchanged.
+    elif not native_values and urlparse(database_url).scheme not in {'postgresql', 'postgres'}:
         errors.append('DATABASE_URL must use a PostgreSQL URL.')
     elif _contains_placeholder(database_url):
         errors.append('DATABASE_URL still contains a placeholder value.')
@@ -159,18 +182,18 @@ def main() -> int:
         errors.append('AUTH_BREAK_GLASS_RECOVERY_ALLOWED must remain false in persistent production configuration.')
 
     if _is_true('RATELIMIT_ENABLED', True):
-        storage_uri = _value('RATELIMIT_STORAGE_URI')
+        storage_uri = material_value('RATELIMIT_STORAGE_URI')
         if not storage_uri:
             errors.append('RATELIMIT_STORAGE_URI is required when rate limiting is enabled.')
         elif storage_uri.startswith('memory://'):
             errors.append('RATELIMIT_STORAGE_URI must not use memory:// in production.')
 
-    redis_url = _value('REDIS_URL')
+    redis_url = material_value('REDIS_URL')
     if not redis_url:
         errors.append('REDIS_URL is required for production readiness and shared state.')
 
-    celery_broker_url = _value('CELERY_BROKER_URL')
-    celery_result_backend = _value('CELERY_RESULT_BACKEND')
+    celery_broker_url = material_value('CELERY_BROKER_URL')
+    celery_result_backend = material_value('CELERY_RESULT_BACKEND')
 
     for name, value in (
         ('CELERY_BROKER_URL', celery_broker_url),
@@ -268,6 +291,38 @@ def main() -> int:
     if resolver_actions and not _is_true('RESOLVER_MAINTENANCE_ENABLED', True):
         errors.append('RESOLVER_MAINTENANCE_ENABLED must remain enabled when resolver actions are enabled.')
 
+    # Ordinary production validation remains fenced. The explicit candidate
+    # command is selected only by the protected native lifecycle transaction.
+    candidate_admitted = (
+        native_report_database_candidate and bool(native_values)
+        and all(os.getenv(name, 'env') != 'env' for name in (
+            'SECRET_KEY_SOURCE', 'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+            'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'DATABASE_URL_SOURCE', 'REDIS_CONNECTION_SOURCE',
+        ))
+        and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
+                         _value('KAORI_SERVER_NATIVE_TARGET')) is not None
+        and _value('REPORT_S3_CREDENTIAL_SOURCE') == 'database'
+        and re.fullmatch(r'[a-f0-9]{32}', _value('REPORT_S3_DATABASE_REVISION')) is not None
+        and _value('REPORT_STORAGE_BACKEND') in {'local', 's3'}
+        and _value('ARCHIVE_STORAGE_BACKEND') == 'local'
+        and not _value('ARCHIVE_S3_BUCKET')
+        and not any(_value(name) for name in (
+            'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
+            'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
+            'KAORI_REPORT_NATIVE_ACTIVE', 'KAORI_ARCHIVE_NATIVE_ACTIVE',
+            'KAORI_REPORT_NATIVE_CANDIDATE', 'KAORI_ARCHIVE_NATIVE_CANDIDATE',
+            'REPORT_S3_CA_BUNDLE', 'ARCHIVE_S3_CA_BUNDLE', 'AWS_CA_BUNDLE',
+        ))
+    )
+    if native_report_database_candidate and not candidate_admitted:
+        errors.append('Native Report database candidate context is unqualified.')
+    for domain in ('REPORT', 'ARCHIVE'):
+        if _value(f'{domain}_S3_CREDENTIAL_SOURCE').lower() == 'database' or _value(
+            f'{domain}_S3_DATABASE_REVISION'
+        ):
+            if domain != 'REPORT' or not candidate_admitted:
+                errors.append(f'{domain} database S3 cutover is not admitted.')
+
     storage_backend = _value('REPORT_STORAGE_BACKEND').lower() or 'local'
     if storage_backend not in {'local', 's3'}:
         errors.append('REPORT_STORAGE_BACKEND must be local or s3.')
@@ -321,4 +376,8 @@ def main() -> int:
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--native-report-database-candidate']:
+        raise SystemExit(main(native_report_database_candidate=True))
+    if sys.argv[1:]:
+        raise SystemExit('Unsupported production validation action.')
     raise SystemExit(main())

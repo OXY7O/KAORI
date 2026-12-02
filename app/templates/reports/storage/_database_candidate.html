@@ -1,0 +1,37 @@
+{% import "components/operational_callout.html" as operational_callout %}
+{% set candidate_active_backend = 'unknown' if payload.configuration_authority == 'fenced' else payload.active_backend %}
+{% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
+{% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local', open_configuration='1') %}
+{% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1') %}
+{% set candidate_domain_label = 'Report Storage' %}
+{% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
+{% set candidate_title_id = 'report-database-candidate-title' %}
+{% set candidate_local_location = managed_local_root %}
+{% set candidate_local_active_location = payload.local.root_path if payload.active_backend == 'local' and payload.local else none %}
+{% set candidate_local_location_label = 'Managed Destination (Planned)' if candidate_local_active_location != managed_local_root else 'Managed Destination' %}
+{% set candidate_local_readiness = payload.storage_posture.status_label if payload.active_backend == 'local' else 'Local is not active; verification requires a separate transition.' %}
+{% set candidate_local_verify_href = url_for('reports.storage', workspace='integrity') %}
+{% set candidate_local_verify_label = 'Open Verification' %}
+{% set candidate_description = 'Configure an independent S3 destination and encrypted access credentials.' %}
+{% set candidate_save_url = url_for('reports.save_database_storage_candidate') %}
+{% set candidate_verify_url = url_for('reports.verify_database_storage_candidate') %}
+{% set candidate_bucket_placeholder = 'kaori-reports' %}
+{% set candidate_prefix_placeholder = 'reports' %}
+{% set candidate_approval_message = 'Verification requires an independently admitted destination and TLS trust. Existing deployment settings remain authoritative until migration is accepted.' %}
+{% set candidate_embedded = true %}
+{% include 'components/storage_candidate_form.html' %}
+
+{% if database_candidate is not none and database_candidate.initial_activation is defined %}
+    {% set posture = database_candidate.initial_activation %}
+    <div class="px-5 py-3 sm:px-6" data-storage-historical-review>
+    {% if posture.state == 'local_estate_only' %}
+        {{ operational_callout.render("Initial Activation Preflight", "No retained S3 or unclassified references. Local artifacts remain on Local storage. Activation and recovery approval are still required.", icon="shield-check", tone="info") }}
+    {% elif posture.state == 'historical_review_required' %}
+        {{ operational_callout.render("Historical Reference Review Required", posture.s3_reports ~ " retained S3 and " ~ posture.unclassified_reports ~ " unclassified references require destination or recovery evidence before activation.", icon="triangle-alert", tone="warning") }}
+    {% elif posture.state == 'transition_review_required' %}
+        {{ operational_callout.render("Storage Transition Review Required", "The active backend is not Local. Credential replacement or destination changes require separate admission.", icon="triangle-alert", tone="warning") }}
+    {% else %}
+        {{ operational_callout.render("Activation Preflight Unavailable", "Retained artifact counts are unavailable or inconsistent. Activation remains unqualified.", icon="triangle-alert", tone="warning") }}
+    {% endif %}
+    </div>
+{% endif %}

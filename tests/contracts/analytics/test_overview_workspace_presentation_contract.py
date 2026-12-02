@@ -13,12 +13,12 @@ def has_jinja_assignment(source: str, variable: str, value: str) -> bool:
     return re.search(pattern, source) is not None
 
 
-def test_kubernetes_overview_title_guides_cover_all_tabs_and_unavailable_states() -> None:
-    """#4736: title-owned Guides remain visible with and without worker snapshots."""
+def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states() -> None:
+    """#5845: title-owned Guides remain visible with and without worker snapshots."""
     from jinja2 import Environment, FileSystemLoader
 
     environment = Environment(loader=FileSystemLoader('app/templates'), autoescape=True)
-    panel_guides = {
+    panel_labels = {
         'partials/_resource_snapshot.html': 'usage',
         'partials/_capacity_snapshot.html': 'capacity',
         'partials/_workload_snapshot.html': 'workload',
@@ -29,36 +29,44 @@ def test_kubernetes_overview_title_guides_cover_all_tabs_and_unavailable_states(
         'partials/_actionable_recommendation_summary.html': 'actions',
         'partials/_recommendations.html': 'guidance',
     }
-    seen_ids = set()
-    for filename, key in panel_guides.items():
+    for filename, key in panel_labels.items():
         source = read(filename)
         environment.parse(source)
-        guide_id = f'kubernetes-analytics-overview-{key}-guide'
-        assert source.count(f"'{guide_id}'") == 1, filename
-        assert guide_id not in seen_ids, filename
-        seen_ids.add(guide_id)
+        assert 'components/table_label.html' in source
         assert 'components/info_tip.html' in source
-        assert "placement='right', variant='guide'" in source
         assert source.count('info_tip.render(') == 1
+        assert "variant='guide'" in source
+        assert f'kubernetes-analytics-overview-{key}-guide' in source
         assert 'overview_surface.snapshot_header_classes()' in source
         if 'overview_surface.metric_grid_classes(' in source:
             assert source.index('{{ overview_' + key + '_guide }}') < source.index(
                 'overview_surface.metric_grid_classes('
             )
+        accessory = '{{ overview_' + key + '_guide }}'
+        accessory_index = source.index(accessory)
+        title_group = source[source.rindex('</h2>', 0, accessory_index) : accessory_index]
+        result_macro = 'metadata_label' if key in {'consumers', 'guidance'} else 'status_label'
+        assert 'table_label.' + result_macro + '(' in title_group, filename
+        assert source[accessory_index : source.index('</div>', accessory_index)].strip() == accessory
         if key not in {'actions', 'guidance'}:
-            assert 'title_accessory=overview_' + key + '_guide' in source
+            assert (
+                "title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ "
+                + 'overview_' + key + '_guide'
+            ) in source
 
     controls = read('partials/_health_summary.html')
     overview = read('index.html')
     environment.parse(controls)
     environment.parse(overview)
     assert 'title_accessory=analytics_controls_guide' in controls
-    assert "'kubernetes-analytics-overview-controls-guide'" in controls
-    assert "'kubernetes-analytics-overview-health-guide'" in controls
-    assert "'kubernetes-analytics-overview-workspace-guide'" in overview
-    assert overview.count('info_tip.render(') == 1
-    assert "variant='guide'" in overview
-    assert controls.count("variant='guide'") == 2
+    assert "info_tip.render('kubernetes-analytics-overview-controls-guide'" in controls
+    assert "table_label.metadata_label('Evidence Readiness', size='compact')" not in controls
+    assert "table_label.metadata_label(health_signals|length ~ ' Health Signals', size='compact')" in controls
+    assert "table_label.metadata_label(overview_tabs|length ~ ' Views', size='compact')" in overview
+    assert 'kubernetes-analytics-overview-workspace-guide' not in overview
+    assert 'kubernetes-analytics-overview-health-guide' not in controls
+    assert "variant='guide'" not in overview
+    assert "variant='guide'" in controls
     assert 'Overview' in overview and 'data-analytics-tabset' in overview
     assert 'hx-get="{{ url_for(' in overview
     assert 'Review headroom, forecasts, and alerts before scheduling remediation.' in controls
@@ -149,7 +157,7 @@ def test_overview_major_sections_reuse_shared_intro_outside_cards() -> None:
     assert "'Operational Health Review'" in health
     assert 'evidence coverage, and priority risks' in health
     assert health.count('Operational Health Summary</h2>') == 1
-    assert '6 Health Signals' in health
+    assert "health_signals|length ~ ' Health Signals'" in health
 
     assert overview.index('id="overview-health-summary"') < overview.index('section_intro.render(')
     assert overview.index('section_intro.render(') < overview.index('id="analytics-overview-workspace"')
@@ -169,7 +177,7 @@ def test_operational_health_summary_has_separate_vertical_rhythm() -> None:
     assert 'shared_readiness.frame(' in source
     assert 'class="space-y-6"' in source
     assert 'Operational Health Summary' in source
-    assert '6 Health Signals' in source
+    assert "health_signals|length ~ ' Health Signals'" in source
     assert 'grid gap-px bg-outline-subtle sm:grid-cols-2 lg:grid-cols-3' in source
     assert 'Operational Reading' in source
     assert 'Recommended Review Path' in source

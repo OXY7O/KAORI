@@ -22,6 +22,7 @@ def test_authentication_templates_compile_with_shared_layout() -> None:
 
     for template_name in (
         'layouts/auth.html',
+        'settings/account/initial_password.html',
         'access/authentication/index.html',
         'access/authentication/setup_required.html',
         'access/authentication/partials/_brand_panel.html',

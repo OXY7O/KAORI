@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Index
+from sqlalchemy import CheckConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.extensions.db import db
+from app.security.credentials import EncryptedText
 
 
 def utc_now() -> datetime:
@@ -133,6 +134,8 @@ class Report(db.Model):
         db.String(500),
         nullable=True,
     )
+
+    storage_binding: Mapped[dict[str, Any] | None] = mapped_column(db.JSON(none_as_null=True), nullable=True)
 
     file_size_bytes: Mapped[int | None] = mapped_column(
         nullable=True,
@@ -638,3 +641,42 @@ class ReportScheduleRun(db.Model):
             'delivery_result': self.delivery_result,
             'schedule_snapshot': self.schedule_snapshot,
         }
+
+
+class ReportStorageCandidate(db.Model):
+    """Immutable encrypted Report S3 generation; selected explicitly by revision."""
+
+    __tablename__ = 'report_storage_candidates'
+    __table_args__ = (db.UniqueConstraint('revision', name='uq_report_storage_candidate_revision'),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[str] = mapped_column(db.String(32), nullable=False)
+    approved_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
+    approved_ca_bundle: Mapped[bytes | None] = mapped_column(db.LargeBinary, nullable=True, deferred=True)
+    verified_target_digest: Mapped[str | None] = mapped_column(db.String(64), nullable=True)
+    endpoint_url: Mapped[str] = mapped_column(db.String(500), nullable=False)
+    bucket: Mapped[str] = mapped_column(db.String(255), nullable=False)
+    region: Mapped[str] = mapped_column(db.String(80), nullable=False)
+    prefix: Mapped[str] = mapped_column(db.String(500), nullable=False)
+    force_path_style: Mapped[bool] = mapped_column(db.Boolean, nullable=False)
+    access_key_id: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
+    secret_access_key: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
+    updated_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ReportDomainPolicy(db.Model):
+    """Committed operator-owned defaults for newly created report workloads."""
+
+    __tablename__ = 'report_domain_policy'
+    __table_args__ = (
+        CheckConstraint('id = 1', name='ck_report_domain_policy_singleton'),
+        CheckConstraint('revision > 0', name='ck_report_domain_policy_revision'),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(db.Integer, nullable=False)
+    schedule_timezone: Mapped[str] = mapped_column(db.String(128), nullable=False)
+    pdf_classification: Mapped[str] = mapped_column(db.String(64), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        db.DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now,
+    )

@@ -1,0 +1,61 @@
+# Only the admitted native Report profile selects this overlay. Shared app.env
+# carries non-secret settings; private reader files go only to authorized consumers.
+x-report-env: &report-env
+  KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+  KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+  KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+  INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+  INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/report-openbao/ca.crt
+  KAORI_REPORT_NATIVE_CANDIDATE: "false"
+
+x-report-authority: &report-authority
+  type: bind
+  source: ${KAORI_REPORT_ACTIVE_DIR:?Supply admitted Report authority}
+  target: /run/kaori/report-active
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-report-ca: &report-ca
+  type: bind
+  source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved provider CA}
+  target: /run/kaori/report-openbao/ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-reader: &reader
+  type: bind
+  target: /run/kaori/report-openbao/secret-id
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  web:
+    environment:
+      <<: *report-env
+      KAORI_REPORT_NATIVE_CONSUMER: web
+    volumes:
+      - *report-authority
+      - *report-ca
+      - <<: *reader
+        source: ${KAORI_REPORT_ACTIVE_READER_DIR:?Supply admitted reader directory}/web.secret-id
+  maintenance-worker:
+    environment:
+      <<: *report-env
+      KAORI_REPORT_NATIVE_CONSUMER: maintenance-worker
+    volumes:
+      - *report-authority
+      - *report-ca
+      - <<: *reader
+        source: ${KAORI_REPORT_ACTIVE_READER_DIR:?Supply admitted reader directory}/maintenance-worker.secret-id
+  reports-worker:
+    environment:
+      <<: *report-env
+      KAORI_REPORT_NATIVE_CONSUMER: reports-worker
+    volumes:
+      - *report-authority
+      - *report-ca
+      - <<: *reader
+        source: ${KAORI_REPORT_ACTIVE_READER_DIR:?Supply admitted reader directory}/reports-worker.secret-id

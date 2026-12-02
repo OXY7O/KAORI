@@ -23,9 +23,10 @@ domains:
       - jobs.execution_failed
   secrets_pki:
     label: Secrets & PKI
-    hint: Explicitly approved scoped firing only
+    hint: Explicitly approved scoped firing and runtime expiry warnings
     allowed_events:
       - alert_ops.firing
+      - secrets_pki.runtime_expiry_warning
   registry:
     label: Registry Alerts
     hint: Governed AlertCases only
@@ -35,6 +36,9 @@ domains:
       - alert_ops.resolved
 
 events:
+  secrets_pki.runtime_expiry_warning:
+    label: Secrets & PKI · Runtime Credential Expiry
+    severity_scoped: true
   alert_intelligence.active_alert:
     label: Alert Intelligence · Active Alert
     severity_scoped: true

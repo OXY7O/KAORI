@@ -76,6 +76,7 @@ The former standalone `/settings/time-locale` and `/settings/system-info` pages 
 - `VERSION` is the source-controlled current product version line used by README/development defaults; it is not runtime evidence for a specific RC.
 - `APP_VERSION` is the canonical deployed application version and is injected from the governed release identity; prereleases therefore retain the exact `-rc.N` suffix.
 - `APP_BUILD_SHA` and `APP_BUILD_DATE` are optional immutable build metadata.
+- `APP_ENV` is displayed as runtime mode, not the configured deployment environment. Development, Staging and Production are deployment environments; staging can use production runtime settings. Do not infer deployment target or acceptance from this label.
 - `CHANGELOG.md` is the canonical operator-facing release-history source; System Information remains a safe runtime summary rather than a duplicate changelog.
 - `docs/releases/KAORI_2_3_0.md` is an immutable historical release record and does not define the current product version line.
 - Follow `docs/deployment/RELEASE_GOVERNANCE.md` for version bumps, tags, immutable image identity, and release approval.

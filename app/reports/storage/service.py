@@ -10,12 +10,17 @@ from uuid import uuid4
 from flask import current_app, g
 from sqlalchemy import func, select
 
+from app.artifact_storage.artifact_binding import open_bound_reader
 from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
+from app.artifact_storage.runtime_lock import (
+    runtime_selection, runtime_status_selection, storage_operation, storage_runtime_lock,
+)
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.storage import verification as storage_check
 from app.reports.storage.health import (
     build_local_storage_health,
+    build_report_storage_configuration,
     build_s3_storage_health,
     build_storage_artifact_summary,
     build_storage_retention_policy,
@@ -29,6 +34,7 @@ from app.reports.storage.state import (
     get_shared_report_storage_status,
     get_storage_config_fingerprint,
     publish_shared_report_storage_status,
+    require_published_report_storage_status,
 )
 
 SUPPORTED_REPORT_STORAGE_BACKENDS = {
@@ -249,6 +255,8 @@ def _get_process_cached_storage_status(backend_name: str) -> dict[str, Any] | No
         if expires_at <= monotonic():
             _PROCESS_STORAGE_STATUS_CACHE.pop(cache_key, None)
             return None
+        if status.get('config_fingerprint') != cache_key[-1]:
+            return None
         return dict(status)
 
 
@@ -257,6 +265,8 @@ def _set_process_cached_storage_status(backend_name: str, status: dict[str, Any]
     if ttl_seconds <= 0:
         return
     cache_key = _get_process_storage_status_cache_key(backend_name)
+    if status.get('config_fingerprint') != cache_key[-1]:
+        return
     with _PROCESS_STORAGE_STATUS_CACHE_LOCK:
         _PROCESS_STORAGE_STATUS_CACHE[cache_key] = (monotonic() + ttl_seconds, dict(status))
 
@@ -296,8 +306,16 @@ def _cache_storage_status(
     status: dict[str, Any],
     *,
     source: str = 'direct',
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    published = publish_shared_report_storage_status(status, source=source)
+    if expected_fingerprint is None:
+        published = publish_shared_report_storage_status(status, source=source)
+    else:
+        published = publish_shared_report_storage_status(
+            status, source=source, expected_fingerprint=expected_fingerprint,
+        )
+        if published.get('config_fingerprint') != expected_fingerprint:
+            return published
     _get_storage_status_cache()[backend_name] = published
     _set_process_cached_storage_status(backend_name, published)
     return published
@@ -308,6 +326,7 @@ def get_report_storage_backend_status(
     *,
     force: bool = False,
     source: str = 'direct',
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Return a sanitized, request-cached readiness state for one backend.
 
@@ -316,9 +335,21 @@ def get_report_storage_backend_status(
     report pages so they all degrade in the same way.
     """
 
+    selection = runtime_status_selection('report')
     normalized_backend = str(backend_name or get_configured_storage_backend_name()).lower().strip()
+    if selection is not None and selection.source != 'legacy':
+        from app.artifact_storage.active_readiness import committed_report_status
+
+        return committed_report_status(selection, normalized_backend, expected_fingerprint=expected_fingerprint)
+    fingerprint = get_storage_config_fingerprint(normalized_backend)
+    if expected_fingerprint is not None and fingerprint != expected_fingerprint:
+        raise RuntimeError('Storage readiness profile changed.')
+
+    def cache_status(backend: str, status: dict[str, Any], *, source: str) -> dict[str, Any]:
+        return _cache_storage_status(backend, status, source=source, expected_fingerprint=fingerprint)
+
     if normalized_backend not in SUPPORTED_REPORT_STORAGE_BACKENDS:
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': normalized_backend or 'unknown',
@@ -339,17 +370,43 @@ def get_report_storage_backend_status(
             source=source,
         )
 
+    if normalized_backend == 's3':
+        from app.artifact_storage.database_cutover import database_configuration_ready
+        from app.artifact_storage.service import storage_credential_source
+
+        selected_source = storage_credential_source('report')
+        # Cached success cannot override mismatched source, revision or trust.
+        if selected_source == 'unsupported' or (
+            selected_source == 'database' and not database_configuration_ready('report')
+        ):
+            return cache_status(normalized_backend, {
+                'backend': 's3', 'label': 'S3-compatible storage', 'configured': False,
+                'reachable': False, 'available': False, 'read_available': False, 'write_available': False,
+                'state': 'misconfigured', 'status': 'Needs Review', 'tone': 'amber', 'icon': 'cloud-off',
+                'title': 'Storage Credential Source Is Unqualified',
+                'description': 'Review the selected revision and approved storage destination.',
+                'action_label': 'Review Storage',
+            }, source=source)
+
     cache = _get_storage_status_cache()
-    if not force and normalized_backend in cache:
-        return cache[normalized_backend]
+
+    def matches_current(status: dict[str, Any] | None) -> bool:
+        return bool(
+            status is not None and status.get('config_fingerprint') == fingerprint
+            and get_storage_config_fingerprint(normalized_backend) == fingerprint
+        )
+
     if not force:
+        cached = cache.get(normalized_backend)
+        if cached is not None and matches_current(cached):
+            return cached
         shared_status = get_shared_report_storage_status(normalized_backend)
-        if shared_status is not None:
+        if shared_status is not None and matches_current(shared_status):
             cache[normalized_backend] = shared_status
             _set_process_cached_storage_status(normalized_backend, shared_status)
             return shared_status
         process_cached = _get_process_cached_storage_status(normalized_backend)
-        if process_cached is not None:
+        if process_cached is not None and matches_current(process_cached):
             cache[normalized_backend] = process_cached
             return process_cached
 
@@ -359,7 +416,7 @@ def get_report_storage_backend_status(
         readable = bool(health.get('root_exists', False))
         writable = bool(health.get('root_writable', False))
         available = readable and writable
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 'local',
@@ -387,7 +444,7 @@ def get_report_storage_backend_status(
     health = build_s3_storage_health()
     configured = bool(health.get('configuration_complete', False))
     if not configured:
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 's3',
@@ -411,6 +468,8 @@ def get_report_storage_backend_status(
         )
 
     if fallback := storage_check.request_readiness_fallback(normalized_backend, previous_shared_status, force=force):
+        if get_storage_config_fingerprint(normalized_backend) != fingerprint:
+            return cache_status(normalized_backend, fallback, source=source)
         return fallback
     try:
         backend = build_report_storage_backend('s3')
@@ -422,7 +481,7 @@ def get_report_storage_backend_status(
             'S3-compatible report storage is configured but unreachable.',
             exc_info=True,
         )
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 's3',
@@ -450,7 +509,7 @@ def get_report_storage_backend_status(
         and previous_shared_status is not None
         and bool(previous_shared_status.get('write_verification_required', False))
     ):
-        return _cache_storage_status(
+        return cache_status(
             normalized_backend,
             {
                 'backend': 's3',
@@ -475,7 +534,7 @@ def get_report_storage_backend_status(
             source=source,
         )
 
-    return _cache_storage_status(
+    return cache_status(
         normalized_backend,
         {
             'backend': 's3',
@@ -502,6 +561,7 @@ def refresh_report_storage_readiness(
     backend_name: str | None = None,
     *,
     source: str = 'periodic',
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Run a fresh lightweight probe and publish one shared readiness snapshot."""
 
@@ -511,6 +571,7 @@ def refresh_report_storage_readiness(
         normalized_backend,
         force=True,
         source=source,
+        **({'expected_fingerprint': expected_fingerprint} if expected_fingerprint is not None else {}),
     )
 
 
@@ -518,6 +579,7 @@ def mark_report_storage_backend_unavailable(
     backend_name: str,
     *,
     source: str = 'operation_failure',
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Publish a sanitized unavailable state after an artifact operation fails."""
 
@@ -548,6 +610,7 @@ def mark_report_storage_backend_unavailable(
             'action_label': 'Retry Connection',
         },
         source=source,
+        expected_fingerprint=expected_fingerprint,
     )
 
 
@@ -574,6 +637,12 @@ def probe_report_artifact(stored_path: str | None) -> dict[str, Any]:
             'state': 'invalid',
         }
 
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source != 'legacy':
+        return {
+            'exists': False, 'reachable': False, 'backend': backend_name,
+            'backend_label': _format_storage_backend_label(backend_name), 'state': 'unavailable',
+        }
     backend_status = get_report_storage_backend_status(backend_name)
     if not bool(backend_status.get('reachable', False)):
         return {
@@ -611,7 +680,58 @@ def probe_report_artifact(stored_path: str | None) -> dict[str, Any]:
     }
 
 
+def probe_report_record(report: Report) -> dict[str, Any]:
+    """A bound record must never be probed against the legacy active target."""
+    if report.storage_binding is None:
+        return probe_report_artifact(report.file_path)
+    backend_name = 'invalid'
+    try:
+        backend_name, key = parse_report_storage_uri(report.file_path or '')
+        if report.file_path != f'{backend_name}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
+        with storage_runtime_lock('report'), open_bound_reader(
+            'report', backend_name, report.storage_binding, object_keys=[key],
+            cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
+        ) as reader:
+            exists = reader.exists(key)
+        return {
+            'exists': exists, 'reachable': True, 'backend': backend_name,
+            'backend_label': _format_storage_backend_label(backend_name),
+            'state': 'available' if exists else 'missing',
+        }
+    except Exception:
+        # A historical revision failure must not invalidate active readiness.
+        return {
+            'exists': False, 'reachable': False, 'backend': backend_name,
+            'backend_label': _format_storage_backend_label(backend_name),
+            'state': 'unavailable',
+        }
+
+
+def build_report_record_download_path(report: Report) -> Path:
+    """Resolve a bound report by record identity, not merely its storage URI."""
+    with storage_runtime_lock('report'):
+        if report.storage_binding is None:
+            return build_report_download_path(report.file_path or '')
+        backend_name, key = parse_report_storage_uri(report.file_path or '')
+        if report.file_path != f'{backend_name}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
+        with open_bound_reader(
+            'report', backend_name, report.storage_binding, object_keys=[key],
+            cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
+        ) as reader:
+            if report.file_size_bytes is None or reader.stat(key).size_bytes != report.file_size_bytes:
+                raise ReportStorageUnavailable('Historical report size differs from registry evidence.')
+            path = reader.build_download_path(key)
+            if not path.is_file() or path.stat().st_size != report.file_size_bytes:
+                raise ReportStorageUnavailable('Historical report download differs from registry evidence.')
+            return path
+
+
 def get_configured_storage_backend_name() -> str:
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source != 'legacy':
+        return selection.backend or 'fenced'
     backend_name = (
         str(
             current_app.config.get(
@@ -656,6 +776,9 @@ def get_report_storage_backend_for_uri(
 def build_report_storage_backend(
     backend_name: str,
 ) -> ArtifactStorageBackend:
+    from app.artifact_storage.runtime_lock import require_legacy_adapter_allowed
+
+    require_legacy_adapter_allowed('report')
     normalized_backend = backend_name.lower().strip()
 
     if normalized_backend == 'local':
@@ -669,12 +792,15 @@ def build_report_storage_backend(
     )
 
 
+@storage_operation('report')
 def save_report_file(
     source_path: Path,
     object_key: str,
     *,
     content_type: str = 'application/pdf',
 ) -> StoredArtifact:
+    if runtime_selection('report').source != 'legacy':
+        raise ReportStorageUnavailable('Committed report writes require the registry binding writer.')
     backend_name = get_configured_storage_backend_name()
     backend = get_active_report_storage_backend()
     try:
@@ -753,6 +879,7 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
     backend_status = get_report_storage_backend_status(backend_name)
     artifact_summary = build_storage_artifact_summary()
     retention_policy = build_storage_retention_policy()
+    configuration = build_report_storage_configuration(backend_name)
     readiness_monitor = {
         'enabled': bool(current_app.config.get('REPORT_STORAGE_HEALTH_MONITOR_ENABLED', True)),
         'interval_minutes': int(current_app.config.get('REPORT_STORAGE_HEALTH_INTERVAL_MINUTES', 1) or 1),
@@ -786,11 +913,9 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
         'integrity_actions_enabled': bool(backend_status.get('read_available', False)),
         'readiness_monitor': readiness_monitor,
         'storage_posture': storage_posture,
-        'local': build_local_storage_health(include_artifact_inventory=False) if backend_name == 'local' else None,
-        's3': build_s3_storage_health() if backend_name == 's3' else None,
+        **configuration,
         'artifact_summary': artifact_summary,
         'retention_policy': retention_policy,
-        'configuration_source': 'Environment / config.py',
         'is_mutable_from_ui': False,
         'object_key_format': (
             'reports/<domain>/<source_kind>/YYYY/MM/<asset_slug>/<report_type_slug>/'
@@ -811,18 +936,80 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
     }
 
 
-def verify_active_report_storage() -> dict[str, Any]:
+@storage_operation('report')
+def verify_active_report_storage(*, publish_readiness: bool = True) -> dict[str, Any]:
     """Worker-owned write, confirm and delete probe with a unique object key."""
+    from app.artifact_storage.service import storage_credential_source
+
+    if runtime_selection('report').source == 'committed':
+        from app.artifact_storage.active_readiness import verify_committed_report_readiness
+
+        return verify_committed_report_readiness(publish_readiness=publish_readiness)
+    if publish_readiness and storage_credential_source('report') == 'database':
+        return verify_database_active_readiness()
     backend = get_active_report_storage_backend()
     backend_name = get_configured_storage_backend_name()
-    test_key = f'reports/storage-verification/{uuid4().hex}.txt'
+    return verify_report_storage_backend(backend, backend_name, publish_readiness=publish_readiness)
+
+
+@storage_operation('report')
+def verify_database_active_readiness() -> dict[str, Any]:
+    """Strong active-write verification, including actual shared readiness readback."""
+    from app.artifact_storage.database_cutover import database_configuration_ready
+    from app.artifact_storage.service import storage_credential_source
+
+    backend_name = get_configured_storage_backend_name()
+    fingerprint = get_storage_config_fingerprint(backend_name)
+
+    def require_current() -> None:
+        if (
+            storage_credential_source('report') != 'database'
+            or get_configured_storage_backend_name() != backend_name
+            or get_storage_config_fingerprint(backend_name) != fingerprint
+            or not database_configuration_ready('report')
+        ):
+            raise RuntimeError('Database storage verification profile changed or is unqualified.')
+
+    require_current()
+    try:
+        result = verify_report_storage_backend(
+            get_active_report_storage_backend(), backend_name, require_readback=True,
+        )
+        if not result.get('verified') or result.get('readback_verified') is not True:
+            raise RuntimeError('Database storage readback is unqualified.')
+        require_current()
+        readiness = refresh_report_storage_readiness(
+            backend_name, source='manual_verification', expected_fingerprint=fingerprint,
+        )
+        require_current()
+        require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
+        return {**result, 'readiness': readiness}
+    except Exception:
+        # Do not publish a failure under a different profile.
+        if get_storage_config_fingerprint(backend_name) == fingerprint:
+            mark_report_storage_backend_unavailable(
+                backend_name, source='manual_verification_failure', expected_fingerprint=fingerprint,
+            )
+        raise
+
+
+def verify_report_storage_backend(
+    backend: ArtifactStorageBackend, backend_name: str, *, publish_readiness: bool = False,
+    require_readback: bool = False,
+) -> dict[str, Any]:
+    """Reuse strong verification for isolated candidates without publishing active readiness."""
+    if require_readback and (backend_name not in {'local', 's3'} or publish_readiness):
+        raise ValueError('Readback qualification requires isolated verification.')
+    nonce = uuid4().hex
+    test_key = f'reports/storage-verification/{nonce}.txt'
 
     with NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.txt', delete=False) as temp_file:
-        temp_file.write('kaori report storage verification\n')
+        temp_file.write(f'kaori report storage verification {nonce}\n' if require_readback else 'kaori report storage verification\n')
         temp_path = Path(temp_file.name)
 
     stored_file: StoredArtifact | None = None
     cleanup_confirmed = False
+    readback_verified = False
     try:
         if backend_name == 's3' and hasattr(backend, 'test_connection'):
             backend.test_connection()  # type: ignore[attr-defined]
@@ -830,17 +1017,29 @@ def verify_active_report_storage() -> dict[str, Any]:
         stored_file = backend.save_file(source_path=temp_path, object_key=test_key)
         try:
             exists = bool(backend.exists(stored_file.object_key))
+            if exists and require_readback:
+                downloaded_path = backend.build_download_path(stored_file.object_key)
+                try:
+                    expected = temp_path.read_bytes()
+                    with downloaded_path.open('rb') as downloaded:
+                        readback_verified = downloaded.read(len(expected) + 1) == expected
+                finally:
+                    # Local download resolves the original artifact; only S3 has a download cache.
+                    if backend_name == 's3':
+                        downloaded_path.unlink(missing_ok=True)
         finally:
             # Cleanup must run even when the existence probe fails.
             backend.delete(stored_file.object_key)
             cleanup_confirmed = not bool(backend.exists(stored_file.object_key))
 
-        verified = exists and cleanup_confirmed
-        readiness = (
-            refresh_report_storage_readiness(backend_name, source='manual_verification')
-            if verified
-            else mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
-        )
+        verified = exists and cleanup_confirmed and (not require_readback or readback_verified)
+        readiness = None
+        if publish_readiness:
+            readiness = (
+                refresh_report_storage_readiness(backend_name, source='manual_verification')
+                if verified
+                else mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
+            )
         return {
             'backend': backend_name,
             'uri': stored_file.uri,
@@ -849,20 +1048,23 @@ def verify_active_report_storage() -> dict[str, Any]:
             'exists_after_upload': exists,
             'cleanup_confirmed': cleanup_confirmed,
             'verified': verified,
+            **({'readback_verified': readback_verified} if require_readback else {}),
             'readiness': readiness,
         }
     except Exception:
-        mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
+        if publish_readiness:
+            mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
         raise
     finally:
         if stored_file is not None and not cleanup_confirmed:
             try:
                 backend.delete(stored_file.object_key)
             except Exception:
-                current_app.logger.warning('Report verification temporary object cleanup retry failed.', exc_info=True)
+                current_app.logger.warning('Report verification temporary object cleanup retry failed.', exc_info=publish_readiness)
         temp_path.unlink(missing_ok=True)
 
 
+@storage_operation('report')
 def scan_report_storage_integrity(
     max_items: int = 500,
 ) -> dict[str, Any]:
@@ -917,9 +1119,13 @@ def scan_report_storage_integrity(
         )
 
         try:
-            exists = report_file_exists(
-                stored_path,
-            )
+            if report.storage_binding is None:
+                exists = report_file_exists(stored_path)
+            else:
+                probe = probe_report_record(report)
+                if not probe['reachable']:
+                    raise ReportStorageUnavailable('Historical report storage is unavailable.')
+                exists = bool(probe['exists'])
         except Exception:
             error_count += 1
 

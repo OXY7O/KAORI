@@ -17,7 +17,13 @@ def test_access_overview_metric_labels_are_readable_without_hover_only_titles() 
     template = (ROOT / 'app/templates/access/overview/index.html').read_text(encoding='utf-8')
     assert 'grid-cols-1 divide-y' in template
     assert 'sm:grid-cols-3 sm:divide-x sm:divide-y-0' in template
-    assert '<span class="min-w-0 break-words">{{ label }}</span>' in template
+    assert '<span class="min-w-0 break-words" aria-hidden="true">{{ label }}</span>' in template
     assert '<span class="truncate" title="{{ label }}">{{ label }}</span>' not in template
-    assert 'md:min-h-[20rem]' in template
-    assert 'flex min-w-0 flex-col px-3 py-3 sm:py-4' in template
+    assert 'md:min-h-[20rem]' not in template
+    assert 'md:row-span-5 md:grid md:grid-rows-subgrid md:gap-y-0' in template
+    assert 'flex-1 px-4 pt-2' not in template
+    assert 'md:mt-0' in template
+    assert 'whitespace-nowrap' not in template
+    assert 'line-clamp' not in template
+    assert '[overflow-wrap:anywhere]' in template
+    assert 'flex min-w-0 flex-col px-3 py-2.5' in template

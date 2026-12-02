@@ -11,6 +11,8 @@ The files and Docker volumes for these modes are intentionally separate. A root 
 
 ### 1. Prepare the application environment
 
+Read the [environment configuration guide](operations/environment-configuration.md). The following automatic first run is the simple ENV-compatible DevContainer mode. For an existing admitted OpenBao runtime, keep `KAORI_DEV_RUNTIME_MODE=openbao` and the generated persistent runtime overlay; never reintroduce legacy credential values. For a genuinely new bundled native installation, use the isolated [fresh-native lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md) review candidate (#5629), not the primary fixed project. Native backup/restore and explicit upgrade require separate admission.
+
 `.env.example` is the **app-only DevContainer template**. The Docker-host
 `initializeCommand` automatically creates private root `.env` if it
 does not already exist and replaces the placeholder runtime

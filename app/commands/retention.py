@@ -6,6 +6,7 @@ import click
 from flask.cli import with_appcontext
 
 from app.platform_operations.data_lifecycle.retention.domains import DOMAIN_FACTORIES, get_archive_domain
+from app.platform_operations.data_lifecycle.retention.https_migration import migrate_archive_https
 from app.platform_operations.data_lifecycle.retention.service import (
     preview_retention,
     purge_expired_archives,
@@ -84,3 +85,30 @@ def purge_archives_command(domain: str, execute: bool) -> None:
         dry_run=not execute,
     )
     click.echo(json.dumps(result, indent=2, default=str, sort_keys=True))
+
+
+@archive_retention.command('migrate-https-locator')
+@click.option('--from-endpoint', required=True, help='Exact previous HTTP origin.')
+@click.option('--expected-count', type=int)
+@click.option('--expected-fingerprint')
+@click.option('--execute', is_flag=True, help='Commit only after exact preview and object verification.')
+@click.option('--confirm-quiescent', is_flag=True, help='Confirm backup and all archive writers drained/stopped.')
+@with_appcontext
+def migrate_https_locator_command(
+    from_endpoint: str,
+    expected_count: int | None,
+    expected_fingerprint: str | None,
+    execute: bool,
+    confirm_quiescent: bool,
+) -> None:
+    try:
+        result = migrate_archive_https(
+            old_endpoint=from_endpoint,
+            execute=execute,
+            expected_count=expected_count,
+            expected_fingerprint=expected_fingerprint,
+            quiescent=confirm_quiescent,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from None
+    click.echo(json.dumps(result, indent=2, sort_keys=True))

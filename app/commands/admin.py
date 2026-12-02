@@ -5,7 +5,11 @@ import os
 import click
 from flask.cli import with_appcontext
 
-from app.access.authentication.password_policy import local_password_policy_error
+from app.access.authentication.password_policy import (
+    LOCAL_PASSWORD_MAX_LENGTH,
+    LOCAL_PASSWORD_MIN_LENGTH,
+    local_password_policy_error,
+)
 from app.access.rbac.policy import role_is_access_admin_level
 from app.access.rbac.service import seed_default_rbac
 from app.extensions.db import db
@@ -29,6 +33,21 @@ def _validate_admin_password(password: str | None) -> str:
     return normalized
 
 
+def _prompt_initial_admin_password() -> str:
+    """Retry user input errors without abandoning completed infrastructure setup."""
+    click.echo(
+        f'Password policy: {LOCAL_PASSWORD_MIN_LENGTH}-{LOCAL_PASSWORD_MAX_LENGTH} characters; '
+        'known default passwords are not allowed.'
+    )
+    while True:
+        candidate = click.prompt('Initial admin password', hide_input=True, confirmation_prompt=True)
+        normalized = _clean_env_value(candidate)
+        error = local_password_policy_error(normalized)
+        if error is None:
+            return normalized
+        click.echo(f'Invalid password: {error} Please try again.', err=True)
+
+
 def _active_super_admin_exists() -> bool:
     return (
         User.query.filter(
@@ -50,16 +69,17 @@ def _is_admin_level_user(user: User) -> bool:
 
 @click.command(
     'bootstrap-admin',
-    short_help='Bootstrap the first local super administrator from ADMIN_* environment values.',
+    short_help='Bootstrap the first local super administrator using approved operator material.',
     help=(
         'Bootstrap the first local database-backed break-glass super administrator. '
-        'The command reads ADMIN_USERNAME, ADMIN_EMAIL, and ADMIN_PASSWORD from the environment. '
+        'The command reads ADMIN_USERNAME and ADMIN_EMAIL from ENV; use ADMIN_PASSWORD or the explicit private operator prompt. '
         'It seeds default RBAC data first, refuses to run when an active super administrator already exists, '
         'and never resets an existing password. Use reset-admin-password for explicit credential recovery.'
     ),
 )
+@click.option('--prompt-password', is_flag=True, help='Enter the first local admin password privately; no ENV value.')
 @with_appcontext
-def bootstrap_admin() -> None:
+def bootstrap_admin(prompt_password: bool = False) -> None:
     """Create the first local break-glass super administrator.
 
     This command is intentionally one-time by default. It refuses to create
@@ -70,6 +90,17 @@ def bootstrap_admin() -> None:
     username = _clean_env_value(os.getenv('ADMIN_USERNAME'))
     email = _clean_env_value(os.getenv('ADMIN_EMAIL'))
     password = os.getenv('ADMIN_PASSWORD')
+    if _active_super_admin_exists():
+        raise click.ClickException('Active super administrator already exists; no password input required.')
+    if prompt_password:
+        from sys import stdin
+
+        native_server = (
+            os.getenv('APP_ENV') == 'production' and os.getenv('DATABASE_URL_SOURCE') == 'protected-file'
+        )
+        if (os.getenv('APP_ENV') != 'development' and not native_server) or password or not stdin.isatty():
+            raise click.ClickException('Private first-admin prompt requires an interactive admitted target and no ADMIN_PASSWORD.')
+        password = _prompt_initial_admin_password()
 
     if not username:
         raise click.ClickException('ADMIN_USERNAME is not configured')
@@ -103,6 +134,7 @@ def bootstrap_admin() -> None:
     user.is_super_admin = True
     user.auth_source = 'database'
     user.set_password(password)
+    user.must_change_password = True
 
     db.session.add(user)
     db.session.commit()

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.access.authentication.identity_provider.catalog import AuthFlow, AuthProviderFamily, provider_definition
+from app.access.authentication.identity_provider.credential_source import credential_source
 from app.access.authentication.identity_provider.registry import get_browser_sso_adapter, get_directory_provider_adapter
 from app.access.authentication.sso import validate_jit_configuration
 from app.models import IdentityProvider
@@ -54,11 +55,20 @@ def identity_provider_configuration_complete(provider: IdentityProvider) -> bool
 
     definition = provider_definition(provider.provider_key)
     config = provider.configuration_json or {}
+    source = credential_source(provider)
+    if source not in {'database', 'env', 'openbao'}:
+        return False
+    if source == 'database' and (config.get('bind_password_env') or config.get('client_secret_env')):
+        return False
     if definition.configuration_profile == 'ldap':
-        required = ('server_uri', 'base_dn', 'bind_dn', 'bind_password_env')
+        required = ('server_uri', 'base_dn', 'bind_dn')
+        if credential_source(provider) != 'database':
+            required += ('bind_password_env',)
         return all(str(config.get(key) or '').strip() for key in required)
     if definition.configuration_profile == 'browser_client':
-        required = ('client_id', 'client_secret_env')
+        required = ('client_id',)
+        if credential_source(provider) != 'database':
+            required += ('client_secret_env',)
         return all(str(config.get(key) or '').strip() for key in required)
     return False
 

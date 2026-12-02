@@ -9,7 +9,13 @@ DO $verify$
 DECLARE
     storage_oid oid;
     actual_columns text[];
+    forbidden_table_privileges text[] := ARRAY['TRUNCATE','REFERENCES','TRIGGER'];
 BEGIN
+    -- MAINTAIN is a table privilege only on PostgreSQL 17 and later.
+    -- Never pass an unknown privilege name to the PostgreSQL 16 ACL API.
+    IF current_setting('server_version_num')::integer >= 170000 THEN
+        forbidden_table_privileges := array_append(forbidden_table_privileges, 'MAINTAIN');
+    END IF;
     IF current_database() <> 'kaori_secret_store' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Refusing Secret Store verification outside its primary dedicated database';
     END IF;
@@ -88,7 +94,7 @@ BEGIN
             WHERE NOT has_table_privilege('kaori_secret_store', storage_oid, p.privilege)
                OR has_table_privilege('kaori_secret_store', storage_oid, p.privilege || ' WITH GRANT OPTION')
         ) OR EXISTS (
-            SELECT 1 FROM unnest(ARRAY['TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) AS p(privilege)
+            SELECT 1 FROM unnest(forbidden_table_privileges) AS p(privilege)
             WHERE has_table_privilege('kaori_secret_store', storage_oid, p.privilege)
         ) OR EXISTS (
             SELECT 1 FROM unnest(ARRAY['kaori_runtime','kaori_migrator']) AS r(role_name)

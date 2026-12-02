@@ -32,6 +32,7 @@ from app.integrations.storage.object_storage.providers.minio.contracts import (
     MinioRuntimeProbeResult,
     MinioUsageEvidence,
 )
+from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
 from app.models.minio import MinioInstance
 
 InventoryProgressCallback = Callable[[int, int, str], None]
@@ -83,7 +84,7 @@ def _list_buckets_values(
             region=region,
             addressing_style=addressing_style,
             timeout=timeout,
-            verify_ssl=verify_ssl,
+            verify_ssl=minio_tls_verify(endpoint, verify_ssl),
         )
     except S3TransportFailure as exc:
         if exc.kind == 'api':
@@ -609,7 +610,7 @@ def collect_bucket_inventory_values(
         region=region,
         addressing_style=addressing_style,
         timeout=timeout,
-        verify_ssl=verify_ssl,
+        verify_ssl=minio_tls_verify(endpoint, verify_ssl),
     )
     connection = MinioInventoryConnection(
         endpoint=endpoint,
@@ -763,7 +764,7 @@ def _probe_minio_liveness(*, endpoint: str, timeout: int, verify_ssl: bool) -> b
         response = requests.get(  # nosec B113
             health_url,
             timeout=max(int(timeout), 1),
-            verify=verify_ssl,
+            verify=minio_tls_verify(endpoint, verify_ssl),
             allow_redirects=False,
         )
     except RequestException:

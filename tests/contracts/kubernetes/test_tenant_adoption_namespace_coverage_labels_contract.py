@@ -114,7 +114,7 @@ def test_capsule_preflight_blocks_unadmitted_quota_without_offering_submit() -> 
     assert 'data-capsule-adoption-authority-blocked' in source
     assert 'Managed Adoption Blocked' in source
     assert 'Capsule quota authority not admitted; managed adoption blocked.' in source
-    assert '<details class="group mt-1 min-w-0">' in source
+    assert '<details class="group min-w-0 border-t border-outline-subtle pt-2">' in source
     assert 'Exact provider reason' in source
     assert 'row.adoption_management_blocker' in source
     assert (

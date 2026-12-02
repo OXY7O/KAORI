@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from flask import g, jsonify, redirect, request, session, url_for
-from flask_login import LoginManager
+from flask import Flask, g, jsonify, redirect, request, session, url_for
+from flask_login import LoginManager, current_user
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.admission import session_admission_reason
@@ -130,3 +130,24 @@ def handle_unauthorized():
     if request.headers.get('HX-Request') == 'true':
         return '', 401, {'HX-Redirect': login_url, 'Cache-Control': 'no-store'}
     return redirect(login_url)
+
+
+def register_initial_password_gate(app: Flask) -> None:
+    """Restrict all authenticated application routes until bootstrap password replacement."""
+
+    @app.before_request
+    def enforce_initial_password():
+        # Public process probes must not consult a browser session or become
+        # credential-change redirects. They expose no protected workspace data.
+        if request.endpoint in {'static', 'health.live', 'health.ready', 'settings.initial_password', 'auth.logout'}:
+            return None
+        if not current_user.is_authenticated or getattr(current_user, 'must_change_password', False) is not True:
+            return None
+        target = url_for('settings.initial_password')
+        if request.headers.get('HX-Request') == 'true':
+            return '', 403, {'HX-Redirect': target, 'Cache-Control': 'no-store'}
+        if request.method not in {'GET', 'HEAD'} or request.is_json or request.accept_mimetypes.best == 'application/json':
+            return jsonify({'status': 'password_change_required'}), 403, {'Cache-Control': 'no-store'}
+        response = redirect(target)
+        response.headers['Cache-Control'] = 'no-store, max-age=0'
+        return response

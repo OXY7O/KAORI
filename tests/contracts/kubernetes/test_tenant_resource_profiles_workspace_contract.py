@@ -1000,13 +1000,14 @@ def test_capacity_governance_uses_canonical_cluster_budget_table() -> None:
     assert 'workspace_tabs.render_query_tabs(' in parent
     assert "active_allocation_view == 'budget'" in parent
     assert 'id="tenant-capacity-allocation-tabs"' in parent
-    assert 'hx-select="#tenant-capacity-allocation-tabs"' in parent
+    assert 'hx-select="#resource-profile-workspace"' in parent
     assert 'kubernetes/tenant/partials/_tenant_allocation_overview.html' in parent
     assert 'kubernetes/tenant/partials/_allocation_budget_registry.html' in parent
-    assert "('overview', 'Tenant Allocation Overview'" in parent
+    assert "('policy', 'Capacity Policy'" in parent
     assert "('budget', 'Allocation Budget'" in parent
-    assert parent.index('data-tenant-capacity-policy-form') < parent.index('workspace_tabs.render_query_tabs')
-    assert 'name="allocation_view" value="overview"' in overview
+    assert parent.index('_tenant_allocation_overview.html') < parent.index('workspace_tabs.render_query_tabs')
+    assert parent.index('workspace_tabs.render_query_tabs') < parent.index('data-tenant-capacity-policy-form')
+    assert 'name="allocation_view" value="{{ active_allocation_view }}"' in overview
 
     assert 'components/table_registry.html' in budget
     assert 'components/details/_expandable_row.html' in budget
@@ -1103,7 +1104,7 @@ def test_allocation_budget_registry_separates_snapshot_freshness_and_compute_bud
         assert f"args.get('{query_name}')" in allocation
         assert query_name in budget
     assert "context['active_allocation_view'] = allocation_view" in allocation
-    assert "if allocation_view not in {'overview', 'budget'}:" in allocation
+    assert "if allocation_view not in {'policy', 'budget'}:" in allocation
     assert "capacity_rows = [item for item in capacity_rows if item['state'] == capacity_state]" in allocation
     assert 'capacity_budget_bars' in budget
     assert 'progress_bar.stacked_bar(bar.percent,' in detail
@@ -1422,8 +1423,8 @@ def test_capacity_governance_exposes_read_only_tenant_allocation_overview() -> N
     assert 'workspace_tabs.render_query_tabs' in parent
     assert 'Tenant Allocation Overview' in overview
     assert 'allocation_cluster_id' in overview
-    assert 'hx-target="#{{ overview_id }}"' in overview
-    assert 'hx-select="#{{ overview_id }}"' in overview
+    assert 'hx-target="#resource-profile-workspace"' in overview
+    assert 'hx-select="#resource-profile-workspace"' in overview
     assert 'aria-label="Tenant Contributions evidence footer"' in overview
     assert 'Read-only committed allocation evidence' in overview
     assert 'Scroll to view all' in overview
@@ -1446,7 +1447,7 @@ def test_capacity_governance_exposes_read_only_tenant_allocation_overview() -> N
     assert "context['allocation_tenant_matches'] = len(tenant_rows)" in projection
     assert "'allocation_page'" not in projection
     assert "'allocation_per_page'" not in projection
-    assert "if active_view == 'capacity' and allocation_view == 'overview' and selected is not None:" in projection
+    assert "if active_view == 'capacity' and selected is not None:" in projection
     assert 'get_resource_profile_workspace_context()' in routes
     assert 'build_capacity_governance_summaries' in capacity
 

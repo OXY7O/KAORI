@@ -5,6 +5,7 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/info_tip.html" as info_tip %}
 {% block title %}Internal Certificates{% endblock title %}
 {% block dashboard_content %}
     <div class="space-y-6">
@@ -86,9 +87,11 @@
                                 } %}
                 {% set evidence_tabs = [
                                     ('sources', 'Registered Source Coverage', 'server-cog',
-                                    url_for('governance.internal_certificates', evidence_tab='sources', **evidence_query)),
+                                    url_for('governance.internal_certificates', evidence_tab='sources', **evidence_query),
+                                    table_label.count_text(payload.pagination.total_items, 'Cluster')),
                                     ('certificates', 'Certificate Inventory', 'file-badge',
-                                    url_for('governance.internal_certificates', evidence_tab='certificates', **evidence_query))
+                                    url_for('governance.internal_certificates', evidence_tab='certificates', **evidence_query),
+                                    table_label.count_text(inventory.total, 'Certificate') if inventory and schema_readiness and schema_readiness.ready else none)
                                 ] %}
                 <section id="internal-pki-evidence-workspace"
                          aria-label="Internal PKI evidence workspaces"
@@ -102,7 +105,7 @@
                     <div class="min-w-0 p-4 sm:p-5">
                         {% if active_tab == 'sources' %}
                             <section id="internal-pki-source-registry"
-                                     class="{{ table_ui.block_classes() }}">
+                                     class="{{ table_ui.block_classes(allow_overflow=true) }}">
                                 {% set source_clear_query = {
                                                                     'evidence_tab': 'sources',
                                                                     'clear_filters': 'sources',
@@ -134,7 +137,8 @@
                                                                 url_for('integrations.kubernetes') ,
                                 'Open Cluster Integrations',
                                 title_extra=source_badge,
-                                header_actions=source_clear_action) }}
+                                header_actions=source_clear_action,
+                                guide=info_tip.render('internal-pki-source-guide', 'Internal PKI Source Registry', 'Review registered cluster sources and their committed PKI evidence.', ['Connection platform and version are non-authoritative source hints.', 'Operator-attested evidence does not verify installed certificate health or active use.'], placement='right', variant='guide')) }}
                                 <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                                     {% call registry_ui.filter_form('governance.internal_certificates',
                                         'internal-pki-evidence-workspace',

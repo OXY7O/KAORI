@@ -270,7 +270,7 @@ def test_integration_hero_navigation_does_not_scroll_outer_shell() -> None:
     assert 'h-full overflow-hidden' in shell
 
 
-def test_integration_portfolio_snapshot_owns_title_guide_and_concise_metric_copy() -> None:
+def test_integration_portfolio_snapshot_owns_metadata_and_workspace_guides() -> None:
     from jinja2 import Environment
 
     overview = read('app/templates/integrations/overview.html')
@@ -281,12 +281,17 @@ def test_integration_portfolio_snapshot_owns_title_guide_and_concise_metric_copy
         '<div class="{{ integration_ui.metric_grid_classes(4) }}">', 1
     )[0]
     assert '{% import "components/info_tip.html" as info_tip %}' in overview
-    assert header.count("info_tip.render('integration-portfolio-snapshot-guide'") == 1
-    assert header.index('>Integration Portfolio Snapshot</h2>') < header.index(
-        "info_tip.render('integration-portfolio-snapshot-guide'"
-    )
-    assert "variant='guide'" in header
-    assert "placement='right'" in header
+    assert 'info_tip.render(' not in header
+    assert "table_label.metadata_label(table_label.count_text(stats.total, 'Target'), icon='plug-zap')" in header
+    catalog = overview.split('aria-labelledby="provider-catalog-title"', 1)[1].split('</header>', 1)[0]
+    runtime = read('app/templates/integrations/partials/_runtime_overview.html')
+    runtime_header = runtime.split('</header>', 1)[0]
+    assert catalog.count("info_tip.render('integration-provider-catalog-guide'") == 1
+    assert runtime_header.count("info_tip.render('integration-runtime-overview-guide'") == 1
+    assert overview.count("info_tip.render('integration-domain-coverage-guide'") == 1
+    for guide_header in (catalog, runtime_header):
+        assert "variant='guide'" in guide_header
+        assert "placement='right'" in guide_header
     assert "current_user.has_permission('jobs.view')" in header
     assert 'Review Jobs' in header
 
@@ -309,7 +314,7 @@ def test_integration_portfolio_snapshot_owns_title_guide_and_concise_metric_copy
         'readiness validation cannot start',
         'External providers remain authoritative',
     ):
-        assert meaning in header
+        assert meaning in catalog
 
     assert 'stats.ready' in overview
     assert 'validated' in overview.lower()
@@ -436,3 +441,22 @@ def test_runtime_final_lock_checks_authorized_lifecycle_header_instead_of_legacy
     assert '<div id="integration-runtime-modal-host"></div>' in verifier
     assert 'Runtime Overview must expose authorized Data Lifecycle governance in header' in verifier
     assert "'Runtime Evidence Lifecycle' in runtime_overview" not in verifier
+
+
+def test_provider_catalog_aligns_card_tracks_without_hiding_attention() -> None:
+    from jinja2 import Environment
+
+    overview = read('app/templates/integrations/overview.html')
+    Environment().parse(overview)
+    catalog = overview.split('{% for item in catalog', 1)[1].split('</article>', 1)[0]
+    assert 'lg:row-span-5 lg:grid lg:grid-rows-subgrid lg:gap-y-0' in catalog
+    tracks = ('identity', 'metrics', 'coverage', 'attention', 'action')
+    offsets = [catalog.index(f'data-provider-card-track="{track}"') for track in tracks]
+    assert offsets == sorted(offsets)
+    assert catalog.count('data-provider-card-track=') == len(tracks)
+    assert offsets[3] < catalog.index('{% if item.attention > 0 %}') < offsets[4]
+    assert 'mt-auto' not in catalog
+    assert 'line-clamp' not in catalog
+    assert 'item.readiness_percent' in catalog
+    assert 'item.total' in catalog and 'item.ready' in catalog
+    assert 'url_for(item.workspace_endpoint)' in catalog

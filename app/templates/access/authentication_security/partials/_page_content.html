@@ -1,16 +1,9 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
-{% import "components/workspace_tabs.html" as workspace_tabs %}
+{% import "components/framed_workspace_tabs.html" as framed_tabs %}
 {% import "access/authentication_security/partials/_assurance_summary.html" as assurance %}
 <div id="authentication-security-page" class="space-y-6">
-    <div data-authentication-security-submenu hx-sync="this:replace">
-        {{ workspace_tabs.render_navigation(submenu_tabs,
-                active_tab,
-                prefix='authentication-security',
-                aria_label='Authentication Security Sections',
-                hx_target='#authentication-security-page') }}
-    </div>
     <section class="{{ page_hero.shell_classes() }}">
         <div class="{{ page_hero.layout_classes() }}">
             <div class="{{ page_hero.content_classes() }}">
@@ -39,6 +32,15 @@
             ) }}
         </div>
     </section>
+    <div data-authentication-security-submenu
+         class="overflow-hidden rounded-xl border border-outline-default bg-surface-card shadow-sm"
+         hx-sync="this:replace">
+        {{ framed_tabs.render_navigation(submenu_tabs,
+                active_tab,
+                prefix='authentication-security',
+                aria_label='Authentication Security Sections',
+                hx_target='#authentication-security-page') }}
+    </div>
     <section aria-label="Authentication Security Workspace"
              data-auth-security-workspace="flat">
         <div class="space-y-4">
@@ -54,8 +56,8 @@
                 {{ assurance.render('authentication-posture',
                                 'Authentication Assurance Posture',
                                 'Committed security controls and their authorization boundaries.',
-                                'Controls Enabled' if mfa_active or bot_active or lockout_mode == 'enforced' else ('Monitoring Only' if lockout_mode == 'monitor_only' else 'Optional Controls Disabled'),
-                                'info' if mfa_active or bot_active or lockout_mode in ('monitor_only', 'enforced') else 'unknown',
+                                security_summary.posture_label,
+                                security_summary.posture_tone,
                                 'shield-check',
                                 [
                                 ('shield-check', 'MFA Policy', mfa_display, 'MFA follows committed policy.', 'bg-kaori-soft text-kaori-primary') ,
@@ -83,8 +85,8 @@
                         {{ assurance.control_header('overview',
                                                 'Authentication Controls',
                                                 'Policy workspaces and responsibility boundaries.',
-                                                'Controls Enabled' if mfa_active or bot_active or lockout_mode == 'enforced' else ('Monitoring Only' if lockout_mode == 'monitor_only' else 'Optional Controls Disabled'),
-                                                'info' if mfa_active or bot_active or lockout_mode in ('monitor_only', 'enforced') else 'unknown',
+                                                security_summary.posture_label,
+                                                security_summary.posture_tone,
                                                 'layout-grid',
                                                 guide=info_tip.render(
                                                 'authentication-assurance-posture-guide',

@@ -108,8 +108,8 @@ def main() -> int:
 
     index = read('app/templates/platform_operations/data_lifecycle/index.html')
     for required in (
-        'components/framed_workspace_tabs.html',
-        'framed_workspace_tabs.render_navigation(',
+        'components/workspace_tabs.html',
+        'workspace_tabs.render_navigation(',
         "('policies', 'Retention Policies', 'sliders-horizontal'",
         "('history', 'Archive History', 'history'",
         "('storage', 'Archive Storage', 'hard-drive'",
@@ -132,7 +132,7 @@ def main() -> int:
     for required in (
         "lifecycle.active_tab == 'history'",
         "lifecycle.active_tab == 'storage'",
-        "hx_target='#data-lifecycle-workspace-shell'",
+        "hx_target='#data-lifecycle-page'",
     ):
         if required not in index:
             errors.append(f'Data Lifecycle demand-loaded workspace contract missing: {required}')
@@ -146,6 +146,22 @@ def main() -> int:
 
     domain_workspace = read('app/templates/platform_operations/data_lifecycle/partials/_domain_workspace.html')
     storage = read('app/templates/platform_operations/data_lifecycle/partials/_storage.html')
+    archive_history_header = read('app/templates/platform_operations/data_lifecycle/partials/_history.html')
+    if (
+        'workspace_tabs.header_band_classes()' not in index
+        or 'header=true' not in index
+        or index.find('workspace_tabs.render_navigation(') >= index.find('page_hero.shell_classes()')
+        or "hx_select='#data-lifecycle-page'" not in index
+        or "lifecycle.enabled_domain_count ~ ' Enabled'" in index
+        or "lifecycle.failed_archive_total ~ ' Attention' if lifecycle.failed_archive_total else none" in index
+        or 'info_tip.render(' in index
+        or 'data-lifecycle-execution-boundary-description' not in index
+        or "table_label.metadata_label(table_label.count_text(pager.total, 'Archive')" not in archive_history_header
+        or "info_tip.render('data-lifecycle-archive-history-guide'" not in archive_history_header
+        or "table_label.metadata_label('Storage Contract', icon='hard-drive')" not in storage
+        or "info_tip.render('data-lifecycle-archive-storage-guide'" not in storage
+    ):
+        errors.append('Data Lifecycle must retain above-Hero Minimal Focus, archive Guides and compact boundary footer')
     for required in (
         'components/loading_bar.html',
         "loading_bar.render('data-lifecycle-policy-loading'",

@@ -744,23 +744,6 @@ Synthetic regression pending; no actual revision writes, provider
 access, execution or operation activation. External #10 remains
 independently unaccepted.
 
-### Rollback-only replacement rehearsal (#5562)
-
-Initial readback qualified at `1216fb2` (46239991189:
-395 focused cases, seven actual PostgreSQL cases and four jobs)
-and merged to holding `a28b07c` with identical tree.
-The local rehearsal owns its transaction, stages six canonical
-append-only revisions and six existing Activity Audit entries,
-calls the post-replacement reader, and always rolls back. No
-commit path, CLI, route or task. Caller-owned transactions are
-rejected without rollback. The disposable PostgreSQL fixture
-uses real revision/pointer/audit persistence but substitutes
-the independent authority readers; it checks success, audit
-failure and readback denial all leave the original committed
-state intact. This does not qualify an admitted commit owner,
-source acceptance, provider material or actual runtime. External
-source review remains separate. Executable qualification pending.
-
 ## 4. End-to-end acceptance boundary
 
 | Stage | Current review boundary | Required real UAT evidence |
@@ -882,3 +865,31 @@ in DevContainer before protected admission.
 ### Independent activation acknowledgement (#5468)
 
 The internal acknowledgement service binds an independent checker to the exact current activation request, rechecks both actors' explicit permissions and request currentness, and persists a separate audit event. It never enables runtime or grants execution/mutation authority. External admission and executable validation remain pending.
+
+### Resumed credential replacement rehearsal (#5562 / PR #5568)
+
+The independent source approval of OXY7O/kaori-operations#10 is recorded
+at exact reviewed head `9e2ca3e636a0d088eddc195fefe8733f5eee979a`
+(review 6102008293), with Source QA 46089804713 PASS and merge
+`2159f02f5d73daeb38843bd3435984486225fae6`. This supersedes the older
+pending-source-review statements above. The operation manifest remains
+disabled; source acceptance is not execution authority.
+
+The rollback-only credential rehearsal at exact head
+`5b55e4d9c48cc0d3e503216831e53217108d9ac5` passed all four scoped jobs
+in run 46241015600 (Ruff/Pyright/focused contracts, isolated Linux VM,
+real Celery/PostgreSQL localhost smoke, and worker image build). It was
+deferred for internal OpenBao setup and is now resumed against the
+current review baseline. Retain the exact two qualified source/test
+blobs, the current baseline's other workflow checks, and the prior
+additional rehearsal checks in the existing scoped workflow. Repeat
+qualification on the synchronized head; historic evidence cannot
+substitute for current CI.
+
+The rehearsal always rolls back six append-only revisions, six
+audit-only activities and their readback, including on failure.
+Neither source approval nor a passing PostgreSQL rehearsal permits
+a persistent credential transition, provider read, SSH, Run or
+Kubernetes mutation. Actual admission requires a distinct continuing
+runtime identity, real independent measurement/target authority,
+authenticated transaction owner and disposable-host approval.

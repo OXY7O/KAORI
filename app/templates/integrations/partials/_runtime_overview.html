@@ -5,6 +5,7 @@
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "integrations/components/_provider_registry.html" as provider_registry %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/info_tip.html" as info_tip %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 <section id="integration-runtime-overview"
          class="{{ integration_ui.section_shell_classes() }}"
@@ -15,7 +16,20 @@
                 {{ integration_ui.palette_icon('activity', 'brand', size='lg') }}
                 <div class="min-w-0">
                     <p class="text-xs font-semibold uppercase tracking-wide text-kaori-primary dark:text-kaori-accent">Runtime Overview</p>
-                    <h2 class="mt-0.5 text-base font-semibold text-content-primary">Integration Health and Capability Posture</h2>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-2">
+                        <h2 class="text-base font-semibold text-content-primary">Integration Health and Capability Posture</h2>
+                        {{ info_tip.render('integration-runtime-overview-guide',
+                                           'Integration Health and Capability Posture',
+                                           'Interpret persisted runtime evidence separately from validation readiness.',
+                                           items=[
+                                           'Runtime health describes the latest persisted observation, not a live provider probe.',
+                                           'Not Observed means no persisted runtime observation is available; it does not mean the target is unhealthy.',
+                                           'Validation readiness and capability attention remain distinct from runtime health.',
+                                           'Filters scope the displayed runtime records; external providers remain authoritative for native runtime state.'
+                                           ],
+                                           placement='right',
+                                           variant='guide') }}
+                    </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Review persisted runtime observations independently from connection and validation readiness.</p>
                     <div class="mt-2 flex flex-wrap gap-2">
                         {{ table_label.metadata_label(runtime_scope_label, 'filter', size='compact') }}

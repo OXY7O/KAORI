@@ -1,14 +1,20 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/operational_section_card.html" as operational_section_card %}
 {% import "components/pagination.html" as pagination_ui %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
 {% set pagination = tenant_overview_cluster_pagination %}
 {% set summary = "Committed Tenant posture by cluster." %}
+{% set estate_labels %}
+    {{ table_label.metadata_label(table_label.count_text(pagination.total_items, 'Cluster'), icon='server') }}
+    {{ info_tip.render('tenant-cluster-estate-guide', 'Tenant Estate by Cluster', 'Review committed Tenant and Namespace coverage alongside snapshot and capacity evidence.', ['Snapshot and capacity are separate evidence states.', 'Stale or unknown capacity does not establish available headroom.'], placement='right', variant='guide') }}
+{% endset %}
 {% call operational_section_card.render(
     'Tenant Estate by Cluster',
     summary,
     'network',
     id='tenant-cluster-estate-section',
+    header_badge=estate_labels,
     action_href=url_for('inventory.overview') if current_user.has_permission('inventory.view') else none,
     action_label='Open Cluster Inventory' if current_user.has_permission('inventory.view') else none,
     loading_bar_id='tenant-cluster-estate-loading',
