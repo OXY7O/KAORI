@@ -15,3 +15,31 @@ Validation: Ruff/format, Pyright, focused pytest, Developer Check, Full Admissio
 The review Plan **binding envelope** must explicitly carry the canonical `connection_id` and `host_access_fingerprint` alongside `inventory_fingerprint`, pinned source SHA, EE digest, Plan fingerprint and expiry. The host access summary must carry both recorded-reference flags. Missing, cross-connection, or cross-snapshot references are `PLAN_EVIDENCE_MISMATCH`; mismatched or absent access state is blocked independently. Strict integer checks prevent boolean IDs or version flags from qualifying.
 
 This is a future-bound contract, **not a claim that today's canonical `plan_dispatch.py` or `JobExecution` already emits these fields**. Until an independently reviewed adapter assembles that envelope from the same authorized, committed connection/job/host records, the review must remain blocked. Do not supply the missing linkage from browser JSON, inferred names, or a caller-chosen hash. The binding checksum is neither a signature nor approval authority, and actual host-to-secret trust still requires #5162/#4799 admission.
+
+## Canonical provider inventory binding
+
+The canonical Plan now requires the #5257 parser-verified immutable KV v2
+inventory receipt. The committed preflight rederives its document from
+registered host intent and exact provider identity using the existing
+historical receipt reader. The receipt's source, host-registry fingerprint
+and both network CIDRs must match the latest qualified preflight. A missing
+or drifted receipt blocks the existing network gate and prevents Plan
+dispatch; the existing 8+2 gate count is unchanged.
+
+The Plan summary and dispatch parameters include a separate sanitized
+`inventory_store_binding` hash of connection, provider identity, origin,
+cluster, mount, immutable document digest, native version and parser
+version. It is deliberately distinct from the static capacity/topology
+inventory fingerprint and the canonical host-registry/access fingerprints.
+The Plan summary also records the canonical connection ID. The worker
+rechecks the binding before and after the checkpoint, and currentness
+rederives the same Plan; old summaries without this binding are no longer
+current. Reobserving the same immutable document does not invalidate a
+Plan solely because the observation timestamp changed. No provider secrets,
+addresses, raw inventory, live provider request or execution permission are
+introduced by this projection. The earlier generic cross-evidence preview
+remains a separate non-authorizing contract. Historical KV alignment does
+not establish live provider currentness or SSH/EE/Run authority.
+
+Validation remains subject to the existing checks and disposable host UAT;
+this source change is not evidence of a provisioned cluster.
