@@ -80,6 +80,8 @@ Changes enter the reviewed `kaori/staging` source before an intentional release.
 
 See [Changelog](CHANGELOG.md), [Release lifecycle](docs/releases/README.md), and [Release governance](docs/deployment/RELEASE_GOVERNANCE.md) for versions, release history, and operator procedures.
 
+See [Docker Hub image overview](docs/deployment/DOCKER_HUB_OVERVIEW.md) for container image usage and release boundaries.
+
 ## Documentation
 
 See [Development](docs/DEVELOPMENT.md), [Testing](docs/TESTING.md), [Architecture](docs/architecture/README.md), and [Deployment](docs/DEPLOYMENT.md) for detailed operator and contributor guidance.
