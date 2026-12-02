@@ -69,3 +69,16 @@ def test_registry_artifact_cell_distinguishes_unavailable_from_absent(state, exi
         assert 'Reference Not Verified' not in html
     assert 'status_indicator_label(report.status, report.status_tone' in page
     assert 'if report.can_download_artifact' in page
+
+
+def test_historical_reconnect_detail_uses_exact_worker_result_and_no_destination_inputs():
+    detail = (ROOT / 'app/templates/reports/generated/detail.html').read_text()
+    assert 'Restore Historical Access' in detail
+    assert 'name="reconnect_scope"' in detail
+    assert 'name="reader_access_key"' in detail
+    assert 'name="reader_secret_key"' in detail
+    assert 'Historical Recovery In Progress' in detail
+    assert 'Historical Access Restored' in detail
+    assert 'Historical Recovery Incomplete' in detail
+    assert 'historical_job=payload.historical_reconnect_job.id' in detail
+    assert 'Verify &amp; Restore Access' in detail
