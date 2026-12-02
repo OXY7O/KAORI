@@ -68,10 +68,14 @@ def test_changed_retained_estate_does_not_select(monkeypatch):
     assert row.active_source == 'legacy' and row.phase == 'draining'
 
 
-def test_failed_committed_recovery_requalifies_previous_target(monkeypatch):
+@pytest.mark.parametrize(('phase', 'epoch', 'recover'), [
+    ('failed', 4, transition_coordinator.recover_failed_committed_transition),
+    ('draining', 3, transition_coordinator.recover_interrupted_committed_transition),
+])
+def test_committed_recovery_requalifies_previous_target(monkeypatch, phase, epoch, recover):
     row = SimpleNamespace(
         active_source='committed', active_backend='s3', active_revision='a' * 32, active_receipt=_receipt(),
-        phase='failed', epoch=4, transition_id='f' * 32, requested_backend='local', requested_revision=None,
+        phase=phase, epoch=epoch, transition_id='f' * 32, requested_backend='local', requested_revision=None,
         target_readiness=None,
     )
     db = Mock()
@@ -84,10 +88,8 @@ def test_failed_committed_recovery_requalifies_previous_target(monkeypatch):
     probe = Mock()
     monkeypatch.setattr(transition_coordinator, '_probe', probe)
     monkeypatch.setattr(transition_coordinator, 'stage_operational_activity', Mock())
-    receipt = transition_coordinator.recover_failed_committed_transition(
-        'report', transition_id='f' * 32, expected_epoch=4, actor_id=1,
-    )
-    assert row.phase == 'idle' and row.epoch == 5 and row.active_receipt == receipt
+    receipt = recover('report', transition_id='f' * 32, expected_epoch=epoch, actor_id=1)
+    assert row.phase == 'idle' and row.epoch == epoch + 1 and row.active_receipt == receipt
     assert row.active_backend == 's3' and row.active_revision == 'a' * 32
     assert row.transition_id is None and receipt['previous'] == _receipt()['previous']
     probe.assert_called_once_with('report', ('s3', 'a' * 32, 'b' * 64))
@@ -105,6 +107,60 @@ def test_failed_legacy_recovery_is_not_implicit(monkeypatch):
     monkeypatch.setattr(transition_coordinator, '_probe', probe)
     with pytest.raises(ValueError, match='unqualified'):
         transition_coordinator.recover_failed_committed_transition(
+            'report', transition_id='f' * 32, expected_epoch=4, actor_id=1,
+        )
+    probe.assert_not_called()
+    db.session.commit.assert_not_called()
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+@pytest.mark.parametrize('existing', [True, False])
+def test_committed_local_target_qualification(monkeypatch, domain, existing):
+    row = SimpleNamespace(active_backend='s3', active_receipt=_receipt())
+    db = Mock()
+    db.session.get.return_value = object() if existing else None
+    monkeypatch.setattr(transition_coordinator, 'db', db)
+    stage = Mock()
+    require = Mock()
+    monkeypatch.setattr(transition_coordinator, 'stage_managed_local_profile', stage)
+    monkeypatch.setattr(transition_coordinator, 'require_local_profile', require)
+    transition_coordinator._qualify_committed_local_target(domain, row, actor_id=1)
+    require.assert_called_once_with(domain)
+    if existing:
+        stage.assert_not_called()
+        db.session.flush.assert_not_called()
+    else:
+        stage.assert_called_once_with(domain, actor_id=1)
+        db.session.flush.assert_called_once()
+
+
+@pytest.mark.parametrize(('backend', 'prior'), [('local', 's3'), ('s3', 'local')])
+def test_missing_current_or_previous_local_profile_cannot_be_recreated(monkeypatch, backend, prior):
+    row = SimpleNamespace(active_backend=backend, active_receipt={'previous': {'backend': prior}})
+    db = Mock()
+    db.session.get.return_value = None
+    monkeypatch.setattr(transition_coordinator, 'db', db)
+    stage = Mock()
+    monkeypatch.setattr(transition_coordinator, 'stage_managed_local_profile', stage)
+    with pytest.raises(ValueError, match='Previously selected Local profile'):
+        transition_coordinator._qualify_committed_local_target('report', row, actor_id=1)
+    stage.assert_not_called()
+
+
+def test_interrupted_recovery_denies_inexact_epoch(monkeypatch):
+    row = SimpleNamespace(
+        active_source='committed', active_backend='s3', active_revision='a' * 32,
+        active_receipt=_receipt(), phase='draining', transition_id='f' * 32,
+    )
+    db = Mock()
+    db.session.new = db.session.dirty = db.session.deleted = []
+    monkeypatch.setattr(transition_coordinator, 'db', db)
+    monkeypatch.setattr(transition_coordinator, 'storage_runtime_lock', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(transition_coordinator, '_locked_state', Mock(return_value=row))
+    probe = Mock()
+    monkeypatch.setattr(transition_coordinator, '_probe', probe)
+    with pytest.raises(ValueError, match='unqualified'):
+        transition_coordinator.recover_interrupted_committed_transition(
             'report', transition_id='f' * 32, expected_epoch=4, actor_id=1,
         )
     probe.assert_not_called()
