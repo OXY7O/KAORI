@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Index
+from sqlalchemy import CheckConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.extensions.db import db
@@ -662,3 +662,21 @@ class ReportStorageCandidate(db.Model):
     access_key_id: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
     secret_access_key: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
     updated_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ReportDomainPolicy(db.Model):
+    """Committed operator-owned defaults for newly created report workloads."""
+
+    __tablename__ = 'report_domain_policy'
+    __table_args__ = (
+        CheckConstraint('id = 1', name='ck_report_domain_policy_singleton'),
+        CheckConstraint('revision > 0', name='ck_report_domain_policy_revision'),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(db.Integer, nullable=False)
+    schedule_timezone: Mapped[str] = mapped_column(db.String(128), nullable=False)
+    pdf_classification: Mapped[str] = mapped_column(db.String(64), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        db.DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now,
+    )
