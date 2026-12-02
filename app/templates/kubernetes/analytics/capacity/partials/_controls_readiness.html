@@ -21,7 +21,7 @@
         metrics_source_status,
         analytics_materialization,
         eyebrow='Capacity Analysis',
-        title_accessory=info_tip.render('kubernetes-analytics-capacity-controls-guide',
+        title_accessory=table_label.metadata_label('Analysis Scope', size='compact') ~ info_tip.render('kubernetes-analytics-capacity-controls-guide',
         'Capacity Controls Guide',
         'Cluster and selected time range govern worker allocatable headroom.',
         items=['Confirm source reachability and worker snapshot freshness before scheduling capacity changes.'],
