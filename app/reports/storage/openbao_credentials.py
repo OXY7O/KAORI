@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -40,6 +41,11 @@ from app.security.authority_files import read_authority_file
 DATA_PATH = 'kaori-config/data/report-storage/s3'
 METADATA_PATH = 'kaori-config/metadata/report-storage/s3'
 RUNTIME_POLICY = 'kaori-report-storage-read'
+logger = logging.getLogger(__name__)
+
+
+class ReportOpenBaoCredentialError(SecretProviderError):
+    """Sanitized failure before the Report S3 client can be constructed."""
 
 
 def credential_source() -> str:
@@ -266,12 +272,17 @@ def _runtime_token(client: KV2HTTPTransport, token: str) -> None:
 
 
 def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
+    stage = 'source_selection'
     try:
         if credential_source() != 'openbao':
             raise _deny()
+        stage = 'archive_independence'
         require_archive_independence()
+        stage = 'registered_provider_health'
         row = _registered_target()
+        stage = 'exact_version_selector'
         _, version = selector()
+        stage = 'reader_authority'
         role = str(current_app.config.get('REPORT_OPENBAO_ROLE_ID') or '')
         active_fingerprint = None
         if not local_provider_enabled() and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
@@ -281,6 +292,7 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
                 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
             )):
                 raise _deny()
+            stage = 'reader_login'
             client, token = acquire_reader_token(
                 endpoint=row.endpoint, cluster_id=row.cluster_id, scope='report',
                 identity_file=str(current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') or ''),
@@ -289,12 +301,20 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
         else:
             if role.endswith('-reader-jwt'):
                 raise _deny()
+            stage = 'protected_identity_file'
             client = _client(row, runtime=True)
+            stage = 'cluster_identity'
             _require_current_cluster(client, cluster_id=row.cluster_id)
+            stage = 'reader_login'
             token = client.login()
+        stage = 'token_authority'
         _runtime_token(client, token)
+        stage = 'exact_kv_version'
         result = read_exact(client, token, version, row.cluster_id)
+        stage = 'token_recheck'
         _runtime_token(client, token)
         return result
     except Exception:
-        raise _deny() from None
+        # Only fixed stage names; never log the underlying provider exception or material.
+        logger.warning('REPORT_OPENBAO_CREDENTIAL=FAIL stage=%s', stage)
+        raise ReportOpenBaoCredentialError(str(_deny())) from None

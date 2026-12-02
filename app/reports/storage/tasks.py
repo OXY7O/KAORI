@@ -14,6 +14,7 @@ from app.platform_operations.jobs.service import subscriber_user_ids
 from app.platform_operations.notifications.service import record_operational_activity
 from app.artifact_storage.database_cutover import candidate_digest, commit_verified_generation
 from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_target
+from app.reports.storage.openbao_credentials import ReportOpenBaoCredentialError
 from app.reports.storage.service import (
     clear_report_storage_status_cache,
     get_configured_storage_backend_name,
@@ -36,6 +37,13 @@ class ReportStorageConfigurationChanged(RuntimeError):
 
 
 def _failure_evidence(error: Exception) -> dict[str, str]:
+    if isinstance(error, ReportOpenBaoCredentialError):
+        return {
+            'failure_class': 'credential_source_unqualified',
+            'title': 'Report Storage Credential Source Needs Review',
+            'message': 'The worker could not qualify the legacy OpenBao credential source before S3 access.',
+            'detail': 'Review the sanitized credential resolution stage in the worker log before retrying.',
+        }
     error_name = type(error).__name__
     normalized = error_name.lower()
     if 'readtimeout' in normalized or normalized == 'timeouterror':
