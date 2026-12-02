@@ -14,9 +14,9 @@
                     <div class="flex flex-wrap items-center gap-2">
                         <div class="flex flex-wrap items-center gap-2">
                             <h3 class="text-lg font-semibold text-content-primary">Resource Utilization Trend</h3>
+                            {{ table_label.status_label(presentation.posture|default('No Data') , presentation.tone|default('unknown'), size='detail') }}
                             {{ table_label.metadata_label('Historical Trend', size='compact') }}
                         </div>
-                        {{ table_label.status_label(presentation.posture|default('No Data') , presentation.tone|default('unknown'), size='detail') }}
                     </div>
                     <p class="mt-1 text-sm leading-6 text-content-muted">Validate whether worker CPU, memory, and pod pressure is sustained, rising, or isolated to a short-lived peak.</p>
                 </div>

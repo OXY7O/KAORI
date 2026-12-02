@@ -10,9 +10,9 @@
                 <div class="flex flex-wrap items-center gap-2">
                     <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-lg font-semibold text-content-primary">Ownership &amp; Runbook Coverage</h3>
+                        {{ table_label.status_label(ownership_summary.label, ownership_tone, size='compact') }}
                         {{ table_label.metadata_label('Ownership Evidence', size='compact') }}
                     </div>
-                    {{ table_label.status_label(ownership_summary.label, ownership_tone, size='compact') }}
                 </div>
                 <p class="mt-1 text-sm leading-6 text-content-muted">{{ ownership_summary.description }}</p>
             </div>
