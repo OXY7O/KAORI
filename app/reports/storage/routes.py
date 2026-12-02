@@ -73,7 +73,7 @@ def storage() -> ResponseReturnValue:
     except Exception:
         logger.exception('Reports Storage could not be loaded.')
         db.session.rollback()
-        recovery_context = _development_local_recovery_context(configuration_job, configuration_result)
+        recovery_context = _development_storage_recovery_context(configuration_job, configuration_result)
         return render_reports_unavailable(
             page_title='Reports Storage',
             description='Review artifact storage, integrity, lifecycle, and recovery.',
@@ -124,40 +124,53 @@ def storage() -> ResponseReturnValue:
 
 
 
-def _development_local_recovery_context(
+def _development_storage_recovery_context(
     configuration_job: JobExecution | None, configuration_result: dict[str, str] | None,
 ) -> dict[str, Any] | None:
-    """Keep the existing Local form reachable without reading active storage health."""
+    """Expose both existing configuration choices without active storage health I/O."""
     if not development_report_storage() or current_user.is_external:
         return None
     try:
         from app.reports.storage.recovery import recovery_presentation
 
-        local_apply = recovery_presentation('', backend='local')
         selection = runtime_status_selection('report')
-        if (not local_apply or selection is None or selection.source not in {'legacy', 'committed'}
-                or (selection.source == 'committed' and selection.backend != 'local')):
+        if selection is None or selection.source not in {'legacy', 'committed'}:
             return None
+        active_backend = 'local' if selection.source == 'legacy' else selection.backend
+        if active_backend not in {'local', 's3'}:
+            return None
+        local_apply = recovery_presentation('', backend='local')
+        try:
+            candidate = candidate_presentation()
+        except Exception:
+            db.session.rollback()
+            logger.exception('Report S3 recovery candidate metadata could not be loaded.')
+            candidate = None
+        selected_backend = request.args.get('configure_backend', active_backend)
+        if selected_backend not in {'local', 's3'}:
+            selected_backend = active_backend
         failure = (session.pop('report_storage_configuration_failure', None)
                    if request.args.get('configuration_failed') == '1' else None)
         default_root = str(Path(current_app.instance_path) / 'artifact-storage' / 'report')
         return {
             'candidate_title_id': 'report-recovery-storage', 'candidate_simple_flow': True,
             'candidate_domain_label': 'Report Storage', 'candidate_embedded': True,
-            'candidate_active_backend': 'local', 'candidate_selected_backend': 'local',
+            'candidate_active_backend': active_backend, 'candidate_selected_backend': selected_backend,
             'candidate_local_apply': local_apply, 'candidate_editable': True,
             'candidate_local_location': local_apply.get('root_dir', default_root),
             'candidate_recovery_url': url_for('reports.apply_database_storage_recovery'),
-            'candidate_local_url': url_for('reports.storage', workspace='overview', open_configuration='1'),
+            'candidate_local_url': url_for('reports.storage', workspace='overview', configure_backend='local', open_configuration='1'),
             'candidate_s3_url': url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1'),
             'candidate_modal_open': bool(configuration_job or configuration_result or failure or request.args.get('open_configuration') == '1'),
             'configuration_job': configuration_job, 'configuration_result': configuration_result,
             'configuration_failed': bool(failure), 'configuration_failure_message': failure,
-            'database_candidate': None, 'managed_local_root': default_root,
+            'database_candidate': candidate, 'managed_local_root': default_root,
+            'candidate_save_url': url_for('reports.save_database_storage_candidate'),
+            'candidate_bucket_placeholder': 'kaori-reports', 'candidate_prefix_placeholder': 'reports',
         }
     except Exception:
         db.session.rollback()
-        logger.exception('Report Local recovery controls could not be loaded.')
+        logger.exception('Report storage recovery controls could not be loaded.')
         return None
 
 
