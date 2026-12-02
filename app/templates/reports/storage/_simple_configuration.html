@@ -75,6 +75,22 @@
                         <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
                     </label>
                 </div>
+                <div class="space-y-2 border-t border-outline-subtle pt-3" data-storage-tls-trust>
+                    <label class="block">
+                        {{ form_field.label_row('TLS Trust') }}
+                        <select name="trust_mode" required aria-describedby="{{ candidate_title_id }}-tls-trust-help"
+                                class="{{ form_field.select_classes() }}">
+                            {% set trust_mode = database_candidate.get('trust_mode', '') %}
+                            <option value="" {% if not trust_mode %}selected{% endif %} disabled>Choose TLS Trust</option>
+                            <option value="system" {% if trust_mode == 'system' %}selected{% endif %}>System CA Trust</option>
+                            <option value="custom" {% if trust_mode == 'custom' %}selected{% endif %}>Custom CA Trust</option>
+                        </select>
+                    </label>
+                    <p id="{{ candidate_title_id }}-tls-trust-help" class="text-xs leading-5 text-content-muted">Use System CA Trust for publicly trusted HTTPS or Custom CA Trust for an approved private CA. The selection must match the endpoint's independently approved trust or exact qualified previous configuration. Certificate and hostname verification are always required.</p>
+                    {% if trust_mode %}
+                        <p class="text-xs text-content-secondary">Saved candidate trust: {{ 'Custom CA Trust' if trust_mode == 'custom' else 'System CA Trust' }}. Changing the endpoint requires its own trust admission.</p>
+                    {% endif %}
+                </div>
                 {% with historical=database_candidate.historical_handling|default({}) %}
                     {% include 'reports/storage/_historical_handling.html' %}
                 {% endwith %}
