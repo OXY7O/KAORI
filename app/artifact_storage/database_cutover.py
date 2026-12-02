@@ -267,9 +267,9 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
             ReportStorageCandidate.retained_read_only.is_(True),
             ReportStorageCandidate.bucket == row.bucket,
             ReportStorageCandidate.approved_target_digest.is_not(None),
-        )).scalars().all()
+        )).all()
         if any(https_origin(endpoint, endpoint=True) == https_origin(row.endpoint_url, endpoint=True)
-               for endpoint in reserved):
+               for (endpoint,) in reserved):
             raise ValueError('Historical Report bucket is reserved for read-only access.')
     peer_model = _MODELS[peer]
     # Preserve separation even when the peer's deployment declarations are
@@ -364,6 +364,7 @@ def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
         model.force_path_style == row.force_path_style,
         model.approved_target_digest.is_not(None),
         model.verified_target_digest == model.approved_target_digest,
+        *([ReportStorageCandidate.retained_read_only.is_(False)] if domain == 'report' else []),
     ).order_by(model.id.desc()).limit(1).execution_options(populate_existing=True)).first()
     if previous is None:
         raise NoPriorStorageTarget('No verified identical storage destination is available for rotation.')
