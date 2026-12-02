@@ -834,3 +834,34 @@ def test_native_dialog_acknowledgement_gate_uses_form_associated_submit_and_rese
     assert 'control.disabled = disconnect && !ack.checked' in script
     assert 'ack.reportValidity()' in script
     assert "['historical_handling', 'historical_ack'].includes(input.name)" in script
+
+
+@pytest.mark.parametrize('mode', ['', 'system', 'custom'])
+def test_simple_s3_form_exposes_only_approved_tls_modes(mode):
+    env = _storage_form_environment()
+    env.loader.mapping['reports/storage/_simple_configuration.html'] = (
+        ROOT / 'app/templates/reports/storage/_simple_configuration.html'
+    ).read_text()
+    html = env.get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured', 'trust_mode': mode},
+        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
+        candidate_active_backend='local', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
+    )
+    assert 'name="trust_mode" required' in html
+    assert 'System CA Trust' in html and 'Custom CA Trust' in html
+    assert 'Certificate and hostname verification are always required.' in html
+    if mode:
+        assert f'<option value="{mode}" selected>' in html
+    else:
+        assert '<option value="" selected disabled>' in html
+    assert 'name="ca_bundle"' not in html
+    assert 'name="verify_ssl"' not in html
+
+
+def test_simple_s3_dispatch_passes_expected_trust_to_admission():
+    source = (ROOT / 'app/reports/storage/routes.py').read_text()
+    helper = source.split('def _configure_development_s3()', 1)[1].split('def _candidate_actor', 1)[0]
+    assert "stage_candidate_target('report', revision, trust_mode=request.form['trust_mode'])" in helper
+    assert "Storage TLS trust mode differs from approved endpoint trust." in source
