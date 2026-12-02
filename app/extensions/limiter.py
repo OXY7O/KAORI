@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol, TypeVar, cast
 
-from flask import Flask, flash, make_response, redirect, request, url_for
+from flask import Flask, flash, make_response, redirect, render_template, request, url_for
 from flask_limiter import Limiter
 from flask_limiter.errors import RateLimitExceeded
 from flask_limiter.util import get_remote_address
@@ -27,6 +27,27 @@ limiter: RateLimiterExtension = cast(
 def register_rate_limit_handlers(app: Flask) -> None:
     @app.errorhandler(RateLimitExceeded)
     def handle_rate_limit(error: Exception):
+        if request.endpoint == 'settings.account' and current_user.is_authenticated:
+            from app.platform_operations.notifications.service import create_transient_feedback
+
+            tab = 'mfa' if (request.args.get('tab') or '').strip().lower() == 'mfa' else 'credentials'
+            account_url = url_for('settings.account', tab=tab)
+            if request.headers.get('HX-Request') == 'true':
+                create_transient_feedback(
+                    status='warning',
+                    title='Account security attempts limited',
+                    message='Wait before retrying verification. Pending setup can still be cancelled.',
+                    queue_feedback=True,
+                )
+                response = make_response('', 429)
+                response.headers['HX-Redirect'] = account_url
+            else:
+                response = make_response(
+                    render_template('errors/account_rate_limit.html', account_url=account_url), 429
+                )
+            response.headers['Cache-Control'] = 'no-store, max-age=0'
+            return response
+
         if request.endpoint == 'auth.login':
             from app.access.authentication.audit import record_authentication_activity
 

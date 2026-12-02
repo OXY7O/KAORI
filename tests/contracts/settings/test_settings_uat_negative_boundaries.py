@@ -5,15 +5,18 @@ Negative cases never commit credentials or call external identity providers.
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from flask import Flask, jsonify, request
+from flask import Flask, Response, abort, jsonify, request
+from flask.testing import FlaskClient
 from flask_login import LoginManager, UserMixin
 from flask_wtf.csrf import generate_csrf
 
+from app.extensions.limiter import limiter, register_rate_limit_handlers
 from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy
 from app.settings.account.actions import process_password_change
 from app.settings.general.actions import (
@@ -329,6 +332,7 @@ def test_browser_timezone_json_post_accepts_valid_session_csrf() -> None:
             'app.settings.routes.current_user',
             SimpleNamespace(_get_current_object=lambda: user),
         ),
+        patch('app.settings.general.actions.db.session.refresh'),
         patch('app.settings.general.actions.db.session.commit') as commit,
     ):
         # Generate the real Flask-WTF token in the same request/session.
@@ -412,6 +416,7 @@ def test_browser_timezone_json_http_csrf_boundary(token_kind: str, expected_stat
                 'app.settings.routes.current_user',
                 SimpleNamespace(_get_current_object=lambda: user),
             ),
+            patch('app.settings.general.actions.db.session.refresh'),
             patch('app.settings.general.actions.db.session.commit') as commit,
         ):
             response = client.post(
@@ -458,6 +463,131 @@ def test_browser_timezone_json_http_requires_authenticated_session() -> None:
     assert response.status_code in {302, 401}
     assert user.timezone == 'Asia/Jakarta'
     commit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ('tab', 'action', 'exempt'),
+    [
+        ('credentials', '', False),
+        ('profile', '', False),
+        ('invalid', '', False),
+        ('mfa', 'begin', False),
+        ('mfa', 'confirm', False),
+        ('mfa', 'regenerate', False),
+        (' MFA ', 'replace_begin', False),
+        ('mfa', 'replace_confirm', False),
+        ('mfa', 'cancel', True),
+        (' MFA ', 'replace_cancel', True),
+        ('credentials', 'cancel', False),
+        ('mfa', ' cancel ', False),
+    ],
+)
+def test_account_proof_budget_covers_normalized_actions(
+    tab: str, action: str, exempt: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.settings.routes import _account_proof_budget_exempt
+
+    monkeypatch.setattr('app.settings.routes.current_user', SimpleNamespace(is_authenticated=True))
+    app = _settings_app()
+    with app.test_request_context(
+        '/settings/account', query_string={'tab': tab}, method='POST', data={'mfa_action': action},
+    ):
+        assert _account_proof_budget_exempt() is exempt
+
+
+def test_account_proof_budget_key_uses_admitted_database_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.settings.routes import _account_proof_budget_key
+
+    user = SimpleNamespace(id=42, auth_session_version=1)
+    principal = SimpleNamespace(is_authenticated=True, _get_current_object=lambda: user)
+    monkeypatch.setattr('app.settings.routes.current_user', principal)
+    assert _account_proof_budget_key() == 'account-proof:42'
+    user.auth_session_version = 2
+    assert _account_proof_budget_key() == 'account-proof:42'
+    user.id = 43
+    assert _account_proof_budget_key() == 'account-proof:43'
+
+
+def test_account_proof_budget_http_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real Flask-Limiter memory enforcement; no credential mutation or Redis admission claim."""
+    app = _settings_app()
+    app.config.update(
+        RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI='memory://',
+        RATELIMIT_HEADERS_ENABLED=True, AUTH_LOGIN_RATE_LIMIT='2 per minute',
+        RATELIMIT_KEY_PREFIX='account-proof-contract',
+    )
+    manager = LoginManager()
+    manager.session_protection = None
+    manager.init_app(app)
+
+    class ContractUser(UserMixin):
+        def __init__(self, identifier: str) -> None:
+            account_id, generation = identifier.split(':')
+            self.id = int(account_id)
+            self.auth_session_version = int(generation)
+            self.auth_source = 'database'
+
+        def get_id(self) -> str:
+            return f'{self.id}:{self.auth_session_version}'
+
+    @manager.user_loader
+    def load_identity(identifier: str) -> ContractUser:
+        return ContractUser(identifier)
+
+    limiter.init_app(app)
+    register_rate_limit_handlers(app)
+
+    # 418 marks arrival at the actual view's read or proof boundary. No
+    # credential service, provider, DB write, or real secret is exercised.
+    proof = Mock(side_effect=lambda *args, **kwargs: abort(418))
+    monkeypatch.setattr('app.settings.routes.process_password_change', proof)
+    monkeypatch.setattr('app.settings.routes._process_account_mfa_action', proof)
+    monkeypatch.setattr('app.settings.routes.build_user_identity_context', proof)
+    limiter_module = import_module('app.extensions.limiter')
+    monkeypatch.setattr(limiter_module, 'render_template', lambda *args, **kwargs: 'Account recovery')
+    feedback = Mock()
+    monkeypatch.setattr('app.platform_operations.notifications.service.create_transient_feedback', feedback)
+
+    def submit(
+        client: FlaskClient, identifier: str, tab: str, action: str = '', *,
+        origin: str = '192.0.2.10', htmx: bool = False,
+    ) -> Response:
+        with client.session_transaction() as session:
+            session['_user_id'] = identifier
+            session['_fresh'] = True
+        return client.post(
+            '/settings/account', query_string={'tab': tab}, data={'mfa_action': action},
+            environ_overrides={'REMOTE_ADDR': origin}, headers={'HX-Request': 'true'} if htmx else {},
+        )
+
+    with app.test_client() as client:
+        assert submit(client, '42:1', 'credentials').status_code == 418
+        assert submit(client, '42:1', ' MFA ', 'confirm').status_code == 418
+        calls = proof.call_count
+        # A changed generation and origin must not obtain a new account budget.
+        rejected = submit(client, '42:2', 'mfa', 'regenerate', origin='192.0.2.11', htmx=True)
+        assert rejected.status_code == 429
+        assert rejected.headers['HX-Redirect'].endswith('?tab=mfa')
+        assert 'no-store' in rejected.headers['Cache-Control']
+        assert proof.call_count == calls
+        feedback.assert_called_once()
+        assert feedback.call_args.kwargs['queue_feedback'] is True
+        ordinary = submit(client, '42:2', 'profile')
+        assert ordinary.status_code == 429
+        assert b'Account recovery' in ordinary.data
+        assert proof.call_count == calls
+        assert client.get('/settings/account?tab=profile').status_code == 418
+        assert submit(client, '42:2', ' MFA ', 'cancel').status_code == 418
+        assert submit(client, '42:2', 'mfa', 'replace_cancel').status_code == 418
+        # Other accounts retain independent budgets.
+        assert submit(client, '43:1', 'credentials').status_code == 418
+        # Replacement origin budget is still shared by accounts at one origin.
+        assert submit(client, '44:1', 'mfa', 'replace_begin').status_code == 418
+        assert submit(client, '45:1', ' MFA ', 'replace_begin').status_code == 418
+        assert submit(client, '46:1', 'mfa', 'replace_begin').status_code == 429
+
+    with app.test_client() as anonymous:
+        assert anonymous.post('/settings/account?tab=credentials').status_code == 401
 
 
 @pytest.mark.parametrize('payload', [['UTC'], 'UTC', 42, True, {}, {'timezone': []}, {'timezone': 42}])
@@ -514,6 +644,50 @@ def test_general_preference_forms_share_canonical_choices_and_error_references()
     for reference in ('timezone-mode-errors', 'timezone-value-errors'):
         assert f'aria-describedby="{reference}"' in timezone
         assert f'id="{reference}"' in timezone
+
+
+def test_timezone_sync_rechecks_committed_manual_preference_after_lock() -> None:
+    app = _settings_app()
+    user = SimpleNamespace(timezone_mode='automatic', timezone='Asia/Jakarta')
+
+    def refresh(*args: object, **kwargs: object) -> None:
+        user.timezone_mode = 'manual'
+        user.timezone = 'Asia/Jayapura'
+
+    with (
+        app.test_request_context('/settings/general/browser-timezone', method='POST'),
+        patch('app.settings.general.actions.db.session.refresh', side_effect=refresh) as locked_refresh,
+        patch('app.settings.general.actions.db.session.commit') as commit,
+    ):
+        status, timezone = sync_browser_timezone_preference(user=user, browser_timezone='Asia/Makassar')
+    locked_refresh.assert_called_once_with(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
+    assert (status, timezone) == ('ignored', 'Asia/Jayapura')
+    assert user.timezone_mode == 'manual'
+    commit.assert_not_called()
+
+
+def test_explicit_timezone_save_refreshes_before_assigning_requested_value() -> None:
+    app = _settings_app()
+    user = SimpleNamespace(id=71, timezone_mode='automatic', timezone='Asia/Jakarta')
+
+    def refresh(*args: object, **kwargs: object) -> None:
+        user.timezone = 'Asia/Makassar'
+
+    with (
+        app.test_request_context(
+            '/settings/general?tab=time-locale',
+            method='POST',
+            data={'timezone_mode': 'manual', 'timezone': 'Asia/Jakarta', 'submit_timezone': 'Save'},
+        ),
+        patch('app.settings.general.actions.db.session.refresh', side_effect=refresh) as locked_refresh,
+        patch('app.settings.general.actions.db.session.commit') as commit,
+        patch('app.settings.general.actions.record_operational_activity', return_value={}),
+    ):
+        result = save_timezone_preference(user=user, form=TimezonePreferenceForm(), is_htmx=True)
+    locked_refresh.assert_called_once_with(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
+    assert result.saved
+    assert (user.timezone_mode, user.timezone) == ('manual', 'Asia/Jakarta')
+    commit.assert_called_once()
 
 
 def test_timezone_lookup_oserror_is_handled(monkeypatch: pytest.MonkeyPatch) -> None:

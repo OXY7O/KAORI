@@ -62,6 +62,9 @@ def save_timezone_preference(
             )
         )
 
+    # Refresh under the same row lock used by automatic sync. This also makes
+    # an explicit timezone assignment dirty if a concurrent sync changed it.
+    db.session.refresh(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
     user.timezone_mode = timezone_mode
     user.timezone = normalize_timezone_name(requested_timezone)
     db.session.commit()
@@ -145,6 +148,13 @@ def sync_browser_timezone_preference(*, user: User, browser_timezone: str) -> tu
     if not is_valid_timezone_name(browser_timezone):
         return 'invalid_timezone', normalize_timezone_name(user.timezone)
     normalized_timezone = normalize_timezone_name(browser_timezone)
+    if normalized_timezone == normalize_timezone_name(user.timezone):
+        return 'unchanged', normalized_timezone
+    # The principal may have been loaded before a concurrent manual save.
+    # Re-read persisted mode and value while holding the account row lock.
+    db.session.refresh(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
+    if normalize_timezone_mode(user.timezone_mode) != 'automatic':
+        return 'ignored', normalize_timezone_name(user.timezone)
     if normalized_timezone == normalize_timezone_name(user.timezone):
         return 'unchanged', normalized_timezone
     user.timezone = normalized_timezone
