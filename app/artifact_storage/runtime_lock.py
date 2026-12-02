@@ -8,7 +8,7 @@ ORM commits. This is a cooperative fence, not durable activation authority.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from threading import Lock
@@ -140,6 +140,27 @@ def storage_runtime_pair_lock() -> Iterator[None]:
     with storage_runtime_lock('archive', exclusive=True):
         with _storage_runtime_lock('report', exclusive=True, paired=True):
             yield
+
+
+@contextmanager
+def storage_job_dispatch_guard(job_type: str, scope_key: str | None) -> Iterator[None]:
+    """Serialize canonical storage job publication against a domain drain.
+
+    Hold the existing shared runtime ownership through the committed job row
+    and broker dispatch. Generated Report retention also reads Report source
+    artifacts; acquire Report before Archive, as in the retention engine.
+    Other canonical jobs do not acquire storage locks.
+    """
+    if job_type in {'report_generation', 'report_schedule', 'report_storage'}:
+        domains = ('report',)
+    elif job_type == 'data_lifecycle':
+        domains = ('report', 'archive') if scope_key == 'generated_report' else ('archive',)
+    else:
+        domains = ()
+    with ExitStack() as stack:
+        for domain in domains:
+            stack.enter_context(storage_runtime_lock(domain))
+        yield
 
 
 def require_runtime_lock(domain: str) -> None:
