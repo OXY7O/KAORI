@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flask import Blueprint, abort, make_response, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
 
@@ -16,6 +16,13 @@ from app.access.activity_audit.source_links import build_related_source_links
 from app.access.rbac.decorators import permission_required
 
 bp = Blueprint('activity_audit', __name__)
+
+
+@bp.after_request
+def _prevent_evidence_caching(response: Response) -> Response:
+    response.headers['Cache-Control'] = 'no-store, max-age=0'
+    response.vary.update(('HX-Request', 'HX-Target', 'HX-History-Restore-Request'))
+    return response
 
 
 def _request_int(name: str, default: int) -> int:
@@ -138,5 +145,4 @@ def administrative_evidence() -> ResponseReturnValue:
             administrative_evidence=evidence,
         )
     )
-    response.headers['Cache-Control'] = 'no-store, max-age=0'
     return response

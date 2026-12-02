@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from flask import url_for
 
 from app.models.job import JobExecution
@@ -7,19 +9,34 @@ from app.models.notification import Notification
 from app.models.notification_channel import NotificationDelivery
 from app.models.tenant import Tenant
 from app.models.tenant_audit import TenantAuditEvidence
-from app.platform_operations.notifications.metadata import redact_operational_metadata
+from app.platform_operations.notifications.metadata import project_operational_metadata
 
 
 def _source_identifier(value: object) -> str | None:
     """Only bounded identifiers; never accept an arbitrary URL from metadata."""
     if not isinstance(value, str):
         return None
-    normalized = value.strip()
-    if not normalized or len(normalized) > 64:
+    if not value or len(value) > 64:
         return None
-    if not all(char.isascii() and (char.isalnum() or char == '-') for char in normalized):
+    if not all(char.isascii() and (char.isalnum() or char == '-') for char in value):
         return None
-    return normalized
+    return value
+
+
+def _exact_source_reference(
+    raw: dict[str, Any], sanitized: dict[str, Any], key: str, *, limit: int,
+) -> str | None:
+    """Redaction may withhold a reference, but must never create a new identity."""
+    value = raw.get(key)
+    if (
+        not isinstance(value, str)
+        or not 0 < len(value) <= limit
+        or not value.isprintable()
+        or value != value.strip()
+        or sanitized.get(key) != value
+    ):
+        return None
+    return value
 
 
 def build_related_source_links(
@@ -31,10 +48,15 @@ def build_related_source_links(
     notification = Notification.query.filter_by(id=notification_id).first()
     if notification is None:
         return []
-    metadata = redact_operational_metadata(notification.metadata_json) or {}
+    raw = notification.metadata_json
+    if not isinstance(raw, dict):
+        return []
+    metadata, limited = project_operational_metadata(raw)
+    if limited:
+        return []
     links: list[dict[str, str]] = []
     if can_view_jobs:
-        job_id = _source_identifier(metadata.get('job_public_id'))
+        job_id = _source_identifier(_exact_source_reference(raw, metadata, 'job_public_id', limit=64))
         if job_id and JobExecution.query.filter_by(public_id=job_id).first() is not None:
             links.append(
                 {
@@ -44,7 +66,7 @@ def build_related_source_links(
                 }
             )
     if can_view_tenants:
-        evidence_id = _source_identifier(metadata.get('tenant_audit_evidence_id'))
+        evidence_id = _source_identifier(_exact_source_reference(raw, metadata, 'tenant_audit_evidence_id', limit=64))
         if evidence_id:
             evidence = TenantAuditEvidence.query.filter_by(public_id=evidence_id).first()
             if evidence is not None and evidence.tenant_id:
@@ -60,8 +82,9 @@ def build_related_source_links(
     if can_view_deliveries:
         # Only an explicit persisted event key can establish delivery linkage.
         # Never infer delivery from a shared domain or from an event type alone.
-        delivery_key = metadata.get('delivery_event_key') or metadata.get('event_key')
-        if isinstance(delivery_key, str) and 0 < len(delivery_key) <= 255:
+        reference_key = 'delivery_event_key' if 'delivery_event_key' in raw else 'event_key'
+        delivery_key = _exact_source_reference(raw, metadata, reference_key, limit=255)
+        if delivery_key is not None:
             if NotificationDelivery.query.filter_by(event_key=delivery_key).first() is not None:
                 links.append(
                     {
