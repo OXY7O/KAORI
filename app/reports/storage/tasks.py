@@ -433,6 +433,7 @@ def _verify_database_candidate(
 )
 def recover_report_storage_task(self, *, job_execution_id: int | None = None) -> dict[str, Any]:
     """Apply one explicitly authorized, independently proven same-target migration."""
+    from app.reports.storage.local_configuration import ReportLocalRelocationError
     from app.reports.storage.recovery import apply_recovery, require_recovery_job
 
     task_id = str(self.request.id)
@@ -441,6 +442,11 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     lifecycle.start(message='Verifying and applying the selected Report storage backend.')
     try:
         receipt = apply_recovery(job.id, task_id)
+    except ReportLocalRelocationError as exc:
+        db.session.rollback()
+        logger.warning('Report Local relocation preflight rejected: %s', exc.code)
+        lifecycle.fail('Local relocation preflight failed. Review the storage configuration.', error_code=exc.code)
+        raise ReportStorageVerificationIncomplete('Report Local relocation preflight failed.') from None
     except Exception:
         db.session.rollback()
         logger.warning('Report same-target recovery did not complete; inspect committed authority before retry.')
