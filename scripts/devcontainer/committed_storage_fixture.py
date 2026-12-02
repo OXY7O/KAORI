@@ -28,7 +28,7 @@ from app.artifact_storage.runtime_lock import StorageRuntimeBusy, runtime_status
 from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.artifact_storage.transition_coordinator import (
     commit_prepared_selection, prepare_committed_rollback, prepare_committed_transition,
-    recover_failed_committed_transition, recover_interrupted_committed_transition,
+    recover_failed_committed_transition, recover_interrupted_committed_transition, renew_prepared_transition,
 )
 from app.artifact_storage.transition_intent import stage_transition_failure
 from app.extensions.db import db
@@ -38,6 +38,7 @@ from app.models.inventory import ClusterInventory, NodeInventory
 from app.models.job import JobExecution
 from app.models.lifecycle import DataLifecyclePolicy
 from app.models.report import Report
+from app.models.storage_runtime import StorageRuntimeAuthority
 from app.models.user import User
 from app.platform_operations.data_lifecycle.retention.service import (
     get_archive_download_path, verify_archive_artifact,
@@ -55,7 +56,7 @@ from app.reports.storage.state import (
     get_shared_report_storage_status, get_storage_config_fingerprint, require_published_report_storage_status,
 )
 from scripts.devcontainer.report_database_fixture import (
-    ROOT, clear_ambient_provider_environment, create_fixture_schema, mark, require,
+    ROOT, clear_ambient_provider_environment, create_fixture_schema, mark, queued_candidate_job, require,
 )
 from scripts.devcontainer.report_database_fixture_worker import configure_celery, workers
 
@@ -186,6 +187,8 @@ def _publish_report(celery, backend, actor, cluster_id):
     require(result.get('status') == 'ready' and result.get('report_id') == identity)
     db.session.remove()
     report = db.session.get(Report, identity)
+    job = db.session.get(JobExecution, job_id)
+    require(job is not None and job.status == 'succeeded')
     require(report is not None and report.status == 'ready' and report.job_execution_id == job_id)
     require(report.file_path == result.get('file_path') and report.file_path.startswith(backend + ':'))
     require(report.storage_binding['backend'] == backend)
@@ -309,10 +312,11 @@ def lock_probe(domain, exclusive):
     return {'pid': os.getpid(), 'outcome': outcome}
 
 
-def _require_denied(action):
+def _require_denied(action, reason='Storage transition requires the exact draining authority.'):
     try:
         action()
-    except ValueError:
+    except ValueError as exc:
+        require(str(exc) == reason)
         return
     raise ValueError('Unexpected transition admission.')
 
@@ -337,6 +341,17 @@ def _qualify_fence_recovery(app, inputs, actor, revisions, reports, archives):
     require(all(_active(domain) == before[domain] for domain in _DOMAINS))
     mark('CROSS_PROCESS_STORAGE_LOCK_CONTENTION')
 
+    # A persisted queued job without a live worker is still an active estate.
+    queued = queued_candidate_job(revisions['report'])
+    for domain in _DOMAINS:
+        _require_denied(lambda: prepare_committed_transition(
+            domain, backend='s3', revision=revisions[domain],
+            expected_epoch=before[domain].epoch, actor_id=actor,
+        ), 'Operation estate is not quiescent.')
+        require(_active(domain) == before[domain])
+    db.session.delete(queued)
+    db.session.commit()
+
     prepared = {}
     for domain in _DOMAINS:
         prepared[domain] = prepare_committed_transition(
@@ -351,6 +366,29 @@ def _qualify_fence_recovery(app, inputs, actor, revisions, reports, archives):
             domain, transition_id=token, expected_epoch=epoch - 1, actor_id=actor,
         ))
         require(runtime_status_selection(domain).source == 'fenced')
+        # Fixture-only timestamp injection: expire the persisted proof without
+        # changing its qualified target, estate or durable transition identity.
+        with storage_runtime_lock(domain, exclusive=True):
+            row = db.session.get(StorageRuntimeAuthority, domain, with_for_update=True, populate_existing=True)
+            receipt = dict(row.target_readiness)
+            row.target_readiness = {
+                **receipt, 'verified_at': (datetime.now(UTC) - timedelta(minutes=6)).isoformat(),
+            }
+            db.session.commit()
+        _require_denied(lambda: commit_prepared_selection(
+            domain, transition_id=token, expected_epoch=epoch, actor_id=actor,
+        ), 'Requested storage target proof is stale.')
+        renewed = renew_prepared_transition(domain, transition_id=token, expected_epoch=epoch, actor_id=actor)
+        require(renewed['fingerprint'] == receipt['fingerprint']
+                and renewed['estate_fingerprint'] == receipt['estate_fingerprint'])
+        queued = queued_candidate_job(revisions['report'])
+        _require_denied(lambda: commit_prepared_selection(
+            domain, transition_id=token, expected_epoch=epoch, actor_id=actor,
+        ), 'Operation estate is not quiescent.')
+        require(runtime_status_selection(domain).source == 'fenced')
+        db.session.delete(queued)
+        db.session.commit()
+    mark('STALE_STORAGE_PROOF_AND_ACTIVE_ESTATE_DENIED')
     # Inject an acknowledged failure into one disposable transition; the other
     # remains interrupted/draining. Neither path may select the requested S3.
     archive = prepared['archive']
