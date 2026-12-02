@@ -140,9 +140,9 @@ def stage_historical_disconnect(
     if not scope or scope['scope'] != decision['scope']:
         raise ValueError('Historical report scope changed. Reopen the dialog and review.')
     _require_changed_destination(scope, target_backend, target_revision)
-    jobs = [row.job_execution_id for row in rows if row.job_execution_id is not None]
-    if jobs and db.session.scalar(select(JobExecution.id).where(
-        JobExecution.id.in_(jobs),
+    groups = [f'report:{row.id}' for row in rows]
+    if db.session.scalar(select(JobExecution.id).where(
+        JobExecution.job_type == 'report_generation', JobExecution.resource_group.in_(groups),
         JobExecution.status.in_({'queued', 'running', 'retrying', 'cancel_requested'}),
     ).limit(1)) is not None:
         raise ValueError('Historical reports have active generation jobs.')
@@ -153,7 +153,7 @@ def stage_historical_disconnect(
             'decided_at': timestamp, 'source_epoch': selection.epoch, 'scope': scope['scope'],
             'original_destination': {name: scope[name] for name in _PROFILE_FIELDS},
             'original_uri': row.file_path, 'original_binding': row.storage_binding,
-            'original_size_bytes': row.file_size_bytes,
+            'original_size_bytes': row.file_size_bytes, 'original_updated_at': str(row.updated_at),
         }
         # Remove the operational locator, not the object or the original evidence.
         row.file_path = None
