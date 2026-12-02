@@ -324,7 +324,8 @@ def test_observation_for_different_network_cannot_be_staged_even_with_matching_i
     intent = replace(_INTENT, service_cidr='10.97.0.0/16')
     staging.kwargs['intent'] = intent
     staging.kwargs['readback'] = replace(
-        staging.kwargs['readback'], intent_fingerprint=verification_intent_fingerprint(intent),
+        staging.kwargs['readback'],
+        intent_fingerprint=verification_intent_fingerprint(intent),
     )
     with pytest.raises(service.VerificationEvidenceDenied):
         service.stage_partial_verification_evidence(**staging.kwargs)
