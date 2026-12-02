@@ -66,3 +66,18 @@ def test_report_download_storage_failure_returns_friendly_feedback() -> None:
     assert 'Unable to access report artifact for download.' in service
     assert 'Report storage is temporarily unavailable. Restore storage connectivity and try again.' in service
     assert 'except Exception:' in service
+
+
+def test_recovery_hero_preserves_reports_identity_and_shared_context() -> None:
+    template = read(ROOT / 'app/templates/reports/_unavailable.html')
+    hero = template.split('data-kaori-hero-state="degraded"', 1)[1].split('data-reports-recovery-panel', 1)[0]
+    for title in ('Overview', 'Generated', 'Storage'):
+        assert f"set hero_title = '{title}'" in template
+    assert 'page_hero.persistent_metadata(hero_metadata)' in hero
+    assert 'page_hero.blocked_context_body(' in hero
+    assert 'hero_metrics' in hero
+    assert 'Protected Degraded Mode' not in hero
+    assert 'Raw Error Hidden' not in hero
+    assert 'payload.retry_url' not in hero
+    assert 'payload.storage_url' not in hero
+    assert 'recovery_context and current_user.has_permission' in template
