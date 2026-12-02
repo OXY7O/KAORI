@@ -46,14 +46,17 @@ def test_denied_missing_stale_destroyed_or_rotated(monkeypatch, responses):
         credentials.read_exact(client, 'synthetic-token', 1, 'synthetic-cluster')
 
 
-def test_runtime_does_not_fall_back(monkeypatch):
+def test_runtime_does_not_fall_back(monkeypatch, caplog):
     monkeypatch.setattr(credentials, 'credential_source', lambda: 'openbao')
     monkeypatch.setattr(credentials, 'require_archive_independence', Mock())
     monkeypatch.setattr(credentials, '_registered_target', Mock(side_effect=SecretProviderError('synthetic-secret')))
     assert not hasattr(credentials, 'legacy_material')
     with pytest.raises(SecretProviderError, match='unavailable or unqualified') as exc:
         credentials.resolve_runtime_credentials()
+    assert isinstance(exc.value, credentials.ReportOpenBaoCredentialError)
     assert 'synthetic-secret' not in str(exc.value)
+    assert 'synthetic-secret' not in caplog.text
+    assert 'REPORT_OPENBAO_CREDENTIAL=FAIL stage=registered_provider_health' in caplog.text
 
 
 def test_active_reader_authority_is_bound_to_cluster_profile_and_consumer(monkeypatch):

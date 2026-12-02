@@ -26,6 +26,7 @@ from app.reports.storage.health import (
     build_storage_retention_policy,
 )
 from app.reports.storage.local import build_local_report_storage
+from app.reports.storage.openbao_credentials import ReportOpenBaoCredentialError
 from app.reports.storage.s3 import build_s3_report_storage
 from app.reports.storage.state import (
     clear_shared_report_storage_status,
@@ -93,6 +94,13 @@ def build_storage_operations_posture(
             'Connectivity has recovered, but write readiness is still guarded. Use Verify Storage to '
             'confirm the write, existence, and cleanup path before retrying generation.'
         )
+    elif backend_status.get('state') == 'misconfigured':
+        status_label = 'Needs Review'
+        status_tone = 'warning'
+        title = 'Artifact Storage Configuration Needs Review'
+        description = str(backend_status.get('description') or 'Storage access is not qualified.')
+        tip_title = 'Review Storage Authority'
+        tip_text = 'Restore qualified configuration and complete Verify Storage before resuming writes.'
     elif backend_status.get('state') == 'unsupported':
         status_label = 'Needs Review'
         status_tone = 'warning'
@@ -476,6 +484,32 @@ def get_report_storage_backend_status(
         test_connection = getattr(backend, 'test_connection', None)
         if callable(test_connection):
             test_connection()
+    except ReportOpenBaoCredentialError:
+        return cache_status(
+            normalized_backend,
+            {
+                'backend': 's3',
+                'label': 'S3-compatible storage',
+                'configured': True,
+                'reachable': False,
+                'available': False,
+                'read_available': False,
+                'write_available': False,
+                'write_verification_required': True,
+                'state': 'misconfigured',
+                'status': 'Needs Review',
+                'tone': 'amber',
+                'icon': 'shield-alert',
+                'title': 'Report Storage Credential Source Needs Review',
+                'description': (
+                    'The legacy OpenBao credential source could not be qualified before S3 access. '
+                    'Review the worker credential authority, then verify storage. '
+                    'Existing report records remain available.'
+                ),
+                'action_label': 'Verify Storage',
+            },
+            source=source,
+        )
     except Exception:
         current_app.logger.warning(
             'S3-compatible report storage is configured but unreachable.',
