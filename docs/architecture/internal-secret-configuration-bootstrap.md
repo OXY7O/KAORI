@@ -1256,3 +1256,18 @@ supplements. The outer runner rejects missing Local/S3 convergence markers.
 These are source-level qualification requirements, not executed evidence;
 offline Archive recovery, full Report generation, native admission and ENV
 retirement remain independent gates.
+
+The committed runner also requires a trusted, locally available MinIO Client
+image (`--mc-image`); it resolves and records the immutable image ID without
+pulling. The client provisions a distinct Archive-only GetObject identity on
+the disposable Archive provider with the fixture TLS CA. The native checkpoint
+catalog query is shared with the runner through
+`deploy/server/archive-recovery-catalog.sql`. After the committed lifecycle
+fixture exits, the runner exports the actual catalog from PostgreSQL, builds a
+private checksum-covered catalog envelope and stops both PostgreSQL instances
+and Redis. The existing offline recovery CLI must recover the retained S3
+archive data, manifest and all supplements; the same reader must independently
+succeed on HeadObject and be denied PutObject and DeleteObject. Missing evidence
+fails the committed qualification. This exercises the offline object-recovery
+contract, not full native checkpoint/instance/database restoration; no runtime
+PASS or deployment admission is claimed from these changes alone.
