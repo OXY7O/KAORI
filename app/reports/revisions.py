@@ -6,6 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select, text, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.artifact_storage.runtime_lock import storage_runtime_lock
 from app.common.pagination import paginate_select
@@ -13,7 +14,7 @@ from app.extensions.db import db
 from app.models.job import JobExecution
 from app.models.report import Report
 from app.models.user import User
-from app.reports.catalog import validate_report_instance
+from app.reports.catalog import ReportContractError, validate_report_instance
 
 _ACTIVE_JOB_STATUSES = ('queued', 'running', 'retrying', 'cancel_requested')
 
@@ -33,7 +34,10 @@ def prepare_publication_revision(report_id: int, *, actor_id: int | None) -> Rep
                 raise ReportRevisionError('The report is not eligible for generation.')
             if source.storage_disconnect is not None:
                 raise ReportRevisionError('Historical storage is disconnected. Restore access or create a new report.')
-            validate_report_instance(source)
+            try:
+                validate_report_instance(source)
+            except ReportContractError as exc:
+                raise ReportRevisionError('The saved report definition no longer qualifies.') from exc
             series = source.revision_series
             if series is not None:
                 if db.engine.dialect.name == 'postgresql':
@@ -67,7 +71,7 @@ def prepare_publication_revision(report_id: int, *, actor_id: int | None) -> Rep
             db.session.add(successor)
             db.session.commit()
             return successor
-        except Exception:
+        except (SQLAlchemyError, RuntimeError, ValueError, OSError):
             db.session.rollback()
             raise
 
@@ -93,7 +97,7 @@ def _build_successor(source: Report, *, series: str, actor_id: int | None) -> Re
 
 def revision_history(report: Report, *, page: Any = 1) -> dict[str, Any]:
     """Metadata-only history. Every action uses the existing report record route."""
-    if not report.revision_series:
+    if not getattr(report, 'revision_series', None):
         return {}
     statement = select(Report).where(Report.revision_series == report.revision_series)
     # Defense in depth: never expose a sibling outside the persisted source scope.
