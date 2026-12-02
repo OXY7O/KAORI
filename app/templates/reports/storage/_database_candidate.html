@@ -19,16 +19,21 @@
 {% set candidate_prefix_placeholder = 'reports' %}
 {% set candidate_approval_message = 'Verification requires an independently admitted destination and TLS trust. Existing deployment settings remain authoritative until migration is accepted.' %}
 {% set candidate_recovery_url = url_for('reports.apply_database_storage_recovery') %}
+{% set candidate_configuration_committed = payload.configuration_authority == 'committed' %}
 {% set candidate_embedded = true %}
 {% include 'components/storage_candidate_form.html' %}
 
-{% if database_candidate is not none and database_candidate.initial_activation is defined %}
+{% if payload.configuration_authority == 'committed' %}
+    <div class="px-5 py-3 sm:px-6" data-storage-historical-review>
+        {{ operational_callout.render("Committed Historical Readers", "Retained artifacts use their committed storage revision bindings. Use Verify Storage and Integrity Scan to review current availability.", icon="shield-check", tone="info") }}
+    </div>
+{% elif database_candidate is not none and database_candidate.initial_activation is defined %}
     {% set posture = database_candidate.initial_activation %}
     <div class="px-5 py-3 sm:px-6" data-storage-historical-review>
     {% if posture.state == 'local_estate_only' %}
         {{ operational_callout.render("Initial Activation Preflight", "No retained S3 or unclassified references. Local artifacts remain on Local storage. Activation and recovery approval are still required.", icon="shield-check", tone="info") }}
     {% elif posture.state == 'historical_review_required' %}
-        {{ operational_callout.render("Historical Reference Review Required", posture.s3_reports ~ " retained S3 and " ~ posture.unclassified_reports ~ " unclassified references require destination or recovery evidence before activation.", icon="triangle-alert", tone="warning") }}
+        {{ operational_callout.render("Historical Reference Review Required", posture.s3_reports ~ " retained S3 and " ~ posture.unclassified_reports ~ " unclassified references require destination or recovery evidence before activation. For the existing S3 target, save and verify an independent encrypted credential pair to open recovery.", icon="triangle-alert", tone="warning") }}
     {% elif posture.state == 'transition_review_required' %}
         {{ operational_callout.render("Storage Transition Review Required", "The active backend is not Local. Credential replacement or destination changes require separate admission.", icon="triangle-alert", tone="warning") }}
     {% else %}

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from flask import current_app
+from sqlalchemy import select
 
 from app.artifact_storage.binding_migration import stage_initial_artifact_bindings
 from app.artifact_storage.database_cutover import (
@@ -52,7 +53,18 @@ def recovery_presentation(revision: str) -> dict[str, Any]:
         selected = runtime_status_selection('report')
         if not revision or selected is None or selected.source != 'legacy':
             return {}
-        return {'epoch': selected.epoch, 'references': _references(revision)}
+        references = _references(revision)
+        jobs = db.session.scalars(select(JobExecution).where(
+            JobExecution.job_type == 'report_storage', JobExecution.operation == 'recover_same_target',
+            JobExecution.scope_key == 's3-recovery',
+        ).order_by(JobExecution.created_at.desc()).limit(20)).all()
+        job = next((item for item in jobs if (item.payload_json or {}).get('revision') == revision
+                    and (item.payload_json or {}).get('epoch') == selected.epoch), None)
+        return {
+            'epoch': selected.epoch, 'references': references,
+            'job_active': job is not None and job.status in {'queued', 'running', 'retrying', 'cancel_requested'},
+            'job_status': job.status.replace('_', ' ').title() if job is not None else '',
+        }
     except (ValueError, OSError, RuntimeError):
         return {}
 

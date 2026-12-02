@@ -397,7 +397,7 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
         actor = _candidate_actor()
         revision = request.form['revision']
         posture = recovery_presentation(revision)
-        if not posture or request.form.get('confirm_same_target') != 'true':
+        if not posture or posture.get('job_active') or request.form.get('confirm_same_target') != 'true':
             raise ValueError('Same-target recovery is not available.')
         checksums = {
             str(item['id']): request.form[f"sha256_{item['id']}"]

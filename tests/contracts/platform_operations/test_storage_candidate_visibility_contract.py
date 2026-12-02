@@ -126,7 +126,7 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
     assert "config.get('ARCHIVE_STORAGE_BACKEND', 'unknown')" in archive
     report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive_routes = ROUTE.read_text()
-    assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
+    assert report_routes.count("workspace='overview', configure_backend='s3'") == 3
     assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
     assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
 
@@ -232,3 +232,24 @@ def test_report_managed_destination_is_visible_without_claiming_activation(activ
     assert ('/legacy' in html) is (active == 'local')
     assert 'Apply Backend' not in html
     assert 'name="access_key_id"' not in html
+
+@pytest.mark.parametrize('editable,active_job,committed', [(True, False, False), (False, False, False),
+                                                        (True, True, False), (True, False, True)])
+def test_report_recovery_form_respects_verified_authority(editable, active_job, committed):
+    candidate = {'revision': 'a' * 32, 'status': 'Verified candidate', 'target_approved': True}
+    if not committed:
+        candidate['same_target_recovery'] = {
+            'epoch': 0, 'references': [{'id': 3, 'key': 'reports/old.pdf', 'size': 10}],
+            'job_active': active_job, 'job_status': 'Running' if active_job else '',
+        }
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate=candidate, candidate_editable=editable, candidate_title_id='candidate',
+        candidate_active_backend='s3', candidate_selected_backend='s3',
+        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
+        candidate_verify_url='/verify', candidate_recovery_url='/recover',
+        candidate_configuration_committed=committed, csrf_token=lambda: 'synthetic-csrf',
+    )
+    assert ('action="/recover"' in html) is (editable and not active_job and not committed)
+    assert ('name="sha256_3"' in html) is (editable and not active_job and not committed)
+    assert ('Refresh Recovery' in html) is active_job
+    assert ('Committed Storage' in html) is committed
