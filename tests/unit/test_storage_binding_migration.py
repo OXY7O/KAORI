@@ -33,7 +33,7 @@ def estate(monkeypatch, tmp_path):
         (tmp_path / name).write_bytes(b'abc')
     target = SimpleNamespace(root_dir=str(tmp_path), revision='a' * 32, verified_digest='b' * 64)
     monkeypatch.setattr(migration, '_locked_authority', Mock(return_value=SimpleNamespace(
-        requested_backend='local', requested_revision=None,
+        active_source='legacy', requested_backend='local', requested_revision=None,
     )))
     monkeypatch.setattr(migration, '_registry_rows', Mock(return_value=rows))
     monkeypatch.setattr(migration, 'require_local_profile', Mock(return_value=target))

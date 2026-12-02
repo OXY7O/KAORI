@@ -36,6 +36,24 @@ def _canonical_root(value: str | Path) -> Path:
     return path
 
 
+def _roots_overlap(first: Path, second: Path) -> bool:
+    """Reject equal/nested paths, including existing filesystem aliases."""
+    first, second = first.resolve(), second.resolve()
+    if first == second or first in second.parents or second in first.parents:
+        return True
+    # Path equality alone cannot identify bind mounts of the same directory.
+    # Compare each root against the other's ancestors; shared parents alone
+    # are legitimate. Missing legacy paths still undergo lexical comparison.
+    for root, other in ((first, second), (second, first)):
+        for candidate in (other, *other.parents):
+            try:
+                if root.samefile(candidate):
+                    return True
+            except FileNotFoundError:
+                continue
+    return False
+
+
 def local_profile_digest(domain: str, revision: str, root: Path) -> str:
     if domain not in {'report', 'archive'} or not re.fullmatch(r'[a-f0-9]{32}', revision):
         raise ValueError('Unqualified Local profile identity.')
@@ -110,8 +128,8 @@ def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageL
         current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
     )
     peer_profile = db.session.get(StorageLocalProfile, peer, populate_existing=True)
-    peer_roots = [peer_root] if peer_profile is None else [peer_root, Path(peer_profile.root_dir)]
-    if any(root == other or root in other.parents or other in root.parents for other in peer_roots):
+    peer_roots = [peer_root] if peer_profile is None else [peer_root, _canonical_root(peer_profile.root_dir)]
+    if any(_roots_overlap(root, other) for other in peer_roots):
         raise ValueError('Managed Local storage roots overlap; explicit relocation qualification is required.')
     row = db.session.scalars(select(StorageLocalProfile).where(
         StorageLocalProfile.domain == domain,

@@ -20,6 +20,7 @@ from app.artifact_storage.transition_readiness import (
     _identity, _probe, require_requested_target_readiness, stage_requested_target_readiness,
 )
 from app.extensions.db import db
+from app.models.storage_runtime import StorageLocalProfile
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
@@ -80,6 +81,26 @@ def prepare_initial_transition(
         }
 
 
+def _qualify_committed_local_target(domain: str, row: Any, *, actor_id: int) -> None:
+    """Qualify a first Local target only after retained estate readback."""
+    if db.session.get(StorageLocalProfile, domain, populate_existing=True) is not None:
+        require_local_profile(domain)
+        return
+    receipt = row.active_receipt
+    if (
+        row.active_backend != 's3'
+        or not isinstance(receipt, dict)
+        or not isinstance(receipt.get('previous'), dict)
+        or receipt['previous'].get('backend') == 'local'
+    ):
+        raise ValueError('Previously selected Local profile is missing.')
+    # A missing profile with retained Local bindings would already have failed
+    # estate readback. Never create directories or bypass the peer-root guard.
+    stage_managed_local_profile(domain, actor_id=actor_id)
+    db.session.flush()
+    require_local_profile(domain)
+
+
 def prepare_committed_transition(
     domain: str, *, backend: str, revision: str | None, expected_epoch: int, actor_id: int,
 ) -> dict[str, Any]:
@@ -95,8 +116,6 @@ def prepare_committed_transition(
             row = _locked_state(domain, expected_epoch)
             if row.active_source != 'committed' or row.active_receipt is None:
                 raise ValueError('Committed active storage authority is required.')
-            if backend == 'local':
-                require_local_profile(domain)
             token, _ = stage_transition_intent(
                 domain, backend=backend, revision=revision, expected_epoch=expected_epoch, actor_id=actor_id,
                 expected_source='committed',
@@ -108,6 +127,9 @@ def prepare_committed_transition(
         epoch = expected_epoch + 1
         try:
             estate = bound_estate_fingerprint(domain, readback=True)
+            if backend == 'local':
+                draining = _locked_authority(domain, token, epoch)
+                _qualify_committed_local_target(domain, draining, actor_id=actor_id)
             receipt, _ = stage_requested_target_readiness(
                 domain, transition_id=token, expected_epoch=epoch, actor_id=actor_id,
             )
@@ -260,12 +282,31 @@ def prepare_committed_rollback(domain: str, *, expected_epoch: int, actor_id: in
 def recover_failed_committed_transition(
     domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
 ) -> dict[str, Any]:
-    """Explicitly requalify the last active committed target after failed preparation.
+    """Explicitly recover the last active committed target from a failed fence."""
+    return _recover_committed_transition(
+        domain, transition_id=transition_id, expected_epoch=expected_epoch,
+        actor_id=actor_id, expected_phase='failed',
+    )
 
-    Never clear a failed legacy fence or infer a different target. The caller
-    must have fresh authorization and operational admission; no public route
-    or task dispatch exists. Preserve historical binding and rollback history.
+
+def recover_interrupted_committed_transition(
+    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+) -> dict[str, Any]:
+    """Explicitly abandon an interrupted drain and requalify the prior target.
+
+    Exclusive ownership prevents recovery while a coordinator holds its lock.
+    This is not an automatic timeout or a public dispatch authorization.
     """
+    return _recover_committed_transition(
+        domain, transition_id=transition_id, expected_epoch=expected_epoch,
+        actor_id=actor_id, expected_phase='draining',
+    )
+
+
+def _recover_committed_transition(
+    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int, expected_phase: str,
+) -> dict[str, Any]:
+    """Never clear a legacy fence or infer a different target."""
     from app.artifact_storage.active_readiness import _profile
 
     if db.session.new or db.session.dirty or db.session.deleted:
@@ -275,9 +316,9 @@ def recover_failed_committed_transition(
             row = _locked_state(domain, expected_epoch)
             old_receipt = row.active_receipt
             if (
-                row.phase != 'failed' or row.transition_id != transition_id or row.active_source != 'committed'
+                row.phase != expected_phase or row.transition_id != transition_id or row.active_source != 'committed'
                 or not isinstance(old_receipt, dict) or type(old_receipt.get('epoch')) is not int
-                or not 0 < old_receipt['epoch'] < expected_epoch
+                or old_receipt['epoch'] != expected_epoch - (2 if expected_phase == 'failed' else 1)
             ):
                 raise ValueError('Failed committed transition recovery is unqualified.')
             previous = require_committed_selection(
@@ -288,7 +329,7 @@ def recover_failed_committed_transition(
             _probe(domain, target)
             fresh = _locked_state(domain, expected_epoch)
             if (
-                fresh.phase != 'failed' or fresh.transition_id != transition_id
+                fresh.phase != expected_phase or fresh.transition_id != transition_id
                 or fresh.active_receipt != old_receipt or fresh.active_source != previous.source
                 or fresh.active_backend != previous.backend or fresh.active_revision != previous.revision
                 or _profile(domain, previous) != target or bound_estate_fingerprint(domain) != estate
