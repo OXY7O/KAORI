@@ -17,6 +17,7 @@ def pending(monkeypatch):
     monkeypatch.setattr(readiness, 'require_local_profile', Mock(return_value=target))
     probe = Mock()
     monkeypatch.setattr(readiness, '_probe', probe)
+    monkeypatch.setattr(readiness, 'bound_estate_fingerprint', Mock(return_value='e' * 64))
     audit = Mock(return_value={'status': 'success'})
     monkeypatch.setattr(readiness, 'stage_operational_activity', audit)
     return row, target, probe, audit
@@ -80,3 +81,19 @@ def test_existing_proof_not_silently_replaced(pending):
     with pytest.raises(ValueError, match='renewed'):
         _stage()
     probe.assert_called_once()
+
+
+def test_changed_estate_denied_after_probe(pending):
+    row, _, probe, audit = pending
+    probe.side_effect = lambda *_: setattr(readiness.bound_estate_fingerprint, 'return_value', 'f' * 64)
+    with pytest.raises(ValueError, match='changed'):
+        _stage()
+    assert row.target_readiness is None
+    audit.assert_not_called()
+
+
+def test_changed_estate_denies_existing_proof(pending):
+    _stage()
+    readiness.bound_estate_fingerprint.return_value = 'f' * 64
+    with pytest.raises(ValueError, match='unqualified'):
+        _require()

@@ -33,10 +33,10 @@ def _locked_authority(domain: str, transition_id: str, expected_epoch: int) -> S
         StorageRuntimeAuthority.domain == domain,
     ).with_for_update().execution_options(populate_existing=True)).one_or_none()
     if (
-        row is None or row.active_source != 'legacy' or row.phase != 'draining'
+        row is None or row.active_source not in {'legacy', 'committed'} or row.phase != 'draining'
         or row.transition_id != transition_id or row.epoch != expected_epoch
     ):
-        raise ValueError('Initial storage binding requires the exact draining legacy transition.')
+        raise ValueError('Storage transition requires the exact draining authority.')
     return row
 
 
@@ -132,6 +132,8 @@ def stage_initial_artifact_bindings(
     the exclusive lock. Old processes and external writers must already be drained.
     """
     authority = _locked_authority(domain, transition_id, expected_epoch)
+    if authority.active_source != 'legacy':
+        raise ValueError('Initial artifact binding requires legacy authority.')
     requested = (authority.requested_backend, authority.requested_revision)
     rows = _registry_rows(domain)
     backends = {

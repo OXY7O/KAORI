@@ -38,7 +38,7 @@ def intent(monkeypatch):
     row = SimpleNamespace(
         active_source='legacy', phase='idle', epoch=0, transition_id=None,
         requested_backend=None, requested_revision=None, updated_at=None,
-        active_backend=None, active_revision=None, target_readiness=None,
+        active_backend=None, active_revision=None, target_readiness=None, active_receipt=None,
     )
     session = MagicMock()
     session.scalars.return_value.one_or_none.return_value = row
