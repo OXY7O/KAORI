@@ -140,6 +140,9 @@ def test_plan_result_is_deterministic_review_only_and_excludes_raw_inventory() -
     summary = first.committed_summary()
     assert summary['schema_version'] == 1
     assert summary['connection_id'] == connection.id
+    assert first.network_intent_fingerprint and len(first.network_intent_fingerprint) == 64
+    assert summary['network_intent_fingerprint'] == first.network_intent_fingerprint
+    assert '10.233.' not in repr(summary)
     assert summary['inventory_store_binding'] == first.inventory_store_binding
     assert first.inventory_store_binding and len(first.inventory_store_binding) == 64
     assert 'approved-kv' not in repr(summary)
