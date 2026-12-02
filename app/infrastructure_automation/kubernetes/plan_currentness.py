@@ -124,6 +124,8 @@ def evaluate_kubespray_plan_currentness(
         or not rebuilt.plan_fingerprint
         or rebuilt.host_registry_fingerprint != latest_host_preflight.host_registry_fingerprint
         or rebuilt.host_access_fingerprint != latest_host_preflight.host_access_fingerprint
+        or not latest_host_preflight.inventory_store_binding
+        or rebuilt.inventory_store_binding != latest_host_preflight.inventory_store_binding
         or latest_plan_job.parameter_fingerprint != payload_fingerprint(rebuilt.dispatch_parameters())
         or summary != rebuilt.committed_summary()
     ):
