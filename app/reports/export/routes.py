@@ -18,6 +18,7 @@ from app.reports.export.artifacts import get_report_artifact_format
 from app.reports.export.service import get_download_file_path
 from app.reports.jobs.service import ReportJobEnqueueError, enqueue_report_generation
 from app.reports.repository import get_report, mark_report_queue_failure
+from app.reports.revisions import ReportRevisionError, prepare_publication_revision
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,16 @@ def generate_report_output(report_id: int) -> ResponseReturnValue:
         )
         return redirect(detail_url)
 
+    try:
+        report = prepare_publication_revision(report_id, actor_id=getattr(current_user, 'id', None))
+    except ReportRevisionError as exc:
+        queue_transient_feedback(
+            status='error', title='Report Generation Not Available', message=str(exc),
+            action_url=detail_url, action_label='View report', action_icon='file-text',
+        )
+        return redirect(detail_url)
+    report_id = report.id
+    detail_url = _generated_detail_url(report_id, registry_return_url)
     try:
         dispatch = enqueue_report_generation(
             report,
