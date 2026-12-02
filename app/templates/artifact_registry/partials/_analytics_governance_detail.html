@@ -2,15 +2,15 @@
 {% import "components/table_label.html" as table_label %}
 {% import "components/table_primitives.html" as table_ui %}
 {% import "components/info_tip.html" as info_tip %}
-{% set has_policy = analytics.snapshot_count|default(0) > 0 and analytics.aggregate.governance_projects_assessed > 0 %}
+{% set has_policy = analytics.snapshot_count|default(0) > 0 and analytics.aggregate.governance_projects_assessed is not none and analytics.aggregate.governance_projects_assessed > 0 %}
 {% set projects = analytics.aggregate.projects if has_policy else 'N/A' %}
 {% set retention = ('%.1f%%'|format(analytics.coverage.retention)) if has_policy and analytics.coverage.retention is not none else 'N/A' %}
 {% set immutability = ('%.1f%%'|format(analytics.coverage.immutability)) if has_policy and analytics.coverage.immutability is not none else 'N/A' %}
 {% set governance_metrics = [
     ('clock-3', 'Retention Coverage', retention, 'Configured / qualified projects', 'brand'),
-    ('shield-off', 'Retention Not Configured', analytics.aggregate.retention_not_configured if has_policy else 'N/A', 'Explicitly observed without retention', 'evidence'),
+    ('shield-off', 'Retention Not Configured', analytics.aggregate.retention_not_configured if has_policy and analytics.aggregate.retention_not_configured is not none else 'N/A', 'Explicitly observed without retention', 'evidence'),
     ('lock-keyhole', 'Immutability Coverage', immutability, 'Configured / qualified projects', 'brand'),
-    ('unlock-keyhole', 'Immutability Not Configured', analytics.aggregate.immutability_not_configured if has_policy else 'N/A', 'Explicitly observed without immutability', 'evidence')
+    ('unlock-keyhole', 'Immutability Not Configured', analytics.aggregate.immutability_not_configured if has_policy and analytics.aggregate.immutability_not_configured is not none else 'N/A', 'Explicitly observed without immutability', 'evidence')
 ] %}
 <section class="{{ analysis_surface.snapshot_shell_classes() }}"
          data-registry-governance-detail
@@ -74,13 +74,13 @@
                 <div class="px-4 py-4 sm:px-5">
                     <dt class="{{ analysis_surface.metric_label_classes() }}">Retention Configured</dt>
                     <dd class="mt-2 text-lg font-semibold tabular-nums text-content-primary">
-                        {{ analytics.aggregate.retention_configured if has_policy else 'N/A' }}
+                        {{ analytics.aggregate.retention_configured if has_policy and analytics.aggregate.retention_configured is not none else 'N/A' }}
                     </dd>
                 </div>
                 <div class="px-4 py-4 sm:px-5">
                     <dt class="{{ analysis_surface.metric_label_classes() }}">Immutability Configured</dt>
                     <dd class="mt-2 text-lg font-semibold tabular-nums text-content-primary">
-                        {{ analytics.aggregate.immutability_configured if has_policy else 'N/A' }}
+                        {{ analytics.aggregate.immutability_configured if has_policy and analytics.aggregate.immutability_configured is not none else 'N/A' }}
                     </dd>
                 </div>
             </dl>

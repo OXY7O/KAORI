@@ -61,3 +61,18 @@ The existing Registry architecture Controls section contains older paragraphs cl
 Registry is the KAORI domain, Harbor its first qualified provider. Generic `app/artifact_registry/analytics.py` and `analytics_history.py` must resolve each semantic metric key through `app/integrations/registry/metric_queries.py::qualified_registry_metric_query`, rather than importing Harbor PromQL directly. The resolver delegates Harbor to its existing registered `registry-harbor-v1` Metrics Source query profile; a provider without a separately qualified query profile returns an explicit unavailable metric dataset. This maintains provider-native inventory/security/governance/runtime evidence independently of metric query support.
 
 The boundary does not assert that ECR/ACR/GAR or other Registry providers have equivalent telemetry or have been implemented. They require provider-specific capability/labels/identity/retention qualification and the existing Analytics full gates. MetricsSource/Prometheus/Thanos remain authoritative; worker-only queries, source scoping, recorded errors and the current bounded history budget are preserved. This change is not a new query framework, registry engine or provider-clone UI, and it is not the independent internal Artifact Storage S3 workstream #570. This is a draft candidate until exact-head Developer Check, Full Admission and human staging/UAT.
+
+### Local review reconciliation: committed Usage, Risk and Governance (#4617–#4619)
+
+Consolidate the overlapping held candidates #4625, #4626 and #4627 without
+reverting the current alert source, measured growth, capacity or evidence
+workspace. Usage counts only current ready provider observations with
+finite nonnegative metrics and identified positive pull counters. Risk
+artifact coverage is bounded to the committed artifact estate. Retention
+and immutability use explicitly classified policy observations, not the
+inventory project total; inconsistent or unavailable governance evidence
+remains unknown rather than fabricated zero or capped 100 percent. The
+Governance panel renders unknown values as N/A, including missing assessed
+counts. No new provider requests, release authority or policy mutation.
+Local regression, actual committed snapshot and human Visual UAT remain
+required; formal CI and Developer Check are held.
