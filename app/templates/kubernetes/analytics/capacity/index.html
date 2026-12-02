@@ -1,4 +1,3 @@
-{% import "components/info_tip.html" as info_tip %}
 {% extends "layouts/app.html" %}
 {% import "components/table_label.html" as table_label %}
 {% import "kubernetes/analytics/components/_status_notice.html" as status_notice %}
@@ -38,10 +37,7 @@
                         'server-cog',
                         initial_tab|default('summary'),
                         ['summary', 'allocation', 'risk', 'recommendations'],
-                        title_accessory=table_label.metadata_label(capacity_tabs|length ~ ' Views', size='compact') ~ info_tip.render('kubernetes-analytics-capacity-workspace-guide',
-                        'Capacity Analysis Workspace Guide',
-                        'Switch between worker capacity, allocation headroom, risk, and explicit capacity recommendations without losing scope.',
-                        placement='right', variant='guide')
+                        title_accessory=table_label.metadata_label(capacity_tabs|length ~ ' Views', size='compact')
                         ) %}
                         <div id="capacity-content-panel-summary"
                              role="tabpanel"

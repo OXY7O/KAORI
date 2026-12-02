@@ -27,10 +27,7 @@
             'users',
             active_tab,
             ['rankings', 'records', 'recommendations'],
-            title_accessory=table_label.metadata_label(consumer_tabs|length ~ ' Views', size='compact') ~ info_tip.render('kubernetes-analytics-top-consumers-workspace-guide',
-            'Top Consumers Workspace Guide',
-            'Consumer rankings, committed records, and recommendations are separate views with source-specific denominators.',
-            placement='right', variant='guide')
+            title_accessory=table_label.metadata_label(consumer_tabs|length ~ ' Views', size='compact')
             ) %}
             <div id="top-consumers-content-panel-rankings"
                  role="tabpanel"
