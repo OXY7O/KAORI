@@ -45,6 +45,7 @@ def bound_estate_fingerprint(domain: str, *, readback: bool = False) -> str:
                 locator = retained._locator(target, domain)
             else:
                 raise ValueError('Retained artifact backend is unqualified.')
+            objects: list[tuple[str, int, str | None]]
             if domain == 'report':
                 if not row.file_path or not row.file_path.startswith(backend + ':'):
                     raise ValueError('Retained Report URI differs from binding.')

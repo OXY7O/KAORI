@@ -1,4 +1,4 @@
-"""Initial transition preparation orchestration; no activation authority.
+"""Internal drain, qualification, selection and explicit committed recovery.
 
 The caller must already have fresh operator authorization and a drained
 deployment. This internal function owns its dedicated ORM transaction; no
@@ -12,13 +12,15 @@ from typing import Any
 
 from app.artifact_storage.binding_migration import _locked_authority, _registry_rows, stage_initial_artifact_bindings
 from app.artifact_storage.local_profile import require_local_profile, stage_managed_local_profile
-from app.artifact_storage.transition_estate import bound_estate_fingerprint
 from app.artifact_storage.runtime_lock import storage_runtime_lock
-from app.artifact_storage.runtime_state import require_committed_selection
-from app.platform_operations.notifications.service import stage_operational_activity
-from app.artifact_storage.transition_intent import stage_transition_failure, stage_transition_intent
-from app.artifact_storage.transition_readiness import require_requested_target_readiness, stage_requested_target_readiness
+from app.artifact_storage.runtime_state import RuntimeSelection, require_committed_selection
+from app.artifact_storage.transition_estate import bound_estate_fingerprint
+from app.artifact_storage.transition_intent import _locked_state, stage_transition_failure, stage_transition_intent
+from app.artifact_storage.transition_readiness import (
+    _identity, _probe, require_requested_target_readiness, stage_requested_target_readiness,
+)
 from app.extensions.db import db
+from app.platform_operations.notifications.service import stage_operational_activity
 
 
 def prepare_initial_transition(
@@ -88,8 +90,6 @@ def prepare_committed_transition(
     """
     if db.session.new or db.session.dirty or db.session.deleted:
         raise RuntimeError('Storage transition requires an isolated transaction.')
-    from app.artifact_storage.transition_intent import _locked_state
-
     with storage_runtime_lock(domain, exclusive=True):
         try:
             row = _locked_state(domain, expected_epoch)
@@ -131,6 +131,8 @@ def renew_prepared_transition(
     domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
 ) -> dict[str, Any]:
     """Explicit renewal under the same drain; never renew a changed estate."""
+    if db.session.new or db.session.dirty or db.session.deleted:
+        raise RuntimeError('Storage proof renewal requires an isolated transaction.')
     with storage_runtime_lock(domain, exclusive=True):
         try:
             row = _locked_authority(domain, transition_id, expected_epoch)
@@ -247,11 +249,73 @@ def prepare_committed_rollback(domain: str, *, expected_epoch: int, actor_id: in
         raise ValueError('Legacy rollback requires independent recovery; no automatic fallback.')
     backend, revision, digest = prior.get('backend'), prior.get('revision'), prior.get('target_digest')
     from app.artifact_storage.active_readiness import _profile
-    from app.artifact_storage.runtime_state import RuntimeSelection
-
     if _profile(domain, RuntimeSelection('committed', backend, revision, expected_epoch))[2] != digest:
         raise ValueError('Previous committed rollback target differs.')
     # Epoch check inside prepare_committed_transition rejects a concurrent switch.
     return prepare_committed_transition(
         domain, backend=backend, revision=revision, expected_epoch=expected_epoch, actor_id=actor_id,
     )
+
+
+def recover_failed_committed_transition(
+    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+) -> dict[str, Any]:
+    """Explicitly requalify the last active committed target after failed preparation.
+
+    Never clear a failed legacy fence or infer a different target. The caller
+    must have fresh authorization and operational admission; no public route
+    or task dispatch exists. Preserve historical binding and rollback history.
+    """
+    from app.artifact_storage.active_readiness import _profile
+
+    if db.session.new or db.session.dirty or db.session.deleted:
+        raise RuntimeError('Storage recovery requires an isolated transaction.')
+    with storage_runtime_lock(domain, exclusive=True):
+        try:
+            row = _locked_state(domain, expected_epoch)
+            old_receipt = row.active_receipt
+            if (
+                row.phase != 'failed' or row.transition_id != transition_id or row.active_source != 'committed'
+                or not isinstance(old_receipt, dict) or type(old_receipt.get('epoch')) is not int
+                or not 0 < old_receipt['epoch'] < expected_epoch
+            ):
+                raise ValueError('Failed committed transition recovery is unqualified.')
+            previous = require_committed_selection(
+                domain, row.active_backend, row.active_revision, old_receipt['epoch'], old_receipt,
+            )
+            target = _profile(domain, previous)
+            estate = bound_estate_fingerprint(domain, readback=True)
+            _probe(domain, target)
+            fresh = _locked_state(domain, expected_epoch)
+            if (
+                fresh.phase != 'failed' or fresh.transition_id != transition_id
+                or fresh.active_receipt != old_receipt or fresh.active_source != previous.source
+                or fresh.active_backend != previous.backend or fresh.active_revision != previous.revision
+                or _profile(domain, previous) != target or bound_estate_fingerprint(domain) != estate
+            ):
+                raise ValueError('Failed committed transition authority changed.')
+            proof = _identity(domain, transition_id, expected_epoch, target)
+            receipt = {
+                **old_receipt, 'epoch': expected_epoch + 1, 'transition_id': transition_id,
+                'prepared_fingerprint': proof['fingerprint'], 'estate_fingerprint': estate,
+            }
+            require_committed_selection(domain, previous.backend, previous.revision, expected_epoch + 1, receipt)
+            fresh.active_receipt = receipt
+            fresh.phase = 'idle'
+            fresh.epoch = expected_epoch + 1
+            fresh.target_readiness = None
+            fresh.transition_id = None
+            fresh.requested_backend = None
+            fresh.requested_revision = None
+            fresh.updated_at = datetime.now(UTC)
+            stage_operational_activity(
+                user_id=actor_id, event_type=f'{domain}_storage_transition', status='success',
+                title='Committed Storage Recovered',
+                message='Previous committed target requalified. Historical bindings remain unchanged.',
+                metadata=receipt,
+            )
+            db.session.commit()
+            return receipt
+        except Exception:
+            db.session.rollback()
+            raise

@@ -4,6 +4,8 @@ A committed selector must carry the exact atomic activation receipt. A
 pending transition never admits shared operations or legacy fallback.
 """
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -50,6 +52,23 @@ def require_legacy_runtime_open(connection: Connection, domain: str) -> RuntimeS
     return RuntimeSelection('legacy', None, None, epoch)
 
 
+def _valid_previous(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {'source', 'backend', 'revision', 'target_digest'}:
+        return False
+    if value['source'] == 'legacy':
+        return (value['backend'], value['revision'], value['target_digest']) == (None, None, None)
+    return (
+        value['source'] == 'committed'
+        and isinstance(value['target_digest'], str)
+        and re.fullmatch(r'[a-f0-9]{64}', value['target_digest']) is not None
+        and (
+            (value['backend'] == 'local' and value['revision'] is None)
+            or (value['backend'] == 's3' and isinstance(value['revision'], str)
+                and re.fullmatch(r'[a-f0-9]{32}', value['revision']) is not None)
+        )
+    )
+
+
 def require_committed_selection(
     domain: str, backend: str | None, revision: str | None, epoch: int, receipt: object,
 ) -> RuntimeSelection:
@@ -70,13 +89,22 @@ def require_committed_selection(
         or re.fullmatch(r'[a-f0-9]{32}', receipt['transition_id']) is None
         or any(not isinstance(receipt[key], str) or re.fullmatch(r'[a-f0-9]{64}', receipt[key]) is None
                for key in ('target_digest', 'estate_fingerprint', 'prepared_fingerprint'))
-        or not isinstance(receipt['previous'], dict)
+        or not _valid_previous(receipt['previous'])
         or not (
             (backend == 'local' and revision is None)
             or (backend == 's3' and revision == receipt['target_revision'])
         )
     ):
         raise StorageRuntimeFenced('Committed storage activation receipt is unqualified.')
+    prepared_identity = {
+        'schema_version': 1, 'domain': domain, 'transition_id': receipt['transition_id'], 'epoch': epoch - 1,
+        'backend': backend, 'revision': receipt['target_revision'], 'target_digest': receipt['target_digest'],
+    }
+    fingerprint = hashlib.sha256(json.dumps(
+        prepared_identity, sort_keys=True, separators=(',', ':'),
+    ).encode()).hexdigest()
+    if receipt['prepared_fingerprint'] != fingerprint:
+        raise StorageRuntimeFenced('Committed storage prepared fingerprint differs.')
     return RuntimeSelection('committed', backend, revision, epoch, receipt['target_digest'])
 
 
