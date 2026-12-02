@@ -158,3 +158,27 @@ def test_rotation_and_rollback_use_explicit_pin(monkeypatch, database_selection,
         assert database_cutover._selected_row(domain, secrets=True) is selected
     assert row.call_args_list == [call(domain, revision), call(domain, revision, secrets=True)]
     latest.assert_not_called()
+
+
+@pytest.mark.parametrize('field, value, reason', [
+    ('endpoint_url', 'https://other.example.invalid', 'endpoint'),
+    ('bucket', 'other-bucket', 'bucket'),
+    ('region', 'eu-west-1', 'region'),
+    ('prefix', 'other-prefix', 'prefix'),
+    ('force_path_style', False, 'addressing style'),
+])
+def test_legacy_report_target_mismatch_has_specific_bounded_reason(field, value, reason):
+    app = Flask(__name__)
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL='https://s3.example.invalid', REPORT_S3_BUCKET='reports',
+        REPORT_S3_REGION='us-east-1', REPORT_S3_PREFIX='reports', REPORT_S3_FORCE_PATH_STYLE=True,
+    )
+    row = SimpleNamespace(
+        endpoint_url='https://s3.example.invalid', bucket='reports',
+        region='us-east-1', prefix='reports', force_path_style=True,
+    )
+    with app.app_context():
+        database_cutover._require_legacy_destination('report', row)
+        setattr(row, field, value)
+        with pytest.raises(ValueError, match=f'^Storage {reason} differs from the deployment target.$'):
+            database_cutover._require_legacy_destination('report', row)
