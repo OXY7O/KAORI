@@ -1,10 +1,12 @@
 """Durable fail-closed runtime state, separate from candidate verification.
 
-The current consumers are still legacy adapters. No code may select a
-committed backend until a coordinated runtime adapter is admitted.
+A committed selector must carry the exact atomic activation receipt. A
+pending transition never admits shared operations or legacy fallback.
 """
 
+import re
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -20,6 +22,7 @@ class RuntimeSelection:
     backend: str | None
     revision: str | None
     epoch: int
+    target_digest: str | None = None
 
 
 def require_legacy_runtime_open(connection: Connection, domain: str) -> RuntimeSelection:
@@ -47,27 +50,69 @@ def require_legacy_runtime_open(connection: Connection, domain: str) -> RuntimeS
     return RuntimeSelection('legacy', None, None, epoch)
 
 
-def read_runtime_status(connection: Connection, domain: str) -> RuntimeSelection:
-    """Metadata-only selector; never permits provider I/O or changes the guard."""
+def require_committed_selection(
+    domain: str, backend: str | None, revision: str | None, epoch: int, receipt: object,
+) -> RuntimeSelection:
+    """Validate selector against the exact committed transaction receipt."""
+    if (
+        domain not in {'report', 'archive'} or type(epoch) is not int or epoch < 1
+        or not isinstance(receipt, dict)
+        or set(receipt) != {
+            'schema_version', 'domain', 'backend', 'revision', 'target_revision', 'target_digest',
+            'epoch', 'transition_id', 'estate_fingerprint', 'prepared_fingerprint', 'previous',
+        }
+        or type(receipt['schema_version']) is not int or receipt['schema_version'] != 1
+        or receipt['domain'] != domain or receipt['backend'] != backend or receipt['revision'] != revision
+        or type(receipt['epoch']) is not int or receipt['epoch'] != epoch
+        or not isinstance(receipt['target_revision'], str)
+        or re.fullmatch(r'[a-f0-9]{32}', receipt['target_revision']) is None
+        or not isinstance(receipt['transition_id'], str)
+        or re.fullmatch(r'[a-f0-9]{32}', receipt['transition_id']) is None
+        or any(not isinstance(receipt[key], str) or re.fullmatch(r'[a-f0-9]{64}', receipt[key]) is None
+               for key in ('target_digest', 'estate_fingerprint', 'prepared_fingerprint'))
+        or not isinstance(receipt['previous'], dict)
+        or not (
+            (backend == 'local' and revision is None)
+            or (backend == 's3' and revision == receipt['target_revision'])
+        )
+    ):
+        raise StorageRuntimeFenced('Committed storage activation receipt is unqualified.')
+    return RuntimeSelection('committed', backend, revision, epoch, receipt['target_digest'])
+
+
+def _read_state(connection: Connection, domain: str) -> Any:
     if domain not in {'report', 'archive'}:
         raise ValueError('Unsupported storage domain.')
     row = connection.execute(text(
-        'SELECT active_source, active_backend, active_revision, phase, epoch '
+        'SELECT active_source, active_backend, active_revision, phase, epoch, active_receipt '
         'FROM storage_runtime_authority WHERE domain = :domain',
     ), {'domain': domain}).mappings().one_or_none()
     if row is None:
         raise StorageRuntimeFenced('Storage runtime authority is missing.')
+    return row
+
+
+def require_runtime_open(connection: Connection, domain: str) -> RuntimeSelection:
+    """Read exact active authority under the lock-owning PostgreSQL session."""
+    selected = read_runtime_status(connection, domain)
+    if selected.source == 'fenced':
+        raise StorageRuntimeFenced('Storage runtime authority requires coordinated recovery.')
+    return selected
+
+
+def read_runtime_status(connection: Connection, domain: str) -> RuntimeSelection:
+    """Metadata-only selector; does not itself permit provider I/O."""
+    row = _read_state(connection, domain)
     epoch = row['epoch']
     if type(epoch) is not int or epoch < 0:
         raise StorageRuntimeFenced('Storage runtime epoch is unqualified.')
     source, backend, revision = row['active_source'], row['active_backend'], row['active_revision']
-    if row['phase'] != 'idle':
+    if row['phase'] in {'draining', 'failed'}:
         return RuntimeSelection('fenced', backend, revision, epoch)
-    if (source, backend, revision) == ('legacy', None, None):
+    if row['phase'] != 'idle':
+        raise StorageRuntimeFenced('Storage runtime phase is unqualified.')
+    if (source, backend, revision, row['active_receipt']) == ('legacy', None, None, None):
         return RuntimeSelection(source, backend, revision, epoch)
-    if source == 'committed' and (
-        (backend == 'local' and revision is None)
-        or (backend == 's3' and isinstance(revision, str) and len(revision) == 32)
-    ):
-        return RuntimeSelection(source, backend, revision, epoch)
+    if source == 'committed':
+        return require_committed_selection(domain, backend, revision, epoch, row['active_receipt'])
     raise StorageRuntimeFenced('Storage runtime authority is unqualified.')

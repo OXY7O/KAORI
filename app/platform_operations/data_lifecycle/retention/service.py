@@ -309,6 +309,8 @@ def _open_archive_reader(
     if not artifact.storage_backend:
         raise ArchiveVerificationError('Archive storage backend is missing.')
     if artifact.storage_binding is None:
+        if runtime_selection('archive').source != 'legacy':
+            raise ArchiveVerificationError('Committed Archive requires an exact retained binding.')
         yield build_artifact_storage_for_backend(
             'archive', artifact.storage_backend, locator=archive_support.artifact_storage_locator(artifact),
         )

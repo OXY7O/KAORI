@@ -112,6 +112,8 @@ def open_committed_writer(domain: str) -> Iterator[CommittedWriter]:
         raise RuntimeError('Committed active storage authority is required.')
     if selection.backend == 'local' and selection.revision is None:
         row = require_local_profile(domain)
+        if selection.target_digest is not None and row.verified_digest != selection.target_digest:
+            raise ValueError('Selected Local target differs from activation receipt.')
         writer = CommittedWriter(
             domain, selection, row.revision, row.verified_digest,
             CommittedLocalStorage(Path(row.root_dir)),
@@ -124,6 +126,8 @@ def open_committed_writer(domain: str) -> Iterator[CommittedWriter]:
     elif selection.backend == 's3' and selection.revision is not None:
         row = require_custodied_generation(domain, selection.revision)
         digest = row.approved_target_digest
+        if selection.target_digest is not None and digest != selection.target_digest:
+            raise ValueError('Selected S3 target differs from activation receipt.')
         locator = {
             'profile_name': domain, 'backend': 's3', 's3_bucket': row.bucket,
             's3_region': row.region, 's3_endpoint_url': row.endpoint_url,

@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.artifact_storage.database_cutover import require_verified_committed_generation
 from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
+from app.artifact_storage.runtime_state import require_committed_selection
 from app.extensions.db import db
 from app.models.storage_runtime import StorageRuntimeAuthority
 from app.platform_operations.notifications.service import stage_operational_activity
@@ -27,6 +28,7 @@ def _locked_state(domain: str, expected_epoch: int) -> StorageRuntimeAuthority:
 
 def stage_transition_intent(
     domain: str, *, backend: str, revision: str | None, expected_epoch: int, actor_id: int,
+    expected_source: str = 'legacy',
 ) -> tuple[str, dict[str, Any]]:
     """Stage a durable drain fence and audit in the caller-owned transaction.
 
@@ -35,8 +37,12 @@ def stage_transition_intent(
     Not exposed through a route or CLI until recovery/consumer admission.
     """
     row = _locked_state(domain, expected_epoch)
-    if row.phase != 'idle' or backend not in {'local', 's3'}:
+    if row.phase != 'idle' or row.active_source != expected_source or backend not in {'local', 's3'}:
         raise ValueError('Storage transition cannot be staged.')
+    if expected_source == 'committed':
+        require_committed_selection(domain, row.active_backend, row.active_revision, row.epoch, row.active_receipt)
+    elif expected_source != 'legacy' or row.active_receipt is not None:
+        raise ValueError('Storage source receipt is unqualified.')
     if backend == 's3':
         if revision is None:
             raise ValueError('Exact verified S3 revision is required.')
