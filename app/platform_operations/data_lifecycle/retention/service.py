@@ -512,9 +512,13 @@ def _execute_archive(
     boundary: ArchiveBoundary,
     cleanup: bool,
 ) -> dict[str, Any]:
-    staging_root = resolve_app_path(
-        current_app.config.get('ARCHIVE_STAGING_DIR', 'instance/archive-staging'),
-        Path(current_app.instance_path) / 'archive-staging',
+    managed_staging = Path(current_app.instance_path) / 'archive-staging'
+    staging_root = (
+        managed_staging if runtime_selection('archive').source == 'committed'
+        else resolve_app_path(
+            current_app.config.get('ARCHIVE_STAGING_DIR', 'instance/archive-staging'),
+            managed_staging,
+        )
     )
     staging_root.mkdir(parents=True, exist_ok=True)
     work_dir = Path(mkdtemp(prefix=f'{domain.name}-', dir=staging_root))
@@ -549,7 +553,7 @@ def _execute_archive(
             writer = stack.enter_context(open_committed_writer('archive'))
             storage_locator = writer.locator
             backend = writer
-        object_prefix = _build_archive_object_prefix(artifact)
+        object_prefix = _build_archive_object_prefix(artifact, committed=writer is not None)
         data_object_key = f'{object_prefix}/{data_path.name}'
         manifest_object_key = f'{object_prefix}/{manifest_path.name}'
 
@@ -793,11 +797,14 @@ def _require_archive(archive_id: str) -> ArchiveArtifact:
     return artifact
 
 
-def _build_archive_object_prefix(artifact: ArchiveArtifact) -> str:
+def _build_archive_object_prefix(artifact: ArchiveArtifact, *, committed: bool = False) -> str:
     generated_at = (
         artifact.created_at.astimezone(UTC) if artifact.created_at.tzinfo else artifact.created_at.replace(tzinfo=UTC)
     )
-    root_prefix = str(current_app.config.get('ARCHIVE_OBJECT_PREFIX', 'archives') or 'archives').strip().strip('/')
+    root_prefix = (
+        'archives' if committed
+        else str(current_app.config.get('ARCHIVE_OBJECT_PREFIX', 'archives') or 'archives').strip().strip('/')
+    )
     return '/'.join([root_prefix, artifact.domain, generated_at.strftime('%Y'), generated_at.strftime('%m')])
 
 

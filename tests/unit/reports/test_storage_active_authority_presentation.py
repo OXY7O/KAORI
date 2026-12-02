@@ -67,3 +67,15 @@ def test_committed_digest_mismatch_denies_presentation(monkeypatch):
     )))
     with app.app_context(), pytest.raises(ValueError, match='target differs'):
         health.build_report_storage_configuration('s3')
+
+
+@pytest.mark.parametrize('backend,revision', [('local', None), ('s3', 'revision')])
+def test_committed_scratch_paths_ignore_domain_env(monkeypatch, tmp_path, backend, revision):
+    app = Flask(__name__, instance_path=str(tmp_path))
+    app.config.update(REPORT_RENDER_STAGING_DIR='/obsolete/render', REPORT_DOWNLOAD_CACHE_DIR='/obsolete/cache')
+    monkeypatch.setattr(runtime_lock, 'runtime_status_selection', Mock(
+        return_value=RuntimeSelection('committed', backend, revision, 4, 'digest'),
+    ))
+    with app.app_context():
+        assert health.get_render_staging_path() == tmp_path / 'report-render-staging'
+        assert health.get_download_cache_path() == tmp_path / 'committed-artifact-cache'

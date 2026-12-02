@@ -1,0 +1,310 @@
+"""Isolated committed Report/Archive lifecycle fixture, never live deployment.
+
+Executed by the existing disposable provider runner with --committed.
+The fixture calls internal transition primitives only after draining its
+synthetic workers. This is not an operator activation endpoint.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import boto3
+from botocore.config import Config
+from cryptography.fernet import Fernet
+from flask import Flask
+from sqlalchemy import text
+
+from app.artifact_storage.database_cutover import candidate_digest, stage_candidate_target
+from app.artifact_storage.local_reconciliation import commit_reconciled_local_pair, prepare_reconciled_local_pair
+from app.artifact_storage.runtime_lock import runtime_status_selection, storage_runtime_lock
+from app.artifact_storage.runtime_writer import open_committed_writer
+from app.artifact_storage.transition_coordinator import (
+    commit_prepared_selection, prepare_committed_rollback, prepare_committed_transition,
+)
+from app.extensions.db import db
+from app.models.archive import ArchiveArtifact
+from app.models.lifecycle import DataLifecyclePolicy
+from app.models.report import Report
+from app.models.user import User
+from app.platform_operations.data_lifecycle.retention.service import (
+    get_archive_download_path, run_retention_archive, verify_archive_artifact,
+)
+from app.platform_operations.data_lifecycle.storage_candidate import save_candidate as save_archive_candidate
+from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
+from app.reports.domain_policy import get_report_domain_policy, stage_report_domain_policy
+from app.reports.storage.database_candidate import save_candidate as save_report_candidate
+from app.reports.storage.jobs import enqueue_report_storage_candidate_verification, enqueue_report_storage_verification
+from app.reports.storage.service import build_report_record_download_path
+from scripts.devcontainer.report_database_fixture import (
+    ROOT, clear_ambient_provider_environment, create_fixture_schema, mark, require,
+)
+from scripts.devcontainer.report_database_fixture_worker import configure_celery, workers
+
+_DOMAINS = ('report', 'archive')
+_ENDPOINTS = {'report': 'https://fixture-s3:9000', 'archive': 'https://fixture-archive-s3:9000'}
+_BUCKETS = {'report': 'fixture-reports', 'archive': 'fixture-archives'}
+_PREFIXES = {'report': 'reports', 'archive': 'archives'}
+
+
+def _credentials(inputs, domain):
+    return (
+        (inputs['access_key'], inputs['secret_key']) if domain == 'report'
+        else (inputs['archive_access_key'], inputs['archive_secret_key'])
+    )
+
+
+def make_committed_app(inputs, *, legacy):
+    for key in tuple(os.environ):
+        if key.startswith(('REPORT_', 'ARCHIVE_', 'GENERATED_REPORT_')):
+            os.environ.pop(key, None)
+    app = Flask(__name__, instance_path=str(ROOT / 'committed-instance'))
+    Path(app.instance_path).mkdir(exist_ok=True)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI='postgresql+psycopg2://fixture:' + inputs['db_password'] + '@fixture-db:5432/fixture',
+        INTEGRATION_CREDENTIAL_KEY_SOURCE='env',
+        INTEGRATION_CREDENTIAL_KEY=inputs['encryption_key'],
+        REDIS_URL='redis://fixture-redis:6379/2',
+    )
+    if legacy:
+        root = ROOT / 'committed-legacy'
+        root.mkdir(exist_ok=True)
+        for domain in _DOMAINS:
+            key = domain.upper()
+            values = {
+                'STORAGE_BACKEND': 'local', 'LOCAL_STORAGE_DIR': str(root),
+                'S3_ENDPOINT_URL': _ENDPOINTS[domain], 'S3_BUCKET': _BUCKETS[domain],
+                'S3_REGION': 'us-east-1', 'S3_PREFIX': _PREFIXES[domain],
+                'S3_FORCE_PATH_STYLE': True, 'S3_CA_BUNDLE': str(ROOT / 'ca.crt'),
+            }
+            for suffix, value in values.items():
+                name = key + '_' + suffix
+                app.config[name] = value
+                os.environ[name] = 'true' if value is True else str(value)
+    else:
+        require(not any(key.startswith(('REPORT_', 'ARCHIVE_', 'GENERATED_REPORT_')) for key in app.config))
+        require(not any(key.startswith(('REPORT_', 'ARCHIVE_', 'GENERATED_REPORT_')) for key in os.environ))
+    db.init_app(app)
+    return app
+
+
+def _active(domain):
+    selection = runtime_status_selection(domain)
+    require(selection is not None and selection.source == 'committed')
+    return selection
+
+
+def _switch(domain, backend, revision, actor):
+    before = _active(domain)
+    prepared = prepare_committed_transition(
+        domain, backend=backend, revision=revision, expected_epoch=before.epoch, actor_id=actor,
+    )
+    require(runtime_status_selection(domain).source == 'fenced')
+    receipt = commit_prepared_selection(
+        domain, transition_id=prepared['transition_id'], expected_epoch=prepared['epoch'], actor_id=actor,
+    )
+    after = _active(domain)
+    require(after.backend == backend and after.revision == revision and after.epoch == receipt['epoch'])
+    return receipt
+
+
+def _rollback(domain, actor):
+    before = _active(domain)
+    prepared = prepare_committed_rollback(domain, expected_epoch=before.epoch, actor_id=actor)
+    require(runtime_status_selection(domain).source == 'fenced')
+    commit_prepared_selection(
+        domain, transition_id=prepared['transition_id'], expected_epoch=prepared['epoch'], actor_id=actor,
+    )
+    require(_active(domain).backend == 'local')
+
+
+def _publish_report(backend):
+    source = ROOT / ('committed-source-' + uuid4().hex + '.txt')
+    payload = ('KAORI committed ' + backend + ' ' + uuid4().hex).encode()
+    source.write_bytes(payload)
+    with storage_runtime_lock('report'):
+        with open_committed_writer('report') as writer:
+            stored = writer.save_file(source, 'reports/fixture/' + source.name, content_type='text/plain')
+            require(stored.backend == backend)
+            report = Report(name='Synthetic committed report', report_type='fixture',
+                            output_format='txt', status='ready', file_path=stored.uri,
+                            file_size_bytes=stored.size_bytes, storage_binding=writer.binding())
+            db.session.add(report)
+            db.session.commit()
+            identity = report.id
+    # Deliberately backdate only this synthetic record to exercise the real retention engine.
+    db.session.execute(text('UPDATE reports SET updated_at = :age WHERE id = :identity'),
+                       {'age': datetime.now(UTC) - timedelta(days=10), 'identity': identity})
+    db.session.commit()
+    require(build_report_record_download_path(db.session.get(Report, identity)).read_bytes() == payload)
+    source.unlink()
+    return identity, hashlib.sha256(payload).hexdigest()
+
+
+def _archive(backend, actor):
+    result = run_retention_archive(domain_name='generated_report', trigger_type='manual',
+                                   cleanup=False, triggered_by_user_id=actor)
+    require(result['status'] == 'ready' and result['storage_backend'] == backend)
+    identity = result['archive_id']
+    row = db.session.get(ArchiveArtifact, identity)
+    require(row.storage_binding['backend'] == backend and row.metadata_json.get('supplemental_artifacts'))
+    require(verify_archive_artifact(identity)['status'] == 'verified')
+    _, path = get_archive_download_path(identity, kind='manifest')
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    require(digest == row.manifest_checksum_sha256)
+    return identity, digest
+
+
+def consumer_probe(report_ids, archive_ids):
+    return {
+        'pid': os.getpid(),
+        'report_backend': _active('report').backend,
+        'archive_backend': _active('archive').backend,
+        'reports': [hashlib.sha256(build_report_record_download_path(db.session.get(Report, i)).read_bytes()).hexdigest()
+                    for i in report_ids],
+        'archives': [hashlib.sha256(get_archive_download_path(i, kind='manifest')[1].read_bytes()).hexdigest()
+                     for i in archive_ids],
+        'domain_env_absent': not any(k.startswith(('REPORT_', 'ARCHIVE_', 'GENERATED_REPORT_')) for k in os.environ),
+    }
+
+
+def main():
+    stage = 'FIXTURE_INPUT'
+    try:
+        inputs = json.load(sys.stdin)
+        require(set(inputs) == {'db_password', 'recovery_password', 'access_key', 'secret_key',
+                                'archive_access_key', 'archive_secret_key'})
+        require(all(isinstance(v, str) and v.isalnum() and 16 <= len(v) <= 64 for v in inputs.values()))
+        require(len(set(inputs.values())) == len(inputs))
+        os.umask(0o077)
+        clear_ambient_provider_environment()
+        inputs['encryption_key'] = Fernet.generate_key().decode('ascii')
+        stage = 'INDEPENDENT_CANDIDATE_PROOF'
+        for domain in _DOMAINS:
+            access, secret = _credentials(inputs, domain)
+            client = boto3.client(
+                's3', endpoint_url=_ENDPOINTS[domain], region_name='us-east-1',
+                aws_access_key_id=access, aws_secret_access_key=secret,
+                verify=str(ROOT / 'ca.crt'),
+                config=Config(s3={'addressing_style': 'path'}, connect_timeout=2, read_timeout=3,
+                              retries={'total_max_attempts': 1}),
+            )
+            try:
+                client.create_bucket(Bucket=_BUCKETS[domain])
+            finally:
+                client.close()
+        with make_committed_app(inputs, legacy=True).app_context() as ctx:
+            create_fixture_schema()
+            actor = db.session.execute(User.__table__.insert().values(
+                username='fixture-operator', email='fixture@example.invalid',
+            ).returning(User.id)).scalar_one()
+            db.session.commit()
+            revisions = {}
+            for domain in _DOMAINS:
+                access, secret = _credentials(inputs, domain)
+                save = save_report_candidate if domain == 'report' else save_archive_candidate
+                revisions[domain] = save({
+                    'revision': '', 'endpoint_url': _ENDPOINTS[domain], 'bucket': _BUCKETS[domain],
+                    'region': 'us-east-1', 'prefix': _PREFIXES[domain], 'force_path_style': 'true',
+                    'access_key_id': access, 'secret_access_key': secret,
+                })
+                db.session.flush()
+                stage_candidate_target(domain, revisions[domain])
+                db.session.commit()
+            celery = configure_celery(ctx.app)
+            from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
+            with workers(celery, inputs, 'fixture-legacy', '', ('maintenance',)):
+                report_job = enqueue_report_storage_candidate_verification(
+                    revision=revisions['report'], requested_by_user_id=actor,
+                )
+                require(report_job.created and report_job.job is not None)
+                report_result = celery.AsyncResult(report_job.job.celery_task_id).get(timeout=90)
+                require(report_result.get('readback_verified') is True)
+                parameters = {'revision': revisions['archive']}
+                archive_job, created = enqueue_canonical_job(
+                    task=verify_archive_storage_candidate_task, task_kwargs=parameters,
+                    job_type='data_lifecycle', operation='verify_storage_candidate',
+                    queue_name='maintenance', workload_class='maintenance', requested_by_user_id=actor,
+                    resource_group='archive-storage:s3-candidate', scope_type='archive_storage_candidate',
+                    scope_key='s3', parameters=parameters, payload=parameters, max_attempts=1,
+                    dispatch_options=JobDispatchOptions(require_registered_worker=True),
+                )
+                require(created and celery.AsyncResult(archive_job.celery_task_id).get(timeout=90).get('synthetic_only') is True)
+            db.session.remove()
+            require(candidate_digest('report', revisions['report']) != candidate_digest('archive', revisions['archive']))
+            mark(stage)
+            stage = 'PAIRED_LOCAL_AUTHORITY'
+            prepared = prepare_reconciled_local_pair(
+                expected_epochs={'report': 0, 'archive': 0},
+                retained_revisions={'report': None, 'archive': None}, actor_id=actor,
+            )
+            commit_reconciled_local_pair(tokens=prepared['transition_ids'], epochs=prepared['epochs'], actor_id=actor)
+            require(all(_active(domain).backend == 'local' for domain in _DOMAINS))
+            db.session.add(DataLifecyclePolicy(domain='generated_report', enabled=True, hot_retention_days=1,
+                                              archive_retention_days=30, batch_size=100, operation_mode='archive_only',
+                                              schedule_enabled=False))
+            stage_report_domain_policy(expected_revision=0, schedule_timezone='Asia/Jakarta', pdf_classification='Internal')
+            db.session.commit()
+            mark(stage)
+        reports, archives = [], []
+        with make_committed_app(inputs, legacy=False).app_context() as ctx:
+            stage = 'LOCAL_REPORT_ARCHIVE_READBACK'
+            reports.append(_publish_report('local'))
+            archives.append(_archive('local', actor))
+            mark(stage)
+            stage = 'COMMITTED_S3_REPORT_ARCHIVE_READBACK'
+            for domain in _DOMAINS:
+                _switch(domain, 's3', revisions[domain], actor)
+            reports.append(_publish_report('s3'))
+            archives.append(_archive('s3', actor))
+            mark(stage)
+            stage = 'RETAINED_LOCAL_READBACK'
+            expected_reports = [digest for _, digest in reports]
+            expected_archives = [digest for _, digest in archives]
+            evidence = consumer_probe([i for i, _ in reports], [i for i, _ in archives])
+            require(evidence['reports'] == expected_reports and evidence['archives'] == expected_archives)
+            mark(stage)
+            stage = 'COMMITTED_ROLLBACK'
+            for domain in _DOMAINS:
+                _rollback(domain, actor)
+            reports.append(_publish_report('local'))
+            archives.append(_archive('local', actor))
+            mark(stage)
+            stage = 'ENV_FREE_WORKER_CONVERGENCE'
+            celery = configure_celery(ctx.app)
+            with workers(celery, inputs, 'fixture-committed', '', ('maintenance', 'reports')):
+                result = enqueue_report_storage_verification(requested_by_user_id=actor)
+                require(result.created and result.job is not None)
+                require(celery.AsyncResult(result.job.celery_task_id).get(timeout=90).get('verified') is True)
+                pids = set()
+                for queue in ('maintenance', 'reports'):
+                    evidence = celery.send_task(
+                        'kaori.disposable.committed_storage_probe',
+                        args=[[i for i, _ in reports], [i for i, _ in archives]], queue=queue,
+                    ).get(timeout=90)
+                    require(evidence['domain_env_absent'] is True)
+                    require(evidence['report_backend'] == evidence['archive_backend'] == 'local')
+                    require(evidence['reports'] == [digest for _, digest in reports])
+                    require(evidence['archives'] == [digest for _, digest in archives])
+                    pids.add(evidence['pid'])
+                require(len(pids) == 2)
+            mark(stage)
+            stage = 'COMMITTED_DOMAIN_POLICY'
+            policy = get_report_domain_policy()
+            require(policy['source'] == 'committed' and policy['schedule_timezone'] == 'Asia/Jakarta'
+                    and policy['pdf_classification'] == 'Internal')
+            mark(stage)
+        mark('COMMITTED_STORAGE_FIXTURE')
+    except Exception:
+        print('COMMITTED_STORAGE_FIXTURE=FAIL stage=' + stage, flush=True)
+        raise SystemExit(1) from None
+
+
+if __name__ == '__main__':
+    main()

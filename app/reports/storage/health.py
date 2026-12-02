@@ -68,6 +68,11 @@ def get_local_storage_root_path() -> Path:
 
 
 def get_render_staging_path() -> Path:
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source == 'committed':
+        return Path(current_app.instance_path) / 'report-render-staging'
     return resolve_app_path(
         current_app.config.get(
             'REPORT_RENDER_STAGING_DIR',
@@ -81,6 +86,11 @@ def get_render_staging_path() -> Path:
 
 
 def get_download_cache_path() -> Path:
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+
+    selection = runtime_status_selection('report')
+    if selection is not None and selection.source == 'committed':
+        return Path(current_app.instance_path) / 'committed-artifact-cache'
     return resolve_app_path(
         current_app.config.get(
             'REPORT_DOWNLOAD_CACHE_DIR',
