@@ -24,32 +24,43 @@ from app.reports.storage.local import report_local_root
 
 
 def prepare_local_directory(value: str) -> Path:
-    if not isinstance(value, str) or not value or len(value) > 1024:
-        raise ValueError('Enter a valid absolute storage directory.')
-    root = Path(value)
-    if not root.is_absolute() or root == Path('/') or root.resolve() != root:
-        raise ValueError('Storage directory must be absolute and canonical.')
-    instance = Path(current_app.instance_path).resolve()
-    application = Path(current_app.root_path).resolve().parent
-    protected = [Path(p) for p in ('/etc', '/proc', '/sys', '/dev', '/run', '/usr', '/bin', '/sbin', '/lib', '/root')]
-    if any(root == p or p in root.parents or root in p.parents for p in protected):
-        raise ValueError('Select a dedicated storage directory.')
-    if (root == application or application in root.parents) and instance not in root.parents:
-        raise ValueError('Do not select the application source directory.')
-    if root == instance or root in instance.parents:
-        raise ValueError('Select a dedicated directory, not the instance root.')
-    peer = db.session.get(StorageLocalProfile, 'archive')
-    if peer is not None and _roots_overlap(root, Path(peer.root_dir)):
-        raise ValueError('Report and Archive storage directories overlap.')
-    legacy_archive = resolve_app_path(current_app.config.get('ARCHIVE_LOCAL_STORAGE_DIR'), instance)
-    if peer is None and (root == legacy_archive or root in legacy_archive.parents):
-        raise ValueError('Report storage cannot contain the Archive storage root.')
-    # A legacy shared instance root is allowed only for a dedicated child;
-    # never select the Archive namespace or an ancestor of it.
-    if peer is None and any(_roots_overlap(root, legacy_archive / name) for name in ('archive', 'archives')):
-        raise ValueError('Report and Archive storage directories overlap.')
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return _canonical_root(root)
+    """Admit only dedicated descendants of the built-in artifact volume."""
+    try:
+        if not isinstance(value, str) or not value or len(value) > 1024:
+            raise ValueError('Invalid storage directory.')
+        root = Path(value)
+        instance = _canonical_root(Path(current_app.instance_path).resolve(strict=True))
+        managed = instance / 'artifact-storage'
+        if (
+            not root.is_absolute() or root.resolve() != root
+            or managed.resolve() != managed or managed not in root.parents
+            or root.relative_to(managed).parts[0] in {'archive', 'archives'}
+        ):
+            raise ValueError('Storage directory is outside the managed Report boundary.')
+        # Reject existing nested filesystem mounts and non-directory parents
+        # before mkdir. The instance volume itself is the deployment boundary.
+        for parent in (root, *root.parents):
+            if parent == instance:
+                break
+            if parent.exists() and (
+                not parent.is_dir() or parent.is_mount()
+                or parent.stat().st_dev != instance.stat().st_dev
+            ):
+                raise ValueError('Storage directory is not on the managed filesystem.')
+        peer = db.session.get(StorageLocalProfile, 'archive')
+        if peer is not None and _roots_overlap(root, Path(peer.root_dir)):
+            raise ValueError('Report and Archive storage directories overlap.')
+        legacy_archive = resolve_app_path(current_app.config.get('ARCHIVE_LOCAL_STORAGE_DIR'), instance)
+        if peer is None and (root == legacy_archive or root in legacy_archive.parents):
+            raise ValueError('Report storage cannot contain the Archive storage root.')
+        if peer is None and any(_roots_overlap(root, legacy_archive / name) for name in ('archive', 'archives')):
+            raise ValueError('Report and Archive storage directories overlap.')
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return _canonical_root(root)
+    except OSError as exc:
+        raise ReportLocalRelocationError('report_local_destination_unavailable') from exc
+    except (ValueError, RuntimeError) as exc:
+        raise ReportLocalRelocationError('report_local_destination_unmanaged') from exc
 
 
 class ReportLocalRelocationError(ValueError):
@@ -113,7 +124,10 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
     root = prepare_local_directory(value)
     profile = db.session.get(StorageLocalProfile, 'report')
     old_root = report_local_root()
-    _verify_local(root)
+    try:
+        _verify_local(root)
+    except (OSError, ValueError) as exc:
+        raise ReportLocalRelocationError('report_local_destination_unavailable') from exc
     rows = _registry_rows('report')
     inventory = _report_inventory('', 'local', rows=rows)
     previous_revision = profile.revision if profile is not None else None
