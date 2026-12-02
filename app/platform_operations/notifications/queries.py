@@ -454,16 +454,41 @@ def get_notification_activity_context(
         allowed_per_page=ACTIVITY_PER_PAGE_OPTIONS,
     )
 
-    actor_rows = (
-        db.session.query(
-            Notification.actor_key,
-            func.max(Notification.actor_label).label('actor_label'),
+    # Scope choices to the current hot-record time window, but retain an exact
+    # selected actor even when it falls outside that window. Use the most recent
+    # committed label, not the lexical maximum or current User identity.
+    actor_query = db.session.query(
+        Notification.actor_key,
+        Notification.actor_label,
+        func.row_number()
+        .over(
+            partition_by=Notification.actor_key,
+            order_by=(Notification.created_at.desc(), Notification.id.desc()),
         )
-        .filter(Notification.actor_key.is_not(None), Notification.actor_label.is_not(None))
-        .group_by(Notification.actor_key)
-        .order_by(func.max(Notification.actor_label).asc(), Notification.actor_key.asc())
+        .label('actor_rank'),
+    ).filter(Notification.actor_key.is_not(None), Notification.actor_label.is_not(None))
+    if cutoff is not None:
+        if normalized_actor_key is not None:
+            actor_query = actor_query.filter(
+                or_(Notification.created_at >= cutoff, Notification.actor_key == normalized_actor_key)
+            )
+        else:
+            actor_query = actor_query.filter(Notification.created_at >= cutoff)
+    ranked_actors = actor_query.subquery()
+    actor_rows = (
+        db.session.query(ranked_actors.c.actor_key, ranked_actors.c.actor_label)
+        .filter(ranked_actors.c.actor_rank == 1)
+        .order_by(ranked_actors.c.actor_label.asc(), ranked_actors.c.actor_key.asc())
         .all()
     )
+    actor_options = [
+        {'key': str(row.actor_key), 'label': str(row.actor_label)}
+        for row in actor_rows
+    ]
+    if normalized_actor_key and not any(option['key'] == normalized_actor_key for option in actor_options):
+        # A retained URL can reference an actor whose hot records were removed.
+        # Preserve the exact filter without asserting any current identity.
+        actor_options.append({'key': normalized_actor_key, 'label': 'Selected actor (no hot evidence)'})
 
     context: dict[str, Any] = {
         'items': [
@@ -480,13 +505,7 @@ def get_notification_activity_context(
             'time_range': normalized_time_range,
             'search': normalized_search,
         },
-        'actor_options': [
-            {
-                'key': str(row.actor_key),
-                'label': str(row.actor_label),
-            }
-            for row in actor_rows
-        ],
+        'actor_options': actor_options,
         'category_options': [{'key': key, 'label': CATEGORY_LABELS[key]} for key in _AUDIT_CATEGORY_ORDER],
         'time_range_options': [
             ('24h', '24 Hours'),
