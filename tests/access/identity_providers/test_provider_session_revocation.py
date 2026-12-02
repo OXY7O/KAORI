@@ -94,6 +94,13 @@ def _install(
     monkeypatch.setattr(service.db, 'session', session)
     monkeypatch.setattr(service, 'ensure_provider_identity_continuity', lambda *_args: None)
     monkeypatch.setattr(service, 'legacy_credential_candidate', lambda *_args: None)
+    monkeypatch.setattr(service, 'credential_source', lambda *_args: 'env')
+
+    def stage(**_kwargs):
+        session.events.append('stage')
+        return {'activity_audit_saved': True}
+
+    monkeypatch.setattr(service, 'stage_identity_provider_mutation', stage)
     monkeypatch.setattr(
         service,
         'apply_identity_provider_configuration',
@@ -107,7 +114,8 @@ def test_enabled_to_disabled_invalidates_each_linked_external_account_once(
 ) -> None:
     provider, session, config = _install(monkeypatch, was_enabled=True, requested_enabled=False, affected=3)
 
-    returned, revoked = service.update_identity_provider(provider, config)
+    returned, revoked, feedback = service.update_identity_provider(provider, config, actor=User(id=1))
+    assert feedback['activity_audit_saved'] is True
 
     assert returned is provider
     assert provider.enabled is False
@@ -117,7 +125,7 @@ def test_enabled_to_disabled_invalidates_each_linked_external_account_once(
     assert session.rollbacks == 0
     assert session.query_stub.calls == 1
     assert session.query_stub.sync is False
-    assert session.events == ['lock', 'refresh', 'query', 'commit']
+    assert session.events == ['lock', 'refresh', 'query', 'stage', 'commit']
     assert 'FOR UPDATE' in session.lock_query
     criteria = ' | '.join(map(str, session.query_stub.filters))
     assert 'users.auth_source' in criteria
@@ -141,7 +149,7 @@ def test_non_disabling_transition_never_revokes_existing_sessions(
 ) -> None:
     provider, session, config = _install(monkeypatch, was_enabled=previous, requested_enabled=requested)
 
-    _, revoked = service.update_identity_provider(provider, config)
+    _, revoked, _ = service.update_identity_provider(provider, config, actor=User(id=1))
 
     assert revoked == 0
     assert session.query_stub.calls == 0
@@ -163,7 +171,7 @@ def test_provider_disable_and_session_revocation_rollback_together_on_sql_failur
         fail_commit=phase == 'commit',
     )
     with pytest.raises(SQLAlchemyError):
-        service.update_identity_provider(provider, config)
+        service.update_identity_provider(provider, config, actor=User(id=1))
 
     assert session.rollbacks == 1
     assert session.query_stub.calls == 1
