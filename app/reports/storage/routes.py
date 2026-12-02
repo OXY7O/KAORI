@@ -801,3 +801,63 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
                                           open_configuration='1', configuration_job=job_id if simple else None,
                                           configuration_failed='1' if simple and job_id is None else None), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
+
+
+@permission_required('reports.manage_storage')
+@limiter.limit('5 per minute', methods=['POST'])
+def reconnect_historical_report(report_id: int) -> ResponseReturnValue:
+    """Request exact original readback; never accept endpoint or object key from the browser."""
+    from app.artifact_storage.runtime_lock import runtime_selection, storage_runtime_lock
+    from app.reports.storage.historical_recovery import stage_reconnect
+    from app.reports.storage.jobs import enqueue_historical_report_reconnect
+
+    destination = url_for('reports.generated_report_detail', report_id=report_id)
+    try:
+        if not development_report_storage():
+            raise ValueError('Historical reconnect requires DEV PostgreSQL.')
+        fields = {'csrf_token', 'reconnect_scope'}
+        submitted = set(request.form)
+        if (submitted not in (fields, fields | {'reader_access_key', 'reader_secret_key'})
+                or any(len(request.form.getlist(name)) != 1 for name in submitted)):
+            raise ValueError('Historical recovery input is unqualified.')
+        with storage_runtime_lock('report'):
+            actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=True)
+            selected = runtime_selection('report')
+            scope = request.form['reconnect_scope']
+            revision = stage_reconnect(
+                report_id, scope, access_key=request.form.get('reader_access_key', ''),
+                secret_key=request.form.get('reader_secret_key', ''), selection=selected,
+            )
+            actor_id, generation = actor.id, actor.auth_session_version
+            stage_operational_activity(
+                user_id=actor_id, event_type='report_storage_transition', status='info',
+                title='Historical Report Recovery Requested',
+                message='Original reader staged for exact object readback. Active storage remains unchanged.',
+                metadata={'report_id': report_id, 'scope': scope, 'reader_revision': revision},
+            )
+            db.session.commit()
+            outcome = enqueue_historical_report_reconnect(
+                report_id=report_id, scope=scope, reader_revision=revision, epoch=selected.epoch,
+                requested_by_user_id=actor_id, auth_generation=generation,
+            )
+            if outcome.job is None:
+                raise ValueError('Historical recovery was not queued.')
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning('REPORT_HISTORICAL_RECONNECT=FAIL error=%s', type(exc).__name__)
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='report_storage_transition', status='error',
+            title='Historical Recovery Not Queued',
+            message='Review the original destination, read-only credentials and storage policy before retrying.',
+            action_url=destination, action_label='View report', metadata={'report_id': report_id},
+            queue_feedback=True,
+        )
+    else:
+        record_operational_activity(
+            user_id=actor_id, event_type='report_storage_transition', status='info',
+            title='Historical Recovery Queued',
+            message='The maintenance worker will verify the original object before reconnecting access.',
+            action_url=destination, action_label='View report',
+            metadata={'report_id': report_id, 'job_execution_id': outcome.job.id}, queue_feedback=True,
+        )
+    return make_response(redirect(destination, code=303), 303, {'Cache-Control': 'no-store, max-age=0'})
