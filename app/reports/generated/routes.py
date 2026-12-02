@@ -87,6 +87,7 @@ def generated_report_detail(report_id: int) -> ResponseReturnValue:
     try:
         payload = get_report_detail_payload(report_id)
         payload['registry_return_url'] = registry_return_url
+        payload['historical_reconnect_job'] = None
         historical_job_id = request.args.get('historical_job', type=int)
         if historical_job_id and current_user.has_permission('reports.manage_storage'):
             from app.extensions.db import db
