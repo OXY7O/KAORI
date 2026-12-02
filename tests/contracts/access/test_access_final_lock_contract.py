@@ -219,6 +219,22 @@ def test_activity_audit_register_uses_canonical_pagination_and_literal_search() 
     assert 'No Activity Register records match' in content
 
 
+def test_activity_audit_cross_tab_sync_uses_outer_workspace_when_embedded() -> None:
+    registry = read('app/templates/components/table_registry.html')
+    navigation = read('app/templates/components/framed_workspace_tabs.html')
+    workspace = read('app/templates/access/activity_audit/partials/_audit_records_workspace.html')
+    card = read('app/templates/access/activity_audit/partials/_activity_table_card.html')
+    content = read('app/templates/access/activity_audit/partials/_activity_table_content.html')
+    administrative = read('app/templates/access/activity_audit/partials/_administrative_evidence.html')
+    assert registry.count("sync='closest section:replace'") == 3
+    assert 'hx_sync=none' in navigation
+    assert "hx_sync='#activity-audit-records:replace'" in workspace
+    assert '#activity-audit-records:replace' in card and '#activity-audit-records:replace' in administrative
+    assert card.count('sync=audit_sync') == 2
+    assert 'sync=audit_sync' in content
+    assert administrative.count('sync=audit_sync') == 3
+
+
 def test_activity_actor_options_use_committed_recent_label_and_keep_selected_key() -> None:
     queries = read('app/platform_operations/notifications/queries.py')
     activity = queries.split('def get_notification_activity_context(', 1)[1].split('def get_notification_activity_detail(', 1)[0]
