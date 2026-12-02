@@ -1,5 +1,6 @@
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 from flask import current_app, make_response, redirect, render_template, request, session, url_for
 from flask.typing import ResponseReturnValue
@@ -18,6 +19,7 @@ from app.models.user import User
 from app.platform_operations.notifications.feedback import queue_operational_feedback
 from app.platform_operations.notifications.service import stage_operational_activity
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA, qualify_report_s3_credential_payload
+from app.reports.domain_policy import get_report_domain_policy, stage_report_domain_policy
 from app.reports.storage import publication_handoff as handoff
 from app.reports.storage.database_candidate import (
     candidate_presentation,
@@ -47,6 +49,7 @@ def storage() -> ResponseReturnValue:
     workspace = normalize_storage_workspace(request.args.get('workspace'))
     try:
         payload = get_report_storage_payload(workspace=workspace)
+        report_domain_policy = get_report_domain_policy() if workspace == 'overview' else None
     except HTTPException:
         raise
     except Exception:
@@ -75,6 +78,8 @@ def storage() -> ResponseReturnValue:
     response = make_response(render_template(
         'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
         database_candidate=candidate, candidate_editable=login_fresh() and not current_user.is_external,
+        report_domain_policy=report_domain_policy,
+        managed_local_root=str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
     ))
     response.headers['Cache-Control'] = 'no-store, max-age=0'
     return response
@@ -336,4 +341,44 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
             queue_feedback=True,
         )
     return make_response(redirect(url_for('reports.storage', workspace='overview', configure_backend='s3'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
+
+
+@permission_required('reports.manage_storage')
+@limiter.limit('5 per minute', methods=['POST'])
+def save_report_domain_policy() -> ResponseReturnValue:
+    """Save defaults independently of any storage backend transition."""
+    try:
+        actor = _candidate_actor()
+        if not actor.has_permission('reports.manage_schedules'):
+            raise ValueError('Schedule policy authorization is required.')
+        expected = {'csrf_token', 'current_password', 'revision', 'schedule_timezone', 'pdf_classification'}
+        if set(request.form) != expected or any(len(request.form.getlist(key)) != 1 for key in expected):
+            raise ValueError('Invalid report policy input.')
+        policy = stage_report_domain_policy(
+            expected_revision=int(request.form['revision']),
+            schedule_timezone=request.form['schedule_timezone'],
+            pdf_classification=request.form['pdf_classification'],
+        )
+        feedback = stage_operational_activity(
+            user_id=actor.id, event_type='report_domain_policy', status='success',
+            title='Report Domain Policy Saved',
+            message='New schedule defaults and PDF publication classification now use committed configuration.',
+            metadata={
+                'revision': policy.revision, 'schedule_timezone': policy.schedule_timezone,
+                'pdf_classification': policy.pdf_classification, 'feedback_delivery': 'toast',
+            },
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='report_domain_policy', status='error',
+            title='Report Domain Policy Rejected',
+            message='Review authorization, current policy revision and submitted values. No policy change was saved.',
+            metadata={'outcome': 'save_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        queue_operational_feedback(feedback)
+    return make_response(redirect(url_for('reports.storage', workspace='overview'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})

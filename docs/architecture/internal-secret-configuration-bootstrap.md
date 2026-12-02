@@ -1119,9 +1119,88 @@ Requested target proof now includes the complete bounded registry fingerprint (e
 ### Interrupted committed transition recovery (#5821)
 An explicit internal recovery transaction can reopen only the last exact committed target after a failed preparation. Validate the old active receipt, fresh target and full retained object readback, synthesize write/readback/delete, then atomically advance the epoch, retain prior rollback identity and clear the failed fence. The original legacy recovery path remains explicitly separate and fenced. Active receipt validation recomputes the exact prepared identity fingerprint and validates the previous selector schema. None of these internal selection/recovery functions is dispatched by a public route or worker yet; actual deployment and worker admission are prerequisites, not inferred from the synthetic proof.
 
+
+### Reports configuration ownership (#5822, #5856)
+
+The Reports Storage workspace preserves the existing top page navigation
+(Storage Overview, Integrity & Verification, Lifecycle Governance).
+Its content follows the Generated Reports layout: canonical Hero, independent
+four-indicator posture panel, section introduction, then standalone operational
+cards. Storage Overview owns inactive Local/S3 inspection and credential
+candidate operations through the existing configuration modal, while Integrity
+& Verification owns worker evidence and Lifecycle Governance delegates
+retention to the existing Data Lifecycle policy.
+The Local configuration displays the planned managed destination
+`instance/artifact-storage/report`, separately from any active legacy root.
+A planned path is not a qualification or activation receipt.
+
+The following is the maintainer-reported configuration inventory (names only,
+not environment values). Domain fields are not deployment contracts; runtime
+controls should use code-owned safe defaults or generic deployment contracts,
+rather than requiring per-domain ENV entries. This table is a migration
+classification, not evidence that these variables have been removed.
+
+| Existing name | Target authority | Migration state |
+| --- | --- | --- |
+| `REPORT_STORAGE_BACKEND` | Committed storage selector | Legacy adoption and worker admission required |
+| `REPORT_LOCAL_STORAGE_DIR` | KAORI-managed independent persistent root | Reconcile legacy artifacts; never silently change existing root |
+| `REPORT_S3_BUCKET` | Storage UI / exact encrypted configuration generation | Candidate save and verification exist; activation pending |
+| `REPORT_S3_REGION` | Storage UI / committed generation | Same |
+| `REPORT_S3_ENDPOINT_URL` | Storage UI / admitted origin and trust | Same |
+| `REPORT_S3_PREFIX` | Storage UI / exact object scope | Same |
+| `REPORT_S3_FORCE_PATH_STYLE` | Storage UI / committed generation | Same |
+| `REPORT_S3_ACCESS_KEY_ID`, `REPORT_S3_SECRET_ACCESS_KEY` | Independent encrypted generation | Adopt or explicitly enter both keys; never display them |
+| `REPORT_S3_CREDENTIAL_SOURCE`, `REPORT_S3_DATABASE_REVISION`, `REPORT_S3_CA_BUNDLE`, `REPORT_OPENBAO_*` | Committed authority and protected bootstrap/recovery custody | Retire legacy selectors only after admitted recovery; do not discard bootstrap material |
+| `REPORT_SCHEDULE_TIMEZONE` | Persisted schedule timezone; domain default policy | Individual schedules already store timezone; default migration remains open |
+| `REPORT_PDF_CLASSIFICATION` | Reports publication policy | Policy persistence and consumer migration remain open |
+| `REPORT_RETENTION_DAYS` | Data Lifecycle generated-report hot retention | Persisted policy takes precedence; legacy fallback retirement pending |
+| `REPORT_ARCHIVE_RETENTION_DAYS` | Data Lifecycle generated-report archive retention | Persisted policy takes precedence; legacy fallback retirement pending |
+| `REPORT_ORPHAN_DETECTION_ENABLED` | Governed lifecycle/integrity policy | Audit actual consumers before moving or retiring |
+| `REPORT_RENDER_STAGING_DIR` | Managed render scratch directory | Preserve current mount; move to code-owned layout/generic runtime mount contract |
+| `REPORT_DOWNLOAD_CACHE_DIR` | Managed transient download cache | Same |
+| `REPORT_S3_CONNECT_TIMEOUT_SECONDS` | Code-owned bounded transport default | Remove domain ENV override after legacy transport and recovery qualification |
+| `REPORT_S3_READ_TIMEOUT_SECONDS` | Code-owned bounded transport default | Same |
+| `REPORT_S3_MAX_ATTEMPTS` | Code-owned bounded retry default | Same |
+| `REPORT_STORAGE_STATUS_CACHE_SECONDS` | Code-owned cache policy | Preserve readiness semantics until qualification |
+| `REPORT_STORAGE_HEALTH_MONITOR_ENABLED` | Runtime readiness contract | Do not disable required monitoring during cutover |
+| `REPORT_STORAGE_HEALTH_INTERVAL_MINUTES` | Code-owned readiness cadence | Keep worker/scheduler aligned |
+| `REPORT_STORAGE_HEALTH_STALE_SECONDS` | Code-owned freshness bound | Keep worker/web aligned |
+| `REPORT_STORAGE_HEALTH_STATE_TTL_SECONDS` | Code-owned evidence TTL | Keep worker/web aligned |
+| `REPORT_STORAGE_HEALTH_CELERY_QUEUE` | Generic deployment worker topology | Retire domain-specific override only after consumer routing evidence |
+
+System ENV remains appropriate for bootstrap secrets, database/broker
+connectivity, trusted deployment identity, network and persistent mounts,
+generic worker topology, and other system-wide deployment contracts. Report
+and Archive storage choices, destinations, domain policies and credentials
+must not require domain ENV values after admitted migration. The Archive
+counterparts, inherited defaults, native/deployment/recovery scripts and
+worker consumers remain in #5822 scope. The existing values must not be
+deleted from a running deployment before #5820/#5821 acceptance. This
+presentation workstream does not activate a target, relocate files, edit
+local ENV or claim ENV-independent operation.
+
+Reports Storage uses a distinct evidence posture per workspace: active storage registry/readiness, worker verification and current completed integrity scan, or effective lifecycle policy. The Overview groups candidate configuration, incidents, retained reference coverage, target, access and ownership in one divided panel. Committed Report presentation resolves exact custodied S3 metadata or the qualified Local root against the active receipt digest; fenced authority exposes no target details and never falls back to legacy. Legacy deployment and credential source remain explicitly labelled until adoption is admitted. Candidate active revision follows the selected runtime authority. These presentation changes neither activate storage nor retire ENV values.
+
+
+Report domain defaults now have a dedicated singleton persisted policy
+(`report_domain_policy`). The authorized Reports Storage operator saves the
+displayed legacy values or explicitly supplies new ones with fresh local
+factor assurance, permission for both storage and schedules, exact revision
+and an atomic Activity Audit event. The initial migration creates the table
+without guessing or overwriting deployment settings. A missing policy row
+continues the existing defaults; once saved, new schedule defaults and newly
+rendered PDF classification read only the committed row, including after
+restart. Existing schedule timezone and published artifact content are
+unchanged. Database/schema failures are not interpreted as missing policy.
+Downgrade denies a committed policy. Retention continues to use the existing
+Data Lifecycle policy, not this singleton. Storage ENV retirement, Archive
+independent recovery, and any orphan-detection consumer retirement remain
+gated by #5820/#5821/#5822.
+
+
 #### First committed Local target and interrupted drain recovery (#5821)
 
-A committed S3 estate without historical Local bindings may qualify its first existing managed Local root within the drained preparation transaction, after exact retained-estate readback. Existing profiles are revalidated, not recreated; missing current or previous Local identity fails closed. The existing independent-root guard remains authoritative: overlapping roots require separately qualified reconciliation. No root creation or artifact relocation is performed. Explicit committed recovery may also abandon an interrupted `draining` transition under exclusive ownership, with the exact token and epoch, requalifying the previous active target and retained estate before restoring idle authority. Failed recovery requires the exact failure epoch. Legacy recovery, live worker admission, public dispatch and ENV retirement remain separate gates.
+A committed S3 estate without historical Local bindings may qualify its first fixed managed Local root within the drained preparation transaction, after exact retained-estate readback. Existing profiles are revalidated, not recreated; missing current or previous Local identity fails closed. The existing independent-root guard remains authoritative: overlapping roots require separately qualified reconciliation. Only the fixed managed namespace may be created for a first committed Local target; no historical artifact relocation occurs in this path. Explicit committed recovery may also abandon an interrupted `draining` transition under exclusive ownership, with the exact token and epoch, requalifying the previous active target and retained estate before restoring idle authority. Failed recovery requires the exact failure epoch. Legacy recovery, live worker admission, public dispatch and ENV retirement remain separate gates.
 
 Managed Local root qualification also rejects equal or nested filesystem identities, including existing bind-mount aliases, rather than relying solely on textual paths. Inaccessible identity evidence denies qualification. An existing peer committed root must be canonical and present. This does not reconcile an already overlapping legacy estate or move any files; explicit drained relocation and verified historical registry continuity are still required.
 

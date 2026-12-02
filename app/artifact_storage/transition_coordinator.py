@@ -95,8 +95,8 @@ def _qualify_committed_local_target(domain: str, row: Any, *, actor_id: int) -> 
     ):
         raise ValueError('Previously selected Local profile is missing.')
     # A missing profile with retained Local bindings would already have failed
-    # estate readback. Never create directories or bypass the peer-root guard.
-    stage_managed_local_profile(domain, actor_id=actor_id)
+    # estate readback. A new fixed managed root never consults own legacy ENV.
+    stage_managed_local_profile(domain, actor_id=actor_id, managed_only=True)
     db.session.flush()
     require_local_profile(domain)
 

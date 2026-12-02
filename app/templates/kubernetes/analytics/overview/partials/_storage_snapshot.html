@@ -16,7 +16,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.storage_snapshot.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('storage', 'Persistent Storage Snapshot', 'The Analytics worker has not committed storage evidence for the selected cluster.', icon='database', title_accessory=overview_storage_guide) }}
+    {{ overview_surface.snapshot_unavailable('storage', 'Persistent Storage Snapshot', 'The Analytics worker has not committed storage evidence for the selected cluster.', icon='database', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_storage_guide) }}
 {% else %}
     {% set storage = payload.storage_snapshot %}
     {% set storage_tone = table_label.semantic_tone(storage.tone or storage.status)|trim %}

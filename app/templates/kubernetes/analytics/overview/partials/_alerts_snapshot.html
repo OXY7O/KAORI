@@ -15,7 +15,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.alerts_snapshot.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('alerts', 'Alerts & Anomalies Snapshot', 'The Analytics worker has not committed alert and anomaly evidence for the selected cluster.', icon='bell-ring', title_accessory=overview_alerts_guide) }}
+    {{ overview_surface.snapshot_unavailable('alerts', 'Alerts & Anomalies Snapshot', 'The Analytics worker has not committed alert and anomaly evidence for the selected cluster.', icon='bell-ring', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_alerts_guide) }}
 {% else %}
     {% set alerts = payload.alerts_snapshot %}
     {% set immediate_count = alerts.critical_alerts + alerts.firing_alerts %}

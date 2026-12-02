@@ -15,7 +15,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.top_consumers.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('consumers', 'Top Consumer Snapshot', 'The Analytics worker has not committed top-consumer evidence for the selected cluster.', icon='chart-no-axes-column-increasing', title_accessory=overview_consumers_guide) }}
+    {{ overview_surface.snapshot_unavailable('consumers', 'Top Consumer Snapshot', 'The Analytics worker has not committed top-consumer evidence for the selected cluster.', icon='chart-no-axes-column-increasing', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_consumers_guide) }}
 {% else %}
     {% set groups = [
             {

@@ -21,6 +21,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-semibold text-content-primary">Workload Resource Mapping</h3>
+                    {{ table_label.metadata_label('Request & Limit Coverage', size='compact') }}
                     {{ info_tip.render('kubernetes-analytics-workload-workload-mapping-section-guide',
                                         'Workload Resource Mapping Guide',
                                         'Compare declared request/limit profiles with workload runtime evidence; incomplete coverage does not prove policy conformance.',
@@ -59,7 +60,14 @@
             <div class="flex min-w-0 items-start gap-3">
                 <span class="{{ analysis_surface.snapshot_header_icon_classes() }}"><i data-lucide="list-filter" class="h-4 w-4"></i></span>
                 <div class="min-w-0">
-                    <h3 class="text-base font-semibold text-content-primary">Workload Resource Mapping Records</h3>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="text-base font-semibold text-content-primary">Workload Resource Mapping Records</h3>
+                        {{ table_label.metadata_label((workload_pagination.total_items ~ ' Records') if workload_pagination.total_items is defined else 'Record Evidence', size='compact') }}
+                        {{ info_tip.render('kubernetes-analytics-workload-records-guide',
+                            'Workload Resource Mapping Records Guide',
+                            'Inspect workload request, limit, QoS and demand evidence using the active record filters.',
+                            placement='right', variant='guide') }}
+                    </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Filter and inspect the active workload evidence without mixing record controls into the overview metrics.</p>
                 </div>
             </div>

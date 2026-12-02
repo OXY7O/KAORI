@@ -15,7 +15,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.capacity_snapshot.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('capacity', 'Worker Capacity Snapshot', 'The Analytics worker has not committed capacity evidence for the selected cluster and time range.', icon='server-cog', title_accessory=overview_capacity_guide) }}
+    {{ overview_surface.snapshot_unavailable('capacity', 'Worker Capacity Snapshot', 'The Analytics worker has not committed capacity evidence for the selected cluster and time range.', icon='server-cog', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_capacity_guide) }}
 {% else %}
     {% set capacity = payload.capacity_snapshot %}
     {% set recommendations = capacity.recommendations.value|default(0)|int %}

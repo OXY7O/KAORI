@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from flask import current_app
 from sqlalchemy import select
 
 from app.extensions.db import db
@@ -126,7 +125,9 @@ def get_schedule_context_map(schedule_ids: list[int]) -> dict[int, dict[str, str
 
 
 def get_default_timezone() -> str:
-    return str(current_app.config.get('REPORT_SCHEDULE_TIMEZONE', DEFAULT_TIMEZONE) or DEFAULT_TIMEZONE)
+    from app.reports.domain_policy import get_report_domain_policy
+
+    return get_report_domain_policy()['schedule_timezone']
 
 
 def is_valid_run_time(value: str) -> bool:

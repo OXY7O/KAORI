@@ -1,8 +1,9 @@
 """#5845: Focused Kubernetes Analytics contextual Guides and concise Overview review text."""
 
+import re
 from pathlib import Path
 
-from jinja2 import Environment
+from jinja2 import Environment, FileSystemLoader
 
 ROOT = Path('app/templates/kubernetes/analytics')
 SHARED = Path('app/templates/kubernetes/analytics/components/_analysis_workspace.html')
@@ -87,16 +88,18 @@ def test_all_focused_analytics_routes_have_contextual_guides_and_workspace_count
         controls, overview, workspace = (read(ROOT / domain / p) for p in locations)
         for source in (controls, overview, workspace):
             environment.parse(source)
-        for source in (controls, overview):
-            assert 'components/info_tip.html' in source, domain
-            assert 'info_tip.render(' in source, domain
-            assert "variant='guide'" in source, domain
+        assert 'components/info_tip.html' in controls, domain
+        assert "variant='guide'" in controls, domain
         if domain != 'alerts':
             assert 'title_accessory=info_tip.render(' in controls
-        if domain not in {'alerts', 'top_consumers'}:
-            assert 'title_accessory=info_tip.render(' in overview
+        else:
+            assert "table_label.metadata_label('Source Readiness', size='compact')" not in controls
+        assert 'info_tip.render(' not in overview, domain
+        assert 'table_label.metadata_label(' in overview, domain
         assert 'title_accessory=table_label.metadata_label(' in workspace
         assert "~ ' Views'" in workspace
+        assert not re.search(r"title_accessory=table_label\.metadata_label\([^\n]+\) ~ info_tip\.render\(", workspace)
+        assert '-workspace-guide' not in workspace, domain
 
     for domain, parts in CONTENT.items():
         for name in parts:
@@ -174,3 +177,77 @@ def test_focused_title_result_labels_precede_guides() -> None:
         assert result_index < guide_index, relative
         assert "variant='guide'" in group[guide_index:]
         assert group.rstrip().endswith('}}'), relative
+
+
+def test_inner_analysis_guides_have_a_label_in_the_same_title_group() -> None:
+    paths = {ROOT / domain / 'partials' / name for domain, names in CONTENT.items() for name in names}
+    paths.add(ROOT / 'components/_ranked_evidence_panel.html')
+    checked = 0
+    for path in sorted(paths):
+        source = read(path)
+        for match in re.finditer(r'info_tip\.render\(', source):
+            checked += 1
+            start = match.start()
+            prefix = source[source.rfind('\n', 0, start) + 1 : start]
+            if 'title_accessory=' in prefix:
+                assert 'title_accessory=table_label.metadata_label(' in prefix, path
+                assert prefix.rstrip().endswith('~'), path
+            else:
+                heading = max(source.rfind(f'</h{level}>', 0, start) for level in (2, 3, 4))
+                assert heading > source.rfind('</div>', 0, start), path
+                group = source[heading : source.index('</div>', start)]
+                assert re.search(r'table_label\.(?:metadata_label|status_label|status_indicator_label)\(', group), path
+                assert group.index('table_label.') < group.index('info_tip.render('), path
+                assert re.search(r"variant='guide'\)\s*\}\}\s*$", group), path
+    assert checked == 37
+
+
+def test_utilization_labels_count_the_rendered_resource_rows() -> None:
+    for name in ('_overview.html', '_current_summary.html'):
+        source = read(ROOT / 'utilization/partials' / name)
+        assert "presentation.resource_rows|length ~ ' Resources'" in source
+        assert "else 'Resource Evidence'" in source
+
+
+def test_combined_title_accessory_preserves_interactive_markup() -> None:
+    environment = Environment(loader=FileSystemLoader('app/templates'), autoescape=True)
+    rendered = environment.from_string(
+        "{% import 'components/table_label.html' as labels %}"
+        "{% import 'components/info_tip.html' as tips %}"
+        "{{ labels.metadata_label('4 Resources') ~ tips.render('parity', 'Resource Guide', variant='guide') }}"
+    ).render()
+    assert rendered.index('4 Resources') < rendered.index('data-kaori-info-tip-trigger')
+    assert 'data-kaori-info-tip-variant="guide"' in rendered
+    assert '&lt;button' not in rendered
+
+
+def test_primary_filtered_record_headers_have_count_and_guide() -> None:
+    cases = (
+        ('storage/partials/_filesystem_panel.html', 'Node Filesystem Records'),
+        ('storage/partials/_persistent_volume_claims_panel.html', 'Persistent Volume Claim Records'),
+        ('storage/partials/_persistent_volumes_panel.html', 'Persistent Volume Records'),
+        ('workload/partials/_workload_mapping_section.html', 'Workload Resource Mapping Records'),
+        ('top_consumers/partials/_consumer_detail_section.html', 'Consumer Records'),
+    )
+    for relative, title in cases:
+        source = read(ROOT / relative)
+        start = source.index(title + '</h3>')
+        group = source[start : source.index('</div>', start)]
+        assert ".total_items ~ ' Records'" in group
+        assert group.index('table_label.metadata_label(') < group.index('info_tip.render(')
+
+
+def test_structured_source_warning_renders_description_not_dictionary() -> None:
+    source = read(SHARED)
+    expression = next(line.strip() for line in source.splitlines() if 'snapshot.source_warning.description' in line)
+    template = Environment(autoescape=True).from_string(expression)
+    assert '{{ snapshot.source_warning }}' not in source
+    warning = {'description': 'Review Storage Filesystem Contract.', 'kind': 'internal', 'permission': 'private'}
+    result = template.render(snapshot={'source_warning': warning})
+    assert 'Review Storage Filesystem Contract.' in result
+    assert 'permission' not in result
+    assert 'internal' not in result
+    result = template.render(snapshot={'source_warning': {'kind': 'internal'}})
+    assert 'Source evidence is incomplete.' in result
+    assert 'internal' not in result
+    assert 'Legacy warning' in template.render(snapshot={'source_warning': 'Legacy warning'})

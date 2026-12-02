@@ -130,7 +130,7 @@ def test_committed_local_target_qualification(monkeypatch, domain, existing):
         stage.assert_not_called()
         db.session.flush.assert_not_called()
     else:
-        stage.assert_called_once_with(domain, actor_id=1)
+        stage.assert_called_once_with(domain, actor_id=1, managed_only=True)
         db.session.flush.assert_called_once()
 
 

@@ -13,6 +13,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-semibold text-content-primary">Operational Recommendations</h3>
+                    {{ table_label.metadata_label('Evidence-Based', size='compact') }}
                     {{ info_tip.render('kubernetes-analytics-alerts-recommendations-guide',
                                         'Operational Recommendations Guide',
                                         'Prioritize source-qualified alert follow-up while preserving explicit incident escalation and responder handoffs.',

@@ -118,21 +118,6 @@ def build_local_storage_health(
 
 
 def build_s3_storage_health() -> dict[str, Any]:
-    from app.artifact_storage.service import build_active_storage_profile
-
-    profile = build_active_storage_profile('report')
-    if profile.runtime_source != 'legacy':
-        qualified = profile.runtime_source == 'committed' and profile.backend == 's3'
-        return {
-            'bucket': profile.s3_bucket or 'Not configured', 'bucket_configured': bool(profile.s3_bucket),
-            'region': profile.s3_region, 'endpoint_url': profile.s3_endpoint_url or 'Not available',
-            'endpoint_mode': 'Custom endpoint / S3-compatible' if qualified else 'Unqualified',
-            'prefix': profile.s3_prefix or 'No prefix', 'force_path_style': profile.s3_force_path_style,
-            'boto3_available': importlib.util.find_spec('boto3') is not None,
-            'access_key_configured': qualified, 'secret_key_configured': qualified,
-            'credential_mode': 'Encrypted PostgreSQL — committed revision' if qualified else 'Runtime fenced',
-            'configuration_complete': qualified, 'bucket_reachability': 'Use Verify Storage for worker evidence.',
-        }
     bucket = str(
         current_app.config.get(
             'REPORT_S3_BUCKET',
@@ -241,6 +226,62 @@ def build_s3_storage_health() -> dict[str, Any]:
         ),
         'bucket_reachability': 'Use Test Storage to verify bucket access.',
     }
+
+
+def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
+    """Present active authority, not the latest candidate or a legacy fallback."""
+    from app.artifact_storage.database_cutover import require_custodied_generation
+    from app.artifact_storage.local_profile import require_local_profile
+    from app.artifact_storage.runtime_lock import runtime_status_selection
+    from app.artifact_storage.service import storage_credential_source
+
+    selection = runtime_status_selection('report')
+    source = selection.source if selection is not None else 'legacy'
+    result: dict[str, Any] = {
+        'configuration_authority': source, 'configuration_source': 'Transition fenced',
+        'local': None, 's3': None,
+    }
+    if source == 'fenced':
+        return result
+    if selection is not None and source == 'committed':
+        if selection.backend != backend_name:
+            raise ValueError('Active storage selection changed during presentation.')
+        result['configuration_source'] = 'Committed KAORI configuration'
+        if backend_name == 'local':
+            profile = require_local_profile('report')
+            if profile.verified_digest != selection.target_digest:
+                raise ValueError('Committed Local target differs.')
+            result['local'] = build_local_storage_health(
+                include_artifact_inventory=False, root_override=Path(profile.root_dir),
+            )
+        elif backend_name == 's3' and selection.revision is not None:
+            target = require_custodied_generation('report', selection.revision)
+            if target.approved_target_digest != selection.target_digest:
+                raise ValueError('Committed S3 target differs.')
+            result['s3'] = {
+                'endpoint_url': target.endpoint_url, 'bucket': target.bucket,
+                'region': target.region, 'prefix': target.prefix or 'No prefix',
+                'force_path_style': target.force_path_style,
+                'credential_mode': 'Encrypted PostgreSQL',
+                'configuration_complete': True,
+            }
+        else:
+            raise ValueError('Unsupported committed storage target.')
+        return result
+    result['configuration_source'] = 'Legacy deployment configuration'
+    if backend_name == 'local':
+        result['local'] = build_local_storage_health(include_artifact_inventory=False)
+    elif backend_name == 's3':
+        details = build_s3_storage_health()
+        # Distinguish how the current credentials are resolved from whether
+        # the worker has verified connectivity. No key material is displayed.
+        details['credential_mode'] = {
+            'openbao': 'Internal OpenBao (legacy)',
+            'database': 'Encrypted PostgreSQL (legacy selector)',
+            'env': 'Deployment credentials' if details.get('access_key_configured') else 'Ambient AWS identity',
+        }.get(storage_credential_source('report'), 'Unqualified credential source')
+        result['s3'] = details
+    return result
 
 
 def get_generated_report_hot_retention_days() -> int:

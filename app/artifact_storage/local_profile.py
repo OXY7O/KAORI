@@ -23,7 +23,7 @@ from app.artifact_storage.local import LocalArtifactStorage
 from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
 from app.artifact_storage.service import resolve_app_path
 from app.extensions.db import db
-from app.models.storage_runtime import StorageLocalProfile
+from app.models.storage_runtime import StorageLocalProfile, StorageRuntimeAuthority
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
@@ -109,7 +109,9 @@ def _verify_local(root: Path) -> None:
                 raise ValueError('Local storage cleanup qualification failed.')
 
 
-def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageLocalProfile, dict[str, Any]]:
+def stage_managed_local_profile(
+    domain: str, *, actor_id: int, managed_only: bool = False,
+) -> tuple[StorageLocalProfile, dict[str, Any]]:
     """Stage a verified existing root and audit in the caller's transaction.
 
     Require exclusive ownership and preserve the deployment-managed location.
@@ -119,16 +121,38 @@ def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageL
     require_exclusive_runtime_lock(domain)
     if domain not in {'report', 'archive'}:
         raise ValueError('Unsupported storage domain.')
-    root = _canonical_root(resolve_app_path(
-        current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
-        Path(current_app.instance_path),
-    ))
+    if managed_only:
+        # First committed Local target has no historical Local references.
+        # Choose a fixed root independent of retired deployment selectors.
+        parent = _canonical_root(Path(current_app.instance_path).resolve(strict=True)) / 'artifact-storage'
+        root = parent / domain
+        if parent.resolve() != parent or root.resolve() != root:
+            raise ValueError('Managed Local destination is not canonical.')
+    else:
+        root = _canonical_root(resolve_app_path(
+            current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
+            Path(current_app.instance_path),
+        ))
     peer = 'archive' if domain == 'report' else 'report'
     peer_root = resolve_app_path(
         current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
     )
     peer_profile = db.session.get(StorageLocalProfile, peer, populate_existing=True)
-    peer_roots = [peer_root] if peer_profile is None else [peer_root, _canonical_root(peer_profile.root_dir)]
+    peer_authority = db.session.get(StorageRuntimeAuthority, peer, populate_existing=True) if managed_only else None
+    peer_committed = peer_authority is not None and peer_authority.active_source == 'committed'
+    # A peer still on legacy authority may own historical files at its old
+    # root, even when its current backend is S3. Do not bypass that boundary.
+    peer_roots = [] if peer_committed else [peer_root]
+    if peer_profile is not None:
+        peer_roots.append(_canonical_root(peer_profile.root_dir))
+    if managed_only and peer_committed and peer_profile is None:
+        from app.models.archive import ArchiveArtifact
+        from app.models.report import Report
+
+        local_refs = (select(Report.id).where(Report.file_path.like('local:%')) if peer == 'report'
+                      else select(ArchiveArtifact.id).where(ArchiveArtifact.storage_backend == 'local', ArchiveArtifact.purged_at.is_(None)))
+        if db.session.execute(local_refs.limit(1)).first() is not None or peer_authority.active_backend == 'local':
+            raise ValueError('Peer historical Local profile is missing.')
     if any(_roots_overlap(root, other) for other in peer_roots):
         raise ValueError('Managed Local storage roots overlap; explicit relocation qualification is required.')
     row = db.session.scalars(select(StorageLocalProfile).where(
@@ -140,6 +164,12 @@ def stage_managed_local_profile(domain: str, *, actor_id: int) -> tuple[StorageL
         revision = row.revision
     else:
         revision = uuid4().hex
+    if managed_only:
+        root.parent.mkdir(mode=0o700, exist_ok=True)
+        root.mkdir(mode=0o700, exist_ok=True)
+        _canonical_root(root)
+        if any(_roots_overlap(root, other) for other in peer_roots):
+            raise ValueError('Managed Local storage roots overlap.')
     _verify_local(root)
     now = datetime.now(UTC)
     if row is None:

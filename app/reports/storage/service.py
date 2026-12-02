@@ -20,6 +20,7 @@ from app.models.report import Report
 from app.reports.storage import verification as storage_check
 from app.reports.storage.health import (
     build_local_storage_health,
+    build_report_storage_configuration,
     build_s3_storage_health,
     build_storage_artifact_summary,
     build_storage_retention_policy,
@@ -874,13 +875,11 @@ def parse_report_storage_uri(
 
 
 def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any]:
-    from app.artifact_storage.service import build_active_storage_profile
-
-    profile = build_active_storage_profile('report')
-    backend_name = profile.backend if profile.runtime_source != 'legacy' else get_configured_storage_backend_name()
+    backend_name = get_configured_storage_backend_name()
     backend_status = get_report_storage_backend_status(backend_name)
     artifact_summary = build_storage_artifact_summary()
     retention_policy = build_storage_retention_policy()
+    configuration = build_report_storage_configuration(backend_name)
     readiness_monitor = {
         'enabled': bool(current_app.config.get('REPORT_STORAGE_HEALTH_MONITOR_ENABLED', True)),
         'interval_minutes': int(current_app.config.get('REPORT_STORAGE_HEALTH_INTERVAL_MINUTES', 1) or 1),
@@ -914,23 +913,9 @@ def get_report_storage_payload(*, workspace: str | None = None) -> dict[str, Any
         'integrity_actions_enabled': bool(backend_status.get('read_available', False)),
         'readiness_monitor': readiness_monitor,
         'storage_posture': storage_posture,
-        'local': (
-            build_local_storage_health(include_artifact_inventory=False, root_override=profile.local_root)
-            if profile.runtime_source == 'committed'
-            else build_local_storage_health(include_artifact_inventory=False)
-        ) if backend_name == 'local' and profile.runtime_source != 'fenced' else None,
-        's3': build_s3_storage_health() if backend_name == 's3' and profile.runtime_source != 'fenced' else None,
+        **configuration,
         'artifact_summary': artifact_summary,
         'retention_policy': retention_policy,
-        'configuration_source': (
-            'Committed KAORI storage authority' if profile.runtime_source == 'committed'
-            else 'Storage transition fenced' if profile.runtime_source == 'fenced'
-            else 'Deployment target + encrypted PostgreSQL credentials'
-            if backend_name == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database'
-            else 'Environment / config.py + Internal OpenBao credentials'
-            if backend_name == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'openbao'
-            else 'Environment / config.py'
-        ),
         'is_mutable_from_ui': False,
         'object_key_format': (
             'reports/<domain>/<source_kind>/YYYY/MM/<asset_slug>/<report_type_slug>/'

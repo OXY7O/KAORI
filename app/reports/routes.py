@@ -39,6 +39,7 @@ from app.reports.schedules.routes import (
 from app.reports.storage.routes import (
     publish_storage_candidate,
     save_database_storage_candidate,
+    save_report_domain_policy,
     verify_database_storage_candidate,
     scan_storage_integrity,
     storage,
@@ -302,6 +303,13 @@ reports_bp.add_url_rule(
     methods=[
         'GET',
     ],
+)
+
+reports_bp.add_url_rule(
+    '/storage/report-policy',
+    endpoint='save_report_domain_policy',
+    view_func=save_report_domain_policy,
+    methods=['POST'],
 )
 
 reports_bp.add_url_rule(

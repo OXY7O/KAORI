@@ -187,15 +187,21 @@ brand icon geometry. Shared-role regression tests enforce this contract.
 
 ## Kubernetes Analytics title accessories (#5845)
 
-Analysis headers across Overview and the seven focused Kubernetes Analytics
-menus use the canonical interactive `info_tip.render(..., variant='guide')`
-with contextual guidance. Replace static evidence-category accessories with
-the original Guide; retain meaningful view, signal and result counts.
+Apply the following role-specific header rules to Overview, Usage, Capacity,
+Workloads, Storage, Consumers, Forecast, and Alerts & Anomalies:
 
-When a title row contains an existing status or result-count label, render
-that label first and the Guide last (for example, Normal followed by Guide).
-Retain workspace view counts and the health-signal count as metadata labels.
-Preserve detached scope/action groups, unavailable-state guidance, body
-interpretation, and responsive wrapping. This correction supersedes the
-earlier static evidence-category substitution in #5846 without altering
-shared Guide components or other domains.
+- Controls & Data Readiness: contextual Guide only; no ordinary metadata label.
+- Primary pre-workspace overview/summary: ordinary count, status, or evidence
+  label only; no Guide.
+- Workspace: existing Views count only; no Guide.
+- Inner analysis, tab content, filtered records, and ranking headers: meaningful
+  status/count/evidence label followed by contextual Guide.
+
+Reuse the canonical table label and info tip macros, responsive title wrapping,
+and existing title accessory slot. Preserve detached scope/actions, timestamps,
+unavailable states, nested metrics, modal subheadings, and loading skeletons.
+Resource counts describe rendered resource types, not measurement health.
+Unavailable snapshots retain Unknown status before Guide.
+
+Structured Metrics Source warnings display only the operator-facing description
+(or a neutral fallback), never a serialized mapping or permission metadata.
