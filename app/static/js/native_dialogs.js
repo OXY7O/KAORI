@@ -105,6 +105,16 @@
     const syncHistoricalHandling = (form) => {
         const ack = form.querySelector('input[name="historical_ack"]')
         if (!(ack instanceof HTMLInputElement)) return
+        if (form.querySelector('[data-archive-historical-cutoff]')) {
+            ack.disabled = false
+            ack.required = true
+            for (const control of form.elements) {
+                if (control instanceof HTMLButtonElement && control.type === 'submit') {
+                    control.disabled = !ack.checked
+                }
+            }
+            return
+        }
         const disconnect = form.querySelector('input[name="historical_handling"]:checked')?.value === 'disconnect'
         const fields = form.querySelector('[data-report-historical-reader-fields]')
         if (fields instanceof HTMLElement) {
@@ -155,7 +165,8 @@
         if (!(form instanceof HTMLFormElement)) return
         const ack = form.querySelector('input[name="historical_ack"]')
         if (ack instanceof HTMLInputElement &&
-            form.querySelector('input[name="historical_handling"]:checked')?.value === 'disconnect' && !ack.checked) {
+            (form.querySelector('[data-archive-historical-cutoff]') ||
+                form.querySelector('input[name="historical_handling"]:checked')?.value === 'disconnect') && !ack.checked) {
             event.preventDefault()
             event.stopImmediatePropagation()
             syncHistoricalHandling(form)
@@ -211,6 +222,7 @@
         dialog.querySelectorAll('form').forEach((form) => {
             form.reset()
             syncStorageTrust(form)
+            if (form.querySelector('[data-archive-historical-cutoff]')) syncHistoricalHandling(form)
             const retain = form.querySelector('input[name="historical_handling"][value="retain"]')
             if (retain instanceof HTMLInputElement) retain.dispatchEvent(new Event('change', { bubbles: true }))
         })
