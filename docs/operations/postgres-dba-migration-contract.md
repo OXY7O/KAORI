@@ -441,3 +441,35 @@ is a same-target recovery witness, not a cross-target restore admission;
 a new target, new provider container, changed source or new database
 authority requires a separately qualified recovery handoff. The
 read-only candidate remains undispatched.
+
+
+### Paired DBA lineage metadata (source candidate)
+
+External database backups remain DBA-owned. Do not extend the bundled
+`native-server-v2` dump manifest with invented local PostgreSQL files.
+The candidate validates two small protected metadata receipts, not a new
+backup payload or a cryptographic attestation of DBA activity:
+
+- `kaori.postgresql.external-paired-checkpoint.v1`: source project, exact
+  release/image identities, original OpenBao cluster and committed authority
+  SHA-256, application config/instance archive SHA-256, five exact version-1
+  selectors, two original public certificate fingerprints, shared pair and
+  quiescence IDs, and two distinct DBA backup IDs/digests bound to the exact
+  application and OpenBao databases.
+- `kaori.postgresql.external-dba-restore.v1`: exact checkpoint SHA-256,
+  matching pair/quiescence/cluster, target names-only database authority,
+  approved DBA change and source write-fence references, and both independent
+  restore operation IDs bound to the original backup IDs/digests/databases.
+
+The initial validator admits a different KAORI project with unchanged
+PostgreSQL system identifier, endpoint/database/login identities, trust
+CA, and exact release. It rejects identity remapping, missing or mixed
+pairs, duplicate JSON keys, unknown fields, missing source-fence
+references and credential fields. The returned names-only binding
+includes both receipt hashes; it does not assert that the DBA restored
+the bytes, that source writers are excluded, or that original passwords
+remain valid. Those require independent approved custody, host locks,
+actual inventory and read-only database/provider admission. No receipt
+producer, source capture, host preparation or runtime dispatch is
+authorized by this validator alone. No actual DBA backup or restore has
+been requested or executed.

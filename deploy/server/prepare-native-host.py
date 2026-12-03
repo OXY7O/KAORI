@@ -372,6 +372,131 @@ def qualify_external_preinit_authority(value: object, target: str) -> dict:
     return {'target': target, 'system_identifier': system_id, 'identities': normalized}
 
 
+EXTERNAL_CHECKPOINT_SCHEMA = 'kaori.postgresql.external-paired-checkpoint.v1'
+EXTERNAL_RESTORE_SCHEMA = 'kaori.postgresql.external-dba-restore.v1'
+
+
+def qualify_external_recovery_lineage(
+    checkpoint_raw: bytes, restore_raw: bytes, source_authority_raw: bytes,
+    *, source_project: str, target: str, source: str, application_image: str,
+    provider_image: str, redis_image: str, target_database: dict,
+    target_ca_sha256: str, checkpoint_sha256: str,
+) -> dict:
+    """Validate approved, non-secret paired DBA metadata; never infer restore success.
+
+    Only same PostgreSQL connection identities/system/CA across different
+    KAORI targets are admitted by this first candidate. No DSN rewrite.
+    """
+    def sha(value: object) -> bool:
+        return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
+
+    def identifier(value: object) -> bool:
+        return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', value) is not None
+
+    require(PROJECT.fullmatch(source_project) is not None and PROJECT.fullmatch(target) is not None
+            and source_project != target and max(len(source_project), len(target)) <= 63
+            and re.fullmatch(r'[0-9a-f]{40}', source) is not None
+            and all(DIGEST.fullmatch(image) is not None for image in (application_image, provider_image, redis_image))
+            and sha(checkpoint_sha256) and sha(target_ca_sha256),
+            'Unqualified external recovery target or immutable release')
+    require(hashlib.sha256(checkpoint_raw).hexdigest() == checkpoint_sha256,
+            'External paired checkpoint digest differs')
+    checkpoint, restored, original = (
+        _unique_json(raw) for raw in (checkpoint_raw, restore_raw, source_authority_raw)
+    )
+    require(type(checkpoint) is dict and set(checkpoint) == {
+        'schema', 'source_project', 'source', 'application_image', 'provider_image', 'redis_image',
+        'openbao_cluster_id', 'authority_sha256', 'app_config_sha256', 'instance_sha256',
+        'startup_versions', 'certificate_fingerprints', 'pair_id', 'quiescence_id', 'backups',
+    }, 'Unqualified external paired checkpoint shape')
+    require(checkpoint['schema'] == EXTERNAL_CHECKPOINT_SCHEMA
+            and checkpoint['source_project'] == source_project and checkpoint['source'] == source
+            and checkpoint['application_image'] == application_image
+            and checkpoint['provider_image'] == provider_image and checkpoint['redis_image'] == redis_image
+            and checkpoint['authority_sha256'] == hashlib.sha256(source_authority_raw).hexdigest()
+            and all(sha(checkpoint[key]) for key in ('app_config_sha256', 'instance_sha256'))
+            and identifier(checkpoint['pair_id']) and identifier(checkpoint['quiescence_id']),
+            'External checkpoint provenance differs')
+    cluster = checkpoint['openbao_cluster_id']
+    try:
+        require(isinstance(cluster, str) and str(UUID(cluster)) == cluster, 'Unqualified original cluster')
+    except (ValueError, TypeError, AttributeError):
+        raise RuntimeError('Unqualified original cluster') from None
+    versions = checkpoint['startup_versions']
+    require(type(versions) is dict and set(versions) == {
+        'FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS',
+    } and all(type(version) is int and version == 1 for version in versions.values()),
+            'External recovery requires admitted exact version-1 selectors')
+    fingerprints = checkpoint['certificate_fingerprints']
+    require(type(fingerprints) is list and len(fingerprints) == 2
+            and all(sha(value) for value in fingerprints) and fingerprints[0] != fingerprints[1],
+            'Unqualified original certificate fingerprint pair')
+    require(type(original) is dict and set(original) == {
+        'schema', 'target', 'system_identifier', 'identities', 'openbao_cluster_id',
+        'provider_binding', 'application_image',
+    } and original['schema'] == EXTERNAL_AUTHORITY_SCHEMA
+            and original['openbao_cluster_id'] == cluster and original['application_image'] == application_image,
+            'Unqualified original committed authority')
+    original_db = qualify_external_preinit_authority({
+        key: original[key] for key in ('target', 'system_identifier', 'identities')
+    }, source_project)
+    witness = original['provider_binding']
+    require(type(witness) is dict and set(witness) == {
+        'target', 'container_id', 'image_id', 'provider_image', 'source',
+        'config_sha256', 'ca_sha256', 'started_at',
+    } and witness['target'] == source_project and witness['source'] == source
+            and witness['provider_image'] == provider_image and witness['ca_sha256'] == target_ca_sha256
+            and all(sha(witness[key]) for key in ('container_id', 'config_sha256', 'ca_sha256'))
+            and isinstance(witness['image_id'], str) and re.fullmatch(r'sha256:[0-9a-f]{64}', witness['image_id'])
+            and isinstance(witness['started_at'], str)
+            and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z', witness['started_at']),
+            'Original external provider witness differs')
+    target_db = qualify_external_preinit_authority(target_database, target)
+    require(target_db == {**original_db, 'target': target},
+            'External recovery refuses database identity remapping')
+    backups = checkpoint['backups']
+    require(type(backups) is dict and set(backups) == {'application', 'openbao'},
+            'Both DBA backup artifacts required')
+    for label, index in (('application', 0), ('openbao', 2)):
+        backup = backups[label]
+        require(type(backup) is dict and set(backup) == {'database', 'backup_id', 'sha256'}
+                and backup['database'] == original_db['identities'][index][2]
+                and identifier(backup['backup_id']) and sha(backup['sha256']),
+                'External backup artifact binding differs')
+    require(backups['application']['backup_id'] != backups['openbao']['backup_id']
+            and backups['application']['sha256'] != backups['openbao']['sha256'],
+            'Independent paired backup artifacts required')
+    require(type(restored) is dict and set(restored) == {
+        'schema', 'checkpoint_sha256', 'pair_id', 'quiescence_id', 'target_database',
+        'openbao_cluster_id', 'dba_change_ref', 'source_write_fence_ref', 'restores',
+    } and restored['schema'] == EXTERNAL_RESTORE_SCHEMA
+            and restored['checkpoint_sha256'] == checkpoint_sha256
+            and restored['pair_id'] == checkpoint['pair_id']
+            and restored['quiescence_id'] == checkpoint['quiescence_id']
+            and restored['openbao_cluster_id'] == cluster
+            and restored['target_database'] == target_db
+            and identifier(restored['dba_change_ref']) and identifier(restored['source_write_fence_ref']),
+            'Unqualified independent DBA restore evidence')
+    restores = restored['restores']
+    require(type(restores) is dict and set(restores) == set(backups),
+            'Both independent restore operations required')
+    for label, backup in backups.items():
+        item = restores[label]
+        require(type(item) is dict and set(item) == {'backup_id', 'sha256', 'database', 'restore_id'}
+                and {key: item[key] for key in backup} == backup and identifier(item['restore_id']),
+                'DBA restore does not match paired backup')
+    require(restores['application']['restore_id'] != restores['openbao']['restore_id'],
+            'Independent DBA restore operation identifiers required')
+    return {
+        'source_project': source_project, 'target': target, 'openbao_cluster_id': cluster,
+        'checkpoint_sha256': checkpoint_sha256,
+        'dba_restore_sha256': hashlib.sha256(restore_raw).hexdigest(),
+        'app_config_sha256': checkpoint['app_config_sha256'], 'instance_sha256': checkpoint['instance_sha256'],
+        'startup_versions': versions, 'certificate_fingerprints': fingerprints,
+        'target_database': target_db,
+    }
+
+
 def _storage_input_identity(raw: str) -> list:
     # Host-side comparison only. The full libpq/SQLAlchemy parser and live
     # three-role admission remain authoritative inside the operator image.

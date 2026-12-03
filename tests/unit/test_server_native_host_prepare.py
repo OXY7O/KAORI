@@ -481,3 +481,127 @@ def test_recovery_inputs_accept_exact_existing_checkpoint_versions(tmp_path, mon
     else:
         with pytest.raises(RuntimeError):
             prepare.recovery_inputs(args)
+
+
+def _external_lineage_fixture():
+    import hashlib
+    import json
+
+    source_project, target = 'kaori-app-original', 'kaori-app-recovered'
+    source = 'd' * 40
+    application = 'registry.invalid/kaori@sha256:' + 'a' * 64
+    redis = 'registry.invalid/redis@sha256:' + 'b' * 64
+    cluster = '11111111-1111-4111-8111-111111111111'
+    database = {**_preinit_fixture(), 'target': source_project}
+    target_db = {**database, 'target': target}
+    original = {
+        'schema': prepare.EXTERNAL_AUTHORITY_SCHEMA, **database, 'openbao_cluster_id': cluster,
+        'application_image': application, 'provider_binding': {
+            'target': source_project, 'source': source, 'provider_image': _PROVIDER_IMAGE,
+            'container_id': 'c' * 64, 'image_id': _IMAGE_ID, 'config_sha256': 'e' * 64,
+            'ca_sha256': 'f' * 64, 'started_at': '2026-12-03T10:00:00Z',
+        },
+    }
+    raw = json.dumps(original, sort_keys=True).encode()
+    checkpoint = {
+        'schema': prepare.EXTERNAL_CHECKPOINT_SCHEMA, 'source_project': source_project,
+        'source': source, 'application_image': application, 'provider_image': _PROVIDER_IMAGE,
+        'redis_image': redis, 'openbao_cluster_id': cluster,
+        'authority_sha256': hashlib.sha256(raw).hexdigest(), 'app_config_sha256': '1' * 64,
+        'instance_sha256': '2' * 64, 'startup_versions': dict.fromkeys(
+            ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'), 1,
+        ), 'certificate_fingerprints': ['3' * 64, '4' * 64],
+        'pair_id': 'PAIR-1', 'quiescence_id': 'FENCE-1', 'backups': {
+            'application': {'database': 'appdb', 'backup_id': 'BACKUP-APP', 'sha256': '5' * 64},
+            'openbao': {'database': 'baodb', 'backup_id': 'BACKUP-BAO', 'sha256': '6' * 64},
+        },
+    }
+    restore = {
+        'schema': prepare.EXTERNAL_RESTORE_SCHEMA, 'checkpoint_sha256': '',
+        'pair_id': 'PAIR-1', 'quiescence_id': 'FENCE-1', 'target_database': target_db,
+        'openbao_cluster_id': cluster, 'dba_change_ref': 'CHG-1', 'source_write_fence_ref': 'FENCE-DBA-1',
+        'restores': {
+            key: {**value, 'restore_id': 'RESTORE-' + key} for key, value in checkpoint['backups'].items()
+        },
+    }
+    kwargs = dict(source_project=source_project, target=target, source=source,
+                  application_image=application, provider_image=_PROVIDER_IMAGE, redis_image=redis,
+                  target_database=target_db, target_ca_sha256='f' * 64)
+    return checkpoint, restore, raw, kwargs
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'same-target', 'checkpoint-hash', 'source-authority-hash', 'source-drift',
+    'unknown-schema', 'cluster-drift', 'boolean-version', 'missing-version', 'duplicate-leaf',
+    'missing-backup', 'same-backup', 'backup-database-drift', 'pair-drift', 'quiescence-drift',
+    'restore-artifact-drift', 'missing-restore', 'same-restore', 'missing-fence-ref',
+    'target-system-drift', 'target-role-drift', 'target-ca-drift', 'secret-field', 'duplicate-json',
+])
+def test_external_recovery_lineage_requires_exact_paired_dba_metadata(scenario):
+    import copy
+    import hashlib
+    import json
+
+    checkpoint, restore, original, kwargs = _external_lineage_fixture()
+    if scenario == 'same-target':
+        kwargs['target'] = kwargs['source_project']
+    elif scenario == 'source-authority-hash':
+        checkpoint['authority_sha256'] = '0' * 64
+    elif scenario == 'source-drift':
+        checkpoint['source'] = '0' * 40
+    elif scenario == 'unknown-schema':
+        checkpoint['schema'] = 'unknown'
+    elif scenario == 'cluster-drift':
+        restore['openbao_cluster_id'] = '11111111-1111-4111-8111-111111111112'
+    elif scenario == 'boolean-version':
+        checkpoint['startup_versions']['DATABASE'] = True
+    elif scenario == 'missing-version':
+        del checkpoint['startup_versions']['REDIS']
+    elif scenario == 'duplicate-leaf':
+        checkpoint['certificate_fingerprints'][1] = checkpoint['certificate_fingerprints'][0]
+    elif scenario == 'missing-backup':
+        del checkpoint['backups']['openbao']
+    elif scenario == 'same-backup':
+        checkpoint['backups']['openbao']['backup_id'] = checkpoint['backups']['application']['backup_id']
+    elif scenario == 'backup-database-drift':
+        checkpoint['backups']['openbao']['database'] = 'appdb'
+    elif scenario == 'pair-drift':
+        restore['pair_id'] = 'PAIR-2'
+    elif scenario == 'quiescence-drift':
+        restore['quiescence_id'] = 'FENCE-2'
+    elif scenario == 'restore-artifact-drift':
+        restore['restores']['application']['sha256'] = '0' * 64
+    elif scenario == 'missing-restore':
+        del restore['restores']['openbao']
+    elif scenario == 'same-restore':
+        restore['restores']['openbao']['restore_id'] = restore['restores']['application']['restore_id']
+    elif scenario == 'missing-fence-ref':
+        restore['source_write_fence_ref'] = ''
+    elif scenario in ('target-system-drift', 'target-role-drift'):
+        new_db = copy.deepcopy(kwargs['target_database'])
+        if scenario == 'target-system-drift':
+            new_db['system_identifier'] = '7450000000000000002'
+        else:
+            new_db['identities'][0][3] = 'other-login'
+        kwargs['target_database'] = restore['target_database'] = new_db
+    elif scenario == 'target-ca-drift':
+        kwargs['target_ca_sha256'] = '0' * 64
+    elif scenario == 'secret-field':
+        restore['password'] = 'synthetic-secret'
+    raw = json.dumps(checkpoint, sort_keys=True).encode()
+    if scenario == 'duplicate-json':
+        raw = b'{"schema":"duplicate",' + raw[1:]
+    digest = hashlib.sha256(raw).hexdigest()
+    restore['checkpoint_sha256'] = digest
+    kwargs['checkpoint_sha256'] = '0' * 64 if scenario == 'checkpoint-hash' else digest
+    restored = json.dumps(restore, sort_keys=True).encode()
+    if scenario == 'valid':
+        result = prepare.qualify_external_recovery_lineage(raw, restored, original, **kwargs)
+        assert result['checkpoint_sha256'] == digest
+        assert result['dba_restore_sha256'] == hashlib.sha256(restored).hexdigest()
+        assert result['target_database'] == kwargs['target_database']
+        assert result['certificate_fingerprints'] == checkpoint['certificate_fingerprints']
+    else:
+        with pytest.raises(RuntimeError) as exc:
+            prepare.qualify_external_recovery_lineage(raw, restored, original, **kwargs)
+        assert 'synthetic-secret' not in str(exc.value)
