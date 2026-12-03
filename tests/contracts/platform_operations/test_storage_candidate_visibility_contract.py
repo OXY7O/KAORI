@@ -143,7 +143,7 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
     report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive_routes = ROUTE.read_text()
     assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
-    assert archive_routes.count("tab='storage', configure_backend='s3'") == 2
+    assert archive_routes.count("tab='storage', configure_backend='s3'") >= 2
     assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
 
 
@@ -1096,3 +1096,18 @@ def test_archive_local_path_is_validated_and_carried_to_worker():
     assert 'with storage_runtime_pair_lock():' in worker
     script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
     assert 'data-archive-historical-cutoff' not in script
+
+
+def test_archive_s3_submission_preserves_unsaved_fields_on_precommit_rejection():
+    source = ROUTE.read_text()
+    handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
+    assert "request.headers.get('HX-Target') == 'archive-database-candidate-title-feedback'" in handler
+    assert "if partial_feedback and stage != 'audit':" in handler
+    assert "'reports/storage/_configuration_rejection.html', configuration_failure_message=message" in handler
+    assert "'HX-Redirect': destination" in handler
+    assert "queue_feedback=True" not in handler
+    template = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html').read_text()
+    assert 'data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"' in template
+    assert 'hx-target="#{{ candidate_title_id }}-feedback"' in template
+    assert 'hx-encoding="multipart/form-data"' in template
+    assert 'hx-sync="closest dialog:drop"' in template

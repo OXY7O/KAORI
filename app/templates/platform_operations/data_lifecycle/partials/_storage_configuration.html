@@ -64,7 +64,13 @@
         {% else %}
             {% set verification_running = archive_apply_pending|default(false) or database_candidate.status in ['Queued', 'Verifying'] %}
             {% if not verification_running and archive_apply_epoch is defined and archive_apply_epoch is not none %}
-                <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}" enctype="multipart/form-data" autocomplete="off" class="space-y-3">
+                <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}"
+                      enctype="multipart/form-data" hx-encoding="multipart/form-data"
+                      data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"
+                      hx-target="#{{ candidate_title_id }}-feedback" hx-swap="innerHTML show:none"
+                      hx-sync="closest dialog:drop" hx-push-url="false"
+                      hx-disabled-elt="#{{ candidate_title_id }}-content button[type='submit'], #{{ candidate_title_id }}-configuration-form input:not([type='hidden']), #{{ candidate_title_id }}-configuration-form select"
+                      autocomplete="off" class="space-y-3">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
                     <input type="hidden" name="configure_and_verify" value="true">

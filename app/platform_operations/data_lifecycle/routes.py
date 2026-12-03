@@ -388,6 +388,13 @@ def save_storage_candidate() -> ResponseReturnValue:
     job_id = None
     failure = False
     session.pop('archive_storage_configuration_failure', None)
+    partial_feedback = (
+        request.headers.get('HX-Request') == 'true'
+        and request.headers.get('HX-Target') == 'archive-database-candidate-title-feedback'
+        and storage_configuration_available()
+        and request.form.get('configure_and_verify') == 'true'
+        and request.form.get('activate_storage') == 'true'
+    )
     stage = 'authorization'
     try:
         explicit_tls = storage_configuration_available()
@@ -449,7 +456,10 @@ def save_storage_candidate() -> ResponseReturnValue:
         db.session.rollback()
         current_app.logger.warning('ARCHIVE_STORAGE_SAVE=FAIL stage=%s error=%s', stage, type(exc).__name__)
         messages = {
-            'Independent storage outbound authority is unavailable.': 'Configure independent storage outbound authority first.',
+            'Independent storage outbound authority is unavailable.': (
+                'Storage outbound policy is missing or unreadable. Ask the deployment administrator to mount '
+                'the approved origins policy at /run/kaori/storage-egress.'
+            ),
             'Storage endpoint is outside approved outbound origins.': 'The endpoint is outside approved outbound origins.',
             'Storage outbound trust material differs.': 'Review approved endpoint CA custody.',
             'Upload the approved CA certificate for this destination.': 'Upload the approved CA certificate for this destination.',
@@ -471,6 +481,11 @@ def save_storage_candidate() -> ResponseReturnValue:
             message=message,
             metadata={'outcome': 'save_rejected', 'stage': stage, 'feedback_delivery': 'activity_center'}, queue_feedback=False,
         )
+        if partial_feedback and stage != 'audit':
+            session.pop('archive_storage_configuration_failure', None)
+            return make_response(render_template(
+                'reports/storage/_configuration_rejection.html', configuration_failure_message=message,
+            ), 200, {'Cache-Control': 'no-store, max-age=0'})
     else:
         if combined:
             try:
@@ -504,9 +519,14 @@ def save_storage_candidate() -> ResponseReturnValue:
                               'job_execution_id': job.id if job else None, 'feedback_delivery': 'activity_center'},
                     queue_feedback=False,
                 )
-    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1',
-                                          configuration_job=job_id, configuration_failed='1' if failure else None), code=303),
-                         303, {'Cache-Control': 'no-store, max-age=0'})
+    destination = url_for(
+        'platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1',
+        configuration_job=job_id, configuration_failed='1' if failure else None,
+    )
+    if partial_feedback:
+        # Reload committed authority only after save/dispatch; do not replace unsaved fields on rejection.
+        return make_response('', 200, {'HX-Redirect': destination, 'Cache-Control': 'no-store, max-age=0'})
+    return make_response(redirect(destination, code=303), 303, {'Cache-Control': 'no-store, max-age=0'})
 
 
 @bp.post('/storage/database-candidate/verify')
