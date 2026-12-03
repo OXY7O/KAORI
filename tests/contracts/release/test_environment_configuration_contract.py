@@ -82,8 +82,9 @@ def test_environment_contract_uses_canonical_storage_and_public_url_names() -> N
         assert legacy not in sources
 
     production = read(APP_ENV)
-    assert 'REPORT_STORAGE_BACKEND=local' in production
-    assert 'ARCHIVE_STORAGE_BACKEND=local' in production
+    for domain in ('REPORT', 'ARCHIVE'):
+        assert f'{domain}_STORAGE_BACKEND=' not in production
+        assert f'{domain}_LOCAL_STORAGE_DIR=' not in production
     assert '\nREPORT_S3_BUCKET=' not in production
     assert '\nARCHIVE_S3_BUCKET=' not in production
     assert 'KAORI_PUBLIC_BASE_URL=https://change-me.example.com' in production
@@ -253,7 +254,11 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
         assert all(key not in values for values in persistent.values())
     assert 'KAORI_LDAP_CA_BUNDLE' not in development
     assert all('KAORI_LDAP_CA_BUNDLE' not in values for values in persistent.values())
-    assert 'REPORT_STORAGE_BACKEND' not in owned
+    selectors = {'REPORT_STORAGE_BACKEND', 'REPORT_LOCAL_STORAGE_DIR', 'ARCHIVE_STORAGE_BACKEND', 'ARCHIVE_LOCAL_STORAGE_DIR'}
+    assert selectors == contract['LEGACY_STORAGE_SELECTOR_KEYS']
+    assert selectors <= owned
+    assert not selectors & development
+    assert all(not selectors & keys for keys in persistent.values())
     assert 'KAORI_UNKNOWN_UNDOCUMENTED_KEY' not in owned
     qualification_readers = {
         'app/integrations/secrets_management/secrets_pki/providers/openbao/inventory_scope.py': {
@@ -290,3 +295,19 @@ def test_report_domain_defaults_are_not_environment_inputs() -> None:
     for path in ('app/config/default.py', 'app/reports/domain_policy.py'):
         assert not keys & contract['accessed_env_keys'](path), path
         assert all(key not in read(path) for key in keys), path
+
+
+def test_fresh_storage_selector_ownership_rejects_template_reintroduction() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    development = contract['documented_env_keys']('.env.example')
+    persistent = {
+        path: contract['documented_env_keys'](path)
+        for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']
+    }
+    for key in contract['LEGACY_STORAGE_SELECTOR_KEYS']:
+        with pytest.raises(AssertionError, match='Private or mode-specific'):
+            contract['verify_mode_specific_ownership'](development | {key}, persistent)
+        with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
+            contract['verify_mode_specific_ownership'](
+                development, {**persistent, APP_ENV: persistent[APP_ENV] | {key}},
+            )

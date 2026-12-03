@@ -72,6 +72,7 @@ def test_database_fence_denies_declared_cutover(tmp_path, domain, assignment):
     'REPORT_S3_CREDENTIAL_SOURCE=env\n',
     'ARCHIVE_S3_CREDENTIAL_SOURCE=openbao\n',
     'REPORT_STORAGE_BACKEND=local\nARCHIVE_STORAGE_BACKEND=local\n',
+    'APP_ENV=production\n',
 ])
 def test_database_fence_preserves_other_profiles(tmp_path, content):
     config = tmp_path / 'app.env'
