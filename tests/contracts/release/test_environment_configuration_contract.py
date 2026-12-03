@@ -322,3 +322,51 @@ def test_report_retention_aliases_are_retired() -> None:
     for path in ('app/config/default.py', 'app/reports/storage/health.py'):
         assert not keys & contract['accessed_env_keys'](path), path
         assert all(f"'{key}'" not in read(path) for key in keys), path
+
+
+@pytest.mark.parametrize(('line', 'key'), [
+    ('REPORT_STORAGE_BACKEND=local', 'REPORT_STORAGE_BACKEND'),
+    ('export ARCHIVE_S3_BUCKET = sensitive-value', 'ARCHIVE_S3_BUCKET'),
+    (" 'REPORT_PDF_CLASSIFICATION' = secret-value", 'REPORT_PDF_CLASSIFICATION'),
+    ('ARCHIVE_S3_SECRET_ACCESS_KEY=', 'ARCHIVE_S3_SECRET_ACCESS_KEY'),
+    ('KAORI_REPORT_NATIVE_ACTIVE=false', 'KAORI_REPORT_NATIVE_ACTIVE'),
+    ('AWS_CA_BUNDLE=/some/path', 'AWS_CA_BUNDLE'),
+    ('\ufeffREPORT_RETENTION_DAYS=90', 'REPORT_RETENTION_DAYS'),
+])
+def test_fresh_storage_env_rejects_actual_retired_assignments(tmp_path, line, key):
+    path = tmp_path / 'app.env'
+    path.write_text(line + '\n', encoding='utf-8')
+    result = subprocess.run(
+        [sys.executable, str(ROOT / 'scripts/verify_environment_contract.py'), '--fresh-storage-env', str(path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert key in result.stderr
+    assert 'sensitive-value' not in result.stderr
+    assert 'secret-value' not in result.stderr
+    assert '/some/path' not in result.stderr
+
+
+def test_fresh_storage_env_accepts_platform_and_lifecycle_settings(tmp_path):
+    path = tmp_path / 'app.env'
+    path.write_text(
+        '# REPORT_STORAGE_BACKEND=local\nAPP_ENV=production\n'
+        'REPORT_RENDER_STAGING_DIR=/app/instance/report-render-staging\n'
+        'GENERATED_REPORT_RETENTION_DAYS=90\nREPORT_S3_CONNECT_TIMEOUT_SECONDS=2\n',
+        encoding='utf-8',
+    )
+    result = subprocess.run(
+        [sys.executable, str(ROOT / 'scripts/verify_environment_contract.py'), '--fresh-storage-env', str(path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0
+    assert 'FRESH_STORAGE_ENV=PASS' in result.stdout
+
+
+def test_fresh_installers_gate_application_env_before_database_start():
+    local = read('scripts/devcontainer/fresh-install.sh')
+    server = read('deploy/server/native-lifecycle.sh')
+    assert local.index('--fresh-storage-env /workspace/.env') < local.index('up -d --wait db redis')
+    install = server.split('  --native-install)', 1)[1]
+    assert install.index('--fresh-storage-env') < install.index('record "$pending" "$binding"')
+    assert install.index('--fresh-storage-env') < install.index('up -d --no-deps --pull never postgres redis')

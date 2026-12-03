@@ -52,6 +52,12 @@ docker_local run --rm --user 1000:1000 \
 [[ -f "$root/.env" && -r "$root/secrets/devcontainer/postgres-bootstrap.env" &&
    -r "$root/secrets/devcontainer/postgres-migrate.env" ]] ||
   abort 'canonical initializer output is unreadable; no permission weakening'
+if [[ "$mode" = fresh || "$mode" = native ]]; then
+  docker_local run --rm --user 1000:1000 \
+    --mount "type=bind,source=$root,target=/workspace,readonly" \
+    python:3.12-alpine python /workspace/scripts/verify_environment_contract.py \
+    --fresh-storage-env /workspace/.env
+fi
 sed -i "s|^KAORI_PUBLIC_BASE_URL=.*|KAORI_PUBLIC_BASE_URL=http://localhost:$port|" "$root/.env"
 if [[ "$mode" = native ]]; then
   # Only the new restricted role password reaches the one-shot provisioner.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -371,6 +372,22 @@ def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: 
     return owned
 
 
+def verify_fresh_storage_env(path: Path) -> None:
+    """Reject obsolete storage inputs from a real fresh application ENV; never display values."""
+    retired = (
+        LEGACY_STORAGE_SELECTOR_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STORAGE_KEYS
+        | RETIRED_REPORT_DOMAIN_KEYS | RETIRED_REPORT_RETENTION_KEYS
+        | {key for key in LEGACY_STATIC_CREDENTIAL_KEYS if key.startswith(('REPORT_', 'ARCHIVE_'))}
+        | {'AWS_CA_BUNDLE'}
+    )
+    assignment = re.compile(r'''^[ \t]*(?:export[ \t]+)?['"]?([A-Z][A-Z0-9_]*)['"]?[ \t]*=''')
+    keys = {match.group(1) for line in path.read_text(encoding='utf-8-sig').splitlines()
+            if (match := assignment.match(line)) is not None}
+    forbidden = sorted(retired & keys)
+    if forbidden:
+        raise AssertionError('Fresh application ENV contains retired storage inputs: ' + ', '.join(forbidden))
+
+
 def verify() -> None:
     default_keys = accessed_env_keys('app/config/default.py')
     notification_keys = accessed_env_keys('app/integrations/delivery/notification_channels/config.py')
@@ -583,4 +600,16 @@ def verify() -> None:
 
 
 if __name__ == '__main__':
-    verify()
+    parser = argparse.ArgumentParser(description='KAORI environment contract')
+    parser.add_argument('--fresh-storage-env', type=Path, metavar='PATH')
+    args = parser.parse_args()
+    if args.fresh_storage_env is not None:
+        try:
+            verify_fresh_storage_env(args.fresh_storage_env)
+        except AssertionError as exc:
+            parser.exit(1, f'ABORT: {exc}\n')
+        except (OSError, UnicodeError):
+            parser.exit(1, 'ABORT: fresh application ENV could not be read\n')
+        print('FRESH_STORAGE_ENV=PASS; names-only application ENV admission')
+    else:
+        verify()
