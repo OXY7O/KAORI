@@ -501,3 +501,14 @@ and target SQL admission are prerequisites still to be integrated.
 Neither the lineage validator nor the host witness can publish a
 new installation authority or permit writes. No target is started or
 state file written by this helper.
+
+
+The host witness recomputes the exact existing lifecycle profile digest
+(ordered SHA-256 manifest of deploy ENV, application ENV, native selectors
+and candidate release). It verifies the original complete
+bootstrap-qualified binding, not merely a syntactically valid profile
+hash. Both profiles require the expected External deployment selection,
+immutable provider/Redis images and canonical target paths, with no
+bundled database selectors. Source fence, target intent and both profile
+digests are rechecked after live provider observation; the target profile
+digest accompanies the in-memory witness.

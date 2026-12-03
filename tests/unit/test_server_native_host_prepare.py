@@ -667,3 +667,47 @@ def test_external_cross_target_witness_is_read_only_and_undispatched():
         assert forbidden not in witness
     assert 'inspect_external_recovery_binding' not in source.split('def main()', 1)[1]
     assert 'inspect_external_recovery_binding' not in (ROOT / 'deploy/server/native-lifecycle.sh').read_text()
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'bundled', 'image-drift', 'path-drift', 'duplicate-key', 'wrong-target'])
+def test_external_recovery_profile_matches_existing_lifecycle_hash(tmp_path, monkeypatch, scenario):
+    import hashlib
+    import subprocess
+
+    cfg, state = tmp_path / 'cfg', tmp_path / 'state'
+    cfg.mkdir()
+    state.mkdir()
+    target = 'kaori-app-recovered'
+    redis = 'registry.invalid/redis@sha256:' + 'a' * 64
+    paths = (cfg / 'deploy.env', cfg / 'app.env', cfg / 'native-startup.env', state / 'candidate-release.env')
+    env = {
+        'KAORI_SERVER_SECRET_MODE': 'native-candidate',
+        'KAORI_POSTGRES_DEPLOYMENT_PROFILE': 'external',
+        'KAORI_COMPOSE_PROJECT': target, 'KAORI_NETWORK_NAME': target,
+        'KAORI_STATE_DIR': str(state), 'KAORI_DEPLOY_ENV_FILE': str(paths[0]),
+        'KAORI_APP_ENV_FILE': str(paths[1]), 'KAORI_NATIVE_STARTUP_ENV_FILE': str(paths[2]),
+        'KAORI_SECRET_STORE_IMAGE': _PROVIDER_IMAGE, 'KAORI_REDIS_IMAGE': redis,
+        'KAORI_BUNDLED_FRESH_BOOTSTRAP': 'false', 'KAORI_BUNDLED_SCHEMA_CUTOVER': 'false',
+    }
+    if scenario == 'bundled':
+        env['KAORI_POSTGRES_IMAGE'] = 'unexpected'
+    elif scenario == 'image-drift':
+        env['KAORI_REDIS_IMAGE'] = 'unexpected'
+    elif scenario == 'path-drift':
+        env['KAORI_STATE_DIR'] = '/other'
+    elif scenario == 'wrong-target':
+        env['KAORI_COMPOSE_PROJECT'] = 'kaori-app-other'
+    paths[0].write_text(prepare.env_text(env) + (
+        'KAORI_COMPOSE_PROJECT=kaori-app-recovered\n' if scenario == 'duplicate-key' else ''
+    ))
+    for path in paths[1:]:
+        path.write_text('synthetic\n')
+    monkeypatch.setattr(prepare, 'source_file', lambda path, **kw: path.read_bytes())
+    if scenario == 'valid':
+        manifest = subprocess.check_output(['sha256sum', *(str(path) for path in paths)])
+        assert prepare._external_recovery_profile(cfg, state, target, _PROVIDER_IMAGE, redis) == (
+            hashlib.sha256(manifest).hexdigest()
+        )
+    else:
+        with pytest.raises(RuntimeError):
+            prepare._external_recovery_profile(cfg, state, target, _PROVIDER_IMAGE, redis)

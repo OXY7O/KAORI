@@ -597,6 +597,32 @@ def _recovery_host_prepared(cfg: Path, state: Path, target: str, source: str,
     return prepared
 
 
+def _external_recovery_profile(cfg: Path, state: Path, target: str,
+                               provider_image: str, redis_image: str) -> str:
+    """Reconstruct the existing lifecycle's exact ordered profile digest."""
+    paths = (cfg / 'deploy.env', cfg / 'app.env', cfg / 'native-startup.env',
+             state / 'candidate-release.env')
+    files = [source_file(path, private=True) for path in paths]
+    env = _provider_env(files[0].decode('ascii').splitlines())
+    expected = {
+        'KAORI_SERVER_SECRET_MODE': 'native-candidate',
+        'KAORI_POSTGRES_DEPLOYMENT_PROFILE': 'external',
+        'KAORI_COMPOSE_PROJECT': target, 'KAORI_NETWORK_NAME': target,
+        'KAORI_STATE_DIR': str(state), 'KAORI_DEPLOY_ENV_FILE': str(paths[0]),
+        'KAORI_APP_ENV_FILE': str(paths[1]), 'KAORI_NATIVE_STARTUP_ENV_FILE': str(paths[2]),
+        'KAORI_SECRET_STORE_IMAGE': provider_image, 'KAORI_REDIS_IMAGE': redis_image,
+        'KAORI_BUNDLED_FRESH_BOOTSTRAP': 'false', 'KAORI_BUNDLED_SCHEMA_CUTOVER': 'false',
+    }
+    require(all(env.get(key) == value for key, value in expected.items())
+            and not any(key in env for key in (
+                'KAORI_POSTGRES_IMAGE', 'KAORI_POSTGRES_VOLUME', 'KAORI_POSTGRES_ADMIN_ENV_FILE',
+                'KAORI_POSTGRES_MIGRATION_ENV_FILE', 'KAORI_NATIVE_DB_INPUT_FILE',
+            )), 'External recovery deployment profile differs')
+    manifest = ''.join(f'{hashlib.sha256(raw).hexdigest()}  {path}\n'
+                       for path, raw in zip(paths, files, strict=True))
+    return hashlib.sha256(manifest.encode('ascii')).hexdigest()
+
+
 def inspect_external_recovery_binding(
     *, source_project: str, target: str, source: str, application_image: str,
     provider_image: str, redis_image: str, checkpoint_sha256: str,
@@ -671,10 +697,12 @@ def inspect_external_recovery_binding(
         source_receipt = source_file(
             original_state / 'external-postgres-bootstrap-qualified', private=True,
         ).decode('ascii')
-        require(re.fullmatch(
-            rf'{re.escape(source_project)} {re.escape(source)} {re.escape(application_image)} [0-9a-f]{{64}} {cluster}\n',
-            source_receipt,
-        ) is not None, 'Original External bootstrap evidence differs')
+        original_profile = _external_recovery_profile(
+            original_cfg, original_state, source_project, provider_image, redis_image,
+        )
+        target_profile = _external_recovery_profile(cfg, state, target, provider_image, redis_image)
+        require(source_receipt == f'{source_project} {source} {application_image} {original_profile} {cluster}\n',
+                'Original External bootstrap evidence differs')
         for host_cfg in (cfg, original_cfg):
             require(hashlib.sha256(source_file(host_cfg / 'app.env', private=True)).hexdigest() ==
                     lineage['app_config_sha256'], 'Recovery application configuration differs')
@@ -718,11 +746,19 @@ def inspect_external_recovery_binding(
                 'Recovery provider or writer inventory changed')
         require(source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True) == checkpoint_raw
                 and source_file(state / 'external-postgres-dba-restore.json', private=True) == restore_raw
-                and source_file(original_file) == original_raw,
+                and source_file(original_file) == original_raw
+                and source_file(original_state / 'native-recovery-fence', private=True) ==
+                f'{target} {cluster} {checkpoint_sha256}\n'.encode()
+                and source_file(state / 'host-recovery-intent', private=True) == f'{checkpoint_sha256}\n'.encode()
+                and _external_recovery_profile(
+                    original_cfg, original_state, source_project, provider_image, redis_image,
+                ) == original_profile
+                and _external_recovery_profile(cfg, state, target, provider_image, redis_image) == target_profile,
                 'External recovery evidence changed during inspection')
         # No durable publication here: SQL admission, instance archive
         # verification and approved DBA fencing are not replaced by this proof.
-        return {'lineage': lineage, 'provider_binding': proof, 'application_image': application_image}
+        return {'lineage': lineage, 'provider_binding': proof, 'application_image': application_image,
+                'target_profile_sha256': target_profile}
 
 
 def bind_external_deployment_authority(
