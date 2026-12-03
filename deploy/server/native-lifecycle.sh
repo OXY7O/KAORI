@@ -381,6 +381,9 @@ bootstrap_external_candidate() {
   done
   [[ "$matched" = true ]] || fail 'External checkpoint equivalence not verified'
   stop_native_proxy native-checkpoint-proxy
+  # Shared #5968 helpers are supplied only by the combined candidate.
+  # No dispatch until the independent operator and runtime gates qualify.
+  independent_recovery_before_retirement
   printf '%s\n' "$bootstrap_root" | "${external_registration[@]}" run --rm --no-deps --pull never -T \
     native-external-registration-enroll external-registration "$cluster" "$sha" enroll
   start_native_proxy native-registration-proxy
@@ -402,6 +405,7 @@ bootstrap_external_candidate() {
   grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" ||
     fail 'External registration read-back failed'
   stop_native_proxy native-registration-proxy
+  independent_recovery_proof
   "${external_admin[@]}" run --rm --no-deps --pull never -T native-external-first-admin external-runtime-verify "$cluster" "$sha"
   record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified" "$binding $cluster"
   rm -- "$pending"

@@ -380,11 +380,12 @@ def test_external_bootstrap_source_orders_root_retirement_and_remains_fenced():
         'revalidate_external_infrastructure', 'record "$pending"', 'initialize_native_provider',
         '--external-authority-phase post-init', '--server-external-provision "$cluster"',
         'native-external-migrate --external', 'native-external-first-admin external-first-admin',
-        '--server-external-proxy-compare', 'external-registration "$cluster" "$sha" enroll',
+        '--server-external-proxy-compare', 'independent_recovery_before_retirement',
+        'external-registration "$cluster" "$sha" enroll',
         'external-registration "$cluster" "$sha" observe',
         'external-registration "$cluster" "$sha" register', 'unset bootstrap_root',
         'ROOT_TOKEN_RETIREMENT=PASS', 'external-registration "$cluster" "$sha" verify',
-        'record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"',
+        'independent_recovery_proof', 'record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"',
     ]
     assert [phase.index(step) for step in steps] == sorted(phase.index(step) for step in steps)
     assert 'record "$qualified"' not in phase and 'up -d' not in phase

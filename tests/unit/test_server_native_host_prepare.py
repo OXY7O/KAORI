@@ -356,3 +356,85 @@ def test_external_host_preparation_imports_only_independent_custody(tmp_path, mo
         with pytest.raises(RuntimeError) as exc:
             prepare.external_preparation_inputs(custody, _TARGET)
         assert 'synthetic-runtime' not in str(exc.value)
+
+
+@pytest.mark.parametrize('scenario', [
+    'v1', 'v2', 'unknown', 'v2-missing-catalog', 'v1-extra-catalog',
+    'v2-catalog-drift', 'v2-manifest-order', 'v2-insecure-catalog',
+])
+def test_recovery_inputs_accept_exact_existing_checkpoint_versions(tmp_path, monkeypatch, scenario):
+    import hashlib
+    from types import SimpleNamespace
+
+    checkpoint, custody = tmp_path / 'checkpoint', tmp_path / 'custody'
+    checkpoint.mkdir(mode=0o700)
+    custody.mkdir(mode=0o700)
+    args = SimpleNamespace(
+        checkpoint=str(checkpoint), custody_dir=str(custody),
+        source='d' * 40, image='fixture/app@sha256:' + 'a' * 64,
+        provider_image='fixture/openbao@sha256:' + 'b' * 64,
+        postgres_image='fixture/postgres@sha256:' + 'c' * 64,
+        redis_image='fixture/redis@sha256:' + 'e' * 64,
+        target='kaori-app-destination', hostname='kaori.test.internal',
+        admin_email='admin@test.internal',
+    )
+    application = b'KAORI_PUBLIC_BASE_URL=https://kaori.test.internal\nADMIN_EMAIL=admin@test.internal\n'
+    runtime, redis = 'r' * 40, 's' * 40
+    values = {
+        'kaori.dump': b'fixture', 'openbao.dump': b'fixture', 'instance.tar': b'fixture',
+        'source-project': b'kaori-app-source\n', 'source-sha': (args.source + '\n').encode(),
+        'app-image': (args.image + '\n').encode(),
+        'provider-image': (args.provider_image + '\n').encode(),
+        'postgres-image': (args.postgres_image + '\n').encode(),
+        'redis-image': (args.redis_image + '\n').encode(),
+        'cluster-id': b'12345678-1234-4234-9234-123456789abc\n',
+        'startup-versions': ''.join(f'{scope}_OPENBAO_VERSION=1\n' for scope in (
+            'FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS',
+        )).encode(),
+        'app-config.sha256': (hashlib.sha256(application).hexdigest() + '\n').encode(),
+        'checkpoint-format': b'native-server-v2\n' if scenario.startswith('v2') else b'native-server-v1\n',
+    }
+    if scenario == 'unknown':
+        values['checkpoint-format'] = b'native-server-v9\n'
+    if scenario.startswith('v2') or scenario == 'v1-extra-catalog':
+        values['archive-recovery-catalog.json'] = b'[]\n'
+    if scenario == 'v2-missing-catalog':
+        del values['archive-recovery-catalog.json']
+    for name, value in values.items():
+        path = checkpoint / name
+        path.write_bytes(value)
+        path.chmod(0o600)
+    names = list(values)
+    if scenario == 'v2-manifest-order':
+        names.reverse()
+    manifest = ''.join(f'{hashlib.sha256(values[name]).hexdigest()}  {name}\n' for name in names).encode()
+    (checkpoint / 'SHA256SUMS').write_bytes(manifest)
+    (checkpoint / 'SHA256SUMS').chmod(0o600)
+    if scenario == 'v2-catalog-drift':
+        (checkpoint / 'archive-recovery-catalog.json').write_bytes(b'[1]\n')
+    if scenario == 'v2-insecure-catalog':
+        (checkpoint / 'archive-recovery-catalog.json').chmod(0o644)
+    for name, value in {
+        'app.env': application,
+        'postgres-runtime.input': f'KAORI_RUNTIME_PASSWORD={runtime}\n'.encode(),
+        'redis.env': f'REDIS_PASSWORD={redis}\n'.encode(),
+    }.items():
+        (custody / name).write_bytes(value)
+        (custody / name).chmod(0o600)
+    # Synthetic ownership only; retain actual file type/mode and hash checks.
+    monkeypatch.setattr(prepare, 'canonical', lambda path: None)
+    real_lstat = Path.lstat
+    real_stat = Path.stat
+
+    def root_owned(info):
+        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink, st_size=info.st_size)
+
+    monkeypatch.setattr(Path, 'lstat', lambda path, *a, **kw: root_owned(real_lstat(path, *a, **kw)))
+    monkeypatch.setattr(Path, 'stat', lambda path, *a, **kw: root_owned(real_stat(path, *a, **kw)))
+    if scenario in ('v1', 'v2'):
+        assert prepare.recovery_inputs(args) == (
+            application.decode(), runtime, redis, hashlib.sha256(manifest).hexdigest(),
+        )
+    else:
+        with pytest.raises(RuntimeError):
+            prepare.recovery_inputs(args)

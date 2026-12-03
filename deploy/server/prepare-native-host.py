@@ -640,10 +640,18 @@ def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
         info = directory_path.stat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and
                 stat.S_IMODE(info.st_mode) == 0o700, 'Private checkpoint/custody directory required')
-    require(set(p.name for p in checkpoint.iterdir()) == set(CHECKPOINT_FILES) | {'SHA256SUMS'},
+    # Match the existing native-recovery.sh producer's ordered manifest.
+    # v2 adds the archive catalog; no format guessing or legacy fallback.
+    checkpoint_format = source_file(checkpoint / 'checkpoint-format', private=True)
+    require(checkpoint_format in (b'native-server-v1\n', b'native-server-v2\n'),
+            'Unsupported checkpoint format')
+    checkpoint_files = CHECKPOINT_FILES
+    if checkpoint_format == b'native-server-v2\n':
+        checkpoint_files += ('archive-recovery-catalog.json',)
+    require(set(p.name for p in checkpoint.iterdir()) == set(checkpoint_files) | {'SHA256SUMS'},
             'Unexpected checkpoint file set')
     hashes = []
-    for name in CHECKPOINT_FILES:
+    for name in checkpoint_files:
         path = checkpoint / name
         canonical(path)
         info = path.lstat()
@@ -655,7 +663,7 @@ def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
     manifest = ''.join(hashes).encode()
     require(source_file(checkpoint / 'SHA256SUMS', private=True) == manifest, 'Checkpoint checksum mismatch')
     expected = {
-        'checkpoint-format': 'native-server-v1', 'source-sha': args.source,
+        'source-sha': args.source,
         'app-image': args.image, 'provider-image': args.provider_image,
         'postgres-image': args.postgres_image, 'redis-image': args.redis_image,
     }
