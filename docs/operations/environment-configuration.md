@@ -33,12 +33,14 @@ server adapter still require executable qualification before production use.
 
 ## Configuration responsibilities
 
+The root Development and governed Production examples use the same terminology and explain operational groups, units and conditional settings. Adapter-specific bootstrap, port publishing, filesystem mounts, CPU/memory limits and HTTP server capacity are deployment concerns, not application environment identity. Values shown are example defaults, not a guarantee of capacity or provider readiness. Do not treat current external-provider trust settings or storage selectors as the completed fresh target: their runtime retirement is tracked by #5948 and #5822. No manual CA placement is part of the intended fresh path.
+
 | Group | What to review | Ownership / conditional behavior |
 |---|---|---|
 | Application | APP_ENV, KAORI_PUBLIC_BASE_URL, TRUSTED_HOSTS, proxy counts | Match actual HTTPS origin, trusted proxy topology, deployment mode. Do not trust arbitrary forwarding headers. |
 | PostgreSQL | POSTGRES_DB, host port, DATABASE_URL source | Restricted runtime role; separate bootstrap and migrator roots. Dev initializer manages fixed internal db:5432. Never reset populated data. |
 | Redis / Celery | URL endpoints, DB indices, worker concurrency, timeouts | Local Redis unauthenticated by default; governed server requires matching authentication. Cache 0, broker 1, rate limit 2, results 3. |
-| Provider trust | INTEGRATION_*_ALLOWED_ORIGINS, *_CA_BUNDLE | Empty origins deny; only approved HTTPS origins and readable trusted CA files. Never disable certificate verification. |
+| Provider trust (current implementation; retirement pending #5948) | INTEGRATION_*_ALLOWED_ORIGINS, *_CA_BUNDLE | Current external provider consumers still require deployment-level trust; empty origin lists deny where enforced. Target: exact per-instance UI trust with worker parity. Never bypass TLS or egress admission. |
 | Storage | Independent Local defaults; deployment-owned filesystem paths and transport limits | Fresh Development and governed server start Local/Local. Domain UI owns S3 destination and encrypted static credentials; server UI activation remains subject to admission. |
 | Identity | Provider instance, service credential, TLS trust and auth revision | Configure through Access > Identity Providers; LDAPS/StartTLS uses System CA or an uploaded public CA bound to that provider. No host CA path. |
 | Security controls | AUTH_*, KUBERNETES_SECRET_REVEAL_*, resolver and webhook controls | Preserve default deny; explicit approval before enabling mutations or enforcement. |
