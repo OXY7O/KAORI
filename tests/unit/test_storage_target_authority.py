@@ -572,3 +572,63 @@ def test_dev_archive_explicit_tls_preserves_exact_legacy_destination(bound_candi
         cutover.stage_candidate_target('archive', row.revision, trust_mode='system')
     admission.assert_not_called()
     assert row.approved_target_digest is None
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+def test_missing_policy_reuses_qualified_origin_for_new_bucket(bound_candidate, monkeypatch, public_ca_pem, domain):
+    app, row, session = bound_candidate
+    row.id = 10
+    row.bucket = 'new-bucket'
+    peer = 'archive' if domain == 'report' else 'report'
+    previous = SimpleNamespace(
+        id=2, revision='b' * 32, endpoint_url=row.endpoint_url, bucket='peer-bucket',
+        region='us-east-1', prefix='peer', force_path_style=True,
+        approved_ca_bundle=public_ca_pem, retained_read_only=False,
+    )
+    previous.approved_target_digest = cutover._profile_digest(
+        peer, previous, cutover._trust_digest(public_ca_pem),
+    )
+    previous.verified_target_digest = previous.approved_target_digest
+    # Query order is Report then Archive, with the new domain excluded by id.
+    session.scalars.return_value.first.side_effect = (
+        [None, previous] if domain == 'report' else [previous, None]
+    )
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(
+        side_effect=cutover.StorageOutboundPolicyAbsent('Independent storage outbound authority is unavailable.'),
+    ))
+    qualification = Mock(return_value=previous.verified_target_digest)
+    monkeypatch.setattr(cutover, 'custodied_generation_digest', qualification)
+    from app.artifact_storage import runtime_lock
+    monkeypatch.setattr(runtime_lock, 'storage_configuration_available', lambda: True)
+    with app.app_context():
+        assert cutover.stage_candidate_target(
+            domain, row.revision, trust_mode='custom', uploaded_ca=public_ca_pem,
+            require_custom_ca_file=True,
+        )
+    qualification.assert_called_once_with(peer, previous)
+    assert row.approved_ca_bundle == public_ca_pem
+    assert row.verified_target_digest is None
+
+
+@pytest.mark.parametrize('message', [
+    'Storage endpoint is outside approved outbound origins.',
+    'Independent storage outbound authority is unavailable.',
+    'Storage outbound trust material differs.',
+])
+def test_existing_policy_rejection_never_uses_origin_history(bound_candidate, monkeypatch, message):
+    _, row, _ = bound_candidate
+    monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(side_effect=ValueError(message)))
+    history = Mock()
+    monkeypatch.setattr(cutover, '_prior_verified_origin_trust', history)
+    with pytest.raises(ValueError, match=message):
+        cutover._new_configuration_target_trust('archive', row)
+    history.assert_not_called()
+
+
+def test_origin_history_rejects_virtual_host_expansion(bound_candidate):
+    _, row, session = bound_candidate
+    row.force_path_style = False
+    with pytest.raises(cutover.NoPriorStorageTarget):
+        cutover._prior_verified_origin_trust('archive', row)
+    session.scalars.assert_not_called()

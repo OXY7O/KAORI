@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,10 @@ def _entries(raw: bytes) -> dict[tuple[str, int], dict[str, Any]]:
     return result
 
 
+class StorageOutboundPolicyAbsent(ValueError):
+    """No independent policy mount exists; an already qualified origin may be reused."""
+
+
 def require_new_target_trust(endpoint_url: str) -> bytes | None:
     """Resolve only an admitted HTTPS origin, never a domain configuration.
 
@@ -56,6 +61,9 @@ def require_new_target_trust(endpoint_url: str) -> bytes | None:
     """
     raw = read_authority_file(_AUTHORITY, _MANIFEST)
     if raw is None:
+        # An existing but unreadable/invalid mount must not be bypassed.
+        if not os.path.lexists(_AUTHORITY):
+            raise StorageOutboundPolicyAbsent('Independent storage outbound authority is unavailable.')
         raise ValueError('Independent storage outbound authority is unavailable.')
     try:
         entry = _entries(raw).get(https_origin(endpoint_url, endpoint=True))

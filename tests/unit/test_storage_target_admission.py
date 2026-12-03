@@ -40,3 +40,14 @@ def test_mismatched_public_ca_denied(monkeypatch):
     monkeypatch.setattr(admission, 'read_authority_file', Mock(side_effect=[raw, b'wrong']))
     with pytest.raises(ValueError, match='differs'):
         admission.require_new_target_trust('https://objects.example.invalid:9000')
+
+
+def test_missing_mount_is_distinct_from_unreadable_existing_mount(monkeypatch, tmp_path):
+    monkeypatch.setattr(admission, 'read_authority_file', Mock(return_value=None))
+    monkeypatch.setattr(admission, '_AUTHORITY', tmp_path / 'missing')
+    with pytest.raises(admission.StorageOutboundPolicyAbsent):
+        admission.require_new_target_trust('https://objects.example.invalid:9000')
+    (tmp_path / 'missing').mkdir()
+    with pytest.raises(ValueError) as error:
+        admission.require_new_target_trust('https://objects.example.invalid:9000')
+    assert not isinstance(error.value, admission.StorageOutboundPolicyAbsent)
