@@ -19,6 +19,7 @@ A supported product installation uses one installation/lifecycle engine, canonic
 
 ### Consolidation rules
 
+- Fresh-only review applies to scripts and application helpers: remove superseded transition-only functions, wrappers, flags and fixtures when their supported caller chain is absent. A test of obsolete behavior alone does not establish a product dependency. Prefer deleting rather than moving dead code; do not introduce a new cleanup framework.
 - Retain one owner for each script; group by operational responsibility and keep product-only dependencies in the release distribution.
 - Prefer existing `deploy/`, `example/`, `.github/` and DevContainer boundaries. Separate shared installer logic from contributor adapters and internal deployment; do not duplicate engines.
 - Trace direct and transitive invocation from CLI, Compose, Dockerfile, Python imports, package commands, workflows, tests, docs, and release allowlists before each move or deletion.
@@ -222,12 +223,27 @@ Trace runtime and migration consumers before deciding retain, move or retire.
 - `report_native_publication.py`
 - `report_publication_handoff_writer.py`
 
-### Retirement candidates (2)
+### Historical namespace cleanup (2 retired)
 
-One-time historical namespace cleanup candidates; deletion requires exact-head consumer and supported-workflow review.
+The baseline contained two one-time migration helpers. Both are removed in
+the fresh-only workstream; they are not product recovery or schema migration.
 
-- `cleanup_retired_application_namespaces.py`
-- `cleanup_retired_test_namespaces.py`
+| Retired path | Consumer and disposition evidence |
+| --- | --- |
+| `cleanup_retired_application_namespaces.py` | All 22 forbidden application roots contain zero tracked blobs at `f31793ade8dc4f03aac82ddb3e1a895d1744f539`. The existing application package architecture verifier remains authoritative. |
+| `cleanup_retired_test_namespaces.py` | All 44 historical test prefixes contain zero tracked blobs; all 44 canonical replacement prefixes contain tracked files. The existing test domain architecture verifier remains authoritative. |
+
+Reviewed exact-ref workflow definitions, quality gate, Developer Check planner,
+release surface registry, archive builders, Dockerfile, Compose, DevContainer
+hooks, CI runner scripts, primary development/testing documentation, relevant
+architecture contracts and namespace verifiers. No invocation was found in
+these inspected consumers. The helpers are not required by fresh installations.
+A repository-wide symbol/consumer audit and existing executable gates remain
+required before final acceptance. Historical source is retained in Git, not
+through compatibility wrappers or a replacement cleanup script.
+
+Current tracked script count after this tranche: **149**, including 130 root
+files, 18 DevContainer files and one setup file (historical baseline: 151).
 
 ### Index (1)
 
