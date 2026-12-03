@@ -16,7 +16,7 @@ offline SQL packages are NOT yet implemented/admitted.**
 | Schema DDL | non-superuser `kaori_migrator` with sufficient object ownership | DBA-authorized migration identity, or DBA-executed reviewed SQL |
 | Day-to-day login | `kaori_runtime` in `DATABASE_URL` | separate restricted login (DBA can choose name) |
 | Backup/storage/HA | governed local deployment owner | provider/DBA owns lifecycle |
-| Redis | current bundled implementation | parent #622 currently supports bundled-both or external-both; mixed mode requires separate approval |
+| Redis | Bundled (authenticated target under #5967) | Bundled (authenticated target under #5967; no external Redis selector in the approved fresh product baseline) |
 
 Merely obtaining DBA host/database/username/password authorizes **runtime
 connectivity**, not DDL, CREATE ROLE, CREATEDB, SUPERUSER or database restore.

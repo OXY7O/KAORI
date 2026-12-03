@@ -1,9 +1,18 @@
 """Native DB role-job delivery does not replace privileged role admission."""
 import json
+from unittest.mock import MagicMock
 
+import psycopg2
 import pytest
 
-from scripts.server_database_boundary import ensure_same_target, external_connection, external_profile, runtime_database_url
+from scripts import server_database_boundary as boundary
+
+from scripts.server_database_boundary import (
+    ensure_same_target,
+    external_connection,
+    external_profile,
+    runtime_database_url,
+)
 
 
 def test_native_role_job_uses_exact_protected_runtime_url(tmp_path, monkeypatch):
@@ -81,3 +90,92 @@ def test_external_profile_rejects_overlapping_or_mismatched_authority(scenario):
         storage = _external_url('bao_login', 'baodb', 'runtime-test')
     with pytest.raises(RuntimeError, match='separation is unqualified'):
         external_profile(runtime, migrator, storage)
+
+
+def _external_inputs():
+    return (
+        _external_url('app_login', 'appdb', 'runtime-test'),
+        _external_url('ddl_login', 'appdb', 'migrate-test'),
+        _external_url('bao_login', 'baodb', 'storage-test'),
+    )
+
+
+def _mock_external_sessions(monkeypatch):
+    connections = []
+    for user, database, extra in (
+        ('app_login', 'appdb', []),
+        ('ddl_login', 'appdb', [(False,)]),
+        ('bao_login', 'baodb', [(True,), (True,)]),
+    ):
+        conn = MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [
+            (user, user, database, True, False),
+            (False,), (True,), (False,), (True, True, False, True), (True,), *extra,
+        ]
+        connections.append(conn)
+    connect = MagicMock(side_effect=connections)
+    monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
+    return connect, connections
+
+
+def test_external_preflight_uses_read_only_sessions_and_explicit_tls(monkeypatch, capsys):
+    connect, connections = _mock_external_sessions(monkeypatch)
+    boundary.external_fresh_preflight(*_external_inputs())
+    assert connect.call_count == 3
+    for call, conn in zip(connect.call_args_list, connections, strict=True):
+        assert call.kwargs['sslmode'] == 'verify-full'
+        assert call.kwargs['gssencmode'] == 'disable'
+        assert call.kwargs['connect_timeout'] == 5
+        assert call.kwargs['ssl_min_protocol_version'] == 'TLSv1.2'
+        assert call.kwargs['sslrootcert'] == '/run/kaori/trust/db-ca.pem'
+        conn.set_session.assert_called_once_with(readonly=True)
+        conn.commit.assert_not_called()
+        conn.close.assert_called_once()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        assert all(call.args[0].strip().startswith('SELECT') for call in cursor.execute.call_args_list)
+    output = capsys.readouterr().out
+    assert 'EXTERNAL_POSTGRES_PREFLIGHT=PASS' in output
+    assert 'runtime-test' not in output
+
+
+@pytest.mark.parametrize('index,result', [
+    (0, ('wrong-role', 'app_login', 'appdb', True, False)),
+    (0, ('app_login', 'app_login', 'appdb', True, True)),
+    (2, (False,)),
+    (3, (True,)),
+    (4, (True, True, True, True)),
+    (5, (False,)),
+])
+def test_external_preflight_rejects_unqualified_session(monkeypatch, index, result):
+    connect, connections = _mock_external_sessions(monkeypatch)
+    cursor = connections[0].cursor.return_value.__enter__.return_value
+    rows = [
+        ('app_login', 'app_login', 'appdb', True, False),
+        (False,), (True,), (False,), (True, True, False, True), (True,),
+    ]
+    rows[index] = result
+    cursor.fetchone.side_effect = rows
+    with pytest.raises(RuntimeError):
+        boundary.external_fresh_preflight(*_external_inputs())
+    assert connect.call_count == 1
+    connections[0].commit.assert_not_called()
+    connections[0].close.assert_called_once()
+
+
+def test_external_preflight_redacts_connection_error(monkeypatch, capsys):
+    connect = MagicMock(side_effect=psycopg2.OperationalError('private-test-value'))
+    monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
+    with pytest.raises(RuntimeError, match='connection or SQL admission failed') as exc:
+        boundary.external_fresh_preflight(*_external_inputs())
+    assert 'private-test-value' not in str(exc.value)
+    assert 'private-test-value' not in capsys.readouterr().out
+
+
+def test_external_preflight_rejects_ambient_libpq_override(monkeypatch):
+    connect = MagicMock()
+    monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
+    monkeypatch.setenv('PGOPTIONS', '-c role=postgres')
+    with pytest.raises(RuntimeError, match='ambient libpq overrides'):
+        boundary.external_fresh_preflight(*_external_inputs())
+    connect.assert_not_called()

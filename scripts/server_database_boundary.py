@@ -725,9 +725,13 @@ def external_connection(raw: str) -> dict[str, str]:
         raise RuntimeError('External PostgreSQL connection profile is unqualified') from None
 
 
-def external_profile(runtime_url: str, migration_url: str, storage_url: str) -> tuple[dict[str, str], ...]:
+def external_profile(
+    runtime_url: str, migration_url: str, storage_url: str,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """One explicitly selected endpoint, two databases, three independent logins."""
-    runtime, migrator, storage = (external_connection(url) for url in (runtime_url, migration_url, storage_url))
+    runtime = external_connection(runtime_url)
+    migrator = external_connection(migration_url)
+    storage = external_connection(storage_url)
     if (
         len({(value['host'].lower(), int(value['port'])) for value in (runtime, migrator, storage)}) != 1
         or runtime['dbname'] != migrator['dbname']
@@ -859,10 +863,10 @@ def external_preflight_inputs() -> None:
     from scripts.devcontainer.provision_native_startup import _private_file
 
     try:
-        values = tuple(_private_file(path).removesuffix('\n') for path in _EXTERNAL_INPUTS)
+        runtime_url, migration_url, storage_url = (_private_file(path).removesuffix('\n') for path in _EXTERNAL_INPUTS)
     except (OSError, UnicodeError, RuntimeError):
         raise RuntimeError('External PostgreSQL protected input unavailable') from None
-    external_fresh_preflight(*values)
+    external_fresh_preflight(runtime_url, migration_url, storage_url)
 
 
 def main() -> None:
