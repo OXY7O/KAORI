@@ -9,8 +9,8 @@ from __future__ import annotations
 import base64
 import binascii
 import os
-import stat
 import re
+import stat
 import sys
 import warnings
 from collections.abc import Callable
@@ -122,17 +122,28 @@ def enroll(transport, cluster_id: str, initial_root: str, password: str) -> None
     write(transport, '/v1/sys/auth/' + MOUNT, token=initial_root, payload={'type': 'userpass'})
     write(transport, f'/v1/auth/{MOUNT}/users/{USER}', token=initial_root,
           payload={'password': password, **USER_SETTINGS})
-    _require_current_cluster(transport, cluster_id=cluster_id)
-    require(data(transport, policy_path, token=initial_root).get('policy', '').strip() == POLICY_TEXT.strip())
-    auth = _read_metadata(transport, initial_root, '/v1/sys/auth')
-    require(auth.get(MOUNT + '/', {}).get('type') == 'userpass')
-    user = data(transport, f'/v1/auth/{MOUNT}/users/{USER}', token=initial_root)
-    require(all(user.get(key) == value for key, value in USER_SETTINGS.items()))
+    verify_enrolled_identity(transport, cluster_id, initial_root)
     token = operator_login(transport, password)
     try:
         verify_operator_boundary(transport, token)
     finally:
         revoke(transport, token)
+
+
+def verify_enrolled_identity(transport, cluster_id: str, root: str) -> None:
+    """Fixed read-only recovery authority proof; no KV or identity repair."""
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    root_authority(transport, root)
+    audits = _read_metadata(transport, root, '/v1/sys/audit')
+    _verify_internal_audit(audits)
+    require(set(audits) == {'kaori-operator/'})
+    policy = data(transport, '/v1/sys/policies/acl/' + POLICY, token=root)
+    require(policy.get('policy', '').strip() == POLICY_TEXT.strip())
+    auth = _read_metadata(transport, root, '/v1/sys/auth')
+    require(auth.get(MOUNT + '/', {}).get('type') == 'userpass')
+    user = data(transport, f'/v1/auth/{MOUNT}/users/{USER}', token=root)
+    require(all(user.get(key) == value for key, value in USER_SETTINGS.items()))
+    _require_current_cluster(transport, cluster_id=cluster_id)
 
 
 def require_idle(transport, token: str) -> dict:
@@ -169,8 +180,11 @@ def decode_native_token(encoded: str, otp: str) -> str:
         raise SecretProviderError('Native encoded token format is unqualified.') from None
 
 
-def prove_quorum(transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str]) -> None:
-    """Native authenticated generation rehearsal. Never return a root token."""
+def prove_quorum(
+    transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
+    *, verify_identity: bool = False,
+) -> None:
+    """Generate, optionally verify fixed identity metadata, then retire root."""
     _require_current_cluster(transport, cluster_id=cluster_id)
     idle = verify_operator_boundary(transport, operator_token)
     import secrets
@@ -207,6 +221,8 @@ def prove_quorum(transport, cluster_id: str, operator_token: str, prompt: Callab
                 generated = decode_native_token(result['encoded_token'], otp)
         require(generated is not None)
         root_authority(transport, generated)
+        if verify_identity:
+            verify_enrolled_identity(transport, cluster_id, generated)
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -251,7 +267,7 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
 
 def main() -> None:
     try:
-        require(len(sys.argv) == 3 and sys.argv[1] in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse'))
+        require(len(sys.argv) == 3 and sys.argv[1] in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery'))
         action, cluster_id = sys.argv[1:]
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
@@ -294,12 +310,16 @@ def main() -> None:
         del password
         try:
             verify_operator_boundary(transport, token)
-            if action == 'rehearse':
+            if action in ('rehearse', 'verify-recovery'):
                 require(input('Confirm independent three-share root generation rehearsal [REHEARSE]: ') == 'REHEARSE')
-                prove_quorum(transport, cluster_id, token, hidden)
+                prove_quorum(transport, cluster_id, token, hidden, verify_identity=action == 'verify-recovery')
         finally:
             revoke(transport, token)
-        print('NATIVE_OPERATOR_REHEARSAL=PASS' if action == 'rehearse' else 'NATIVE_OPERATOR_LOGIN=PASS')
+        print({
+            'verify': 'NATIVE_OPERATOR_LOGIN=PASS',
+            'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
+            'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
+        }[action])
     except (Exception, KeyboardInterrupt):
         raise SystemExit('ABORT: native recovery incomplete; preserve target and independent custody. No automatic retry.') from None
 

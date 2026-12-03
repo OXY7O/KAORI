@@ -331,3 +331,23 @@ report_database_command_proof verify-database-transition-write TRANSITION_WRITE 
     else:
         assert result.returncode != 0
         assert not result.stdout
+
+
+def test_independent_recovery_helpers_reuse_locked_operator_without_activation():
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    recovery = (SERVER / 'native-recovery.sh').read_text()
+    assert lifecycle.index('flock -n 8') < lifecycle.index('source "$SCRIPT_DIR/native-recovery.sh"')
+    assert 'independent_recovery_before_retirement' not in lifecycle
+    assert 'independent_recovery_proof' not in lifecycle
+    model = recovery.split('independent_recovery_model() {', 1)[1].split('independent_recovery_proof() (', 1)[0]
+    assert model.index('flock -n 8') < model.index('observe &&')
+    assert 'compose.native-recovery-operator.yml' in model
+    assert 'config --services' in model and 'config --volumes' in model
+    before = recovery.split('independent_recovery_before_retirement() (', 1)[1].split(
+        'private_checkpoint_file() {', 1,
+    )[0]
+    assert before.index('independent_recovery_model') < before.index('read -r -s')
+    assert before.index('enroll-installer-stdin') < before.index('unset recovery_password recovery_confirmation', 200)
+    assert before.index('enroll-installer-stdin') < before.index('independent_recovery_proof')
+    assert 'revoke-self' not in before and 'operator init' not in before
+    assert 'export recovery_password' not in before

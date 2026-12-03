@@ -34,9 +34,10 @@ The source candidate uses the provider's authenticated generate-root-token
 attempt/update endpoints and the pinned modern OTP encoding format. OTP,
 shares, passwords and tokens remain in memory. Do not record the terminal,
 use shell tracing, pass secrets as arguments or save operator tokens.
-The rehearsal deliberately returns no generated root; a future bounded
-recovery operation must consume it under the same authority and verify
-revocation. PGP and distributed remote custodian workflow are not yet wired.
+The rehearsal deliberately returns no generated root. The explicit
+`verify-recovery` mode consumes the generated root only for a fixed read-only
+identity proof, then verifies revocation. Actual material recovery and
+identity repair remain separately fenced. PGP and distributed remote custodian workflow are not yet wired.
 An in-progress or interrupted attempt is not automatically resumed; preserve
 the target and review native audit and exact attempt state. Response loss
 during root generation or revocation is an unresolved custody failure,
@@ -62,8 +63,9 @@ integrate enrollment with transient root custody (without displaying it),
 then independently prove native generation before and after initial-root
 retirement, seal/restart, and restored identity. Do not use the candidate
 manual initial-root prompt as a replacement for in-memory installer custody.
-The operator rehearsal only proves issuance/revocation; it is not yet a
-root-consuming recovery command. Root loss or ambiguous issuance is a
+The plain rehearsal only proves issuance/revocation. The additional
+identity proof verifies the existing recovery metadata; it is not a
+material recovery or repair command. Root loss or ambiguous issuance is a
 blocker requiring native audit/custody reconciliation.
 
 ## Transient installer handoff candidate
@@ -87,3 +89,26 @@ shared or production target.
 A revocation attempt with uncertain response is not automatically
 replayed. Preserve target and audit/custody evidence; do not treat an
 idle generation attempt as evidence of successful token revocation.
+
+
+## Locked lifecycle adapter and bounded recovery identity proof
+
+The existing `native-recovery.sh` owner now defines candidate helpers for
+pre-retirement enrollment and repeated proof. They reuse the lifecycle
+lock, exact target/source image and cluster observation, and render only
+the independent CA-only operator model. The pre-retirement helper reads
+the independent password privately and pipes the existing in-memory
+initial root to enrollment. It then requires a separate operator login
+and three-share native generation. No helper is dispatched by normal
+lifecycle yet. The External bootstrap fence in #5970 remains mandatory.
+
+The `verify-recovery` mode uses a generated root for read-only checks of
+the exact declarative audit device set, scoped policy, native auth mount,
+and operator token settings. It never reads KV material or repairs
+provider configuration. Drift fails the proof; the generated root and
+operator token must still be retired. This same proof can be repeated
+after initial-root retirement, restart/unseal or restore against the
+original cluster UUID. It proves identity metadata only, not restored
+startup envelopes, certificate re-enrollment, or actual application
+recovery. Provider-side audit redaction, credential continuity, Docker
+stdin pipe behavior and exact pinned image execution remain unverified.

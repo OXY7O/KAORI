@@ -63,7 +63,8 @@ def test_revoke_requires_authoritative_denial():
         recovery.revoke(transport, 'synthetic')
 
 
-@pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'early-complete', 'nonce-drift', 'legacy-open'])
+@pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'early-complete', 'nonce-drift', 'legacy-open',
+     'identity-success', 'identity-failure'])
 def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenario):
     from uuid import UUID
 
@@ -74,6 +75,8 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     updates = []
     generated_root = 'R' * 24
     monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    identity = Mock(side_effect=ValueError('identity drift') if scenario == 'identity-failure' else None)
+    monkeypatch.setattr(recovery, 'verify_enrolled_identity', identity)
 
     def request(path, *, method='GET', token=None, payload=None):
         if token is None:
@@ -122,14 +125,23 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     transport = Mock()
     transport._request.side_effect = request
     prompt = Mock(side_effect=shares)
-    if scenario == 'success':
-        assert recovery.prove_quorum(transport, cluster, 'scoped-operator', prompt) is None
+    verify_identity = scenario.startswith('identity-')
+    if scenario in ('success', 'identity-success'):
+        assert recovery.prove_quorum(
+            transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity,
+        ) is None
         assert state['revoked'] and len(updates) == 3
     else:
         with pytest.raises(ValueError):
-            recovery.prove_quorum(transport, cluster, 'scoped-operator', prompt)
-        assert not state['revoked']
-        assert len(updates) < 3
+            recovery.prove_quorum(
+                transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity,
+            )
+        assert state['revoked'] is (scenario == 'identity-failure')
+        assert (len(updates) == 3) is (scenario == 'identity-failure')
+    if verify_identity:
+        identity.assert_called_once_with(transport, cluster, generated_root)
+    else:
+        identity.assert_not_called()
     assert not state['started']
 
 
@@ -228,3 +240,39 @@ def test_installer_entrypoint_enrolls_only_from_valid_pipe(monkeypatch, capsys, 
     assert root not in output.out + output.err
     assert password not in output.out + output.err
     assert ('root retirement not admitted' in output.out) is (scenario == 'valid')
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'audit-drift', 'policy-drift', 'mount-drift', 'user-drift'])
+def test_generated_root_identity_proof_is_read_only(monkeypatch, scenario):
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    root = 'synthetic-root'
+    transport = Mock()
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    monkeypatch.setattr(recovery, '_verify_internal_audit', Mock())
+    audits = {'kaori-operator/': {}}
+    mounts = {recovery.MOUNT + '/': {'type': 'userpass'}}
+    if scenario == 'audit-drift':
+        audits['other/'] = {}
+    if scenario == 'mount-drift':
+        mounts[recovery.MOUNT + '/']['type'] = 'other'
+    monkeypatch.setattr(recovery, '_read_metadata', Mock(side_effect=[audits, mounts]))
+    settings = dict(recovery.USER_SETTINGS)
+    if scenario == 'user-drift':
+        settings['token_period'] = 60
+    policy = recovery.POLICY_TEXT if scenario != 'policy-drift' else 'path "*" {}'
+    transport._request.side_effect = [
+        (200, {'data': {'policies': ['root']}}),
+        (200, {'data': {'policy': policy}}),
+        (200, {'data': settings}),
+    ]
+    if scenario == 'valid':
+        recovery.verify_enrolled_identity(transport, cluster, root)
+        assert transport._request.call_count == 3
+    else:
+        with pytest.raises(ValueError):
+            recovery.verify_enrolled_identity(transport, cluster, root)
+    for call in transport._request.call_args_list:
+        assert call.kwargs['method'] == 'GET'
+        assert call.kwargs['token'] == root
+        assert call.kwargs['payload'] is None
+        assert '/data/' not in call.args[0]

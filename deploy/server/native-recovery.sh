@@ -3,6 +3,53 @@
 checkpoint_manifest_v1=(kaori.dump openbao.dump instance.tar source-project source-sha app-image
   provider-image postgres-image redis-image cluster-id startup-versions app-config.sha256 checkpoint-format)
 checkpoint_manifest=("${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json)
+# Independent OpenBao authority proof (#5968). These helpers are intentionally
+# not dispatched until the exact provider and lifecycle candidate are qualified.
+independent_recovery_model() {
+  [[ "${KAORI_NETWORK_NAME:-}" = "$project" &&
+     "${KAORI_COMPOSE_PROJECT:-}" = "$project" &&
+     "${KAORI_IMAGE:-}" = "$image" &&
+     "$(readlink -- "/proc/$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] ||
+    fail 'independent recovery target, image or lifecycle lock differs'
+  flock -n 8 || fail 'independent recovery lifecycle lock unavailable'
+  [[ -z "${COMPOSE_REMOVE_ORPHANS:-}${COMPOSE_FILE:-}${COMPOSE_ENV_FILES:-}${COMPOSE_PROFILES:-}" ]] ||
+    fail 'ambient Compose override refused for independent recovery'
+  observe && [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] ||
+    fail 'independent recovery provider identity differs'
+  recovery_operator=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+    --project-name "$project" --profile native-recovery-operator
+    -f "$SCRIPT_DIR/secret-store/compose.native-recovery-operator.yml")
+  "${recovery_operator[@]}" config --quiet &&
+    [[ "$("${recovery_operator[@]}" config --services)" = native-recovery-operator &&
+       -z "$("${recovery_operator[@]}" config --volumes)" ]] ||
+    fail 'independent recovery operator model not qualified'
+}
+independent_recovery_proof() (
+  independent_recovery_model
+  "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator verify-recovery "$cluster" ||
+    fail 'independent recovery proof incomplete; preserve custody'
+)
+independent_recovery_before_retirement() (
+  set +x
+  set +a
+  unset recovery_password recovery_confirmation
+  local recovery_password recovery_confirmation
+  [[ -t 0 && -t 1 && -n "${bootstrap_root:-}" ]] || fail 'private installer authority required'
+  independent_recovery_model
+  confirm 'Enroll independent native recovery operator before initial root retirement'
+  read -r -s -p 'Independent OpenBao operator password (32-64 printable non-space ASCII characters): ' recovery_password </dev/tty ||
+    fail 'independent password input incomplete'
+  printf '\n' >/dev/tty
+  read -r -s -p 'Confirm independent OpenBao operator password: ' recovery_confirmation </dev/tty ||
+    fail 'independent password confirmation incomplete'
+  printf '\n' >/dev/tty
+  [[ "$recovery_password" = "$recovery_confirmation" ]] || fail 'independent password confirmation differs'
+  printf '%s\n' "$project" "$bootstrap_root" "$recovery_password" "$recovery_confirmation" |
+    "${recovery_operator[@]}" run --rm --no-deps --pull never -T native-recovery-operator enroll-installer-stdin "$cluster" ||
+    fail 'independent enrollment incomplete; preserve initial authority and target'
+  unset recovery_password recovery_confirmation
+  independent_recovery_proof
+)
 private_checkpoint_file() {
   [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&
      "$(stat -c %a "$1")" = 600 ]] || fail 'checkpoint file is incomplete or not private'
