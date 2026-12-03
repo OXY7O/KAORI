@@ -114,6 +114,11 @@ network, private audit and read-only configuration mounts, and complete
 effective container environment (including the independently admitted
 storage DSN). Only the reviewed HCL template and approved PostgreSQL CA
 are admitted; extra config files or environment overrides fail closed.
+The host inspection also compares process-visible HCL and CA bytes through
+its running mount namespace and rechecks PID/start time before recording.
+The provider DSN adds the exact target as application_name (at most 63
+ASCII characters); operator DSNs retain the independently approved base URI.
+Pinned provider compatibility with this option must be qualified.
 The approved storage URI uses the same CA mount path
 `/openbao/config/tls/postgres-ca.pem` in the provider and operator contexts.
 
@@ -121,7 +126,7 @@ The future locked adapter can create exclusive root-owned
 `external-postgres-provider-pre-init.json` and
 `external-postgres-provider-post-init.json` receipts in the existing
 target state directory. They carry container/image/source identity and
-public configuration/CA hashes, never the DSN, credentials or secret-derived
+public configuration/CA hashes and container start time, never the DSN, credentials or secret-derived
 hashes. The post-init proof must match the pre-init configuration exactly.
 This is configuration evidence, not attribution of a live PostgreSQL
 session. The adapter must also qualify provider health and cluster UUID,

@@ -135,7 +135,8 @@ def external_provider_configuration_guard(
         image_config = image['Config']
         labels = config['Labels']
         state = container['State']
-        require(PROJECT.fullmatch(target) is not None and DIGEST.fullmatch(provider_image) is not None
+        require(PROJECT.fullmatch(target) is not None and len(target) <= 63
+                and DIGEST.fullmatch(provider_image) is not None
                 and re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', provider_user) is not None,
                 'Unqualified provider target or image')
         require(re.fullmatch(r'[0-9a-f]{64}', container['Id']) is not None
@@ -156,7 +157,7 @@ def external_provider_configuration_guard(
         require(not any(key.startswith(('BAO_PG_', 'VAULT_PG_', 'PG')) or key in (
             'BAO_LOCAL_CONFIG', 'VAULT_LOCAL_CONFIG', 'BAO_CONFIG', 'VAULT_CONFIG',
         ) for key in expected), 'Provider image has an unadmitted storage override')
-        expected.update(SKIP_CHOWN='1', BAO_PG_CONNECTION_URL=storage_url)
+        expected.update(SKIP_CHOWN='1', BAO_PG_CONNECTION_URL=storage_url + '&application_name=' + target)
         require(bool(storage_url) and _provider_env(config['Env']) == expected,
                 'Provider effective environment differs from approved storage input')
         mounts = container['Mounts']
@@ -206,7 +207,8 @@ def inspect_external_provider_binding(
     Never print Docker inspect output or persist the DSN. The caller must
     first qualify the independent DBA input and hold the target lifecycle lock.
     """
-    require(PROJECT.fullmatch(target) is not None and re.fullmatch(r'[0-9a-f]{40}', source) is not None
+    require(PROJECT.fullmatch(target) is not None and len(target) <= 63
+            and re.fullmatch(r'[0-9a-f]{40}', source) is not None
             and DIGEST.fullmatch(provider_image) is not None
             and re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', provider_user) is not None,
             'External provider authority is unqualified')
@@ -224,6 +226,9 @@ def inspect_external_provider_binding(
     audit = Path('/var/lib/kaori/targets') / target / 'secret-store-audit'
     canonical(cfg)
     canonical(audit.parent)
+    cfg_info = cfg.lstat()
+    require(stat.S_ISDIR(cfg_info.st_mode) and cfg_info.st_uid == 0
+            and stat.S_IMODE(cfg_info.st_mode) == 0o700, 'Unqualified target configuration root')
     uid = int(provider_user.partition(':')[0])
     provider = cfg / 'secret-store'
     tls = provider / 'tls'
@@ -236,6 +241,9 @@ def inspect_external_provider_binding(
     hcl = _provider_public_file(provider / 'openbao.hcl', owner=uid, mode=0o600)
     require(hcl == (ROOT / 'deploy/server/secret-store/openbao.hcl.example').read_bytes(),
             'Provider storage configuration differs from reviewed template')
+    require({path.name for path in tls.iterdir()} == {
+        'server.crt', 'server.key', 'ca.crt', 'client-ca.crt', 'postgres-ca.pem',
+    }, 'Unexpected provider TLS configuration source')
     ca = _provider_public_file(tls / 'postgres-ca.pem', owner=uid, mode=0o644)
     require(ca == approved_ca, 'Provider PostgreSQL CA differs from approved trust')
     # Check exact checkout before using its configuration as authority.
@@ -256,7 +264,24 @@ def inspect_external_provider_binding(
             containers[0], images[0], target=target, provider_image=provider_image,
             provider_user=provider_user, config_dir=provider, audit_dir=audit, storage_url=storage_url,
         )
-    except (KeyError, TypeError, ValueError):
+        state = containers[0]['State']
+        pid, started = state['Pid'], state['StartedAt']
+        require(type(pid) is int and pid > 0 and isinstance(started, str)
+                and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z', started) is not None,
+                'Unqualified provider process identity')
+        # Read the process-visible mount, not merely its current host pathname.
+        visible = Path('/proc') / str(pid) / 'root/openbao/config'
+        require(_provider_public_file(visible / 'openbao.hcl', owner=uid, mode=0o600) == hcl
+                and _provider_public_file(visible / 'tls/postgres-ca.pem', owner=uid, mode=0o644) == ca
+                and {path.name for path in visible.iterdir()} == {'openbao.hcl', 'tls'},
+                'Provider process-visible configuration differs')
+        again = json.loads(run('docker', 'inspect', '--type', 'container', ids[0]))
+        require(len(again) == 1 and again[0]['Id'] == ids[0]
+                and again[0]['State']['Pid'] == pid and again[0]['State']['StartedAt'] == started
+                and again[0]['State']['Running'] is True and not again[0]['State']['Restarting'],
+                'Provider restarted during inspection')
+        proof['started_at'] = started
+    except (KeyError, TypeError, ValueError, OSError):
         raise RuntimeError('Provider inspection evidence is unqualified') from None
     return {**proof, 'source': source, 'config_sha256': hashlib.sha256(hcl).hexdigest(),
             'ca_sha256': hashlib.sha256(ca).hexdigest()}
@@ -270,7 +295,9 @@ def record_external_provider_binding(proof: dict[str, str], *, phase: str) -> No
     """
     require(os.geteuid() == 0 and phase in ('pre-init', 'post-init'), 'Unqualified binding phase')
     require(set(proof) == {'target', 'container_id', 'image_id', 'provider_image', 'source',
-                           'config_sha256', 'ca_sha256'} and PROJECT.fullmatch(proof['target']) is not None
+                           'config_sha256', 'ca_sha256', 'started_at'}
+            and PROJECT.fullmatch(proof['target']) is not None and len(proof['target']) <= 63
+            and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z', proof['started_at']) is not None
             and DIGEST.fullmatch(proof['provider_image']) is not None
             and re.fullmatch(r'sha256:[0-9a-f]{64}', proof['image_id']) is not None
             and re.fullmatch(r'[0-9a-f]{40}', proof['source']) is not None

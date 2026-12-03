@@ -61,7 +61,7 @@ def _provider_fixture():
         'Config': {
             'Image': _PROVIDER_IMAGE, 'Entrypoint': ['/entrypoint'], 'Cmd': ['server'], 'User': '100:100',
             'Labels': {'com.docker.compose.project': _TARGET, 'com.docker.compose.service': 'secret-store'},
-            'Env': ['PATH=/bin', 'SKIP_CHOWN=1', 'BAO_PG_CONNECTION_URL=' + _STORAGE_URL],
+            'Env': ['PATH=/bin', 'SKIP_CHOWN=1', 'BAO_PG_CONNECTION_URL=' + _STORAGE_URL + '&application_name=' + _TARGET],
         },
         'State': {'Running': True, 'Restarting': False},
         'Mounts': [
@@ -77,7 +77,7 @@ def _provider_fixture():
 
 @pytest.mark.parametrize('scenario', [
     'valid', 'image', 'target', 'oneoff', 'stopped', 'entrypoint', 'command', 'user',
-    'dsn', 'duplicate-env', 'config-override', 'writable-config', 'nested-mount',
+    'dsn', 'marker', 'duplicate-env', 'config-override', 'writable-config', 'nested-mount',
     'foreign-config', 'audit', 'privileged', 'published-port', 'network', 'image-override',
 ])
 def test_external_provider_configuration_binds_actual_container(scenario):
@@ -99,6 +99,8 @@ def test_external_provider_configuration_binds_actual_container(scenario):
         config['User'] = '0:0'
     elif scenario == 'dsn':
         config['Env'][-1] = 'BAO_PG_CONNECTION_URL=' + _STORAGE_URL.replace('baodb?', 'other?')
+    elif scenario == 'marker':
+        config['Env'][-1] = 'BAO_PG_CONNECTION_URL=' + _STORAGE_URL + '&application_name=other'
     elif scenario == 'duplicate-env':
         config['Env'].append('BAO_PG_CONNECTION_URL=' + _STORAGE_URL)
     elif scenario == 'config-override':
