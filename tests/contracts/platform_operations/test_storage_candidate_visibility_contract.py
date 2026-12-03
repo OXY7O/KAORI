@@ -204,15 +204,34 @@ def test_local_view_only_exposes_active_verification_link(active):
 
 
 def test_modal_feedback_preserves_atomic_save_and_sanitized_rejection():
-    for route in ('app/reports/storage/routes.py', 'app/platform_operations/data_lifecycle/routes.py'):
-        source = (ROOT / route).read_text()
-        assert 'feedback = stage_operational_activity(' in source
-        assert 'queue_operational_feedback(feedback)' in source
-        assert source.index('db.session.commit()', source.index('feedback = stage_operational_activity(')) < source.index('queue_operational_feedback(feedback)')
+    report = (ROOT / 'app/reports/storage/routes.py').read_text()
+    archive = ROUTE.read_text()
+    assert 'feedback = stage_operational_activity(' in report
+    assert 'queue_operational_feedback(feedback)' in report
+    assert report.index('db.session.commit()', report.index('feedback = stage_operational_activity(')) < report.index('queue_operational_feedback(feedback)')
+    for source in (report, archive):
         assert "'outcome': 'save_rejected'" in source
         assert "'outcome': 'verification_rejected'" in source
-        assert "'feedback_delivery': 'toast'" in source
+        assert "'feedback_delivery': 'activity_center'" in source
         assert 'code=303' in source
+    assert "'feedback_delivery': 'toast'" not in archive
+    assert 'queue_feedback=True' not in archive
+    assert "with_for_update={'of': User}" in archive
+
+
+def test_archive_storage_dispatch_rejection_is_actionable_and_redacted():
+    source = ast.parse(ROUTE.read_text())
+    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
+                  and node.name == '_archive_submit_failure')
+    classes = {name: type(name, (RuntimeError,), {}) for name in (
+        'JobWorkerUnavailable', 'JobQuotaExceeded', 'StorageJobDispatchDeferred',
+    )}
+    namespace = {'current_app': SimpleNamespace(logger=Mock()), **classes}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
+    message = namespace['_archive_submit_failure']('dispatch', classes['JobWorkerUnavailable']('private-value'))
+    assert 'maintenance worker' in message
+    assert 'private-value' not in message
+    assert 'writable Archive folder' not in message
 
 
 def test_legacy_adoption_is_explicit_and_uses_existing_atomic_save():
