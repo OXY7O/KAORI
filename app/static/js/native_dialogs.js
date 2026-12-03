@@ -126,6 +126,22 @@
         }
     }
 
+    const syncStorageTrust = (form) => {
+        const panel = form.querySelector('[data-storage-custom-ca]')
+        const file = form.querySelector('input[name="ca_file"]')
+        if (!(panel instanceof HTMLElement) || !(file instanceof HTMLInputElement)) return
+        const custom = form.querySelector('input[name="trust_mode"]:checked')?.value === 'custom'
+        panel.hidden = !custom
+        file.disabled = !custom
+        if (!custom) file.value = ''
+    }
+
+    document.addEventListener('change', (event) => {
+        const input = event.target
+        if (input instanceof HTMLInputElement && input.name === 'trust_mode' &&
+            input.form && !input.form.classList.contains('htmx-request')) syncStorageTrust(input.form)
+    })
+
     document.addEventListener('change', (event) => {
         const input = event.target
         if (!(input instanceof HTMLInputElement) || !['historical_handling', 'historical_ack'].includes(input.name)) return
@@ -163,6 +179,7 @@
             input.value = ''
         })
         syncHistoricalHandling(form)
+        syncStorageTrust(form)
         window.renderKaoriIcons?.()
     })
 
@@ -193,6 +210,7 @@
         }
         dialog.querySelectorAll('form').forEach((form) => {
             form.reset()
+            syncStorageTrust(form)
             const retain = form.querySelector('input[name="historical_handling"][value="retain"]')
             if (retain instanceof HTMLInputElement) retain.dispatchEvent(new Event('change', { bubbles: true }))
         })
