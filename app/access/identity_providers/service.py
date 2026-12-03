@@ -271,6 +271,8 @@ def _credential_authority(provider: IdentityProvider) -> tuple[object, ...]:
         provider.adapter_key,
         config.get('server_uri'),
         config.get('tls_mode'),
+        config.get('tls_trust_mode', 'system'),
+        config.get('tls_ca_pem'),
         config.get('bind_dn'),
         config.get('base_dn'),
         config.get('client_id'),

@@ -38,6 +38,8 @@ _FINGERPRINT_FIELDS = (
     'bind_password_env',
     'user_filter',
     'tls_mode',
+    'ca_trust_mode',
+    'ca_pem',
     'username_attribute',
     'email_attribute',
     'display_name_attribute',

@@ -51,6 +51,17 @@
         })
     }
 
+    const syncLdapTrust = () => {
+        const panel = form.querySelector('[data-ldap-tls-trust]')
+        const custom = panel?.querySelector('[data-ldap-custom-ca]')
+        if (!panel || !custom) return
+        const visible = !panel.closest('[data-configuration-panel]')?.hidden
+        const selected = panel.querySelector('input[name="ca_trust_mode"]:checked')
+        const enabled = visible && selected?.value === 'custom'
+        custom.hidden = !enabled
+        setControlsEnabled(custom, enabled)
+    }
+
     const syncJit = (option) => {
         const supportsJit = option?.dataset.flow === 'browser'
         if (jitToggle) {
@@ -89,6 +100,7 @@
             panel.hidden = !visible
             setControlsEnabled(panel, visible)
         })
+        syncLdapTrust()
         guidancePanels.forEach((panel) => {
             panel.hidden = panel.id !== option?.dataset.guidanceTarget
         })
@@ -120,6 +132,9 @@
 
     form.addEventListener('input', invalidateRegistrationTest, true)
     form.addEventListener('change', invalidateRegistrationTest, true)
+    form.addEventListener('change', (event) => {
+        if (event.target?.name === 'ca_trust_mode') syncLdapTrust()
+    })
     syncRegistrationGate()
 
     providerInputs.forEach((input) => input.addEventListener('change', syncProvider))

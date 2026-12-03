@@ -30,13 +30,15 @@ def ldap_credentials_store(action: str, provider_id: int, cluster_id: str) -> No
     try:
         mode = os.getenv('KAORI_LDAP_NATIVE_OPERATOR')
         if (mode != action or os.getenv('APP_ENV') != 'production'
-                or not internal_provider_enabled() or str(UUID(cluster_id)) != cluster_id
-                or os.getenv('KAORI_LDAP_CA_BUNDLE')):
+                or not internal_provider_enabled() or str(UUID(cluster_id)) != cluster_id):
             raise ValueError('Unqualified LDAP operator context')
         store_id = verify_registered_internal(cluster_id)
         provider = db.session.get(IdentityProvider, provider_id)
         if provider is None or not provider.enabled or provider.adapter_key != 'ldap':
             raise ValueError('Enabled committed LDAP provider required')
+        # Historical native candidate was qualified for system trust only.
+        if (provider.configuration_json or {}).get('tls_trust_mode', 'system') != 'system':
+            raise ValueError('Native candidate requires system TLS trust')
         scope = scope_for_provider(provider)
         if _current_scope(provider_id) != scope:
             raise ValueError('Committed scope differs')

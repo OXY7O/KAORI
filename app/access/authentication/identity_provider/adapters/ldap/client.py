@@ -20,10 +20,32 @@ from app.access.authentication.identity_provider.credential_source import (
 )
 from app.access.authentication.identity_provider.directory import ExternalIdentity
 from app.models import IdentityProvider
+from app.security.public_ca import validate_public_ca
 
 
 class ExternalProviderError(RuntimeError):
     pass
+
+
+# Keep the carried, public registration form material below Flask's form-field limit.
+LDAP_CA_MAX_BYTES = 128 * 1024
+
+
+def qualified_ldap_ca(mode: object, value: object) -> str | None:
+    """Resolve exact per-provider trust; never read an environment CA or a path."""
+    if mode == 'system' and value in (None, ''):
+        return None
+    if mode != 'custom' or not isinstance(value, str):
+        raise ExternalProviderError('LDAP TLS trust configuration is invalid.')
+    try:
+        normalized = value.replace('\r\n', '\n').strip() + '\n'
+        material = normalized.encode('ascii')
+        if len(material) > LDAP_CA_MAX_BYTES:
+            raise ValueError('CA bundle exceeds the form limit.')
+        validate_public_ca(material, label='LDAP CA bundle')
+    except (UnicodeError, ValueError):
+        raise ExternalProviderError('LDAP CA bundle must contain valid public PEM CA certificates (up to 128 KiB).') from None
+    return normalized
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,12 +141,8 @@ class LdapDirectoryClient:
     def _server(self) -> Server:
         tls = None
         if self.transport.use_ssl or self.transport.start_tls:
-            ca_bundle = os.getenv('KAORI_LDAP_CA_BUNDLE', '').strip()
-            if ca_bundle and (
-                not os.path.isabs(ca_bundle) or not os.path.isfile(ca_bundle) or not os.access(ca_bundle, os.R_OK)
-            ):
-                raise ExternalProviderError('Configured LDAP CA bundle is unavailable or unreadable.')
-            tls = Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=ca_bundle or None)
+            ca_bundle = qualified_ldap_ca(self.config.get('tls_trust_mode', 'system'), self.config.get('tls_ca_pem'))
+            tls = Tls(validate=ssl.CERT_REQUIRED, ca_certs_data=ca_bundle)
         return Server(
             self.transport.host,
             port=self.transport.port,

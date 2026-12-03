@@ -36,6 +36,7 @@
             </div>
         </section>
         <form method="post"
+              enctype="multipart/form-data"
               action="{{ url_for('identity_providers.edit', provider_id=provider.id) if provider else url_for('identity_providers.create') }}"
               class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start"
               data-provider-form>
