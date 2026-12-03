@@ -95,6 +95,7 @@ still generates the four private first-run values; native delivery is separate.
 | Primary first-run generated material | `ADMIN_PASSWORD`, `DATABASE_URL`, `SECRET_KEY`, `INTEGRATION_CREDENTIAL_KEY` |
 | Legacy startup compatibility (server secret authority) | `INTEGRATION_CREDENTIAL_PREVIOUS_KEYS`, `RESOLVER_TOKEN_SIGNING_KEY` |
 | Retired static ENV inputs (names-only residual consumer inventory; absent from normal templates) | `REPORT_S3_ACCESS_KEY_ID`, `REPORT_S3_SECRET_ACCESS_KEY`, `ARCHIVE_S3_ACCESS_KEY_ID`, `ARCHIVE_S3_SECRET_ACCESS_KEY`, `KAORI_LDAP_BIND_PASSWORD`, `KAORI_GOOGLE_CLIENT_SECRET`, `KAORI_GITHUB_CLIENT_SECRET` |
+| Legacy storage backend/root selectors (residual legacy readers only; excluded from fresh templates and native fresh overlay) | `REPORT_STORAGE_BACKEND`, `REPORT_LOCAL_STORAGE_DIR`, `ARCHIVE_STORAGE_BACKEND`, `ARCHIVE_LOCAL_STORAGE_DIR` |
 | Legacy S3 destination/source (existing admitted deployment only) | `REPORT_S3_BUCKET`, `REPORT_S3_REGION`, `REPORT_S3_ENDPOINT_URL`, `REPORT_S3_PREFIX`, `REPORT_S3_FORCE_PATH_STYLE`, `REPORT_S3_CA_BUNDLE`, `REPORT_S3_CREDENTIAL_SOURCE`, `REPORT_S3_DATABASE_REVISION`, `ARCHIVE_S3_BUCKET`, `ARCHIVE_S3_REGION`, `ARCHIVE_S3_ENDPOINT_URL`, `ARCHIVE_S3_PREFIX`, `ARCHIVE_S3_FORCE_PATH_STYLE`, `ARCHIVE_S3_CA_BUNDLE`, `ARCHIVE_S3_CREDENTIAL_SOURCE`, `ARCHIVE_S3_DATABASE_REVISION` |
 | Protected startup selectors (native-startup.env.example) | `KAORI_CONFIG_ENV_MODE`, `FLASK_SKIP_DOTENV`, `SECRET_KEY_SOURCE`, `FLASK_OPENBAO_VERSION`, `FLASK_SIGNING_KEY_FILE`, `INTEGRATION_CREDENTIAL_KEY_SOURCE`, `INTEGRATION_OPENBAO_VERSION`, `INTEGRATION_KEYRING_FILE`, `RESOLVER_TOKEN_SIGNING_KEY_SOURCE`, `RESOLVER_OPENBAO_VERSION`, `RESOLVER_SIGNING_KEY_FILE`, `DATABASE_URL_SOURCE`, `DATABASE_OPENBAO_VERSION`, `DATABASE_MATERIAL_FILE`, `REDIS_CONNECTION_SOURCE`, `REDIS_OPENBAO_VERSION`, `REDIS_MATERIAL_FILE` |
 | Installer-owned adapter selection and bundled internal identity | `KAORI_DEV_RUNTIME_MODE`, `KAORI_INTERNAL_SECRET_STORE_PROVIDER`, `KAORI_INTERNAL_SECRET_STORE_ENDPOINT` |
@@ -107,8 +108,9 @@ The three OpenBao selectors constrain the exact registered provider, metadata mo
 
 The normal server secrets template retains only the currently implemented startup
 ENV delivery pending native-first server qualification; it contains no legacy
-static credential assignments, even commented. Both examples explicitly select
-Local/Local. Residual runtime readers are tracked for removal under #5822 and
+static credential assignments, even commented. Fresh Local/Local is committed by
+first-admin bootstrap, not selected by either ENV template. Residual legacy
+runtime readers are tracked for removal under #5822 and
 related implementation work; old-state recovery is not a prerequisite. Production
 native delivery and server UI storage activation remain unadmitted. Retain generic
 platform mounts, caches, transport limits and operational policy. Use the existing

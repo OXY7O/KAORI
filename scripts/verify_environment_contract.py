@@ -45,6 +45,12 @@ LEGACY_STATIC_CREDENTIAL_KEYS = {
     'REPORT_S3_ACCESS_KEY_ID',
     'REPORT_S3_SECRET_ACCESS_KEY',
 }
+LEGACY_STORAGE_SELECTOR_KEYS = {
+    'ARCHIVE_LOCAL_STORAGE_DIR',
+    'ARCHIVE_STORAGE_BACKEND',
+    'REPORT_LOCAL_STORAGE_DIR',
+    'REPORT_STORAGE_BACKEND',
+}
 LEGACY_STORAGE_TARGET_KEYS = {
     'ARCHIVE_S3_BUCKET',
     'ARCHIVE_S3_CA_BUNDLE',
@@ -128,7 +134,7 @@ INSTALLER_SELECTION_KEYS = {
 }
 MODE_SPECIFIC_KEYS = (
     INSTALLER_SELECTION_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STARTUP_KEYS | NATIVE_STORAGE_KEYS | ISOLATED_PROFILE_KEYS
-    | LEGACY_STATIC_CREDENTIAL_KEYS
+    | LEGACY_STATIC_CREDENTIAL_KEYS | LEGACY_STORAGE_SELECTOR_KEYS
 )
 DEV_PRIVATE_KEYS = DEV_GENERATED_KEYS | LEGACY_STARTUP_KEYS
 COMPOSE_COMPAT_KEYS = {'KAORI_ENV_FILE', 'KAORI_BIND_ADDRESS', 'KAORI_PORT', 'KAORI_RELEASE_ENV_FILE'}
@@ -356,11 +362,11 @@ def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: 
         raise AssertionError('Mode-specific inputs in normal server templates: ' + ', '.join(leaked_production))
     if not DEV_PRIVATE_KEYS.issubset(persistent_sets[SECRETS_TEMPLATE]):
         raise AssertionError('Legacy server or installer credential authority is undocumented')
-    for relative in ('.env.example', APP_TEMPLATE):
-        source = read(relative)
-        for domain in ('REPORT', 'ARCHIVE'):
-            if f'\n{domain}_STORAGE_BACKEND=local\n' not in source:
-                raise AssertionError(f'{relative}: fresh {domain} storage must independently default to Local')
+    if LEGACY_STORAGE_SELECTOR_KEYS & documented_env_keys(RC_EXAMPLE_TEMPLATE):
+        raise AssertionError('Standalone example must not declare legacy storage selectors')
+    native_fresh = read('.devcontainer/compose.fresh-native.yml')
+    if any(re.search(rf'^\s*{key}\s*:', native_fresh, re.MULTILINE) for key in LEGACY_STORAGE_SELECTOR_KEYS):
+        raise AssertionError('Native fresh overlay must not inject legacy storage selectors')
     return owned
 
 

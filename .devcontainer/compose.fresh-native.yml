@@ -7,8 +7,7 @@ x-runtime-env: &runtime-env
   KAORI_INTERNAL_SECRET_STORE_ENDPOINT: ""
   REPORT_S3_CREDENTIAL_SOURCE: env
   ARCHIVE_S3_CREDENTIAL_SOURCE: env
-  REPORT_STORAGE_BACKEND: local
-  ARCHIVE_STORAGE_BACKEND: local
+  # Fresh storage selection is committed by the first-admin bootstrap.
   REPORT_S3_ACCESS_KEY_ID: ""
   REPORT_S3_SECRET_ACCESS_KEY: ""
   ARCHIVE_S3_ACCESS_KEY_ID: ""
