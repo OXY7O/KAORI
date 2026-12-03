@@ -88,3 +88,13 @@ def test_registration_proof_expires_before_registration(monkeypatch) -> None:
 
     assert verified is False
     assert message == 'The successful connection test expired. Run Test Connection again.'
+
+
+def test_registration_proof_is_bound_to_instance_ca() -> None:
+    values = _values()
+    with _app().app_context():
+        token = registration.issue_registration_proof(values=values, user_id=17)
+        verified, _ = registration.verify_registration_proof(
+            token=token, values=replace(values, tls_ca_pem='different-public-ca'), user_id=17,
+        )
+    assert verified is False

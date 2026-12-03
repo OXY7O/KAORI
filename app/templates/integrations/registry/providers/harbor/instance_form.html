@@ -40,7 +40,7 @@
             binding_label="Read-Oriented Provider Contract",
             after_save_description="Then validate compatibility and capabilities") }}
         {% endif %}
-        <form id="harbor-instance-form" method="post" class="grid gap-6 xl:grid-cols-12 xl:items-start" x-data="{ authType: {{ (form.auth_type.data or 'basic')|tojson|forceescape }}
+        <form id="harbor-instance-form" method="post" enctype="multipart/form-data" class="grid gap-6 xl:grid-cols-12 xl:items-start" x-data="{ authType: {{ (form.auth_type.data or 'basic')|tojson|forceescape }}
             {% if not (instance is defined and instance) %}, connectionVerified: {{ 'true' if registration_proof else 'false' }}, invalidateConnectionTest(event) { const fieldName = event.target?.name || ''; if (['csrf_token', 'connection_test_proof', 'action'].includes(fieldName)) return; this.connectionVerified = false; this.$refs.connectionProof.value = ''; }, applyConnectionTest(event) { this.connectionVerified = event.detail?.connected === true; this.$refs.connectionProof.value = event.detail?.proof || ''; }{% endif %}
             }" {% if not (instance is defined and instance) %}x-on:input.capture="invalidateConnectionTest($event)" x-on:change.capture="invalidateConnectionTest($event)" x-on:harbor-connection-tested.window="applyConnectionTest($event)"{% endif %}>
             {{ form.hidden_tag() }}
@@ -101,6 +101,7 @@
                             <button type="button"
                                     hx-post="{{ url_for('harbor.test_instance_configuration', instance_id=instance.id) if instance is defined and instance else url_for('harbor.test_new_instance_connection') }}"
                                     hx-include="#harbor-instance-form"
+                                    hx-encoding="multipart/form-data"
                                     hx-target="#harbor-connection-test-result"
                                     hx-swap="innerHTML"
                                     hx-indicator="#harbor-connection-test-loading"
@@ -164,7 +165,24 @@
                             <div class="rounded-lg border border-outline-subtle bg-surface-subtle p-3">
                                 <input type="hidden" name="verify_ssl" value="y">
                                 <p class="text-sm font-semibold text-content-primary">TLS Certificate Verification · Required</p>
-                                <p class="mt-1 text-xs leading-5 text-content-secondary">Verified HTTPS is required. Configure an approved internal CA if needed.</p>
+                                <p class="mt-1 text-xs leading-5 text-content-secondary">Verified HTTPS and independent origin admission are required.</p>
+                                <fieldset class="mt-3 space-y-3" x-data="{ trustMode: {{ (form.ca_trust_mode.data or 'system')|tojson|forceescape }} }">
+                                    <legend class="text-sm font-semibold text-content-primary">TLS Trust</legend>
+                                    {% for option in form.ca_trust_mode %}
+                                        <label class="flex items-start gap-2 rounded-lg border border-outline-subtle bg-surface-card p-3">
+                                            {{ option(class_='mt-0.5 accent-kaori-primary', **{'x-model': 'trustMode'}) }}
+                                            <span class="text-sm text-content-primary">{{ option.label.text }}</span>
+                                        </label>
+                                    {% endfor %}
+                                    <label class="block text-sm font-medium text-content-primary" x-show="trustMode === 'custom'">
+                                        {{ form.ca_file.label.text }}
+                                        {{ form.ca_file(accept='.pem,.crt,.cer', class_='mt-2 block w-full min-w-0 rounded-lg border border-outline-default bg-surface-card p-2 text-xs text-content-primary', **{'x-bind:disabled': "trustMode !== 'custom'"}) }}
+                                    </label>
+                                    <p class="text-xs leading-5 text-content-muted">Custom CA only: public PEM certificates, up to 128 KiB. Existing CA can be retained at the same endpoint. Re-enter the password when changing trust.</p>
+                                    {% for error in form.ca_trust_mode.errors %}
+                                        <p class="text-xs text-status-critical">{{ error }}</p>
+                                    {% endfor %}
+                                </fieldset>
                             </div>
                             {% call operational_toggle.render("Allow KAORI to Use This Connection", "Disabled connections remain registered but are not resolved for use.") %}
                                 {{ form.enabled(class_="h-4 w-4 rounded border-outline-strong text-kaori-primary focus:ring-outline-focus") }}

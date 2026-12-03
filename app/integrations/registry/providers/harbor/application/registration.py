@@ -22,6 +22,7 @@ _FINGERPRINT_FIELDS = (
     'password',
     'timeout',
     'verify_ssl',
+    'tls_ca_pem',
     'enabled',
 )
 

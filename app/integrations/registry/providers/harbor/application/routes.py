@@ -279,7 +279,7 @@ def edit_instance(instance_id: int) -> ResponseReturnValue:
     if form.validate_on_submit():
         try:
             updated = update_harbor_instance(instance, form.to_input(existing_instance=instance))
-        except (CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
+        except (HarborError, CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
             logger.exception('Could not update Harbor connection %s.', instance_id)
             _queue_feedback(
                 event_type='harbor_provider_update_failed',
