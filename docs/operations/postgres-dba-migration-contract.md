@@ -394,3 +394,34 @@ The internal action explicitly refuses activation pending independent
 native recovery (#5968) and integrated qualification. The function is
 not dispatched yet. This is deliberate: failed initialization requires
 an independently admitted recovery path; no automatic replay or reset.
+
+
+### External recovery database authority (source candidate)
+
+External recovery must never reuse the virgin-schema admission path or run
+the fresh migration/first-administrator commands. The DBA owns the paired
+application and provider database restore and single-writer exclusion.
+The existing authority reader binds the target, source, application image,
+OpenBao cluster, PostgreSQL system identifier, CA and three independent
+connection identities. A recovery-only operator job uses the committed
+authority and original independent inputs to re-admit existing databases.
+All three sessions are read-only, enforce live role/cluster/TLS checks,
+and refuse ambient credentials or bundled inputs. Runtime admission checks
+exact release heads, immutable evidence ACLs/triggers, durability and active
+administrator; migrator admission checks ownership and exact heads without
+DDL or grants. Both application sessions reject other visible client
+backends. Storage admission requires the existing initialized table and
+scoped ACLs, plus the provider TLS-session correlation. It never reads KV
+values. Session correlation is not proof of DBA fencing or restore lineage.
+
+The dedicated recovery profile renders only
+`native-external-recovery-admission` with no named volumes; all custody
+mounts are read-only and no application ENV, output directory or root token
+is delivered. The explicit command requires cluster/source; no lifecycle
+dispatch is added. Its fixed marker is diagnostic admission, not a
+qualification receipt. The existing installation authority format cannot
+by itself authorize cross-target restored database lineage, changed
+endpoint/system identity, password rotation or new provider container
+binding. Those require the separate locked DBA restore authority and
+host witness continuation before any material recovery. No DDL, database
+restore, provider operation, installation or executable QA is claimed.

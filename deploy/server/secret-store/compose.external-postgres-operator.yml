@@ -66,6 +66,23 @@ services:
       - *external-trust
       - *redis-input
 
+  native-external-recovery-admission:
+    <<: *external-operator
+    profiles: [external-recovery-admission]
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    # Explicit cluster/source required; no default successful execution.
+    command: ["external-recovery-database-admission"]
+    volumes:
+      - *external-runtime
+      - *external-migrator
+      - *external-storage
+      - *external-system-id
+      - *external-trust
+      - *redis-input
+      - <<: *external-runtime
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
+        target: /run/kaori/external-postgres-authority
+
   native-external-startup-provision:
     <<: *external-operator
     entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]

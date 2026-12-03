@@ -596,3 +596,96 @@ def test_external_registration_dispatch_uses_existing_commands_and_admitted_runt
         commands['verify'].main.assert_called_once_with(args=[
             '--cluster-id', cluster,
         ], standalone_mode=False)
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'identity-drift', 'system-drift', 'cluster-drift', 'bundled-input',
+    'ambient-pg', 'ambient-secret', 'redis-reuse', 'runtime-cluster-drift',
+    'runtime-clients', 'schema-drift', 'migrator-clients', 'ownership-drift',
+    'head-drift', 'empty-storage', 'provider-session-drift', 'connection-failure',
+])
+def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path, capsys, scenario):
+    from app.security.runtime_connection_material import external_database_identity
+    from scripts.devcontainer import provision_native_startup as native
+
+    for key in list(boundary.os.environ):
+        if key.startswith('PG') or key in (
+            'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD',
+            'KAORI_RUNTIME_PASSWORD', 'KAORI_MIGRATOR_PASSWORD', 'BAO_PG_CONNECTION_URL',
+            'BAO_TOKEN', 'VAULT_TOKEN',
+        ):
+            monkeypatch.delenv(key, raising=False)
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    source = 'a' * 40
+    urls = _external_inputs()
+    identities = tuple(external_database_identity(external_connection(url)) for url in urls)
+    authority = {
+        'target': 'kaori-app-recovery', 'openbao_cluster_id': cluster,
+        'system_identifier': _SYSTEM_ID, 'identities': identities,
+    }
+    if scenario == 'identity-drift':
+        authority['identities'] = identities[::-1]
+    if scenario == 'system-drift':
+        authority['system_identifier'] = '7450000000000000002'
+    if scenario == 'cluster-drift':
+        authority['openbao_cluster_id'] = '12345678-1234-4234-9234-123456789abd'
+    monkeypatch.setattr(native, '_read_external_authority', MagicMock(return_value=authority))
+    monkeypatch.setattr(native, 'DB_ROOT', tmp_path / 'bundled')
+    if scenario == 'bundled-input':
+        native.DB_ROOT.touch()
+    if scenario == 'ambient-pg':
+        monkeypatch.setenv('PGHOSTADDR', 'synthetic')
+    if scenario == 'ambient-secret':
+        monkeypatch.setenv('DATABASE_URL', 'synthetic')
+    monkeypatch.setattr(native, '_server_redis_password',
+                        lambda: 'runtime-test' if scenario == 'redis-reuse' else 'independent-redis')
+    monkeypatch.setattr(boundary, '_external_input_values', lambda: (*urls, _SYSTEM_ID))
+    connections = [MagicMock() for _ in range(3)]
+    cursors = [conn.cursor.return_value.__enter__.return_value for conn in connections]
+    connect = MagicMock(side_effect=connections if scenario != 'connection-failure'
+                        else psycopg2.OperationalError('private-connection-value'))
+    monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
+    for name, failure in (
+        ('external_role_guard', None),
+        ('external_cluster_guard', 'runtime-cluster-drift'),
+        ('runtime_schema_guard', 'schema-drift'),
+        ('external_migration_objects_guard', 'ownership-drift'),
+        ('release_schema_heads_guard', 'head-drift'),
+        ('external_storage_guard', 'empty-storage'),
+        ('external_provider_activity_guard', 'provider-session-drift'),
+    ):
+        monkeypatch.setattr(boundary, name, MagicMock(
+            side_effect=RuntimeError('guard rejected') if scenario == failure else None,
+        ))
+    def clients(cursor, statement):
+        assert 'pg_stat_activity' in statement
+        return not ((scenario == 'runtime-clients' and cursor is cursors[0])
+                    or (scenario == 'migrator-clients' and cursor is cursors[1]))
+    monkeypatch.setattr(boundary, 'scalar', clients)
+    if scenario == 'valid':
+        boundary.external_recovery_database_admission(cluster, source)
+        assert connect.call_count == 3
+        boundary.runtime_schema_guard.assert_called_once_with(cursors[0], require_admin=True)
+        boundary.external_migration_objects_guard.assert_called_once_with(cursors[1], 'app_login')
+        boundary.release_schema_heads_guard.assert_called_once_with(cursors[1])
+        boundary.external_storage_guard.assert_called_once_with(cursors[2], 'app_login', 'ddl_login', initialized=True)
+        boundary.external_provider_activity_guard.assert_called_once_with(cursors[2], authority['target'])
+        assert capsys.readouterr().out == (
+            'EXTERNAL_POSTGRES_RECOVERY_DATABASE=PASS; read-only authority and schema checks\n'
+        )
+    else:
+        with pytest.raises(RuntimeError) as exc:
+            boundary.external_recovery_database_admission(cluster, source)
+        assert 'private-connection-value' not in str(exc.value)
+        assert capsys.readouterr().out == ''
+        if scenario in ('identity-drift', 'system-drift', 'cluster-drift', 'bundled-input',
+                        'ambient-pg', 'ambient-secret', 'redis-reuse'):
+            connect.assert_not_called()
+    for conn in connections:
+        conn.commit.assert_not_called()
+    if scenario != 'connection-failure':
+        for call, conn in zip(connect.call_args_list, connections):
+            assert call.kwargs['sslmode'] == 'verify-full'
+            assert call.kwargs['gssencmode'] == 'disable'
+            conn.set_session.assert_called_once_with(readonly=True)
+            conn.close.assert_called_once()

@@ -277,17 +277,27 @@ if [[ "$external_postgres" = true ]]; then
   external_operator=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
     --project-name "$project" --profile external-operator-bootstrap
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
+  # Render the recovery-only profile independently; no dispatch.
+  external_recovery=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+    --project-name "$project" --profile external-recovery-admission
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
   external_admin=("${external_operator[@]}" --profile external-first-admin
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-first-admin.yml")
   external_registration=("${external_admin[@]}" --profile external-registration
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-registration.yml")
   "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet &&
+    "${external_recovery[@]}" config --quiet &&
     "${external_admin[@]}" config --quiet && "${external_registration[@]}" config --quiet ||
     fail 'external infrastructure or operator Compose render failed'
   rendered_services=$("${compose[@]}" config --services | sort)
   rendered_volumes=$("${compose[@]}" config --volumes)
   operator_services=$("${external_operator[@]}" config --services | sort)
   operator_volumes=$("${external_operator[@]}" config --volumes)
+  recovery_services=$("${external_recovery[@]}" config --services) &&
+    recovery_volumes=$("${external_recovery[@]}" config --volumes) ||
+    fail 'external recovery model inventory unavailable'
+  [[ "$recovery_services" = native-external-recovery-admission && -z "$recovery_volumes" ]] ||
+    fail 'external recovery model contains unexpected services or volumes'
   admin_volumes=$("${external_admin[@]}" config --volumes)
   admin_services=$("${external_admin[@]}" config --services | sort)
   registration_services=$("${external_registration[@]}" config --services | sort)

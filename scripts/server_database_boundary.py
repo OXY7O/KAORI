@@ -1269,6 +1269,76 @@ def external_preflight_inputs(
     )
 
 
+def external_recovery_database_admission(cluster_id: str, source: str) -> None:
+    """Read-only admission of an existing, DBA-restored database pair.
+
+    This does not establish backup lineage, bind a new host authority, restore
+    databases or authorize application writers. The caller owns both fences.
+    """
+    from app.security.runtime_connection_material import external_database_identity
+    from scripts.devcontainer.provision_native_startup import (
+        DB_ROOT, _read_external_authority, _server_redis_password,
+    )
+
+    authority = _read_external_authority(cluster_id, source)
+    if DB_ROOT.exists() or DB_ROOT.is_symlink() or any(
+        key.startswith('PG') and value for key, value in os.environ.items()
+    ):
+        fail('External recovery refuses bundled inputs or ambient libpq overrides')
+    if any(name in os.environ for name in (
+        'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD',
+        'KAORI_RUNTIME_PASSWORD', 'KAORI_MIGRATOR_PASSWORD', 'BAO_PG_CONNECTION_URL',
+        'BAO_TOKEN', 'VAULT_TOKEN',
+    )):
+        fail('External recovery refuses ambient credentials')
+    runtime_url, migration_url, storage_url, system_id = _external_input_values()
+    runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
+    if (
+        system_id != authority['system_identifier']
+        or tuple(external_database_identity(value) for value in (runtime, migrator, storage))
+        != authority['identities']
+        or authority['openbao_cluster_id'] != cluster_id
+    ):
+        fail('External recovery database authority differs')
+    redis = _server_redis_password()
+    if any(value['password'] == redis for value in (runtime, migrator, storage)):
+        fail('PostgreSQL and Redis credentials must be independent')
+    try:
+        for label, connection, other in (
+            ('runtime', runtime, storage['dbname']),
+            ('migrator', migrator, storage['dbname']),
+            ('storage', storage, runtime['dbname']),
+        ):
+            with closing(psycopg2.connect(
+                **connection, connect_timeout=5, gssencmode='disable',
+                ssl_min_protocol_version='TLSv1.2',
+                options='-c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=5000',
+            )) as conn:
+                conn.set_session(readonly=True)
+                with conn.cursor() as cursor:
+                    external_role_guard(cursor, connection, other, migrator=label == 'migrator')
+                    external_cluster_guard(cursor, system_id)
+                    if label in ('runtime', 'migrator'):
+                        if scalar(cursor, """
+                            SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity
+                              WHERE datname = current_database() AND pid <> pg_backend_pid()
+                                AND backend_type = 'client backend')
+                        """) is not True:
+                            fail('External recovery application database has other clients')
+                        if label == 'runtime':
+                            runtime_schema_guard(cursor, require_admin=True)
+                        else:
+                            external_migration_objects_guard(cursor, runtime['user'])
+                            release_schema_heads_guard(cursor)
+                    else:
+                        external_storage_guard(cursor, runtime['user'], migrator['user'], initialized=True)
+                        external_provider_activity_guard(cursor, authority['target'])
+    except psycopg2.Error:
+        raise RuntimeError('External recovery database admission failed') from None
+    # No URI, token, user credentials or KV values appear in the marker.
+    print('EXTERNAL_POSTGRES_RECOVERY_DATABASE=PASS; read-only authority and schema checks')
+
+
 def _external_runtime_operator(cluster_id: str, source: str):
     """Common explicit operator authority; no raw DBA credentials."""
     from app.security.protected_startup_material import parse_version, read_protected_material
@@ -1370,6 +1440,12 @@ def external_registration(cluster_id: str, source: str, *, phase: str) -> None:
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-database-admission':
+        try:
+            external_recovery_database_admission(sys.argv[2], sys.argv[3])
+        except Exception:
+            raise RuntimeError('External recovery database admission failed; preserve DBA custody') from None
+        return
     if len(sys.argv) == 4 and sys.argv[1] in ('external-first-admin', 'external-runtime-verify'):
         try:
             external_first_admin(sys.argv[2], sys.argv[3], verify_only=sys.argv[1] == 'external-runtime-verify')
