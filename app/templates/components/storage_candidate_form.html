@@ -219,7 +219,7 @@
                                         </section>
                                     {% endif %}
                                     {% if candidate_editable %}
-                                        <form method="post" action="{{ candidate_save_url }}" autocomplete="off" class="space-y-4">
+                                        <form method="post" action="{{ candidate_save_url }}" {% if candidate_explicit_tls|default(false) %}enctype="multipart/form-data"{% endif %} autocomplete="off" class="space-y-4">
                                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                             <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
                                     {% endif %}
@@ -261,6 +261,9 @@
                                                 </label>
                                             </div>
                                         </div>
+                                        {% if candidate_explicit_tls|default(false) and candidate_editable %}
+                                            {% include 'components/storage_tls_trust.html' %}
+                                        {% endif %}
                                     </fieldset>
                                     {% if candidate_editable %}
                                             <div class="grid items-end gap-3 border-t border-outline-subtle pt-3 sm:grid-cols-[minmax(0,1fr)_auto]">
