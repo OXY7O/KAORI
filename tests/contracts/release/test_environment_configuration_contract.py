@@ -249,6 +249,21 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
     assert 'ARCHIVE_S3_BUCKET' in owned
     assert 'REPORT_STORAGE_BACKEND' not in owned
     assert 'KAORI_UNKNOWN_UNDOCUMENTED_KEY' not in owned
+    qualification_readers = {
+        'app/integrations/secrets_management/secrets_pki/providers/openbao/inventory_scope.py': {
+            'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID',
+        },
+        'app/integrations/secrets_management/secrets_pki/providers/openbao/service.py': {
+            'KAORI_SERVER_NATIVE_TARGET',
+        },
+    }
+    for path, keys in qualification_readers.items():
+        assert keys <= contract['accessed_env_keys'](path)
+        assert keys <= owned
+        assert not keys & development
+        assert all(not keys & values for values in persistent.values())
     for key in contract['LEGACY_STATIC_CREDENTIAL_KEYS']:
         assert key in owned
         assert all(key not in keys for keys in persistent.values())
