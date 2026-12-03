@@ -1,12 +1,15 @@
 """Atomic selection receipts and retained-state recheck."""
 
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from app.artifact_storage import active_readiness, runtime_state, transition_coordinator
+from flask import Flask
+
+from app.artifact_storage import active_readiness, configuration, runtime_state, transition_coordinator
 from app.artifact_storage.transition_readiness import _identity
 
 
@@ -165,3 +168,75 @@ def test_interrupted_recovery_denies_inexact_epoch(monkeypatch):
         )
     probe.assert_not_called()
     db.session.commit.assert_not_called()
+
+
+def _fresh_authority():
+    return SimpleNamespace(
+        active_source='legacy', active_backend=None, active_revision=None, active_receipt=None,
+        phase='idle', epoch=0, target_readiness=None, transition_id=None,
+        requested_backend=None, requested_revision=None,
+    )
+
+
+@pytest.fixture
+def fresh_local_bootstrap(monkeypatch, tmp_path):
+    app = Flask(__name__, instance_path=str(tmp_path))
+    authorities = {domain: _fresh_authority() for domain in ('archive', 'report')}
+    db = Mock()
+    db.session.get.return_value = SimpleNamespace(is_super_admin=True, is_active=True, is_external=False)
+    db.session.scalar.return_value = None
+    db.session.execute.return_value.first.return_value = None
+    monkeypatch.setattr(configuration, 'db', db)
+    monkeypatch.setattr(configuration, 'storage_configuration_available', lambda: True)
+    monkeypatch.setattr(configuration, 'require_exclusive_runtime_lock', Mock())
+    monkeypatch.setattr(configuration, '_locked_state', lambda domain, epoch: authorities[domain])
+    monkeypatch.setattr(configuration, 'stage_operational_activity', Mock())
+
+    def stage(domain, value, *, actor_id, fresh_bootstrap):
+        assert fresh_bootstrap is True and actor_id == 1
+        assert Path(value) == tmp_path / 'artifact-storage' / domain
+        return SimpleNamespace(revision=('a' if domain == 'archive' else 'b') * 32, verified_digest='c' * 64)
+
+    profile = Mock(side_effect=stage)
+    monkeypatch.setattr(configuration, 'stage_configured_local_profile', profile)
+    with app.app_context():
+        yield authorities, db, profile, tmp_path
+
+
+def test_fresh_storage_stages_both_exact_receipts_without_committing(fresh_local_bootstrap):
+    authorities, db, profile, _ = fresh_local_bootstrap
+    configuration.stage_fresh_local_storage(actor_id=1)
+    assert profile.call_count == 2
+    for domain, row in authorities.items():
+        assert row.active_source == 'committed' and row.active_backend == 'local' and row.epoch == 1
+        selected = runtime_state.require_committed_selection(domain, 'local', None, 1, row.active_receipt)
+        assert selected.source == 'committed' and selected.target_digest == 'c' * 64
+    db.session.commit.assert_not_called()
+
+
+def test_fresh_storage_rejects_nonempty_registry_before_profile_io(fresh_local_bootstrap):
+    _, db, profile, _ = fresh_local_bootstrap
+    db.session.execute.return_value.first.return_value = object()
+    with pytest.raises(ValueError, match='empty artifact and job registry'):
+        configuration.stage_fresh_local_storage(actor_id=1)
+    profile.assert_not_called()
+
+
+def test_fresh_storage_rejects_preexisting_authority_before_profile_io(fresh_local_bootstrap):
+    authorities, _, profile, _ = fresh_local_bootstrap
+    authorities['report'].active_source = 'committed'
+    with pytest.raises(ValueError, match='virgin storage authority'):
+        configuration.stage_fresh_local_storage(actor_id=1)
+    profile.assert_not_called()
+
+
+def test_fresh_storage_rejects_existing_files_before_profile_io(fresh_local_bootstrap):
+    _, _, profile, root = fresh_local_bootstrap
+    destination = root / 'artifact-storage' / 'report'
+    destination.mkdir(parents=True)
+    artifact = destination / 'existing'
+    artifact.write_bytes(b'keep')
+    with pytest.raises(ValueError, match='empty managed domain directory'):
+        configuration.stage_fresh_local_storage(actor_id=1)
+    profile.assert_not_called()
+    assert artifact.read_bytes() == b'keep'

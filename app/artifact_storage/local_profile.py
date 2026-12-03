@@ -217,7 +217,9 @@ def stage_managed_local_profile(
     return row, feedback
 
 
-def stage_configured_local_profile(domain: str, value: str, *, actor_id: int) -> StorageLocalProfile:
+def stage_configured_local_profile(
+    domain: str, value: str, *, actor_id: int, fresh_bootstrap: bool = False,
+) -> StorageLocalProfile:
     """Verify and stage the managed destination without moving existing artifacts."""
     require_exclusive_runtime_lock('report')
     require_exclusive_runtime_lock('archive')
@@ -228,13 +230,20 @@ def stage_configured_local_profile(domain: str, value: str, *, actor_id: int) ->
     peer_roots = [instance / 'artifact-storage' / peer]
     if peer_profile is not None:
         peer_roots.append(_canonical_root(peer_profile.root_dir))
-    # Committed profile authority supersedes the peer's retired ENV path.
-    # An unconfigured legacy peer still owns its declared directory.
-    peer_authority = db.session.get(StorageRuntimeAuthority, peer, populate_existing=True)
-    if peer_authority is None or peer_authority.active_source != 'committed':
-        previous_peer_root = current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR')
-        if previous_peer_root:
-            peer_roots.append(resolve_app_path(previous_peer_root, instance))
+    # Fresh paired bootstrap has already proven both domains virgin; it
+    # cannot adopt an ENV path, even if a stale selector is present.
+    if fresh_bootstrap:
+        if root != instance / 'artifact-storage' / domain or (root.exists() and any(root.iterdir())):
+            raise ValueError('Fresh Local storage must use an empty managed domain directory.')
+        if db.session.get(StorageLocalProfile, domain) is not None:
+            raise ValueError('Fresh Local storage profile already exists.')
+    else:
+        # An unconfigured legacy peer still owns its declared directory.
+        peer_authority = db.session.get(StorageRuntimeAuthority, peer, populate_existing=True)
+        if peer_authority is None or peer_authority.active_source != 'committed':
+            previous_peer_root = current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR')
+            if previous_peer_root:
+                peer_roots.append(resolve_app_path(previous_peer_root, instance))
     if any(_roots_overlap(root, other) for other in peer_roots):
         raise ValueError('Report and Archive storage directories overlap.')
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
