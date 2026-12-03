@@ -240,3 +240,32 @@ def test_fresh_storage_rejects_existing_files_before_profile_io(fresh_local_boot
         configuration.stage_fresh_local_storage(actor_id=1)
     profile.assert_not_called()
     assert artifact.read_bytes() == b'keep'
+
+
+@pytest.mark.parametrize(('backend', 'previous', 'expected'), [
+    ('local', None, True),
+    ('s3', None, False),
+    ('local', {'config_fingerprint': 'exact', 'source': 'manual_verification_failure'}, False),
+    ('s3', {'config_fingerprint': 'exact', 'source': 'manual_verification_failure'}, False),
+    ('local', {'config_fingerprint': 'changed', 'source': 'periodic', 'write_available': True,
+               'readback_verified': True, 'cleanup_confirmed': True}, False),
+    ('s3', {'config_fingerprint': 'exact', 'source': 'manual_verification', 'write_available': True,
+            'readback_verified': True, 'cleanup_confirmed': True}, True),
+])
+def test_committed_periodic_readiness_initializes_only_local(monkeypatch, backend, previous, expected):
+    from app.artifact_storage import runtime_lock
+    from app.reports.storage import state
+
+    monkeypatch.setattr(runtime_lock, 'storage_runtime_lock', lambda domain: nullcontext())
+    monkeypatch.setattr(state, 'get_shared_report_storage_status', Mock(return_value=previous))
+    selected = runtime_state.RuntimeSelection('committed', backend, None if backend == 'local' else 'a' * 32, 1, 'b' * 64)
+    monkeypatch.setattr(active_readiness, 'runtime_selection', Mock(return_value=selected))
+    monkeypatch.setattr(active_readiness, '_profile', Mock(return_value=(backend, 'a' * 32, 'b' * 64)))
+    monkeypatch.setattr(active_readiness, 'committed_fingerprint', Mock(return_value='exact'))
+    probe = Mock(return_value={'readiness': {'available': True}})
+    monkeypatch.setattr(active_readiness, 'verify_committed_report_readiness', probe)
+    assert active_readiness.renew_committed_report_readiness()['available'] is expected
+    if expected:
+        probe.assert_called_once_with(source='periodic')
+    else:
+        probe.assert_not_called()

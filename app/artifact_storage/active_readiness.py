@@ -156,7 +156,7 @@ def verify_committed_report_readiness(*, publish_readiness: bool = True, source:
 
 
 def renew_committed_report_readiness() -> dict[str, Any]:
-    """Canonical worker-only renewal; an absent or failed proof needs manual recovery."""
+    """Canonical worker-only readiness; committed Local can initialize an absent snapshot."""
     from app.artifact_storage.runtime_lock import storage_runtime_lock
     from app.reports.storage.state import get_shared_report_storage_status
 
@@ -165,8 +165,13 @@ def renew_committed_report_readiness() -> dict[str, Any]:
         backend, _, _ = _profile('report', selection)
         fingerprint = committed_fingerprint('report', selection, backend)
         previous = get_shared_report_storage_status(backend, allow_stale=True)
-        if (
-            previous is None or previous.get('config_fingerprint') != fingerprint
+        if previous is None:
+            # Local has no external credentials or outbound trust. An exact
+            # committed profile can be probed after first boot or cache loss.
+            if backend != 'local':
+                return _status(backend, False)
+        elif (
+            previous.get('config_fingerprint') != fingerprint
             or previous.get('source') not in {'manual_verification', 'periodic'}
             or previous.get('write_available') is not True or previous.get('readback_verified') is not True
             or previous.get('cleanup_confirmed') is not True
