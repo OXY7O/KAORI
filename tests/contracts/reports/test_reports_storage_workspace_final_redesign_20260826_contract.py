@@ -195,3 +195,13 @@ def test_unified_storage_overview_refines_sections_without_standalone_cards() ->
     assert 'name="revision" value="{{ report_domain_policy.revision }}"' in ownership
     assert 'name="current_password" required' in ownership
     assert "current_user.has_permission('reports.manage_schedules')" in ownership
+
+
+def test_configuration_ownership_and_defaults_share_one_separate_panel() -> None:
+    source = read('app/templates/reports/storage/index.html')
+    ownership = read('app/templates/reports/storage/_configuration_ownership.html')
+    assert source.count("{% include 'reports/storage/_configuration_ownership.html' %}") == 1
+    assert "        </div>\n        {% if payload.workspace == 'overview' %}\n            {% include 'reports/storage/_configuration_ownership.html' %}" in source
+    assert ownership.count('table_ui.block_classes()') == 1
+    assert 'data-storage-configuration-ownership' in ownership
+    assert 'data-report-domain-policy' in ownership
