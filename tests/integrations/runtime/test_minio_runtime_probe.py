@@ -144,3 +144,11 @@ def test_private_ca_wires_s3_and_admin_transport(monkeypatch, public_ca_pem) -> 
     with pytest.raises(MinioConnectionError, match='verified HTTPS'):
         with minio_tls_verify(endpoint, False, public_ca_pem):
             pytest.fail('Custom CA must not disable verification')
+
+
+def test_custom_ca_scope_preserves_provider_transport_errors(public_ca_pem) -> None:
+    from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
+
+    with pytest.raises(requests.exceptions.SSLError, match='fixture TLS rejection'):
+        with minio_tls_verify('https://minio.example.invalid', True, public_ca_pem):
+            raise requests.exceptions.SSLError('fixture TLS rejection')
