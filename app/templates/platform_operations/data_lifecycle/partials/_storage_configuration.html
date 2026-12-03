@@ -1,0 +1,84 @@
+{% if selected_backend == 'local' %}
+    <section class="space-y-3" aria-label="Local Storage Configuration">
+        <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
+            <div class="flex items-start gap-2.5">
+                <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                <div>
+                    <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
+                    <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
+                </div>
+            </div>
+            <div>
+                <p class="text-xs font-medium text-content-primary">Storage Location</p>
+                <p class="mt-1 break-all rounded-lg border border-outline-subtle bg-surface-page px-3 py-2 text-sm text-content-secondary">{{ candidate_local_location|default('Managed deployment volume', true) }}</p>
+                <p class="mt-1 text-xs leading-5 text-content-muted">Existing managed Archive destination. Path changes require retained artifact qualification.</p>
+            </div>
+        </div>
+        {% if active_backend == 'local' %}
+            {{ operational_callout.render('Local Storage Active', candidate_local_readiness, icon='shield-check', tone='info', compact_message=true) }}
+            <a href="{{ candidate_local_verify_href }}" class="{{ action_button.classes('secondary') }}">{{ candidate_local_verify_label }}</a>
+        {% else %}
+            {{ operational_callout.render('Local Transition Required', 'Activation requires qualified retained Archive readers, coordinated transition and independent recovery. Existing storage remains unchanged.', icon='shield-check', tone='info', compact_message=true) }}
+        {% endif %}
+    </section>
+{% elif selected_backend == 's3' %}
+    <section class="space-y-3" aria-label="S3 Storage Configuration">
+        {% if database_candidate is none %}
+            {{ operational_callout.render('Configuration unavailable', 'Saved configuration could not be loaded. Active storage remains unchanged.', icon='triangle-alert', tone='warning') }}
+        {% elif not candidate_editable %}
+            {{ operational_callout.render('Authentication Required', 'Sign out from the account menu and sign in again with an authorized local account.', icon='lock-keyhole', tone='warning') }}
+        {% else %}
+            {% set verification_running = database_candidate.status in ['Queued', 'Verifying'] %}
+            {% if not verification_running %}
+                <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}" enctype="multipart/form-data" autocomplete="off" class="space-y-3">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                    <input type="hidden" name="configure_and_verify" value="true">
+                    {% include 'components/storage_s3_destination.html' %}
+                    {% include 'components/storage_tls_trust.html' %}
+                    <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                        <div class="flex items-start gap-2.5">
+                            <i data-lucide="lock-keyhole" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                            <div>
+                                <h4 class="text-sm font-semibold text-content-primary">Authorization</h4>
+                                <p class="text-xs leading-5 text-content-muted">Confirm once to save the encrypted candidate and request verification.</p>
+                            </div>
+                        </div>
+                        <label class="block min-w-0">
+                            {{ form_field.label_row('Current KAORI Password') }}
+                            <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                        </label>
+                    </div>
+                </form>
+            {% endif %}
+            {% if database_candidate.revision %}
+                <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4" aria-label="S3 Configuration Verification">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h4 class="text-sm font-semibold text-content-primary">Saved Candidate Verification</h4>
+                        {{ table_label.status_label(database_candidate.status, 'info') }}
+                    </div>
+                    <p class="break-all text-xs text-content-muted">Revision: {{ database_candidate.revision }}</p>
+                    {% if verification_running %}
+                        <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Verification</a>
+                    {% elif database_candidate.target_approved %}
+                        <details class="border-t border-outline-subtle pt-3">
+                            <summary class="cursor-pointer text-xs font-medium text-content-primary">Verify saved candidate again</summary>
+                            <form method="post" action="{{ candidate_verify_url }}" autocomplete="off" class="mt-3 grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                                <label class="block min-w-0">
+                                    {{ form_field.label_row('Current KAORI Password') }}
+                                    <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                </label>
+                                <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Configuration</button>
+                            </form>
+                        </details>
+                    {% endif %}
+                </section>
+            {% endif %}
+            <p class="px-1 text-xs leading-5 text-content-muted">Verification qualifies the saved candidate only. Active Archive storage and historical artifacts remain unchanged until coordinated activation is admitted.</p>
+        {% endif %}
+    </section>
+{% else %}
+    {{ operational_callout.render('Storage Configuration Unavailable', 'Choose a backend to review. No backend is changed.', icon='triangle-alert', tone='warning') }}
+{% endif %}
