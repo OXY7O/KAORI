@@ -654,8 +654,8 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
     if domain not in _MODELS or not _REVISION.fullmatch(row.revision):
         raise ValueError('Unqualified storage generation.')
     if os.getenv('AWS_CA_BUNDLE') and not (
-            _development_report_target_admission(domain) or _development_archive_target_admission(domain)
-        ):
+        _development_report_target_admission(domain) or _development_archive_target_admission(domain)
+    ):
         raise ValueError('Unexpected ambient AWS trust configuration.')
     profile = {
         'endpoint_url': row.endpoint_url, 'bucket': row.bucket, 'region': row.region,
