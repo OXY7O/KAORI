@@ -150,3 +150,22 @@ def test_retired_local_operator_has_no_compose_or_cron_executor():
     assert 'rotate-internal-openbao-registration' not in script
     assert '  native-registration:' in compose
     assert '  native-registration-proxy:' in compose
+
+
+def test_retired_registration_commands_absent_from_application_registry():
+    commands = (ROOT / 'app/commands/__init__.py').read_text()
+    secret_store = (ROOT / 'app/commands/secret_store.py').read_text()
+    bootstrap = (
+        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/bootstrap.py'
+    ).read_text()
+    assert 'registration_workload_candidate' not in commands
+    assert 'rotate_internal_openbao_registration' not in commands
+    assert "'registration-workload-candidate'" not in secret_store
+    assert "'rotate-internal-openbao-registration'" not in secret_store
+    assert 'def rotate_registration(' not in bootstrap
+    assert 'def _retire_registration_secret(' not in bootstrap
+    assert 'def enroll_native_registration_proxy(' in bootstrap
+    assert 'def retire_initial_root(' in bootstrap
+    assert not (
+        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_registration_handover.py'
+    ).exists()

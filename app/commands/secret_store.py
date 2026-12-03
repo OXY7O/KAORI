@@ -14,7 +14,6 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
     apply_bootstrap,
     enroll_native_registration_proxy,
     retire_initial_root,
-    rotate_registration,
     verify_registered_internal,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
@@ -243,97 +242,3 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
         raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')
     click.echo(f'REGISTRATION_AUTH_METHOD={method}')
-
-
-@click.command('rotate-internal-openbao-registration', short_help='Recover the exact internal registration SecretID.')
-@click.option('--cluster-id', required=True)
-@click.option('--server-recovery', is_flag=True, help='Explicit isolated native server recovery only.')
-@with_appcontext
-def rotate_internal_openbao_registration(cluster_id: str, server_recovery: bool) -> None:
-    _internal_endpoint()
-    if server_recovery:
-        if os.getenv('APP_ENV') != 'production' or not internal_provider_enabled():
-            raise click.ClickException('Explicit isolated native server recovery is required.')
-        target = os.environ['KAORI_SERVER_NATIVE_TARGET']
-        if click.prompt(f'Confirm isolated server target {target}') != target:
-            raise click.ClickException('Target confirmation failed.')
-    elif os.getenv('APP_ENV') != 'development' or current_app.config.get('APP_ENV') != 'development':
-        raise click.ClickException('Explicit local development is required.')
-    click.confirm('Replace the existing scoped registration credential without replacing provider identity?', abort=True)
-    token = click.prompt('Transient native recovery root token', hide_input=True)
-    try:
-        identity, retired = rotate_registration(cluster_id, token, server_recovery=server_recovery)
-    except Exception:
-        raise click.ClickException('Registration rotation blocked; inspect native issuance and stored identity.') from None
-    finally:
-        del token
-    click.echo(f'Registration rotation committed: canonical integration ID {identity}.')
-    if not retired:
-        click.echo('Old SecretID retirement not confirmed; review native expiry/revocation independently.')
-        raise click.ClickException('Rotation committed but retirement remains pending.')
-    click.echo('Old SecretID retirement request accepted; native lifecycle evidence remains required.')
-
-
-@click.command('registration-workload-candidate', short_help='Run one isolated registration workload qualification phase.')
-@click.option('--cluster-id', required=True)
-@click.option('--enroll', is_flag=True, help='One-time explicit enrollment and initial receipt adoption.')
-@click.option('--status', is_flag=True, help='Observe lifetime without issuance or receipt mutation.')
-@click.option('--qualification-rotate', is_flag=True, help='Explicit early replacement on a disposable target.')
-@with_appcontext
-def registration_workload_candidate(cluster_id: str, enroll: bool, status: bool, qualification_rotate: bool) -> None:
-    import re
-    from datetime import timedelta
-    from pathlib import Path
-
-    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_handover import (
-        enroll_registration,
-        registration_cycle,
-        registration_lifetime_status,
-        registration_rotation_evidence,
-    )
-
-    target = os.getenv('KAORI_DEV_SESSION_NAMESPACE', '')
-    if (
-        os.getenv('APP_ENV') != 'development'
-        or current_app.config.get('APP_ENV') != 'development'
-        or not re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', target)
-        or os.getenv('KAORI_REGISTRATION_WORKLOAD_CANDIDATE') != 'true'
-    ):
-        raise click.ClickException('Explicit isolated registration workload candidate required.')
-    _internal_endpoint()
-    root = Path('/run/kaori/registration-state')
-    if sum((enroll, status, qualification_rotate)) > 1:
-        raise click.ClickException('Choose enrollment, observation or qualification replacement.')
-    try:
-        if enroll:
-            if click.prompt(f'Confirm isolated target {target}') != target:
-                raise ValueError
-            token = click.prompt('Transient native enrollment root token', hide_input=True)
-            try:
-                identity = enroll_registration(root=root, cluster_id=cluster_id, token=token)
-            finally:
-                del token
-            click.echo(f'REGISTRATION_WORKLOAD_ENROLLMENT=PASS; canonical integration ID {identity}')
-            return
-        row = _registered(cluster_id)
-        if row is None:
-            raise ValueError
-        if status:
-            lifetime = registration_lifetime_status(
-                root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
-            )
-            click.echo(f'REGISTRATION_LIFETIME={lifetime.upper()}')
-            evidence = lifetime == 'healthy' and registration_rotation_evidence(
-                root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
-            )
-            click.echo('REGISTRATION_ROTATION_EVIDENCE=' + ('PASS' if evidence else 'NOT_PROVEN'))
-            return
-        if qualification_rotate and click.prompt(f'Confirm early replacement on isolated target {target}') != target:
-            raise ValueError
-        state = registration_cycle(
-            root=root, cluster_id=cluster_id, provider_id=row.integration_instance_id,
-            execution_budget=timedelta(hours=1), qualification_rotate=qualification_rotate,
-        )
-        click.echo(f'REGISTRATION_WORKLOAD_CYCLE={state.state}')
-    except Exception:
-        raise click.ClickException('Registration workload candidate blocked; preserve private custody.') from None

@@ -377,7 +377,10 @@ Native certificate replacement and independent break-glass recovery remain
 unqualified under #5959 and #5968. Preserve provider data and custody; do not
 initialize, rotate or delete receipts to bypass a failed registration.
 
-No host crontab is modified by this source change. Before retiring a historical
+The historical Flask workload executor and SecretID rotation command, their
+application registration, and the dedicated handover implementation are removed.
+Shared credential retirement helpers still used by file consumers are not
+removed as part of this slice. No host crontab is modified by this source change. Before retiring a historical
 isolated target, its operator must review the existing user crontab for the
 exact `KAORI_REGISTRATION_SCHEDULE:<project>` marker and separately approve
 removal of only that entry. Retain private custody and evidence. Native
