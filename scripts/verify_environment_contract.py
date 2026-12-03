@@ -20,9 +20,16 @@ SECRETS_TEMPLATE = 'deploy/env/secrets.env.example'
 DEPLOY_TEMPLATE = 'deploy/env/deploy.env.example'
 RC_EXAMPLE_TEMPLATE = 'example/kaori/.env.example'
 RC_EXAMPLE_COMPOSE = 'example/kaori/compose.yml'
-DEPRECATED_PRODUCTION_TEMPLATE = '.env.production.example'
+PRODUCT_CAPACITY_TEMPLATE = '.env.production.example'
 PERSISTENT_PRODUCTION_TEMPLATES = (APP_TEMPLATE, SECRETS_TEMPLATE, DEPLOY_TEMPLATE)
 RELEASE_KEYS = {'KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'}
+# Existing adapters still own these process variables. Neither public
+# product example may expose them; this is not an exemption for unknown keys.
+PRODUCT_ADAPTER_OWNED_KEYS = {
+    'APP_ENV', 'REDIS_URL', 'CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND',
+    'RATELIMIT_STORAGE_URI', 'KAORI_AUTOMATION_LOCALHOST_PILOT_ENABLED',
+}
+PRODUCT_CAPACITY_KEYS = {'INVENTORY_WORKER_CONCURRENCY', 'REPORTS_WORKER_CONCURRENCY'}
 # These exact names have a mode-specific authority, not a public template input.
 # The existing runtime and compatibility contracts remain in force until admission.
 OWNERSHIP_GUIDE = 'docs/operations/environment-configuration.md'
@@ -408,6 +415,39 @@ def verify_fresh_storage_env(path: Path) -> None:
         raise AssertionError('Fresh application ENV contains retired storage inputs: ' + ', '.join(forbidden))
 
 
+def verify_product_template_parity() -> None:
+    """Keep the approved candidate schema identical, with capacity-only differences."""
+    default = read('.env.example').splitlines()
+    capacity = read(PRODUCT_CAPACITY_TEMPLATE).splitlines()
+    assert_no_duplicates('.env.example')
+    assert_no_duplicates(PRODUCT_CAPACITY_TEMPLATE)
+    if active_env_keys('.env.example') != active_env_keys(PRODUCT_CAPACITY_TEMPLATE):
+        raise AssertionError('Product ENV active keys or order differ')
+    public_keys = documented_env_keys('.env.example') | documented_env_keys(PRODUCT_CAPACITY_TEMPLATE)
+    private = (
+        RELEASE_KEYS | PRODUCT_ADAPTER_OWNED_KEYS | SENSITIVE_KEYS
+        | MODE_SPECIFIC_KEYS | DEVCONTAINER_BOOTSTRAP_SECRET_KEYS
+    ) & public_keys
+    if private:
+        raise AssertionError('Private or adapter-owned product ENV keys: ' + ', '.join(sorted(private)))
+    if len(default) != len(capacity):
+        raise AssertionError('Product ENV descriptions or grouping differ')
+    for first, second in zip(default, capacity, strict=True):
+        if first == second:
+            continue
+        key, separator, value = first.partition('=')
+        other_key, other_separator, other_value = second.partition('=')
+        if (
+            key != other_key or key not in PRODUCT_CAPACITY_KEYS or not separator or not other_separator
+            or not re.fullmatch(r'[1-9][0-9]*', value) or not re.fullmatch(r'[1-9][0-9]*', other_value)
+        ):
+            raise AssertionError('Product ENV differs outside reviewed capacity recommendations')
+    guide = read(OWNERSHIP_GUIDE)
+    for key in PRODUCT_ADAPTER_OWNED_KEYS | RELEASE_KEYS:
+        if f'`{key}`' not in guide:
+            raise AssertionError(f'Product ENV adapter ownership undocumented: {key}')
+
+
 def verify() -> None:
     default_keys = accessed_env_keys('app/config/default.py')
     notification_keys = accessed_env_keys('app/integrations/delivery/notification_channels/config.py')
@@ -415,7 +455,7 @@ def verify() -> None:
     development_compose_keys = compose_env_keys('compose.yml', '.devcontainer/compose.devcontainer.yml')
     production_config_keys = accessed_env_keys('app/config/production.py', 'gunicorn.conf.py')
 
-    assert_no_duplicates('.env.example')
+    verify_product_template_parity()
     assert_no_duplicates(RC_EXAMPLE_TEMPLATE)
     for relative in PERSISTENT_PRODUCTION_TEMPLATES:
         assert_no_duplicates(relative)
@@ -430,7 +470,8 @@ def verify() -> None:
     persistent_sets = {relative: documented_env_keys(relative) for relative in PERSISTENT_PRODUCTION_TEMPLATES}
     mode_owned = verify_mode_specific_ownership(development_keys, persistent_sets)
     missing_development = sorted(
-        (common_keys | development_compose_keys) - DEVCONTAINER_BOOTSTRAP_SECRET_KEYS - mode_owned - development_keys
+        (common_keys | development_compose_keys) - DEVCONTAINER_BOOTSTRAP_SECRET_KEYS - mode_owned
+        - PRODUCT_ADAPTER_OWNED_KEYS - RELEASE_KEYS - development_keys
     )
     if missing_development:
         raise AssertionError('.env.example is missing environment contract keys: ' + ', '.join(missing_development))
@@ -474,6 +515,7 @@ def verify() -> None:
     )
     documented_runtime_inventory = (
         development_keys | persistent_union | rc_keys | RELEASE_KEYS | COMPOSE_COMPAT_KEYS | worker_only_secrets | mode_owned
+        | PRODUCT_ADAPTER_OWNED_KEYS
     )
     undocumented_runtime = sorted(runtime_keys - documented_runtime_inventory)
     if undocumented_runtime:
@@ -525,15 +567,10 @@ def verify() -> None:
     if undocumented_compose:
         raise AssertionError('Compose references undocumented production keys: ' + ', '.join(undocumented_compose))
 
-    deprecated = read(DEPRECATED_PRODUCTION_TEMPLATE)
-    if 'DEPRECATED' not in deprecated or 'deploy/env/app.env.example' not in deprecated:
-        raise AssertionError('.env.production.example must point operators to the split environment contract')
-    if active_env_keys(DEPRECATED_PRODUCTION_TEMPLATE):
-        raise AssertionError('.env.production.example must not remain an active production authority')
-
     source_contract = '\n'.join(
         (
             read('.env.example'),
+            read(PRODUCT_CAPACITY_TEMPLATE),
             *(read(relative) for relative in PERSISTENT_PRODUCTION_TEMPLATES),
             read('app/config/default.py'),
             read('app/config/development.py'),
@@ -615,7 +652,7 @@ def verify() -> None:
 
     print(
         'PASS — KAORI Environment Contract · '
-        f'{len(development_keys)} development keys / '
+        f'{len(development_keys)} canonical product candidate keys / '
         f'{len(app_keys)} app + {len(secret_keys)} secret + {len(deploy_keys)} deploy + '
         f'{len(rc_keys)} RC example keys'
     )

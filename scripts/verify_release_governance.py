@@ -148,18 +148,13 @@ def verify() -> None:
     system_information_template = read('app/templates/settings/general/partials/_system_information.html')
     default_config = read('app/config/default.py')
     env_example = read('.env.example')
-    deprecated_production = read('.env.production.example')
+    capacity_example = read('.env.production.example')
     persistent_sources = {relative: read(relative) for relative in PERSISTENT_TEMPLATES}
     production_compose = read('compose.production.yml')
     server_deploy = read('deploy/server/deploy.sh')
     release_state = read('deploy/server/release-state.sh')
     quality_gate = read('scripts/quality_gate.sh')
 
-    version_example = env_value(env_example, 'APP_VERSION')
-    if not SEMVER.fullmatch(version_example):
-        raise AssertionError(f'APP_VERSION must be strict Semantic Versioning, got {version_example!r}')
-    if version_example != version_line:
-        raise AssertionError('Development APP_VERSION must match the canonical VERSION product line')
     if f"'{version_line}'" not in default_config:
         raise AssertionError('Default APP_VERSION must match the canonical VERSION product line')
 
@@ -167,23 +162,11 @@ def verify() -> None:
     if readme_badge not in readme:
         raise AssertionError('README Version badge must match the canonical VERSION product line')
 
-    for key in ('APP_BUILD_SHA', 'APP_BUILD_DATE'):
-        env_value(env_example, key)
-
-    for relative, source in persistent_sources.items():
+    for relative, source in {
+        '.env.example': env_example, '.env.production.example': capacity_example, **persistent_sources,
+    }.items():
         for key in RELEASE_KEYS:
             reject_active_env_key(source, key, relative)
-
-    if 'DEPRECATED' not in deprecated_production:
-        raise AssertionError('.env.production.example must be a deprecation pointer')
-    for marker in (
-        'deploy/env/app.env.example',
-        'deploy/env/secrets.env.example',
-        'deploy/env/deploy.env.example',
-        '/var/lib/kaori/deploy-state/release.env',
-    ):
-        if marker not in deprecated_production:
-            raise AssertionError(f'Deprecated production env pointer is missing {marker}')
 
     for key in RELEASE_KEYS:
         if key not in release_state:

@@ -96,7 +96,7 @@ gates and UAT continue to apply.
 
 Use the template that owns the runtime you are configuring:
 
-- `.env.example` is the **Development application template**, independent of the editor or runtime adapter. Its bundled-service defaults target local Compose; the application loader itself is not DevContainer-specific. The cross-platform Docker-based `initializeCommand` creates `.env` automatically when absent; operators may copy it first to customize non-secret values and the first administrator email.
+- The root `.env.example` and `.env.production.example` share one product installation candidate schema. Only inventory/report worker capacity recommendations differ. The existing contributor Docker initializer still consumes the root default example; runtime identity and connections are adapter-owned.
 - `example/kaori/.env.example` is the intentionally minimal **disposable RC-image** example. It may omit optional settings and relies on safe application defaults baked into the image where appropriate; it is not a production template.
 - `deploy/env/app.env.example` owns portable **production application configuration**.
 - `deploy/env/secrets.env.example` owns **production runtime secrets**. Example values must remain placeholders; real credentials must not be committed.
@@ -105,7 +105,7 @@ Use the template that owns the runtime you are configuring:
 - Optional feature and provider configuration belongs to its documented application authority when enabled; minimal examples may omit it intentionally. LDAP TLS trust is configured in Access > Identity Providers (System CA or uploaded public CA); no manually placed LDAP CA file or ENV selector is used.
 - Self-hosted ntfy notification delivery (issue #1458) requires operator-approved `NOTIFICATION_NTFY_ALLOWED_ORIGINS` (comma-separated HTTPS origins, including explicit ports when applicable). Both development `.env.example` and production `deploy/env/app.env.example` default this value to empty, which **blocks** all ntfy publishing until expressly configured. `NOTIFICATION_NTFY_CA_BUNDLE` optionally points to a trusted CA bundle file accessible to the application/worker for approved internal TLS endpoints; empty uses the system CA store and never disables TLS certificate validation. Approving an origin does **not** pin its resolved IP or enforce egress policy: network restrictions and DNS/rebinding controls are still required. Keep Bearer credentials in encrypted channel secrets, never in application templates.
 
-`.env.production.example` is deprecated and inactive. Do not copy it to create a production environment. Production configuration must use the split authorities under `deploy/env/` plus generated release identity.
+`.env.production.example` is a product installation candidate, not an admitted production deployment instruction. The existing governed server still consumes the split authorities under `deploy/env/` plus generated release identity until the shared native engine is qualified.
 
 ## Why the templates have different sizes
 
@@ -184,12 +184,12 @@ python scripts/verify_environment_contract.py
 python scripts/validate_production_env.py
 ```
 
-`verify_environment_contract.py` protects the one-owner split production contract, development contract, local standalone Compose queue/port boundaries, sensitive-key placement, deployment-adapter ownership, generated release identity, and the requirement that `.env.production.example` remain deprecated and inactive. `validate_production_env.py` validates security-sensitive and operational production values such as URLs, credentials, queue names, worker limits, notification delivery controls, and TLS governance windows.
+`verify_environment_contract.py` protects the one-owner split production contract, development contract, local standalone Compose queue/port boundaries, sensitive-key placement, deployment-adapter ownership, generated release identity, and candidate product template parity and private/adapter-owned input exclusion. `validate_production_env.py` validates security-sensitive and operational production values such as URLs, credentials, queue names, worker limits, notification delivery controls, and TLS governance windows.
 
 
 ## Authentication protection authorization (#5326 / #4014)
 
-The portable non-secret application controls below are documented in root `.env.example` and `deploy/env/app.env.example`, all default false. The intentionally minimal standalone RC example inherits these safe application defaults; the deprecated monolithic example remains inactive.
+The portable non-secret application controls below are documented in root `.env.example` and `deploy/env/app.env.example`, all default false. The intentionally minimal standalone RC example inherits these safe application defaults; both root product candidates preserve the same security defaults.
 
 | Variable | Default | Authority / meaning |
 | --- | --- | --- |

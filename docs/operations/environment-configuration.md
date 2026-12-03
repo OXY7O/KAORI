@@ -15,7 +15,26 @@ custody, security controls, future backup/restore capability and release admissi
 remain mandatory. Actual destructive replacement of an existing deployment is a
 separately scoped operational action; this source decision does not execute it.
 
-Application environment (`APP_ENV`) selects application behavior. A deployment adapter (direct process, Compose, DevContainer, governed server or future Kubernetes) supplies infrastructure and startup material. Root `.env.example` is the portable Development application template with explicitly grouped bundled-service defaults. The loader precedence is process ENV, `.env.<APP_ENV>`, then `.env`; explicit process-only mode reads no dotenv files. Direct process provisioning is not admitted merely because the loader is portable.
+The approved target is one universal product configuration, not a customer
+selection of Development, Staging or Production behavior. The root
+`.env.example` and `.env.production.example` now carry the same candidate schema,
+descriptions and secure defaults. Only the reviewed inventory/report worker
+capacity recommendations differ; these are not benchmarked sizing guarantees.
+Both remain product installation candidates until the shared engine is qualified.
+Current contributor and governed server adapters still supply their own
+application behavior and protected material. The existing loader precedence
+(process ENV, `.env.<APP_ENV>`, then `.env`) remains an adapter implementation
+pending consolidation; product deployment must not expose environment-specific
+behavior switches or rely on multiple customer ENV files.
+
+Product adapter-owned keys: `APP_ENV`, `REDIS_URL`, `CELERY_BROKER_URL`,
+`CELERY_RESULT_BACKEND`, `RATELIMIT_STORAGE_URI`,
+`KAORI_AUTOMATION_LOCALHOST_PILOT_ENABLED`. Current DevContainer Compose
+explicitly supplies its runtime environment and Redis endpoints. Authenticated
+Redis delivery is owned by #5967. Immutable release identity
+`KAORI_IMAGE`, `APP_VERSION`, `APP_BUILD_SHA`, `APP_BUILD_DATE` remains
+release-owned; source development uses the existing VERSION-aligned application
+default. Do not reintroduce these keys in either public template.
 
 The table below also records historical and currently implemented adapters;
 these are not alternative target standards. Native-first fresh startup and the
@@ -33,7 +52,7 @@ server adapter still require executable qualification before production use.
 
 ## Configuration responsibilities
 
-The root Development and governed Production examples use the same terminology and explain operational groups, units and conditional settings. Adapter-specific bootstrap, port publishing, filesystem mounts, CPU/memory limits and HTTP server capacity are deployment concerns, not application environment identity. Values shown are example defaults, not a guarantee of capacity or provider readiness. Do not treat current external-provider trust settings or storage selectors as the completed fresh target: their runtime retirement is tracked by #5948 and #5822. No manual CA placement is part of the intended fresh path.
+The two root product candidates use the same schema and terminology; the current governed server examples remain separate adapter inputs until replacement. Adapter-specific bootstrap, port publishing, filesystem mounts, CPU/memory limits and HTTP server capacity are deployment concerns, not application environment identity. Values shown are example defaults, not a guarantee of capacity or provider readiness. Do not treat current external-provider trust settings or storage selectors as the completed fresh target: their runtime retirement is tracked by #5948 and #5822. No manual CA placement is part of the intended fresh path.
 
 | Group | What to review | Ownership / conditional behavior |
 |---|---|---|
