@@ -82,8 +82,10 @@ def test_environment_contract_uses_canonical_storage_and_public_url_names() -> N
         assert legacy not in sources
 
     production = read(APP_ENV)
-    assert 'REPORT_STORAGE_BACKEND=s3' in production
-    assert 'REPORT_S3_BUCKET=kaori-production' in production
+    assert 'REPORT_STORAGE_BACKEND=local' in production
+    assert 'ARCHIVE_STORAGE_BACKEND=local' in production
+    assert '\nREPORT_S3_BUCKET=' not in production
+    assert '\nARCHIVE_S3_BUCKET=' not in production
     assert 'KAORI_PUBLIC_BASE_URL=https://change-me.example.com' in production
 
 
@@ -232,3 +234,27 @@ def test_testing_environment_overrides_remain_test_harness_only() -> None:
     ):
         assert token in testing
         assert f'{token}=' not in persistent
+
+
+def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    development = contract['documented_env_keys']('.env.example')
+    persistent = {
+        path: contract['documented_env_keys'](path)
+        for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']
+    }
+    owned = contract['verify_mode_specific_ownership'](development, persistent)
+    assert {'ADMIN_PASSWORD', 'SECRET_KEY', 'DATABASE_URL', 'DATABASE_MATERIAL_FILE'} <= owned
+    assert 'REPORT_S3_BUCKET' in owned
+    assert 'ARCHIVE_S3_BUCKET' in owned
+    assert 'REPORT_STORAGE_BACKEND' not in owned
+    assert 'KAORI_UNKNOWN_UNDOCUMENTED_KEY' not in owned
+    for key in contract['LEGACY_STATIC_CREDENTIAL_KEYS']:
+        assert key in owned
+        assert all(key not in keys for keys in persistent.values())
+    with pytest.raises(AssertionError, match='Private or mode-specific'):
+        contract['verify_mode_specific_ownership'](development | {'SECRET_KEY'}, persistent)
+    with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
+        contract['verify_mode_specific_ownership'](
+            development, {**persistent, APP_ENV: persistent[APP_ENV] | {'DATABASE_MATERIAL_FILE'}}
+        )

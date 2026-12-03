@@ -17,6 +17,22 @@ Original authority: #5200/#5204 for provider-backed governed credentials
 and automation (including the Kubespray pilot); #5202 for independent
 deployment/recovery; #5206/#5632 for platform startup material.
 
+## Fresh-only delivery decision (2026-12-03)
+
+The maintainer directs fresh installations for Development and Production, including
+replacement of the current production target. The canonical ownership model below
+is the required destination, not a compatibility target. Supersede earlier requirements
+for legacy adoption, old-state migration, historical recovery and preservation of
+superseded configuration as prerequisites for fresh delivery. Retire obsolete
+inputs and runtime paths through their owning implementation issues. Fix failed
+standard-path checks at the source rather than inventing recovery workarounds.
+
+Preserve normal schema initialization, least privilege, trust, independent bootstrap
+custody, operational backup/restore for the new installation, and protected release
+admission. This decision does not itself authorize executing a destructive reset or
+claim that the current native server candidate is admitted. Historical sections
+below are retained as evidence, not acceptance requirements for the fresh baseline.
+
 ## Native-first target architecture
 
 **PostgreSQL manages KAORI configuration, state and encrypted static
@@ -69,8 +85,8 @@ even for Report and Archive S3. Do not introduce a blanket migration or
 an optional source toggle merely because both mechanisms exist. Explicit
 provider-managed references remain valid when a governed use case needs
 them; never silently fall back between native, encrypted DB or ENV.
-Existing native/ENV deployments retain their current source until an
-explicit, independently verified migration is accepted. The keyring
+The new installation must not inherit prior native/ENV configuration; the
+fresh-only delivery decision above supersedes earlier migration prerequisites. The keyring
 protects a database-only compromise, not a compromised authorized runtime
 that can decrypt the same credentials. Native provider access controls and
 audit offer different isolation; require them where the threat model
