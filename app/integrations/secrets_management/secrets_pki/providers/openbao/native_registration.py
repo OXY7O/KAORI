@@ -6,10 +6,16 @@ enrollment. Observation alone does not authorize registration or root retirement
 from __future__ import annotations
 
 import json
+import os
+import stat
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 
@@ -22,6 +28,7 @@ TOKEN_MAX_TTL = 900
 _MAX_BODY = 262_144
 _HEALTH = '/v1/sys/health'
 _LOOKUP = '/v1/auth/token/lookup-self'
+PUBLIC_LEAF = '/run/kaori/registration-public/client.crt'
 
 
 def _deny() -> SecretProviderError:
@@ -94,3 +101,47 @@ def verify_native_registration_proxy(cluster_id: str) -> None:
         _require_health(_read(session, _HEALTH), cluster_id)
         _require_token(_read(session, _LOOKUP).get('data'))
         _require_health(_read(session, _HEALTH), cluster_id)
+
+
+def exact_registration_leaf(pem: str) -> x509.Certificate:
+    """Require one current public client leaf, never a CA or private key."""
+    try:
+        content = pem.strip().encode('ascii')
+        if not 0 < len(content) <= 16_384:
+            raise ValueError()
+        cert = x509.load_pem_x509_certificate(content)
+        if cert.public_bytes(serialization.Encoding.PEM).strip() != content.replace(b'\r\n', b'\n'):
+            raise ValueError()
+        constraints = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+        usage = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        if constraints.ca or list(usage) != [ExtendedKeyUsageOID.CLIENT_AUTH]:
+            raise ValueError()
+        now = datetime.now(UTC)
+        if not cert.not_valid_before_utc <= now < cert.not_valid_after_utc:
+            raise ValueError()
+        return cert
+    except (ValueError, UnicodeError, x509.ExtensionNotFound):
+        raise _deny() from None
+
+
+def registration_leaf() -> str:
+    """Read the independently delivered public leaf, not the Proxy private key."""
+    try:
+        fd = os.open(PUBLIC_LEAF, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or not 0 < info.st_size <= 16_384:
+                raise _deny()
+            pem = stream.read(16_385).decode('ascii')
+        return exact_registration_leaf(pem).public_bytes(serialization.Encoding.PEM).decode('ascii')
+    except (OSError, ValueError):
+        raise _deny() from None
+
+
+def same_registration_leaf(actual: str, expected: str) -> bool:
+    try:
+        return exact_registration_leaf(actual).fingerprint(hashes.SHA256()) == exact_registration_leaf(
+            expected
+        ).fingerprint(hashes.SHA256())
+    except SecretProviderError:
+        return False

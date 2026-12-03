@@ -183,3 +183,36 @@ def test_native_registration_role_limits_are_exact(change):
     }
     assert bootstrap._role_matches_native_registration(role)
     assert not bootstrap._role_matches_native_registration({**role, **change})
+
+
+def test_native_certificate_enrollment_is_create_only(monkeypatch):
+    transport = Mock()
+    monkeypatch.setattr(bootstrap, 'registration_leaf', lambda: 'public-leaf')
+    monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: None)
+    monkeypatch.setattr(bootstrap, '_read_metadata', lambda *args: {})
+    monkeypatch.setattr(bootstrap, '_data', lambda *args: (
+        {'policies': ['root']} if args[-1].endswith('lookup-self') else None
+    ))
+    monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
+    monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
+    write = Mock()
+    monkeypatch.setattr(bootstrap, '_write', write)
+    bootstrap.enroll_native_registration_proxy('fixture', 'root-fixture')
+    assert write.call_count == 3
+    assert write.call_args_list[1].args[-1] == {'type': 'cert'}
+    assert write.call_args_list[2].args[-1]['certificate'] == 'public-leaf'
+    assert write.call_args_list[2].args[-1]['token_policies'] == [bootstrap.REGISTRATION_POLICY]
+
+
+def test_native_certificate_enrollment_denies_conflicting_mount(monkeypatch):
+    monkeypatch.setattr(bootstrap, 'registration_leaf', lambda: 'public-leaf')
+    monkeypatch.setattr(bootstrap, '_transport', lambda _: Mock())
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: None)
+    monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root']})
+    monkeypatch.setattr(bootstrap, '_read_metadata', lambda *args: {bootstrap.REGISTRATION_JWT_MOUNT + '/': {}})
+    write = Mock()
+    monkeypatch.setattr(bootstrap, '_write', write)
+    with pytest.raises(SecretProviderError):
+        bootstrap.enroll_native_registration_proxy('fixture', 'root-fixture')
+    write.assert_not_called()

@@ -36,11 +36,27 @@ canonical internal row with an empty credential (the existing EncryptedText
 no-credential representation). Generic registration and direct-token login
 reject this mount. Restart verification and initial-root retirement dispatch
 to the native observation; existing JWT/AppRole rows are not reinterpreted.
-The default installer CLI does not select this candidate. The role observation
-does not independently establish certificate provenance or exact enrolled leaf.
+The installer CLI now exposes explicit, mutually exclusive enrollment and
+registration phases. The independently delivered public leaf is fixed at
+`/run/kaori/registration-public/client.crt` (read-only operator mount). The
+first phase is create-only, compares exact certificate fingerprint and role
+list, and retains root. Start the private Proxy, then use the native registration
+phase with the same independently held bootstrap authority via stdin; only
+then retire root. No JWT reader manifest is accepted by the native phase.
+Certificate issuer provenance, rotation, namespace and default lifecycle wiring
+remain deployment admission requirements.
 
 The HCL and policy are review candidates, not an installed service.
 Remaining: independently qualify certificate provenance, role enrollment and
 renewal/revocation, wire both fresh installers, exercise database invariants,
 root retirement and restart in the real isolated runtime, and remove the
 custom JWT fresh path. Do not activate this candidate or promote before admission.
+
+Candidate invocation uses the existing operator job, not the application web UI:
+
+- `bootstrap-secret-store --apply --cluster-id UUID --installer-stdin --enroll-native-proxy`
+- Start the dedicated qualified private native Proxy with only its certificate/key custody.
+- `bootstrap-secret-store --apply --cluster-id UUID --installer-stdin --native-proxy`
+
+Do not activate in a shared namespace; never put bootstrap authority in ENV or
+pass it to Proxy. These are source-level phases, not a completed deployment.

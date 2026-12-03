@@ -28,6 +28,8 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.native_re
     REGISTRATION_ROLE as REGISTRATION_PROXY_ROLE,
     TOKEN_MAX_TTL,
     TOKEN_TTL,
+    registration_leaf,
+    same_registration_leaf,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
@@ -232,6 +234,38 @@ def verify_registered_internal(cluster_id: str) -> int:
     return row.integration_instance_id
 
 
+def _native_registration_role_payload(certificate: str) -> dict[str, Any]:
+    return {
+        'certificate': certificate, 'token_policies': [REGISTRATION_POLICY],
+        'token_no_default_policy': True, 'token_type': 'service', 'token_ttl': TOKEN_TTL,
+        'token_max_ttl': TOKEN_MAX_TTL, 'token_explicit_max_ttl': TOKEN_MAX_TTL,
+        'token_period': 0, 'token_num_uses': 0,
+    }
+
+
+def enroll_native_registration_proxy(cluster_id: str, token: str) -> None:
+    """Fresh, create-only exact public-leaf enrollment; no signer is generated."""
+    certificate = registration_leaf()
+    transport = _transport(cluster_id)
+    authority = _data(transport, token, '/v1/auth/token/lookup-self')
+    if authority is None or authority.get('policies') != ['root'] or _registered(cluster_id) is not None:
+        raise _deny()
+    auth = _read_metadata(transport, token, '/v1/sys/auth')
+    policy_path = '/v1/sys/policies/acl/' + REGISTRATION_POLICY
+    if (REGISTRATION_AUTH_MOUNT + '/' in auth or REGISTRATION_JWT_MOUNT + '/' in auth
+            or _data(transport, token, policy_path) is not None):
+        raise _deny()
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    _write(transport, token, policy_path, {'policy': _policy(_LOOKUP, ('auth/token/renew-self', ('update',)))})
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    _write(transport, token, '/v1/sys/auth/' + REGISTRATION_AUTH_MOUNT, {'type': 'cert'})
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    _write(transport, token, f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs/{REGISTRATION_PROXY_ROLE}',
+           _native_registration_role_payload(certificate))
+    _require_native_registration_role(transport, token)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
 def _require_native_registration_role(transport: KV2HTTPTransport, token: str) -> None:
     """Compare pre-enrolled native objects; never create or widen issuer authority."""
     auth = _read_metadata(transport, token, '/v1/sys/auth')
@@ -243,7 +277,11 @@ def _require_native_registration_role(transport: KV2HTTPTransport, token: str) -
     if policy is None or not _policy_matches(policy, expected):
         raise _deny()
     role = _data(transport, token, f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs/{REGISTRATION_PROXY_ROLE}')
-    if role is None or not _role_matches_native_registration(role):
+    if (role is None or not _role_matches_native_registration(role)
+            or not same_registration_leaf(role['certificate'], registration_leaf())):
+        raise _deny()
+    code, body = transport._request(f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs', method='LIST', token=token)
+    if code != 200 or body.get('data', {}).get('keys') != [REGISTRATION_PROXY_ROLE]:
         raise _deny()
 
 
