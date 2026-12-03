@@ -279,7 +279,7 @@ credentials through the current product installer.
 - If the PostgreSQL data volume contains `PG_VERSION` but either ignored local secret file is missing, the initializer **ABORTS**. It never generates a new owner/migrator password against existing PGDATA. Restore the original matching secrets or use a separately reviewed, data-preserving credential recovery procedure.
 - If the volume is partially initialized and nonempty without `PG_VERSION`, it **ABORTS** for manual review.
 - If one local credential file exists but its counterpart does not, or the runtime `DATABASE_URL` differs from the recorded `KAORI_RUNTIME_PASSWORD`, it **ABORTS** rather than rotating.
-- Legacy local `.env` reconciliation is permitted **only when the PostgreSQL volume is provably empty**. The original file is archived under ignored `secrets/devcontainer/` before changing `DATABASE_URL`. If that backup already exists, operator review is required, not overwrite.
+- A fresh target accepts an absent database URL or the canonical placeholder only. An existing configured URL without matching local credentials is rejected before writing credential files; no legacy ENV backup, import or URL reconciliation is performed.
 - Reopen with existing database and matching credentials preserves database, roles, application administrator, encryption keys and runtime URL.
 - A pre-existing two-role database with owner `kaori` must follow the separate #1405 data-preserving cutover runbook. Never run `docker compose down --volumes` or drop the PostgreSQL volume to make initialization pass.
 - For later schema upgrades, use the explicit host command:

@@ -85,10 +85,11 @@ application configuration and uses only `kaori_runtime`
 `DATABASE_URL`. Privileged PostgreSQL credentials are created under
 ignored `secrets/devcontainer/postgres-bootstrap.env` and
 `postgres-migrate.env`, with safe `.example` files under
-`.devcontainer/examples/`. The initializer backs up an older **local**
-`.env` before reconciling its URL **only when the real PostgreSQL
-volume is empty**. It refuses a populated database without matching
-secrets, without rotating credentials or removing data.
+`.devcontainer/examples/`. The initializer accepts a new configuration with no
+configured database URL (or the canonical placeholder). Existing configured
+URLs require matching credential files; there is no legacy backup, import
+or URL reconciliation. It refuses populated data without matching secrets,
+without rotating credentials or removing data.
 
 These repo-local secrets are convenient for **trusted development** but
 visible to anyone/process with access to the bind-mounted source.

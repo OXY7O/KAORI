@@ -33,7 +33,6 @@ def _sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             'SECRET_DIR': secret_dir,
             'ADMIN_ENV': secret_dir / 'postgres-bootstrap.env',
             'MIGRATOR_ENV': secret_dir / 'postgres-migrate.env',
-            'BACKUP_ENV': secret_dir / 'application-env-before-three-role.bak',
             'HOST_OVERRIDES': secret_dir / 'compose.host-overrides.yml',
             'RUNTIME_OVERRIDES': secret_dir / 'compose.runtime-overrides.yml',
             'CANONICAL_OPENBAO': ROOT / '.devcontainer/compose.openbao.yml',
@@ -119,29 +118,35 @@ def test_ignored_compose_host_overlay_cannot_be_a_symlink(
     assert real_file.read_text(encoding='utf-8') == 'do not replace'
 
 
-def test_old_local_db_url_with_empty_pg_volume_is_backed_up_before_reconciliation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize('role', ['kaori', 'postgres', 'kaori_runtime'])
+def test_configured_url_without_matching_credentials_is_not_reconciled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str,
 ) -> None:
     main, s = _sandbox(tmp_path, monkeypatch)
-    old = (
+    original = (
         'APP_ENV=development\n'
-        'DATABASE_URL=postgresql://kaori:old-owner-secret@db:5432/kaori\n'
+        f'DATABASE_URL=postgresql://{role}:synthetic-existing@db:5432/kaori\n'
         'ADMIN_EMAIL=custom@example.invalid\n'
-        'SECRET_KEY=preserve-me\n'
     )
-    s['APP_ENV'].write_text(old)
-    main()
-    assert s['BACKUP_ENV'].read_text() == old
-    updated = s['APP_ENV'].read_text()
-    assert 'ADMIN_EMAIL=custom@example.invalid' in updated
-    assert 'SECRET_KEY=preserve-me' in updated
-    assert 'DATABASE_URL=postgresql://kaori_runtime:' in updated
-    assert 'old-owner-secret' not in updated
+    s['APP_ENV'].write_text(original)
+    with pytest.raises(SystemExit, match='no matching local credential files'):
+        main()
+    assert s['APP_ENV'].read_text() == original
+    assert not s['SECRET_DIR'].exists()
+
+
+def test_existing_configured_legacy_bootstrap_user_is_rejected(tmp_path, monkeypatch):
+    main, s = _sandbox(tmp_path, monkeypatch)
+    original = 'APP_ENV=development\nPOSTGRES_USER=kaori\n'
+    s['APP_ENV'].write_text(original)
+    with pytest.raises(SystemExit, match='unexpected local PostgreSQL bootstrap username'):
+        main()
+    assert s['APP_ENV'].read_text() == original
+    assert not s['SECRET_DIR'].exists()
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX permissions require a POSIX test filesystem')
-def test_existing_local_env_is_restricted_before_secret_bearing_rewrite(
+def test_existing_local_env_is_restricted_before_rejecting_unmatched_credentials(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -155,11 +160,12 @@ def test_existing_local_env_is_restricted_before_secret_bearing_rewrite(
     config.write_text(old, encoding='utf-8')
     config.chmod(0o644)
 
-    main()
+    with pytest.raises(SystemExit, match='no matching local credential files'):
+        main()
 
     assert stat.S_IMODE(config.stat().st_mode) == 0o600
-    assert s['BACKUP_ENV'].read_text(encoding='utf-8') == old
-    assert 'SECRET_KEY=preserve-me' in config.read_text(encoding='utf-8')
+    assert config.read_text(encoding='utf-8') == old
+    assert not s['SECRET_DIR'].exists()
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX permissions require a POSIX test filesystem')
@@ -282,7 +288,7 @@ def test_untrusted_external_database_url_cannot_be_overwritten(
 ) -> None:
     main, s = _sandbox(tmp_path, monkeypatch)
     s['APP_ENV'].write_text('APP_ENV=development\nDATABASE_URL=postgresql://owner:secret@external.example:5432/prod\n')
-    with pytest.raises(SystemExit, match='outside the approved local'):
+    with pytest.raises(SystemExit, match='no matching local credential files'):
         main()
     assert not s['ADMIN_ENV'].exists()
 
@@ -350,3 +356,10 @@ def test_retired_docker_secret_volume_migration_is_not_shipped() -> None:
     initializer = (ROOT / '.devcontainer' / 'devcontainer.json').read_text()
     assert 'recover-legacy-postgres-secrets' not in initializer
     assert 'KAORI_DEV_LEGACY_RECOVERY' not in initializer
+
+
+def test_no_legacy_env_backup_or_url_reconciliation_helper() -> None:
+    source = PREPARE.read_text()
+    assert 'application-env-before-three-role.bak' not in source
+    assert 'BACKUP_ENV' not in source
+    assert 'def valid_local_url(' not in source
