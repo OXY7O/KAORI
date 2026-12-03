@@ -419,7 +419,10 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
                 'Archive and Report targets must be independent.': 'Report and Archive storage require separate buckets.',
                 'Storage targets must be independent.': 'Report and Archive storage require separate buckets.',
                 'Committed storage targets must be independent.': 'Report and Archive storage require separate buckets.',
-                'Independent storage outbound authority is unavailable.': 'Deployment outbound storage policy is unavailable.',
+                'Independent storage outbound authority is unavailable.': (
+                    'Deployment outbound storage policy is unavailable. Ask the deployment administrator to mount '
+                    'the approved origins policy at /run/kaori/storage-egress.'
+                ),
                 'Storage outbound authority is unqualified.': 'Deployment outbound storage policy is invalid.',
                 'Storage endpoint is outside approved outbound origins.': 'The endpoint is not an approved outbound origin.',
                 'Storage outbound trust material differs.': 'The approved TLS trust material does not match.',
