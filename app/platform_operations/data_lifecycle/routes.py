@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 from flask import (
     Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file, session, url_for,
@@ -19,6 +20,7 @@ from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.job import JobExecution
+from app.models.storage_runtime import StorageLocalProfile
 from app.models.user import User
 from app.platform_operations.data_lifecycle.storage_candidate import (
     candidate_presentation,
@@ -98,6 +100,9 @@ def index() -> ResponseReturnValue:
             context['candidate_editable'] = (login_fresh() or development_report_storage()) and not current_user.is_external
             context['candidate_explicit_tls'] = development_report_storage()
             if context['candidate_explicit_tls']:
+                local_profile = db.session.get(StorageLocalProfile, 'archive')
+                context['archive_managed_local_root'] = (local_profile.root_dir if local_profile else
+                                                         str(Path(current_app.instance_path) / 'artifact-storage' / 'archive'))
                 selection = runtime_status_selection('archive')
                 context['archive_apply_epoch'] = selection.epoch if selection and selection.source != 'fenced' else None
                 context['archive_apply_pending'] = db.session.query(JobExecution.id).filter(
