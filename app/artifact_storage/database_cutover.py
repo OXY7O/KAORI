@@ -220,6 +220,13 @@ def _development_report_target_admission(domain: str) -> bool:
     return domain == 'report' and development_report_storage()
 
 
+def _development_archive_target_admission(domain: str) -> bool:
+    from app.artifact_storage.runtime_lock import development_report_storage
+
+    # Same PostgreSQL DEV runtime boundary; Archive does not inherit Report trust.
+    return domain == 'archive' and development_report_storage()
+
+
 def legacy_report_destination() -> dict[str, Any]:
     """Exact existing destination metadata, never credentials or selection."""
     config = current_app.config
@@ -305,10 +312,13 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
 def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
     stored = row.approved_ca_bundle
     if _has_committed_runtime_authority(domain) or (
-        _development_report_target_admission(domain) and row.approved_target_digest is not None
+        (_development_report_target_admission(domain) or _development_archive_target_admission(domain))
+        and row.approved_target_digest is not None
     ):
-        # DEV Report uses explicit committed SDK trust, never the ambient path.
-        if os.getenv('AWS_CA_BUNDLE') and not _development_report_target_admission(domain):
+        # DEV candidates use explicit custodied SDK trust, never the ambient path.
+        if os.getenv('AWS_CA_BUNDLE') and not (
+            _development_report_target_admission(domain) or _development_archive_target_admission(domain)
+        ):
             raise ValueError('Unexpected ambient AWS trust configuration.')
         if row.approved_target_digest is None:
             raise ValueError('Committed runtime requires independently admitted candidate trust.')
@@ -453,6 +463,11 @@ def stage_candidate_target(
     if _legacy_destination_declared(domain):
         if _development_report_target_admission(domain):
             material = _development_report_target_trust(row)
+        elif _development_archive_target_admission(domain) and trust_mode is not None:
+            # Preserve exact legacy Archive target; only independent origin authority
+            # can admit its CA. Never borrow the Report or ambient SDK CA path.
+            _require_legacy_destination(domain, row)
+            material = require_new_target_trust(row.endpoint_url)
         else:
             _require_legacy_destination(domain, row)
             material = _read_legacy_ca(domain)
@@ -638,7 +653,9 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
         raise ValueError('Historical read-only generation cannot grant writer authority.')
     if domain not in _MODELS or not _REVISION.fullmatch(row.revision):
         raise ValueError('Unqualified storage generation.')
-    if os.getenv('AWS_CA_BUNDLE') and not _development_report_target_admission(domain):
+    if os.getenv('AWS_CA_BUNDLE') and not (
+            _development_report_target_admission(domain) or _development_archive_target_admission(domain)
+        ):
         raise ValueError('Unexpected ambient AWS trust configuration.')
     profile = {
         'endpoint_url': row.endpoint_url, 'bucket': row.bucket, 'region': row.region,
