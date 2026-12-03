@@ -107,3 +107,14 @@ def test_native_admission_and_recovery_volume_hygiene() -> None:
     assert 'complete resume first' in web
     assert 'com.docker.compose.volume=kaori_instance_data' in installer
     assert 'docker_local volume inspect "${project}_kaori_instance_data"' in lifecycle
+
+
+def test_fresh_compose_has_no_legacy_overlay_fallback() -> None:
+    wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
+    installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    assert wrapper.index('legacy ENV Compose target retired') < wrapper.index('mkdir -p -m 0700')
+    assert wrapper.index('legacy ENV Compose target retired') < wrapper.index('docker_local compose')
+    assert 'native_overlay=' not in wrapper
+    assert '-f "$root/.devcontainer/compose.fresh-native.yml"' in wrapper
+    assert 'init_options=' not in installer
+    assert '-e KAORI_DEV_DOCKER_INIT=1 -e KAORI_DEV_FRESH_NATIVE=1' in installer

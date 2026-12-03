@@ -7,6 +7,10 @@ shift
 [[ -d "$state" && ! -L "$state" && -f "$state/checkout" && -f "$state/web-port" ]] ||
   abort 'fresh target state not found'
 [[ "$(cat "$state/checkout")" = "$root" ]] || abort 'target belongs to another checkout'
+[[ -f "$state/install-mode" && ! -L "$state/install-mode" ]] || abort 'native target mode missing'
+mode=$(cat "$state/install-mode")
+[[ "$mode" = native || "$mode" = native-recovery ]] ||
+  abort 'legacy ENV Compose target retired; native target required'
 # The runtime asset cache belongs only to this target, outside the checkout.
 # Refuse symlinks; Docker must not silently create root-owned bind sources.
 for directory in "$state/frontend" "$state/frontend/vendor" "$state/frontend/fonts"; do
@@ -50,11 +54,6 @@ elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
   done
 fi
 
-native_overlay=()
-mode=$(cat "$state/install-mode")
-if [[ "$mode" = native || "$mode" = native-recovery ]]; then
-  native_overlay=(-f "$root/.devcontainer/compose.fresh-native.yml")
-fi
 KAORI_FRESH_NATIVE_DIR="$state/startup" \
 KAORI_FRESH_PROJECT="$project" \
 KAORI_FRESH_WEB_PORT="$port" \
@@ -73,4 +72,5 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/secrets/devcontainer/compose.host-overrides.yml" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
-  "${native_overlay[@]}" "${profile[@]}" "$@"
+  -f "$root/.devcontainer/compose.fresh-native.yml" \
+  "${profile[@]}" "$@"
