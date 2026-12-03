@@ -4,8 +4,16 @@ import os
 from urllib.parse import urlsplit
 
 
-def validate_secret_endpoint(value: str, *, allowed_origins_env: str, provider_label: str) -> str:
+def validate_secret_endpoint(
+    value: str, *, allowed_origins_env: str, provider_label: str, committed_provider: str | None = None,
+) -> str:
     """Fail closed on HTTP, user-info, redirects and unapproved origins."""
+    if committed_provider is not None:
+        from app.integrations.origin_approval import canonical_external_origin, require_origin_revision
+
+        origin = canonical_external_origin(str(value or '').strip())
+        require_origin_revision(committed_provider, origin)
+        return origin
     value = str(value or '').strip()
     try:
         url = urlsplit(value)

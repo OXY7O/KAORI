@@ -30,7 +30,7 @@ class _Response:
 def provider_env(monkeypatch):
     monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
     monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.invalid:8200')
-    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'https://openbao:8200,https://bao.example.invalid:8200')
+    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'https://openbao:8200,https://secret-store:8200,https://bao.example.invalid:8200')
     monkeypatch.setenv('INTEGRATION_VAULT_CA_BUNDLE', '/trust/vault.pem')
     monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/trust/openbao.pem')
 
@@ -65,7 +65,7 @@ def test_provider_transport_cannot_borrow_other_allowlist(provider_env, client_t
 @pytest.mark.parametrize(
     ('client_type', 'endpoint', 'ca'),
     [
-        (VaultClient, 'https://vault.example.invalid:8200', '/trust/vault.pem'),
+        (VaultClient, 'https://vault.example.invalid:8200', True),
         (OpenBaoClient, 'https://openbao:8200', '/trust/openbao.pem'),
         (OpenBaoClient, 'https://bao.example.invalid:8200', '/trust/openbao.pem'),
     ],
@@ -125,11 +125,11 @@ def test_openbao_missing_own_allowlist_fails_closed(provider_env, monkeypatch):
     [(501, False, True, 'uninitialized'), (503, True, True, 'sealed'), (200, True, False, 'active')],
 )
 def test_openbao_operator_status_needs_no_approle(provider_env, monkeypatch, code, initialized, sealed, state):
-    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', 'https://openbao:8200')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', 'https://secret-store:8200')
 
     def request(session, method, url, **kwargs):
         assert method == 'GET'
-        assert url == 'https://openbao:8200/v1/sys/health'
+        assert url == 'https://secret-store:8200/v1/sys/health'
         assert kwargs['headers'] == {'Accept': 'application/json'}
         assert kwargs['verify'] == '/trust/openbao.pem'
         return _Response(code, {'initialized': initialized, 'sealed': sealed, 'unexpected': 'never-print'})
@@ -155,7 +155,7 @@ def test_secret_store_status_denies_external_vault_endpoint(provider_env, monkey
     app.cli.add_command(secret_store_status)
     result = app.test_cli_runner().invoke(args=['secret-store-status'])
     assert result.exit_code != 0
-    assert 'status unavailable' in result.output
+    assert 'approved private service origin' in result.output
     assert 'vault.example.invalid' not in result.output
 
 
@@ -173,3 +173,31 @@ def test_secret_store_status_requires_admitted_provider(provider_env, monkeypatc
     result = app.test_cli_runner().invoke(args=['secret-store-status'])
     assert result.exit_code != 0
     assert 'provider is missing or unsupported' in result.output
+
+
+def test_vault_invalid_committed_ca_denies_before_request(provider_env, monkeypatch):
+    def denied(*args, **kwargs):
+        pytest.fail('Invalid CA reached the HTTP transport.')
+
+    monkeypatch.setattr(requests.Session, 'request', denied)
+    with pytest.raises(SecretProviderError, match='public CA'):
+        VaultClient(
+            endpoint='https://vault.example.invalid:8200', role_id='fixture-role',
+            secret_id='fixture-secret', tls_ca_pem='invalid',
+        )
+
+
+def test_external_openbao_client_does_not_inherit_bundled_ca(provider_env, monkeypatch):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.client import ExternalOpenBaoClient
+
+    observed = []
+
+    def request(session, method, url, **kwargs):
+        observed.append(kwargs['verify'])
+        assert session.trust_env is False and kwargs['allow_redirects'] is False
+        return _Response(200, {'initialized': True, 'sealed': False, 'version': '2.7.3'})
+
+    monkeypatch.setattr(requests.Session, 'request', request)
+    client = _client(ExternalOpenBaoClient, 'https://bao.example.invalid:8200')
+    assert client.health()['status'] == 'active'
+    assert observed == [True]

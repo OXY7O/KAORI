@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import re
 import ssl
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 MAX_PUBLIC_CA_BYTES = 1024 * 1024
 _CA_CERTIFICATES = re.compile(
@@ -22,3 +26,18 @@ def validate_public_ca(content: bytes, *, label: str = 'Public CA bundle') -> No
             raise ValueError('No trusted CA certificates.')
     except (OSError, UnicodeError, ValueError) as exc:
         raise ValueError(f'{label} is unqualified.') from exc
+
+
+@contextmanager
+def scoped_public_ca(pem: str | None) -> Iterator[bool | str]:
+    """Materialize only qualified per-instance public CA bytes for one operation."""
+    if pem is None:
+        yield True
+        return
+    raw = pem.encode('ascii')
+    validate_public_ca(raw)
+    with TemporaryDirectory(prefix='kaori-provider-ca-') as directory:
+        path = Path(directory) / 'ca.pem'
+        path.write_bytes(raw)
+        yield str(path)
+

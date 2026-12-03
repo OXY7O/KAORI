@@ -14,7 +14,6 @@ from botocore.credentials import Credentials
 from requests import Response
 
 from app.integrations.storage.object_storage.providers.minio.contracts import MinioQuotaEvidence, MinioUsageEvidence
-from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
 
 RequestGet = Callable[..., Response]
 QuotaApiVersions = Callable[[], tuple[str, str]]
@@ -81,7 +80,7 @@ def _signed_admin_get(
     secret_key: str,
     region: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[Response | None, str | None]:
     prepared = requests.Request('GET', url, params=params).prepare()
     if not prepared.url:
@@ -94,7 +93,7 @@ def _signed_admin_get(
             prepared.url,
             headers=headers,
             timeout=max(int(timeout), 1),
-            verify=minio_tls_verify(prepared.url, verify_ssl),
+            verify=verify_ssl,
             allow_redirects=False,
         )
     except requests.exceptions.SSLError:
@@ -154,7 +153,7 @@ def collect_bucket_quota(
     region: str,
     bucket_name: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> MinioQuotaEvidence:
     checked_at = datetime.now(UTC)
     parsed = urlsplit(endpoint)
@@ -230,7 +229,7 @@ def signed_admin_get(
     secret_key: str,
     region: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[Response | None, str | None]:
     return _signed_admin_get(
         request_get=request_get,

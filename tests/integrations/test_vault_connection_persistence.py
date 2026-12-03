@@ -148,6 +148,7 @@ def test_vault_existing_connection_update_does_not_insert_another_identity(
     instance.kv2_mounts = []
     instance.pki_mounts = []
     instance.pki_stored_certs_enabled = False
+    instance.tls_ca_pem = None
 
     updated = service.save_connection(values, existing=instance)
 

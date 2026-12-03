@@ -65,7 +65,7 @@ def collect_local_inventory(scope: LocalOpenBaoInventoryScope, *, token: str) ->
     if (
         not isinstance(token, str) or not 1 <= len(token) <= 4096 or not token.isascii()
         or any(not 33 <= ord(char) <= 126 for char in token)
-        or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip()
+        or (scope.ownership == 'internal' and not os.getenv(OpenBaoClient.ca_bundle_env, '').strip())
     ):
         raise SecretProviderError('Scoped token and explicit OpenBao CA required.')
     if resolve_local_inventory_scope(scope.instance_id, scope.mount) != scope:
@@ -73,7 +73,9 @@ def collect_local_inventory(scope: LocalOpenBaoInventoryScope, *, token: str) ->
     db.session.rollback()
     transport = KV2HTTPTransport(
         endpoint=scope.endpoint, provider_label=OpenBaoClient.provider_label,
-        allowed_origins_env=OpenBaoClient.allowed_origins_env, ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        allowed_origins_env=OpenBaoClient.allowed_origins_env,
+        ca_bundle_env=OpenBaoClient.ca_bundle_env if scope.ownership == 'internal' else None,
+        tls_ca_pem=scope.tls_ca_pem,
     )
     if transport.endpoint != scope.endpoint:
         raise SecretProviderError('Canonical OpenBao endpoint required.')

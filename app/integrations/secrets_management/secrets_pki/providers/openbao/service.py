@@ -20,6 +20,7 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_transport imp
     validate_secret_endpoint,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
+    ExternalOpenBaoClient,
     OpenBaoClient,
     _verify_inspection_authority,
 )
@@ -80,12 +81,17 @@ class OpenBaoConnectionInput:
     auth_mount: str
     role_id: str
     secret_id: str
+    tls_ca_pem: str | None = None
 
 
 def _require_connection(values: OpenBaoConnectionInput) -> None:
     enabled = internal_provider_enabled() if values.ownership == 'internal' else local_provider_enabled()
-    if not enabled or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
-        raise SecretProviderError('Qualified OpenBao environment and explicit CA trust are required.')
+    if not enabled:
+        raise SecretProviderError('Qualified OpenBao environment is required.')
+    if values.ownership == 'internal' and (
+        values.tls_ca_pem is not None or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip()
+    ):
+        raise SecretProviderError('Internal OpenBao requires installer-owned explicit CA trust.')
     if values.ownership not in ('internal', 'external'):
         raise SecretProviderError('Explicit ownership is required.')
     if values.ownership == 'internal':
@@ -103,7 +109,8 @@ def _require_connection(values: OpenBaoConnectionInput) -> None:
         raise SecretProviderError('Internal registration workload identity is required.')
     if (
         validate_secret_endpoint(
-            values.endpoint, allowed_origins_env=OpenBaoClient.allowed_origins_env, provider_label='OpenBao'
+            values.endpoint, allowed_origins_env=OpenBaoClient.allowed_origins_env, provider_label='OpenBao',
+            committed_provider='openbao' if values.ownership == 'external' else None,
         ) != values.endpoint
         or str(UUID(values.cluster_id)) != values.cluster_id
         or validate_auth_mount(values.auth_mount) != values.auth_mount
@@ -116,19 +123,27 @@ def _require_connection(values: OpenBaoConnectionInput) -> None:
 
 def verify_health(row: OpenBaoInstance) -> None:
     enabled = internal_provider_enabled() if row.ownership == 'internal' else local_provider_enabled()
-    if not enabled or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip():
-        raise SecretProviderError('Qualified OpenBao environment and explicit CA trust are required.')
+    if not enabled or row.ownership not in ('internal', 'external'):
+        raise SecretProviderError('Qualified OpenBao environment is required.')
+    if row.ownership == 'internal' and (
+        row.tls_ca_pem is not None or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip()
+    ):
+        raise SecretProviderError('Internal OpenBao requires installer-owned explicit CA trust.')
     if row.ownership == 'internal' and (
         os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER') != 'openbao'
         or os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT') != _INTERNAL
         or row.endpoint != _INTERNAL
     ):
         raise SecretProviderError('Internal deployment configuration changed.')
+    if row.ownership == 'external' and row.endpoint == _INTERNAL:
+        raise SecretProviderError('The bundled endpoint cannot be registered as external.')
     transport = KV2HTTPTransport(
         endpoint=row.endpoint,
         provider_label=OpenBaoClient.provider_label,
         allowed_origins_env=OpenBaoClient.allowed_origins_env,
-        ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        ca_bundle_env=OpenBaoClient.ca_bundle_env if row.ownership == 'internal' else None,
+        committed_provider='openbao' if row.ownership == 'external' else None,
+        tls_ca_pem=row.tls_ca_pem,
     )
     if transport.endpoint != row.endpoint:
         raise SecretProviderError('OpenBao endpoint is not canonical.')
@@ -152,9 +167,10 @@ def authenticate_connection(values: OpenBaoConnectionInput) -> tuple[KV2HTTPTran
         return transport, acquire_registration_token(
             transport, cluster_id=values.cluster_id, signing_key=values.secret_id,
         )
-    client = OpenBaoClient(
+    client_type = OpenBaoClient if values.ownership == 'internal' else ExternalOpenBaoClient
+    client = client_type(
         endpoint=values.endpoint, auth_mount=values.auth_mount,
-        role_id=values.role_id, secret_id=values.secret_id,
+        role_id=values.role_id, secret_id=values.secret_id, tls_ca_pem=values.tls_ca_pem,
     )
     _require_current_cluster(client, cluster_id=values.cluster_id)
     return client, client.login()
@@ -189,6 +205,8 @@ def verify_native_registration_values(values: OpenBaoConnectionInput) -> None:
         or values.auth_mount != REGISTRATION_AUTH_MOUNT
         or values.role_id != REGISTRATION_ROLE
         or values.secret_id != ''
+        or values.tls_ca_pem is not None
+        or not os.getenv(OpenBaoClient.ca_bundle_env, '').strip()
         or values.name != 'KAORI Internal Secret Store'
     ):
         raise SecretProviderError('Native Proxy registration identity is not qualified.')
@@ -232,6 +250,7 @@ def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
         # never a JWT assertion or a provider token. Legacy AppRole rows retain their SecretID.
         # Native Proxy uses the existing empty-string no-credential representation.
         row.secret_id = values.secret_id
+        row.tls_ca_pem = values.tls_ca_pem
         row.detected_version = '2.7.3'
         db.session.add(row)
         db.session.flush()
@@ -253,7 +272,8 @@ def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
 
 def connection_values(row: OpenBaoInstance) -> OpenBaoConnectionInput:
     return OpenBaoConnectionInput(
-        row.name, row.ownership, row.endpoint, row.cluster_id, row.auth_mount, row.role_id, row.secret_id
+        row.name, row.ownership, row.endpoint, row.cluster_id, row.auth_mount, row.role_id, row.secret_id,
+        row.tls_ca_pem,
     )
 
 

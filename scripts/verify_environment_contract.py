@@ -133,8 +133,21 @@ INSTALLER_SELECTION_KEYS = {
     'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
     'KAORI_INTERNAL_SECRET_STORE_PROVIDER',
 }
+SCOPED_PROVIDER_CA_KEYS = {
+    'INTEGRATION_OPENBAO_CA_BUNDLE',
+    'INTEGRATION_VAULT_CA_BUNDLE',
+}
+SCOPED_PROVIDER_ORIGIN_KEYS = {
+    'INTEGRATION_VAULT_ALLOWED_ORIGINS',
+    'INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+}
+RETIRED_PROVIDER_ORIGIN_KEYS = {'INTEGRATION_HARBOR_ALLOWED_ORIGINS'}
+SHARED_PROVIDER_TRUST_KEYS = (
+    SCOPED_PROVIDER_CA_KEYS | SCOPED_PROVIDER_ORIGIN_KEYS | RETIRED_PROVIDER_ORIGIN_KEYS
+    | {'INTEGRATION_HARBOR_CA_BUNDLE', 'INTEGRATION_MINIO_CA_BUNDLE'}
+)
 MODE_SPECIFIC_KEYS = (
-    INSTALLER_SELECTION_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STARTUP_KEYS | NATIVE_STORAGE_KEYS | ISOLATED_PROFILE_KEYS
+    SHARED_PROVIDER_TRUST_KEYS | INSTALLER_SELECTION_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STARTUP_KEYS | NATIVE_STORAGE_KEYS | ISOLATED_PROFILE_KEYS
     | LEGACY_STATIC_CREDENTIAL_KEYS | LEGACY_STORAGE_SELECTOR_KEYS
 )
 DEV_PRIVATE_KEYS = DEV_GENERATED_KEYS | LEGACY_STARTUP_KEYS
@@ -213,6 +226,8 @@ RETIRED_REPORT_DOMAIN_KEYS = {'REPORT_SCHEDULE_TIMEZONE', 'REPORT_PDF_CLASSIFICA
 RETIRED_REPORT_RETENTION_KEYS = {'REPORT_RETENTION_DAYS', 'REPORT_ARCHIVE_RETENTION_DAYS'}
 
 FORBIDDEN_ENV_TOKENS = {
+    'INTEGRATION_HARBOR_CA_BUNDLE',
+    'INTEGRATION_MINIO_CA_BUNDLE',
     'KAORI_LDAP_CA_BUNDLE',
     'CELERY_WORKER_CONCURRENCY',
     'DEV_ARCHIVE_LOCAL_STORAGE_DIR',
@@ -364,6 +379,8 @@ def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: 
         raise AssertionError('Mode-specific inputs in normal server templates: ' + ', '.join(leaked_production))
     if not DEV_PRIVATE_KEYS.issubset(persistent_sets[SECRETS_TEMPLATE]):
         raise AssertionError('Legacy server or installer credential authority is undocumented')
+    if SHARED_PROVIDER_TRUST_KEYS & documented_env_keys(RC_EXAMPLE_TEMPLATE):
+        raise AssertionError('Standalone example must not declare shared provider trust inputs')
     if LEGACY_STORAGE_SELECTOR_KEYS & documented_env_keys(RC_EXAMPLE_TEMPLATE):
         raise AssertionError('Standalone example must not declare legacy storage selectors')
     native_fresh = read('.devcontainer/compose.fresh-native.yml')
@@ -383,6 +400,9 @@ def verify_fresh_storage_env(path: Path) -> None:
     assignment = re.compile(r'''^[ \t]*(?:export[ \t]+)?['"]?([A-Z][A-Z0-9_]*)['"]?[ \t]*=''')
     keys = {match.group(1) for line in path.read_text(encoding='utf-8-sig').splitlines()
             if (match := assignment.match(line)) is not None}
+    forbidden_provider = sorted(SHARED_PROVIDER_TRUST_KEYS & keys)
+    if forbidden_provider:
+        raise AssertionError('Fresh application ENV contains retired provider trust inputs: ' + ', '.join(forbidden_provider))
     forbidden = sorted(retired & keys)
     if forbidden:
         raise AssertionError('Fresh application ENV contains retired storage inputs: ' + ', '.join(forbidden))
@@ -441,6 +461,8 @@ def verify() -> None:
 
     runtime_sources = runtime_python_sources()
     runtime_keys = accessed_env_keys(*runtime_sources)
+    if (RETIRED_PROVIDER_ORIGIN_KEYS | {'INTEGRATION_HARBOR_CA_BUNDLE', 'INTEGRATION_MINIO_CA_BUNDLE'}) & runtime_keys:
+        raise AssertionError('Retired provider trust ENV input remains in runtime.')
     retired_report_keys = (RETIRED_REPORT_DOMAIN_KEYS | RETIRED_REPORT_RETENTION_KEYS) & (
         runtime_keys | development_keys | persistent_union | rc_keys
     )

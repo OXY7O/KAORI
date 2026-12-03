@@ -58,7 +58,7 @@ def test_separate_openbao_transport_and_token_never_returned(local_context, monk
             return 'fixture-token'
 
     monkeypatch.setattr(service, '_require_connection', lambda values: None)
-    monkeypatch.setattr(service, 'OpenBaoClient', Client)
+    monkeypatch.setattr(service, 'ExternalOpenBaoClient', Client)
     monkeypatch.setattr(service, '_require_current_cluster', lambda client, **kw: calls.append('cluster'))
     monkeypatch.setattr(service, '_verify_inspection_authority', lambda client, token, **kw: calls.append('lookup'))
     assert service.verify_connection(_VALUES) is None
@@ -91,3 +91,35 @@ def test_openbao_runtime_uses_provider_qualified_history_identity(local_context)
     assert state.provider_key == 'openbao'
     assert state.instance_id == 'openbao:7'
     assert state.readiness != 'ready'
+
+
+def test_external_registration_does_not_require_bundled_ca(local_context, monkeypatch):
+    monkeypatch.delenv('INTEGRATION_OPENBAO_CA_BUNDLE', raising=False)
+    service._require_connection(_VALUES)
+
+
+def test_internal_registration_rejects_ui_ca(local_context):
+    values = replace(_VALUES, ownership='internal', endpoint='https://secret-store:8200', tls_ca_pem='public-ca')
+    with pytest.raises(ValueError, match='installer-owned'):
+        service._require_connection(values)
+
+
+def test_external_health_rejects_bundled_origin_even_when_allowlisted(local_context, monkeypatch):
+    endpoint = 'https://secret-store:8200'
+    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', endpoint)
+    row = OpenBaoInstance()
+    row.ownership = 'external'
+    row.endpoint = endpoint
+
+    def denied(*args, **kwargs):
+        pytest.fail('External ownership must not reach the bundled transport.')
+
+    monkeypatch.setattr(service, 'KV2HTTPTransport', denied)
+    with pytest.raises(ValueError, match='bundled endpoint'):
+        service.verify_health(row)
+
+
+def test_external_registration_rejects_internal_jwt_mount(local_context):
+    values = replace(_VALUES, auth_mount=service.REGISTRATION_JWT_MOUNT, role_id=service.REGISTRATION_JWT_ROLE)
+    with pytest.raises(ValueError, match='Internal registration workload identity'):
+        service._require_connection(values)

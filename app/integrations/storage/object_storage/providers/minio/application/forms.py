@@ -3,8 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from flask import request
 from flask_wtf import FlaskForm
-from wtforms import BooleanField, IntegerField, PasswordField, SelectField, StringField, TextAreaField
+from flask_wtf.file import FileField
+from werkzeug.datastructures import FileStorage
+from wtforms import BooleanField, IntegerField, PasswordField, RadioField, SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Length, NumberRange, Optional, ValidationError
 
 from app.integrations.storage.object_storage.providers.minio.application.contracts import MinioRegistrationInput
@@ -13,6 +16,9 @@ from app.integrations.storage.object_storage.providers.minio.compatibility impor
     evaluate_minio_release,
 )
 from app.kubernetes.cluster.constants import ENVIRONMENTS
+from app.security.public_ca import validate_public_ca
+
+_CA_LIMIT = 128 * 1024
 
 if TYPE_CHECKING:
     from app.models.minio import MinioInstance
@@ -22,6 +28,9 @@ class MinioInstanceForm(FlaskForm):
     def __init__(self, *args, existing_instance: MinioInstance | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.existing_instance = existing_instance
+        self._qualified_ca_pem: str | None = None
+        if existing_instance is not None and not self.is_submitted():
+            self.ca_trust_mode.data = 'custom' if existing_instance.tls_ca_pem else 'system'
         if existing_instance is not None:
             self.secret_key.render_kw = {
                 **(self.secret_key.render_kw or {}),
@@ -79,17 +88,25 @@ class MinioInstanceForm(FlaskForm):
         render_kw={'readonly': True},
     )
     enabled = BooleanField('Allow KAORI to Use This Connection', default=True)
+    ca_trust_mode = RadioField(
+        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system',
+    )
+    ca_file = FileField('Custom CA Certificate File')
 
     def validate_endpoint(self, field: StringField) -> None:
         endpoint = str(field.data or '').strip().rstrip('/')
         parsed = urlsplit(endpoint)
-        if parsed.scheme not in {'http', 'https'} or not parsed.hostname:
-            raise ValidationError('Endpoint must be a valid HTTP or HTTPS URL.')
+        if parsed.scheme != 'https' or not parsed.hostname:
+            raise ValidationError('Endpoint must be a valid HTTPS URL.')
         if parsed.username or parsed.password:
             raise ValidationError('Do not embed credentials in the MinIO endpoint URL.')
         if parsed.query or parsed.fragment:
             raise ValidationError('Endpoint must not include query parameters or a fragment.')
         field.data = endpoint
+
+    def validate_verify_ssl(self, field: BooleanField) -> None:
+        if not field.data:
+            raise ValidationError('MinIO TLS verification cannot be disabled for UI configuration.')
 
     def validate_secret_key(self, field: PasswordField) -> None:
         if self.existing_instance is None and not str(field.data or '').strip():
@@ -99,6 +116,39 @@ class MinioInstanceForm(FlaskForm):
         compatibility = evaluate_minio_release(str(field.data or '').strip(), product='minio')
         if compatibility.readiness != 'ready':
             raise ValidationError(compatibility.message)
+
+    def validate_ca_trust_mode(self, field: RadioField) -> None:
+        self._qualified_ca_pem = None
+        current = self.existing_instance
+        upload = self.ca_file.data
+        endpoint = str(self.endpoint.data or '').rstrip('/')
+        try:
+            if len(request.files.getlist('ca_file')) > 1 or field.data not in {'system', 'custom'}:
+                raise ValueError('Invalid CA selection.')
+            if upload:
+                if not isinstance(upload, FileStorage) or not upload.filename or field.data != 'custom':
+                    raise ValueError('Invalid CA upload.')
+                material = upload.stream.read(_CA_LIMIT + 1)
+                if len(material) > _CA_LIMIT:
+                    raise ValueError('CA exceeds form limit.')
+                validate_public_ca(material)
+                self._qualified_ca_pem = material.decode('ascii')
+            elif field.data == 'custom':
+                if current is None or current.endpoint != endpoint or not current.tls_ca_pem:
+                    raise ValueError('Upload the public CA for this exact endpoint.')
+                validate_public_ca(current.tls_ca_pem.encode('ascii'))
+                self._qualified_ca_pem = current.tls_ca_pem
+        except (OSError, UnicodeError, ValueError) as exc:
+            self._qualified_ca_pem = None
+            raise ValidationError(
+                'Choose System CA or upload valid public PEM CA certificates (up to 128 KiB).'
+            ) from exc
+        if (
+            current is not None
+            and (current.endpoint != endpoint or current.tls_ca_pem != self._qualified_ca_pem)
+            and not self.secret_key.data
+        ):
+            raise ValidationError('Re-enter the secret key when changing the endpoint or TLS trust.')
 
     def to_input(self, *, existing_instance: MinioInstance | None = None) -> MinioRegistrationInput:
         current = existing_instance or getattr(self, 'existing_instance', None)
@@ -117,4 +167,5 @@ class MinioInstanceForm(FlaskForm):
             verify_ssl=bool(self.verify_ssl.data),
             declared_release=str(self.declared_release.data or '').strip(),
             enabled=bool(self.enabled.data),
+            tls_ca_pem=self._qualified_ca_pem,
         )

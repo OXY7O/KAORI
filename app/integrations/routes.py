@@ -93,6 +93,7 @@ from app.integrations.orchestration.container_orchestrator.routes import (
 from app.integrations.orchestration.container_orchestrator.routes import (
     kubernetes_runtime_refresh_status as kubernetes_runtime_refresh_status,
 )
+from app.integrations.origin_approval import PROVIDERS, decide_origin
 from app.integrations.overview_workspace import build_integrations_overview
 from app.integrations.provider_matrix import provider_kinds
 from app.integrations.route_common import integrations_bp
@@ -108,7 +109,8 @@ from app.integrations.source_control.source_control.providers.github.public_auto
     verify_public_kubespray_source,
 )
 from app.integrations.taxonomy import get_domain_definition
-from app.models.integration import IntegrationInstance
+from app.models.integration import IntegrationInstance, IntegrationOriginApproval
+from app.common.pagination import paginate_query
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy
 from app.platform_operations.notifications.service import (
@@ -134,6 +136,34 @@ def overview() -> ResponseReturnValue:
     if is_runtime_partial:
         return render_template('integrations/partials/_runtime_overview.html', **context)
     return render_template('integrations/overview.html', **context)
+
+
+@integrations_bp.route('/origin-approvals', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('system.manage')
+def origin_approvals() -> ResponseReturnValue:
+    error = None
+    if request.method == 'POST':
+        try:
+            validate_csrf(request.form.get('csrf_token'))
+            action = request.form.get('action')
+            if action not in ('approve', 'revoke') or request.form.get('acknowledge') != 'yes':
+                raise ValueError('Explicit network admission acknowledgement is required.')
+            decide_origin(
+                str(request.form.get('provider') or ''), str(request.form.get('origin') or ''),
+                approved=action == 'approve', evidence_reference=str(request.form.get('evidence_reference') or ''),
+            )
+        except (ValueError, ValidationError, SQLAlchemyError):
+            error = 'Origin decision denied. Verify exact HTTPS origin, authority and evidence.'
+        else:
+            return redirect(url_for('integrations.origin_approvals'))
+    rows, pagination = paginate_query(
+        IntegrationOriginApproval.query.order_by(IntegrationOriginApproval.provider_key, IntegrationOriginApproval.origin),
+        page=request.args.get('page', 1, type=int) or 1, per_page=5,
+    )
+    return render_template(
+        'integrations/origin_approvals.html', rows=rows, pagination=pagination, providers=PROVIDERS, error=error,
+    )
 
 
 def _render_domain_page(domain_key: str) -> ResponseReturnValue:
