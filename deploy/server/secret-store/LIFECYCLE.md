@@ -57,16 +57,15 @@ For a stopped target at its recorded source:
     # Native status and unseal with retained original shares if sealed.
     bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-01
 
-No native init or fresh role/schema provisioning occurs. Fresh JWT registration authenticates anew with the enrolled encrypted identity; an expired prior token is not a reason to rotate or prompt. An invalid or changed identity blocks resume. For legacy AppRole targets only, after native unseal, an explicitly approved operator can replace the existing registration SecretID:
-
-    bash scripts/devcontainer/lifecycle.sh rotate-registration kaori-dev-fresh-01
-
-The hidden transient root input is used only for this exact native operation.
-The replacement is verified and committed under the same canonical ID before
-old SecretID retirement. Retirement not confirmed is reported separately;
-inspect native expiry/accessors and audit before further acceptance. Normal
-resume never uses a root token, and root recovery/retirement custody remains
-independent. Report consumer credential rotation is not part of this command.
+No native init or fresh role/schema provisioning occurs. Resume and foreground
+web require the exact canonical registration to verify through the private
+native OpenBao Proxy. Historical JWT/AppRole registration results and residual
+registration-workload receipts (including dangling symbolic links) block
+admission; do not delete or rewrite receipts to bypass the check. Foreground
+web retains its exclusive lifecycle lock. Normal resume never uses a root
+token. Native registration recovery and renewable identity qualification remain
+separate work under #5959 and #5968; report consumer credentials and external
+provider AppRole are outside this retirement scope.
 
 ## Upgrade and checkpoint
 
@@ -223,7 +222,11 @@ local instance archive, exact source/project/provider/cluster receipts, the
 four startup version references and validated loopback port. It does not copy
 arbitrary application ENV, raw startup envelopes, infrastructure role passwords,
 root tokens or Shamir shares. Retired application secret assignments are rejected.
-For fresh JWT registrations, the existing checkpoint compare job reads every pinned startup KV version via the independent operator-only JWT identity before capture; it requires no root or issuer token. Its protected signing envelope is excluded from the local archive and its exact native KV version is recovered only through the independent disaster-recovery procedure. Legacy AppRole comparison remains a separately selected diagnostic path, not a fallback. The local delivery versions alone are not proof of live native KV readback. Additional
+The native checkpoint compare job requires native Proxy registration and reads
+the exact pinned startup KV versions through the independently scoped checkpoint
+Proxy. Historical JWT/AppRole comparison is not a supported fallback. Local
+delivery versions alone are not proof of live native KV readback. Actual
+checkpoint and independent restore qualification remain required. Additional
 non-secret configuration, original Shamir custody, independent audit evidence,
 infrastructure roots and external artifacts must be preserved separately.
 No Redis/broker replay. The checkpoint contains sensitive data, is owner-only
@@ -232,9 +235,9 @@ checksum readback precedes atomic publication of latest-checkpoint.
 
 Capture alone is not proof of recoverability: native independent restore,
 credential re-delivery, database role reconciliation and upgrade remain blocked
-until qualified; legacy ENV restore explicitly rejects the new format. The
-engineering action is not yet an advertised `kaori backup` workflow. Never use
-a candidate checkout to change a previously pinned installed source.
+until qualified; historical ENV restore is retired. The `kaori backup` CLI
+delegates to the native checkpoint candidate. Never use a candidate checkout
+to change a previously pinned installed source.
 
 
 ### Native independent data restore candidate (#5640)
@@ -259,7 +262,7 @@ The source must stay stopped while the recovery target is active. This
 stage does not establish recoverability: original-share unseal, exact KV
 re-delivery, restricted database role reconciliation and registration
 verification must be implemented and locally qualified before activation.
-Do not use the legacy restore or the fresh installer to complete it.
+Do not use retired ENV restore or the fresh installer to complete it.
 CI and promotion remain HOLD.
 
 
@@ -363,7 +366,12 @@ replays a failed operation. A missing or ambiguous preparation receipt
 requires operator inspection. Normal resume refuses pending recovery or
 upgrade before provider interaction.
 
-## Explicit registration recovery (review candidate, #5690)
+## Historical registration recovery (pre-release candidate, #5690)
+
+The following records the historical SecretID recovery interface, not a
+supported fresh-native recovery procedure. Native certificate replacement
+and break-glass recovery require qualification under #5959 and #5968.
+Do not invoke the historical command against a fresh native Proxy registration.
 
 If the existing canonical registration SecretID expires, normal setup must
 not initialize or re-register the provider. For an isolated Development
@@ -383,8 +391,9 @@ preserve state and reconcile before retry. Root is prompted transiently in
 the operator job, never stored or used for unattended rotation. No automatic
 retry, active release promotion, optional S3 activation or re-initialization.
 
-Doctor separates registration authentication and core service readiness
+Doctor must separate registration authentication and core service readiness
 from credential lifetime. NOT_ADMITTED is not a successful lifetime gate.
-Independent collector/issuer activation, optional file delivery cutover
-and targeted lifetime UAT remain mandatory before final setup acceptance.
-Executable validation remains deferred to staging.
+The remaining direct workspace registration diagnostic must be reconciled
+with the private Proxy boundary before doctor can be qualified for fresh
+native installations. Exact-candidate executable validation and local UAT
+remain required before official admission, which remains HOLD.
