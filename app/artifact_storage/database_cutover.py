@@ -15,7 +15,7 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
-from app.artifact_storage.target_admission import require_new_target_trust
+from app.artifact_storage.target_admission import StorageOutboundPolicyAbsent, require_new_target_trust
 from app.artifact_storage.transport_policy import https_origin
 from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
@@ -411,6 +411,55 @@ def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
     return previous.approved_ca_bundle
 
 
+def _prior_verified_origin_trust(domain: str, row: Any) -> bytes | None:
+    """Reuse a qualified HTTPS path-style origin, not another domain's destination.
+
+    A different bucket at the same verified path-style origin introduces no
+    additional network origin. Do not load credentials or use ENV. Virtual
+    hosting, retained readers, unverified rows and conflicting trust do not
+    grant this authority. Each new target still requires its own verification.
+    """
+    if row.force_path_style is not True:
+        raise NoPriorStorageTarget('No verified path-style origin is available.')
+    endpoint = row.endpoint_url.rstrip('/')
+    origin = https_origin(row.endpoint_url, endpoint=True)
+    materials: list[bytes | None] = []
+    for previous_domain, model in _MODELS.items():
+        statement = select(model).where(
+            model.endpoint_url.in_((endpoint, endpoint + '/')),
+            model.force_path_style.is_(True),
+            model.approved_target_digest.is_not(None),
+            model.verified_target_digest == model.approved_target_digest,
+        )
+        if previous_domain == 'report':
+            statement = statement.where(ReportStorageCandidate.retained_read_only.is_(False))
+        if previous_domain == domain:
+            statement = statement.where(model.id < row.id)
+        previous = db.session.scalars(statement.order_by(model.id.desc()).limit(1)).first()
+        if previous is None:
+            continue
+        if https_origin(previous.endpoint_url, endpoint=True) != origin:
+            raise ValueError('Storage endpoint differs from the verified origin.')
+        custodied_generation_digest(previous_domain, previous)
+        materials.append(previous.approved_ca_bundle)
+    if not materials:
+        raise NoPriorStorageTarget('No verified storage origin is available.')
+    if any(material != materials[0] for material in materials[1:]):
+        raise ValueError('Verified storage origin has conflicting TLS trust.')
+    return materials[0]
+
+
+def _new_configuration_target_trust(domain: str, row: Any) -> bytes | None:
+    """Prefer independent policy; reuse existing origin only when no policy mount exists."""
+    try:
+        return require_new_target_trust(row.endpoint_url)
+    except StorageOutboundPolicyAbsent as exc:
+        try:
+            return _prior_verified_origin_trust(domain, row)
+        except NoPriorStorageTarget:
+            raise exc from None
+
+
 def _require_expected_tls_trust(material: bytes | None, mode: str | None) -> None:
     """An operator's expectation cannot grant trust or relax endpoint admission."""
     if mode is None:
@@ -473,13 +522,13 @@ def stage_candidate_target(
 
     reused_prior = False
     if storage_configuration_available() and trust_mode is not None:
-        # Explicit UI configuration uses independent origin admission in every
-        # deployment. Never borrow the old domain's ENV destination or CA.
+        # Explicit UI configuration uses an independently admitted origin or
+        # existing verified path-style origin proof. Never borrow ENV or peer credentials.
         try:
             material = _prior_custodied_target(domain, row)
             reused_prior = True
         except NoPriorStorageTarget:
-            material = require_new_target_trust(row.endpoint_url)
+            material = _new_configuration_target_trust(domain, row)
     elif _legacy_destination_declared(domain):
         if _development_report_target_admission(domain):
             material = _development_report_target_trust(row)

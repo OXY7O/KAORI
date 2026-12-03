@@ -652,3 +652,17 @@ containers after changing mounts; validate actual read-only ownership and policy
 On precommit HTMX rejection, retain the draft destination, addressing style and TLS controls
 in the modal; clear credential inputs using the existing Report credential-form behavior.
 Verify & Save still commits only after the canonical worker successfully verifies the target.
+
+### Reuse of verified storage origin (#5820)
+
+For normal UI configuration, an existing verified path-style HTTPS storage origin can
+be reused for another independent bucket when no independent policy mount exists.
+KAORI reads the previously qualified exact origin and public CA from committed candidate
+evidence, not from ENV or a peer credential. The new Report/Archive target must use its
+own independent bucket, credentials and worker verification. The same CA upload must
+match the stored trust; a new origin, virtual-host expansion, conflicting trust, or
+an existing policy that rejects the origin cannot use this fallback.
+
+No storage operator should create authority files for reuse of an already qualified
+origin. First-time network origin approval remains a deployment/security responsibility;
+a file-free administrative approval workflow requires a separate security authority design.
