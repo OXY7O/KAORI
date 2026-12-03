@@ -32,6 +32,7 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
         'db': SimpleNamespace(session=SimpleNamespace(rollback=rollback)),
         'current_app': SimpleNamespace(logger=Mock()),
         'login_fresh': lambda: True,
+        'development_report_storage': lambda: False,
         'render_template': render,
         'make_response': lambda *args: args,
     }
@@ -54,6 +55,10 @@ def _storage_form_environment():
     return Environment(loader=DictLoader({
         'form': SHARED.read_text(),
         'components/storage_tls_trust.html': (ROOT / 'app/templates/components/storage_tls_trust.html').read_text(),
+        'components/storage_s3_destination.html': (ROOT / 'app/templates/components/storage_s3_destination.html').read_text(),
+        'platform_operations/data_lifecycle/partials/_storage_configuration.html': (
+            ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html'
+        ).read_text(),
         'reports/storage/_historical_handling.html': (
             ROOT / 'app/templates/reports/storage/_historical_handling.html'
         ).read_text(),
@@ -130,7 +135,8 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
         assert "configure_backend='local'" in template
         assert "configure_backend='s3'" in template
     assert "payload.active_backend" in report
-    assert "config.get('ARCHIVE_STORAGE_BACKEND', 'unknown')" in archive
+    assert 'lifecycle.storage.backend' in archive
+    assert "config.get('ARCHIVE_STORAGE_BACKEND'" not in archive
     report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive_routes = ROUTE.read_text()
     assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
@@ -908,7 +914,7 @@ def test_report_domain_policy_uses_password_proven_dev_reauthentication():
 def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
     html = _storage_form_environment().get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured', 'trust_mode': mode},
-        candidate_editable=True, candidate_explicit_tls=True,
+        candidate_editable=True, candidate_explicit_tls=True, candidate_archive_flow=True,
         candidate_title_id='archive', candidate_domain_label='Archive Storage',
         candidate_active_backend='s3', candidate_selected_backend='s3',
         candidate_save_url='/save', candidate_verify_url='/verify',
@@ -920,7 +926,10 @@ def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
     assert 'type="file" name="ca_file"' in html
     panel = html.split('data-storage-custom-ca', 1)[1].split('>', 1)[0]
     assert ('hidden' in panel) == (mode != 'custom')
-    assert 'Save Configuration' in html
+    assert 'Verify &amp; Save Candidate' in html
+    assert 'name="configure_and_verify" value="true"' in html
+    assert html.count('name="current_password"') == 1
+    assert 'form="archive-configuration-form"' in html
 
 
 def test_archive_candidate_uses_runtime_backend_and_explicit_trust_before_commit():
@@ -932,3 +941,28 @@ def test_archive_candidate_uses_runtime_backend_and_explicit_trust_before_commit
     template = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_candidate.html').read_text()
     assert 'lifecycle.storage.backend' in template
     assert "config.get('ARCHIVE_STORAGE_BACKEND'" not in template
+
+
+def test_archive_local_configuration_is_read_only_until_transition_is_admitted():
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_archive_flow=True,
+        candidate_title_id='archive', candidate_domain_label='Archive Storage',
+        candidate_active_backend='s3', candidate_selected_backend='local',
+        candidate_local_location='/managed/archive', candidate_local_url='/local',
+        candidate_s3_url='/s3', csrf_token=lambda: 'synthetic',
+    )
+    assert 'Storage Location' in html and '/managed/archive' in html
+    assert 'Local Transition Required' in html
+    assert 'name="local_path"' not in html
+    assert 'Verify &amp; Save Candidate' not in html
+
+
+def test_archive_combined_candidate_dispatch_follows_save_commit():
+    source = ROUTE.read_text()
+    handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
+    assert 'actor = _storage_candidate_actor()' in handler
+    assert "combined = explicit_tls and request.form.get('configure_and_verify') == 'true'" in handler
+    assert handler.index('db.session.commit()') < handler.index('_enqueue_storage_candidate_verification(revision, actor_id)')
+    assert 'Archive Candidate Saved; Verification Not Queued' in handler
+    assert 'commit_prepared_selection' not in handler

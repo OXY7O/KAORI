@@ -18,6 +18,7 @@ from app.artifact_storage.runtime_lock import development_report_storage
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
+from app.models.job import JobExecution
 from app.models.user import User
 from app.platform_operations.data_lifecycle.storage_candidate import (
     candidate_presentation,
@@ -193,6 +194,24 @@ def _storage_candidate_actor() -> User:
     return actor
 
 
+def _enqueue_storage_candidate_verification(revision: str, actor_id: int) -> tuple[JobExecution, bool]:
+    """Dispatch the canonical verification for save-and-verify and explicit retry."""
+    return enqueue_canonical_job(
+        task=verify_archive_storage_candidate_task,
+        task_kwargs={'revision': revision},
+        job_type='data_lifecycle', operation='verify_storage_candidate',
+        queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
+        workload_class='maintenance', requested_by_user_id=actor_id,
+        resource_group='archive-storage:s3-candidate',
+        scope_type='archive_storage_candidate', scope_key='s3',
+        parameters={'revision': revision}, payload={'revision': revision},
+        max_attempts=1,
+        dispatch_options=JobDispatchOptions(
+            soft_time_limit_seconds=90, hard_time_limit_seconds=120, require_registered_worker=True,
+        ),
+    )
+
+
 @bp.post('/storage/database-candidate')
 @permission_required('platform_operations.manage_data_lifecycle')
 @limiter.limit('5 per minute', methods=['POST'])
@@ -208,6 +227,9 @@ def save_storage_candidate() -> ResponseReturnValue:
         explicit_tls = development_report_storage()
         if explicit_tls:
             fields.add('trust_mode')
+        combined = explicit_tls and request.form.get('configure_and_verify') == 'true'
+        if combined:
+            fields.add('configure_and_verify')
         adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
         submitted = set(request.form)
         if submitted not in (fields, adoption_fields) or any(
@@ -215,6 +237,8 @@ def save_storage_candidate() -> ResponseReturnValue:
         ):
             raise ValueError('Invalid candidate input.')
         adopting = submitted == adoption_fields
+        if combined and adopting:
+            raise ValueError('Invalid candidate input.')
         if request.files and (adopting or not explicit_tls):
             raise ValueError('Unexpected storage CA file.')
         if adopting:
@@ -231,6 +255,7 @@ def save_storage_candidate() -> ResponseReturnValue:
                     'archive', revision, trust_mode=request.form['trust_mode'],
                     uploaded_ca=uploaded_ca, require_custom_ca_file=True,
                 )
+        actor_id = actor.id
         stage = 'audit'
         feedback = stage_operational_activity(
             user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
@@ -262,7 +287,29 @@ def save_storage_candidate() -> ResponseReturnValue:
         )
     else:
         queue_operational_feedback(feedback)
-    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'), code=303),
+        if combined:
+            try:
+                job, created = _enqueue_storage_candidate_verification(revision, actor_id)
+            except Exception as exc:
+                db.session.rollback()
+                current_app.logger.warning('ARCHIVE_STORAGE_VERIFY_DISPATCH=FAIL error=%s', type(exc).__name__)
+                record_operational_activity(
+                    user_id=actor_id, event_type='archive_storage_database_candidate', status='error',
+                    title='Archive Candidate Saved; Verification Not Queued',
+                    message='Configuration is saved. Retry verification of this exact revision. Active storage is unchanged.',
+                    metadata={'revision': revision, 'outcome': 'dispatch_failed', 'feedback_delivery': 'toast'},
+                    queue_feedback=True,
+                )
+            else:
+                record_operational_activity(
+                    user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
+                    title='Archive Storage Verification Queued' if created else 'Archive Storage Verification Already Active',
+                    message='The worker verifies the saved revision. Active storage is unchanged.',
+                    metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
+                              'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
+                    queue_feedback=True,
+                )
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
 
 
@@ -287,20 +334,7 @@ def verify_storage_candidate() -> ResponseReturnValue:
                       'target_authority_committed': target_bound},
         )
         db.session.commit()
-        job, created = enqueue_canonical_job(
-            task=verify_archive_storage_candidate_task,
-            task_kwargs={'revision': revision},
-            job_type='data_lifecycle', operation='verify_storage_candidate',
-            queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
-            workload_class='maintenance', requested_by_user_id=actor_id,
-            resource_group='archive-storage:s3-candidate',
-            scope_type='archive_storage_candidate', scope_key='s3',
-            parameters={'revision': revision}, payload={'revision': revision},
-            max_attempts=1,
-            dispatch_options=JobDispatchOptions(
-                soft_time_limit_seconds=90, hard_time_limit_seconds=120, require_registered_worker=True,
-            ),
-        )
+        job, created = _enqueue_storage_candidate_verification(revision, actor_id)
     except Exception:
         db.session.rollback()
         record_operational_activity(
@@ -318,5 +352,5 @@ def verify_storage_candidate() -> ResponseReturnValue:
                       'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
             queue_feedback=True,
         )
-    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3'), code=303),
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
