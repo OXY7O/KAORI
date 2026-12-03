@@ -104,6 +104,32 @@ that the provider is actually using the declared storage database. That
 binding, adapter wiring, protected target authority persistence and normal
 runtime acceptance remain pending; bundled behavior remains unchanged.
 
+## Host-side provider configuration binding
+
+The existing host preparation module now contains a read-only configuration
+inspection callable for an external deployment adapter. It compares the
+running OpenBao container against its approved immutable image and upstream
+entrypoint, exact server command, measured non-root UID, target labels,
+network, private audit and read-only configuration mounts, and complete
+effective container environment (including the independently admitted
+storage DSN). Only the reviewed HCL template and approved PostgreSQL CA
+are admitted; extra config files or environment overrides fail closed.
+The approved storage URI uses the same CA mount path
+`/openbao/config/tls/postgres-ca.pem` in the provider and operator contexts.
+
+The future locked adapter can create exclusive root-owned
+`external-postgres-provider-pre-init.json` and
+`external-postgres-provider-post-init.json` receipts in the existing
+target state directory. They carry container/image/source identity and
+public configuration/CA hashes, never the DSN, credentials or secret-derived
+hashes. The post-init proof must match the pre-init configuration exactly.
+This is configuration evidence, not attribution of a live PostgreSQL
+session. The adapter must also qualify provider health and cluster UUID,
+actual SQL storage activity and provider-supported transport, independent
+DBA single-writer fencing, and pre-init database admission. Neither the
+host preparation CLI nor the existing bundled lifecycle invokes this
+candidate yet.
+
 ## Migration authority source checkpoint
 
 The external preflight now binds the independent migration DSN to the same

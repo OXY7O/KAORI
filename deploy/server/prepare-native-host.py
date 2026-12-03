@@ -112,6 +112,185 @@ def write(path: Path, content: str | bytes, owner: tuple[int, int] = (0, 0),
         os.fsync(handle.fileno())
 
 
+def _provider_env(entries: list[str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for entry in entries:
+        key, separator, value = entry.partition('=')
+        require(bool(separator and key and key not in result), 'Ambiguous provider environment')
+        result[key] = value
+    return result
+
+
+def external_provider_configuration_guard(
+    container: dict, image: dict, *, target: str, provider_image: str,
+    provider_user: str, config_dir: Path, audit_dir: Path, storage_url: str,
+) -> dict[str, str]:
+    """Inspect immutable Docker configuration without returning credential material.
+
+    This is configuration evidence, not attribution of a live SQL session.
+    The storage URL comes from independently admitted protected DBA input.
+    """
+    try:
+        config = container['Config']
+        image_config = image['Config']
+        labels = config['Labels']
+        state = container['State']
+        require(PROJECT.fullmatch(target) is not None and DIGEST.fullmatch(provider_image) is not None
+                and re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', provider_user) is not None,
+                'Unqualified provider target or image')
+        require(re.fullmatch(r'[0-9a-f]{64}', container['Id']) is not None
+                and re.fullmatch(r'sha256:[0-9a-f]{64}', image['Id']) is not None
+                and container['Image'] == image['Id'] and config['Image'] == provider_image
+                and provider_image in image['RepoDigests'],
+                'Provider image identity differs')
+        require(labels['com.docker.compose.project'] == target
+                and labels['com.docker.compose.service'] == 'secret-store'
+                and not labels.get('com.docker.compose.oneoff', '').lower() == 'true'
+                and state['Running'] is True and state['Restarting'] is False
+                and not state.get('Paused', False),
+                'Provider target or running state differs')
+        require(config['User'] == provider_user and config['Cmd'] == ['server']
+                and bool(image_config['Entrypoint']) and config['Entrypoint'] == image_config['Entrypoint'],
+                'Provider command or execution identity differs')
+        expected = _provider_env(image_config.get('Env') or [])
+        require(not any(key.startswith(('BAO_PG_', 'VAULT_PG_', 'PG')) or key in (
+            'BAO_LOCAL_CONFIG', 'VAULT_LOCAL_CONFIG', 'BAO_CONFIG', 'VAULT_CONFIG',
+        ) for key in expected), 'Provider image has an unadmitted storage override')
+        expected.update(SKIP_CHOWN='1', BAO_PG_CONNECTION_URL=storage_url)
+        require(bool(storage_url) and _provider_env(config['Env']) == expected,
+                'Provider effective environment differs from approved storage input')
+        mounts = container['Mounts']
+        selected = [mount for mount in mounts if mount['Destination'] == '/openbao/config'
+                    or mount['Destination'].startswith('/openbao/config/')]
+        require(len(selected) == 1 and selected[0]['Destination'] == '/openbao/config'
+                and selected[0]['Type'] == 'bind' and selected[0]['Source'] == str(config_dir)
+                and selected[0]['RW'] is False,
+                'Provider configuration mount differs')
+        audit = [mount for mount in mounts if mount['Destination'] == '/openbao/audit']
+        require(len(audit) == 1 and audit[0]['Type'] == 'bind'
+                and audit[0]['Source'] == str(audit_dir) and audit[0]['RW'] is True,
+                'Provider audit mount differs')
+        allowed = {'/openbao/config', '/openbao/audit', *(image_config.get('Volumes') or {})}
+        require(all(mount['Destination'] in allowed and (
+            mount['Destination'] in ('/openbao/config', '/openbao/audit')
+            or mount['Type'] == 'volume'
+        ) for mount in mounts), 'Unexpected provider mount')
+        require(not container['HostConfig'].get('Privileged')
+                and not container['HostConfig'].get('PortBindings')
+                and set(container['NetworkSettings']['Networks']) == {target},
+                'Provider network or privilege boundary differs')
+        return {'target': target, 'container_id': container['Id'], 'image_id': image['Id'],
+                'provider_image': provider_image}
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise RuntimeError('Provider effective configuration is unqualified') from None
+
+
+def _provider_public_file(path: Path, *, owner: int, mode: int) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == owner and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == mode and 0 < info.st_size <= 1048576,
+                'Unqualified provider configuration file')
+        data = stream.read(1048577)
+    require(0 < len(data) <= 1048576, 'Unqualified provider configuration size')
+    return data
+
+
+def inspect_external_provider_binding(
+    *, target: str, source: str, provider_image: str, provider_user: str,
+    storage_url: str, approved_ca: bytes,
+) -> dict[str, str]:
+    """Read-only root-host binding proof, for the future external adapter.
+
+    Never print Docker inspect output or persist the DSN. The caller must
+    first qualify the independent DBA input and hold the target lifecycle lock.
+    """
+    require(PROJECT.fullmatch(target) is not None and re.fullmatch(r'[0-9a-f]{40}', source) is not None
+            and DIGEST.fullmatch(provider_image) is not None
+            and re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', provider_user) is not None,
+            'External provider authority is unqualified')
+    require(storage_url.startswith('postgresql://') and
+            storage_url.endswith('sslrootcert=/openbao/config/tls/postgres-ca.pem') and
+            bool(approved_ca), 'Approved provider storage input is unqualified')
+    require(os.geteuid() == 0 and not any(os.environ.get(key) for key in
+            ('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS_VERIFY')),
+            'Local host administrator required')
+    require(run('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}') ==
+            'unix:///var/run/docker.sock', 'Local rootful Docker context required')
+    options = run('docker', 'info', '--format', '{{json .SecurityOptions}}')
+    require('rootless' not in options and 'userns' not in options, 'Unqualified UID mapping')
+    cfg = Path('/etc/kaori/targets') / target
+    audit = Path('/var/lib/kaori/targets') / target / 'secret-store-audit'
+    canonical(cfg)
+    canonical(audit.parent)
+    uid = int(provider_user.partition(':')[0])
+    provider = cfg / 'secret-store'
+    tls = provider / 'tls'
+    for path in (provider, tls):
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o700,
+                'Unqualified provider configuration directory')
+    require({path.name for path in provider.iterdir()} == {'openbao.hcl', 'tls'},
+            'Unexpected provider configuration source')
+    hcl = _provider_public_file(provider / 'openbao.hcl', owner=uid, mode=0o600)
+    require(hcl == (ROOT / 'deploy/server/secret-store/openbao.hcl.example').read_bytes(),
+            'Provider storage configuration differs from reviewed template')
+    ca = _provider_public_file(tls / 'postgres-ca.pem', owner=uid, mode=0o644)
+    require(ca == approved_ca, 'Provider PostgreSQL CA differs from approved trust')
+    # Check exact checkout before using its configuration as authority.
+    require(run('git', '-C', str(ROOT), 'rev-parse', 'HEAD') == source and
+            not run('git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no'),
+            'Exact clean source required for provider binding')
+    ids = run('docker', 'ps', '-q', '--no-trunc',
+              '--filter', f'label=com.docker.compose.project={target}',
+              '--filter', 'label=com.docker.compose.service=secret-store').splitlines()
+    require(len(ids) == 1 and re.fullmatch(r'[0-9a-f]{64}', ids[0]) is not None,
+            'Exactly one running provider container required')
+    try:
+        containers = json.loads(run('docker', 'inspect', '--type', 'container', ids[0]))
+        images = json.loads(run('docker', 'image', 'inspect', provider_image))
+        require(len(containers) == 1 and len(images) == 1 and containers[0]['Id'] == ids[0],
+                'Provider container inspection differs')
+        proof = external_provider_configuration_guard(
+            containers[0], images[0], target=target, provider_image=provider_image,
+            provider_user=provider_user, config_dir=provider, audit_dir=audit, storage_url=storage_url,
+        )
+    except (KeyError, TypeError, ValueError):
+        raise RuntimeError('Provider inspection evidence is unqualified') from None
+    return {**proof, 'source': source, 'config_sha256': hashlib.sha256(hcl).hexdigest(),
+            'ca_sha256': hashlib.sha256(ca).hexdigest()}
+
+
+def record_external_provider_binding(proof: dict[str, str], *, phase: str) -> None:
+    """Create-only root-owned configuration evidence; never store secrets.
+
+    The adapter must own the target lock and separately prove actual provider
+    health/identity, fresh admission and single-writer DBA routing.
+    """
+    require(os.geteuid() == 0 and phase in ('pre-init', 'post-init'), 'Unqualified binding phase')
+    require(set(proof) == {'target', 'container_id', 'image_id', 'provider_image', 'source',
+                           'config_sha256', 'ca_sha256'} and PROJECT.fullmatch(proof['target']) is not None
+            and DIGEST.fullmatch(proof['provider_image']) is not None
+            and re.fullmatch(r'sha256:[0-9a-f]{64}', proof['image_id']) is not None
+            and re.fullmatch(r'[0-9a-f]{40}', proof['source']) is not None
+            and all(re.fullmatch(r'[0-9a-f]{64}', proof[key]) is not None
+                    for key in ('container_id', 'config_sha256', 'ca_sha256')),
+            'Unqualified provider binding evidence')
+    state = Path('/var/lib/kaori/targets') / proof['target'] / 'deploy-state'
+    canonical(state)
+    info = state.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
+            'Unqualified target state directory')
+    if phase == 'post-init':
+        pre = state / 'external-postgres-provider-pre-init.json'
+        previous = json.loads(source_file(pre, private=True))
+        require(previous == {'phase': 'pre-init', **proof},
+                'Provider configuration or container changed across initialization')
+    write(state / f'external-postgres-provider-{phase}.json',
+          json.dumps({'phase': phase, **proof}, sort_keys=True) + '\n')
+
+
 def env_text(values: dict[str, str]) -> str:
     require(all(re.fullmatch(r'[A-Z][A-Z0-9_]*', key) and
                 not re.search(r'[\r\n\x00\x27\x22\x60\x24\\]', value)
