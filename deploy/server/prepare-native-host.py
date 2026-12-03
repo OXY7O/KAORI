@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +12,8 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[2]
 DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
@@ -316,6 +319,188 @@ def record_external_provider_binding(proof: dict[str, str], *, phase: str) -> No
                 'Provider configuration or container changed across initialization')
     write(state / f'external-postgres-provider-{phase}.json',
           json.dumps({'phase': phase, **proof}, sort_keys=True) + '\n')
+
+
+EXTERNAL_AUTHORITY_SCHEMA = 'kaori.postgresql.external-install-authority.v1'
+
+
+def _unique_json(raw: bytes) -> object:
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        value: dict[str, object] = {}
+        for key, item in pairs:
+            require(key not in value, 'Ambiguous external authority')
+            value[key] = item
+        return value
+
+    require(0 < len(raw) <= 16384, 'Unqualified external authority size')
+    try:
+        return json.loads(raw, object_pairs_hook=unique)
+    except (UnicodeError, ValueError):
+        raise RuntimeError('Unqualified external authority JSON') from None
+
+
+def qualify_external_preinit_authority(value: object, target: str) -> dict:
+    """Validate the names-only operator handoff before root-owned persistence."""
+    require(PROJECT.fullmatch(target) is not None and len(target) <= 63,
+            'Unqualified external target')
+    require(type(value) is dict and set(value) == {'target', 'system_identifier', 'identities'},
+            'Unqualified external database authority shape')
+    system_id = value['system_identifier']
+    require(value['target'] == target and isinstance(system_id, str)
+            and re.fullmatch(r'[1-9][0-9]{0,19}', system_id) is not None
+            and int(system_id) <= 18446744073709551615,
+            'External database target or cluster authority differs')
+    identities = value['identities']
+    require(isinstance(identities, (list, tuple)) and len(identities) == 3,
+            'Three independent external identities required')
+    normalized = []
+    for identity in identities:
+        require(isinstance(identity, (list, tuple)) and len(identity) == 5,
+                'Unqualified external connection identity')
+        host, port, database, user, ca = identity
+        require(isinstance(host, str) and bool(re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}', host))
+                and type(port) is int and 1 <= port <= 65535
+                and all(isinstance(item, str) and 0 < len(item.encode()) <= 63
+                        and all(char.isprintable() for char in item) for item in (database, user))
+                and ca == '/openbao/config/tls/postgres-ca.pem',
+                'Unqualified external endpoint, role or trust identity')
+        normalized.append([host, port, database, user, ca])
+    runtime, migrator, storage = normalized
+    require(runtime[:3] == migrator[:3] and runtime[:2] == storage[:2]
+            and runtime[2] != storage[2] and len({item[3] for item in normalized}) == 3,
+            'External database identities are not isolated')
+    return {'target': target, 'system_identifier': system_id, 'identities': normalized}
+
+
+def _storage_input_identity(raw: str) -> list:
+    # Host-side comparison only. The full libpq/SQLAlchemy parser and live
+    # three-role admission remain authoritative inside the operator image.
+    try:
+        uri = urlsplit(raw)
+        query = parse_qsl(uri.query, strict_parsing=True)
+        require(uri.scheme == 'postgresql' and bool(uri.hostname and uri.username and uri.password)
+                and not uri.fragment and len(query) == 2
+                and dict(query) == {'sslmode': 'verify-full',
+                                   'sslrootcert': '/openbao/config/tls/postgres-ca.pem'},
+                'Unqualified provider storage URI')
+        return [uri.hostname.lower(), uri.port or 5432, unquote(uri.path[1:]),
+                unquote(uri.username), dict(query)['sslrootcert']]
+    except (TypeError, ValueError, AttributeError):
+        raise RuntimeError('Unqualified provider storage input') from None
+
+
+def _external_provider_status(container_id: str, *, phase: str) -> str | None:
+    require(re.fullmatch(r'[0-9a-f]{64}', container_id) is not None,
+            'Unqualified provider status identity')
+    result = subprocess.run(
+        ['docker', 'exec', container_id, 'env', '-u', 'BAO_TOKEN', '-u', 'VAULT_TOKEN',
+         'BAO_ADDR=https://secret-store:8200', 'BAO_CACERT=/openbao/config/tls/ca.crt',
+         'bao', 'status', '-format=json'],
+        capture_output=True, check=False, timeout=15,
+    )
+    require(result.returncode in (0, 2), 'Provider status unavailable')
+    status = _unique_json(result.stdout)
+    require(type(status) is dict and type(status.get('initialized')) is bool
+            and type(status.get('sealed')) is bool, 'Unqualified provider status')
+    if phase == 'pre-init':
+        require(status['initialized'] is False and status['sealed'] is True
+                and not status.get('cluster_id'), 'Provider is not virgin')
+        return None
+    require(phase == 'post-init' and result.returncode == 0 and status['initialized'] is True
+            and status['sealed'] is False, 'Provider is not initialized and unsealed')
+    cluster = status.get('cluster_id')
+    try:
+        require(isinstance(cluster, str) and str(UUID(cluster)) == cluster,
+                'Unqualified provider cluster identity')
+    except (ValueError, TypeError, AttributeError):
+        raise RuntimeError('Unqualified provider cluster identity') from None
+    return cluster
+
+
+def _external_authority_state(target: str) -> tuple[Path, Path]:
+    require(os.geteuid() == 0 and PROJECT.fullmatch(target) is not None and len(target) <= 63,
+            'Root-owned external target authority required')
+    cfg = Path('/etc/kaori/targets') / target
+    state = Path('/var/lib/kaori/targets') / target / 'deploy-state'
+    for path in (cfg, state):
+        canonical(path)
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
+                'Unqualified external target authority directory')
+    return cfg, state
+
+
+def bind_external_deployment_authority(
+    *, target: str, source: str, provider_image: str, provider_user: str,
+    application_uid: int, phase: str, preinit: object = None,
+) -> None:
+    """Join admitted database identities with actual provider evidence.
+
+    Internal host adapter phase only. No provider initialization, service start,
+    migration or normal runtime activation. The same lifecycle lock fences
+    these create-only writes against competing host lifecycle actions.
+    """
+    require(phase in ('pre-init', 'post-init') and type(application_uid) is int and application_uid > 0,
+            'Unqualified external authority phase')
+    cfg, state = _external_authority_state(target)
+    lock = state / 'native-lifecycle.lock'
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'rb+') as handle:
+        info = os.fstat(handle.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600, 'Unqualified native lifecycle lock')
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Another native lifecycle action is active') from None
+        # Pending/qualified state must never be silently overwritten.
+        require(not any(os.path.lexists(state / name) for name in (
+            'native-qualified', 'native-recovery-fence', 'native-upgrade-pending',
+            'host-prepare-pending', 'current-image', 'previous-image',
+        )), 'Existing or unqualified lifecycle state')
+        receipt = state / 'external-postgres-preinit.json'
+        delivery = cfg / 'external-postgres-authority'
+        require(not os.path.lexists(delivery), 'External authority already delivered')
+        if phase == 'pre-init':
+            database = qualify_external_preinit_authority(preinit, target)
+            require(not os.path.lexists(receipt), 'External pre-init authority already exists')
+        else:
+            require(preinit is None, 'Post-init must reuse committed pre-init authority')
+            saved = _unique_json(source_file(receipt, private=True))
+            require(type(saved) is dict and set(saved) == {'database', 'provider'},
+                    'Unqualified committed pre-init authority')
+            database = qualify_external_preinit_authority(saved['database'], target)
+        # The operator input is app-owned 0600; root observes the same bytes
+        # without exposing the URI to argv/stdout. DBA CA is independent.
+        storage_url = _provider_public_file(
+            cfg / 'external-postgres-storage.input', owner=application_uid, mode=0o600,
+        ).decode('utf-8').removesuffix('\n')
+        require(_storage_input_identity(storage_url) == database['identities'][2],
+                'Provider storage identity differs from pre-init database authority')
+        approved_ca = source_file(cfg / 'trust/external-postgres-ca.pem')
+        proof = inspect_external_provider_binding(
+            target=target, source=source, provider_image=provider_image,
+            provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
+        )
+        cluster = _external_provider_status(proof['container_id'], phase=phase)
+        require(inspect_external_provider_binding(
+            target=target, source=source, provider_image=provider_image,
+            provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
+        ) == proof, 'Provider changed while observing status')
+        if phase == 'pre-init':
+            record_external_provider_binding(proof, phase='pre-init')
+            write(receipt, json.dumps({'database': database, 'provider': proof}, sort_keys=True) + '\n')
+            return
+        require(saved['provider'] == proof, 'Provider changed after pre-init database admission')
+        require(cluster is not None, 'Missing post-init provider identity')
+        record_external_provider_binding(proof, phase='post-init')
+        # Root-owned read-only directory is the existing authority_files
+        # delivery pattern. Only public identity evidence enters this mount.
+        authority = {'schema': EXTERNAL_AUTHORITY_SCHEMA, **database,
+                     'openbao_cluster_id': cluster, 'provider_binding': proof}
+        directory(delivery, mode=0o755)
+        write(delivery / 'postgresql.json', json.dumps(authority, sort_keys=True) + '\n', mode=0o444)
+        print('EXTERNAL_POSTGRES_AUTHORITY=PASS; configuration and identity only')
 
 
 def env_text(values: dict[str, str]) -> str:
@@ -635,6 +820,24 @@ def prepare(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-authority-phase':
+        # Internal host phase, not an installation or profile selector.
+        try:
+            parser = argparse.ArgumentParser(description='Bind admitted external PostgreSQL authority')
+            parser.add_argument('--external-authority-phase', choices=('pre-init', 'post-init'), required=True)
+            for name in ('target', 'source', 'provider-image', 'provider-user'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--application-uid', type=int, required=True)
+            args = parser.parse_args()
+            preinit = _unique_json(sys.stdin.buffer.read(16385)) if args.external_authority_phase == 'pre-init' else None
+            bind_external_deployment_authority(
+                target=args.target, source=args.source, provider_image=args.provider_image,
+                provider_user=args.provider_user, application_uid=args.application_uid,
+                phase=args.external_authority_phase, preinit=preinit,
+            )
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: external PostgreSQL authority incomplete; preserve target.') from None
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('target', 'image', 'source', 'release', 'postgres-image', 'redis-image',
                  'provider-image', 'tls-dir', 'hostname', 'admin-email'):

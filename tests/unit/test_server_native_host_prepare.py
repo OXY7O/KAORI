@@ -136,3 +136,105 @@ def test_external_provider_configuration_binds_actual_container(scenario):
         with pytest.raises(RuntimeError) as exc:
             qualify()
         assert 'synthetic' not in str(exc.value)
+
+
+def _preinit_fixture():
+    return {
+        'target': _TARGET, 'system_identifier': '7450000000000000001',
+        'identities': [
+            ['db.invalid', 5432, 'appdb', 'app_login', '/openbao/config/tls/postgres-ca.pem'],
+            ['db.invalid', 5432, 'appdb', 'ddl_login', '/openbao/config/tls/postgres-ca.pem'],
+            ['db.invalid', 5432, 'baodb', 'bao_login', '/openbao/config/tls/postgres-ca.pem'],
+        ],
+    }
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'target', 'system', 'duplicate-login', 'same-database',
+                                      'different-host', 'ca', 'unexpected-field', 'boolean-port'])
+def test_external_preinit_authority_exact_nonsecret_contract(scenario):
+    value = _preinit_fixture()
+    if scenario == 'target':
+        value['target'] = 'kaori-app-other'
+    elif scenario == 'system':
+        value['system_identifier'] = '18446744073709551616'
+    elif scenario == 'duplicate-login':
+        value['identities'][2][3] = 'app_login'
+    elif scenario == 'same-database':
+        value['identities'][2][2] = 'appdb'
+    elif scenario == 'different-host':
+        value['identities'][1][0] = 'other.invalid'
+    elif scenario == 'ca':
+        value['identities'][2][4] = '/other.pem'
+    elif scenario == 'unexpected-field':
+        value['password'] = 'synthetic-secret'
+    elif scenario == 'boolean-port':
+        value['identities'][0][1] = True
+    if scenario == 'valid':
+        assert prepare.qualify_external_preinit_authority(value, _TARGET) == value
+        assert prepare._storage_input_identity(_STORAGE_URL) == value['identities'][2]
+    else:
+        with pytest.raises(RuntimeError) as exc:
+            prepare.qualify_external_preinit_authority(value, _TARGET)
+        assert 'synthetic-secret' not in str(exc.value)
+
+
+@pytest.mark.parametrize('scenario', ['success', 'provider-drift', 'storage-drift', 'already-delivered'])
+def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, scenario):
+    import json
+    from unittest.mock import Mock
+
+    cfg, state = tmp_path / 'cfg', tmp_path / 'state'
+    cfg.mkdir()
+    state.mkdir()
+    (cfg / 'trust').mkdir()
+    (cfg / 'trust/external-postgres-ca.pem').write_bytes(b'approved-ca')
+    (cfg / 'external-postgres-storage.input').write_text(_STORAGE_URL + '\n')
+    monkeypatch.setattr(prepare, '_external_authority_state', lambda target: (cfg, state))
+    from types import SimpleNamespace
+    real_fstat = prepare.os.fstat
+    monkeypatch.setattr(prepare.os, 'fstat', lambda fd: SimpleNamespace(
+        st_mode=real_fstat(fd).st_mode, st_uid=0, st_nlink=real_fstat(fd).st_nlink,
+    ))
+    monkeypatch.setattr(prepare, '_provider_public_file', lambda path, **kwargs: path.read_bytes())
+    monkeypatch.setattr(prepare, 'source_file', lambda path, **kwargs: path.read_bytes())
+    proof = {'target': _TARGET, 'container_id': 'c' * 64, 'image_id': _IMAGE_ID,
+             'provider_image': _PROVIDER_IMAGE, 'source': 'd' * 40, 'config_sha256': 'e' * 64,
+             'ca_sha256': 'f' * 64, 'started_at': '2026-12-03T10:00:00Z'}
+    witness = Mock(return_value=proof)
+    monkeypatch.setattr(prepare, 'inspect_external_provider_binding', witness)
+    cluster = '11111111-1111-4111-8111-111111111111'
+    monkeypatch.setattr(prepare, '_external_provider_status', lambda _, *, phase: None if phase == 'pre-init' else cluster)
+    binding = Mock()
+    monkeypatch.setattr(prepare, 'record_external_provider_binding', binding)
+    # Existing write/directory are exclusive. Avoid privileged chown in unit test.
+    def write(path, content, owner=(0, 0), mode=0o600):
+        with path.open('x') as stream:
+            stream.write(content)
+        path.chmod(mode)
+    monkeypatch.setattr(prepare, 'write', write)
+    monkeypatch.setattr(prepare, 'directory', lambda path, mode=0o700: path.mkdir(mode=mode))
+    kwargs = dict(target=_TARGET, source='d' * 40, provider_image=_PROVIDER_IMAGE,
+                  provider_user='100:100', application_uid=1000)
+    prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=_preinit_fixture())
+    delivery = cfg / 'external-postgres-authority/postgresql.json'
+    assert not delivery.exists()
+    with pytest.raises(RuntimeError):
+        prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=_preinit_fixture())
+    if scenario == 'provider-drift':
+        witness.return_value = {**proof, 'container_id': 'a' * 64}
+    elif scenario == 'storage-drift':
+        (cfg / 'external-postgres-storage.input').write_text(_STORAGE_URL.replace('/baodb?', '/other?'))
+    if scenario in ('provider-drift', 'storage-drift'):
+        with pytest.raises(RuntimeError):
+            prepare.bind_external_deployment_authority(**kwargs, phase='post-init')
+        assert not delivery.exists()
+        return
+    prepare.bind_external_deployment_authority(**kwargs, phase='post-init')
+    actual = json.loads(delivery.read_text())
+    assert actual['schema'] == prepare.EXTERNAL_AUTHORITY_SCHEMA and actual['openbao_cluster_id'] == cluster
+    assert actual['provider_binding'] == proof and actual['identities'] == _preinit_fixture()['identities']
+    assert 'synthetic-storage' not in delivery.read_text()
+    assert delivery.stat().st_mode & 0o777 == 0o444
+    if scenario == 'already-delivered':
+        with pytest.raises(RuntimeError):
+            prepare.bind_external_deployment_authority(**kwargs, phase='post-init')

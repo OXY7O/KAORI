@@ -118,7 +118,13 @@ The host inspection also compares process-visible HCL and CA bytes through
 its running mount namespace and rechecks PID/start time before recording.
 The provider DSN adds the exact target as application_name (at most 63
 ASCII characters); operator DSNs retain the independently approved base URI.
-Pinned provider compatibility with this option must be qualified.
+Source review: [OpenBao v2.7.3 PostgreSQL backend](https://github.com/openbao/openbao/blob/v2.7.3/internal/physical/postgresql/postgresql.go)
+uses BAO_PG_CONNECTION_URL with sql.Open("pgx", connURL), and its
+[go.mod](https://github.com/openbao/openbao/blob/v2.7.3/go.mod) pins pgx v5.10.0.
+[pgx v5.10.0 pgconn/config.go](https://github.com/jackc/pgx/blob/v5.10.0/pgconn/config.go)
+passes application_name through RuntimeParams and implements verify-full
+hostname/CA verification. Do not append libpq-only TLS/GSS options to the
+pgx provider URI. Exact-image positive/negative execution remains required.
 The approved storage URI uses the same CA mount path
 `/openbao/config/tls/postgres-ca.pem` in the provider and operator contexts.
 
@@ -132,9 +138,17 @@ This is configuration evidence, not attribution of a live PostgreSQL
 session. The operator job now exposes an internal read-only
 `external-preinit-authority` mode: after fresh admission and independent
 Redis credential checks it returns only target, system identifier and the
-three non-secret connection identities. The locked adapter must retain and
-bind this authority to the pre-init host witness and later observed OpenBao
-cluster UUID. Publication also requires at least one other storage-role
+three non-secret connection identities. The host preparation module now provides an internal
+`--external-authority-phase pre-init|post-init` adapter, fenced by the
+existing lifecycle lock. The pre-init phase consumes the bounded names-only
+operator handoff on stdin, compares the independently mounted storage input
+identity and records the exact host witness plus uninitialized/sealed provider
+status. The post-init phase reuses the committed receipt, verifies the same
+provider configuration and container identity, and obtains the actual unsealed
+OpenBao cluster UUID via the pinned container. It delivers a create-only,
+root-owned, non-secret authority at
+`external-postgres-authority/postgresql.json` (0444) for the read-only
+operator mount. No credentials or secret-derived hashes are persisted there. Publication also requires at least one other storage-role
 client backend marked with the exact target, in the correct database with
 TLS 1.2+; any other unqualified storage-role client backend fails closed.
 This is correlation, not authenticated process attribution. Provider health,
