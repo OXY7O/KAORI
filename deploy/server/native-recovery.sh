@@ -35,8 +35,9 @@ independent_recovery_proof() (
 )
 independent_retirement_binding() {
   private_checkpoint_file "$pending"
-  [[ "$(cat "$pending")" = "$binding" &&
-     "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+  printf '%s\n' "$binding" | cmp -s - "$pending" ||
+    fail 'initial retirement pending binding differs'
+  [[ "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
      ! -e "$qualified" && ! -L "$qualified" ]] ||
     fail 'initial retirement requires exact pending bootstrap'
   printf '%s %s\n' "$binding" "$cluster"
@@ -49,7 +50,7 @@ independent_recovery_before_retirement() (
   [[ -t 0 && -t 1 && -n "${bootstrap_root:-}" ]] || fail 'private installer authority required'
   independent_recovery_model
   assert_no_writers
-  local retirement_binding
+  local retirement_binding receipt
   retirement_binding=$(independent_retirement_binding) || fail 'initial retirement binding unavailable'
   for receipt in native-operator-enrollment-attempted native-operator-pre-retirement native-operator-post-retirement; do
     [[ ! -e "$KAORI_STATE_DIR/$receipt" && ! -L "$KAORI_STATE_DIR/$receipt" ]] ||
@@ -77,7 +78,8 @@ independent_recovery_after_retirement() (
   [[ ! -v bootstrap_root ]] || fail 'transient initial authority must be unset'
   independent_recovery_model
   assert_no_writers
-  local retirement_binding receipt
+  local retirement_binding receipt retirement_result="${1:-}"
+  [[ $# = 1 ]] || fail 'initial root retirement evidence required'
   retirement_binding=$(independent_retirement_binding) || fail 'initial retirement binding unavailable'
   for receipt in native-operator-enrollment-attempted native-operator-pre-retirement; do
     private_checkpoint_file "$KAORI_STATE_DIR/$receipt"
@@ -87,8 +89,8 @@ independent_recovery_after_retirement() (
   [[ ! -e "$KAORI_STATE_DIR/native-operator-post-retirement" &&
      ! -L "$KAORI_STATE_DIR/native-operator-post-retirement" ]] ||
     fail 'post-retirement proof already recorded'
-  [[ "$(grep -Fxc 'ROOT_TOKEN_RETIREMENT=PASS' <<< "${registration_result:-}")" = 1 &&
-     "$(grep -Fxc 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}")" = 1 ]] ||
+  [[ "$(grep -Fxc 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$retirement_result")" = 1 &&
+     "$(grep -Fxc 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$retirement_result")" = 1 ]] ||
     fail 'initial root retirement evidence missing'
   independent_recovery_proof
   record "$KAORI_STATE_DIR/native-operator-post-retirement" "$retirement_binding"

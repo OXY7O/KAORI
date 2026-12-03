@@ -941,7 +941,7 @@ independent_recovery_proof() {
   [[ "$scenario" != proof-failure ]] || fail 'proof failure'
 }
 record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
-independent_recovery_after_retirement
+independent_recovery_after_retirement "$registration_result"
 ''', 'fixture', str(source), str(tmp_path), scenario,
     ], capture_output=True, text=True, check=False)
     receipt = tmp_path / 'native-operator-post-retirement'

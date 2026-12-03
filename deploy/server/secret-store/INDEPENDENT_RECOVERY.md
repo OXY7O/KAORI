@@ -254,7 +254,7 @@ failed attempt is not replayed automatically.
 After the existing registration CLI returns authoritative
 `ROOT_TOKEN_RETIREMENT=PASS` and `REGISTRATION_AUTH_METHOD=native_proxy`
 markers, the installer must unset its transient root, stop the Proxy,
-and pass the preserved output to the shared post-retirement helper.
+and pass the preserved non-secret output explicitly to the shared post-retirement helper.
 The helper requires each exact marker once, matching attempt/pre-proof
 receipts and the original locked pending bootstrap. It independently
 authenticates and generates/retires a new root, then records a separate
