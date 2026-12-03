@@ -72,10 +72,12 @@ def require_candidate_target(revision: str) -> None:
 
 
 def candidate_presentation() -> dict[str, object]:
+    from app.artifact_storage.runtime_lock import storage_configuration_available
+
     row = latest_candidate(ArchiveStorageCandidate)
     if row is None:
-        return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1',
-                **legacy_adoption_presentation('archive')}
+        defaults = {} if storage_configuration_available() else legacy_adoption_presentation('archive')
+        return {'revision': '', 'status': 'Not configured', 'region': 'us-east-1', **defaults}
     jobs = db.session.scalars(
         select(JobExecution).where(
             JobExecution.job_type == 'data_lifecycle',

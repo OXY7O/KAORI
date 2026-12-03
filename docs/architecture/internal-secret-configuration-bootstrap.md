@@ -861,29 +861,34 @@ upgrade, general rotation, off-host custody and recovery after a failed
 transaction are not yet admitted. This is a bounded qualification, not
 a production deployment or a replacement for Full Admission.
 
-### Storage configuration UX and backend ownership (#5816)
+### Storage configuration UX and backend ownership (#5816, #5820, #5821, #5935)
 
-Both Reports Storage and Data Lifecycle Archive Storage expose independent
-Local and S3-compatible configuration choices using the shared Violet
-provider-choice and form patterns. The configuration view defaults to
-the actual active backend (Local when unconfigured on a fresh installation).
-Selecting a view is GET-only navigation, not an activation or persisted
-backend preference. The S3 view retains the existing encrypted candidate
-save/verify workflow and fresh local authentication, CSRF, exact destination
-and worker checks. The Local view describes the retained-reader requirement
-when S3 is already active. Save and verification redirect to the S3 view. The shared configuration surface uses whole-card URL selection, separate destination and access sections, a read-only visible form when authentication is stale, and a separate saved-revision verification panel. Local shows managed location and active readiness where available. No inactive Local verification or backend activation is represented as executable before the runtime contract is admitted. First-generation legacy adoption is an explicit authenticated POST: the existing active independent S3 target is qualified before resolving the current ENV or already-authorized OpenBao pair, and a new encrypted inactive revision is committed with the audit event. It never overwrites an existing candidate, copies Report fallback material into Archive, grants a new reader identity, or removes deployment selectors. Verification, runtime activation, independent recovery and ENV retirement remain separate. Configuration opens in the existing native-dialog surface. Save stages persistent Activity Audit evidence in the source transaction and queues the standard operational toast only after commit. Verification dispatch outcomes and sanitized rejected actions use the existing notification/audit writer; no credential or password material enters feedback.
+The maintainer's 2026-12-03 decision supersedes the previous development-only
+cutoff and legacy migration/recovery requirements. KAORI is in pre-production
+development; the normal storage configuration contract is global, independent
+of APP_ENV. Report and Archive use separate domain destinations and credentials
+with the existing shared Violet Local/S3 choices and Verify & Save action.
+The PostgreSQL capability, not the deployment environment, admits the normal
+configuration workflow. Local paths are managed, disjoint and verified under
+paired runtime ownership. S3 destination and explicit TLS trust are admitted
+independently; credentials are encrypted, candidate revisions are immutable,
+and a worker verifies write, readback and cleanup before committing selection.
+The existing actor/session, CSRF, RBAC, canonical job and audit boundaries apply.
 
-The maintainer's requested end state is domain-owned UI selection,
-configuration, verification and governed Apply for independent Report and
-Archive backends, defaulting independently to Local on new installations.
-The current deployment-managed backend/target selectors and legacy Archive
-fallback still exist; do not silently change these for an existing estate.
-Durable UI-owned backend and destination authority, bounded outbound target
-admission, safe legacy migration, coordinated consumer activation and
-independent Archive retained-reader recovery are still required. This UI
-increment neither enables arbitrary S3 egress nor exposes an Apply action
-that cannot safely execute. Existing active storage and historical artifacts
-remain unchanged. See #5532, #5609 and #5813.
+No historical handling checkbox, reader adoption, reference cutoff, provider
+object relocation or offline recovery is required to configure a destination.
+The configuration-only selector receipt (version 2) records exact target
+verification and explicitly has no historical-estate fingerprint. Version 1
+receipts are still read without converting existing rows. Existing artifact
+records and objects are not changed by Verify & Save; old references without a
+valid exact binding do not gain access to a new target. This is not a guarantee
+of historical access after a destination change. No production data mutation
+or protected promotion is authorized by this source change.
+
+Legacy implementation history below is retained for traceability, not authority
+for the normal configuration workflow. Complete retirement of legacy deployment
+selectors and the clean startup/restart contract remains tracked by #5822;
+runtime and browser UAT and protected admission require executed evidence.
 
 ## Historical architecture and implementation increments
 
@@ -1502,3 +1507,6 @@ The job checks DEV PostgreSQL, exact actor/session generation, epoch, candidate,
 ### DEV Archive Local path parity (#5935 follow-up)
 
 Archive Local Storage Location is editable using the same managed-directory validation and shared form styling as Report. The exact submitted path is carried in the canonical job, revalidated and qualified under paired exclusive storage locks; the verified Local profile and active receipt are committed together with the explicit DEV historical cutoff. A changed root receives a new profile revision. No historical files are copied, deleted or read for recovery. The root must be a canonical directory under the instance artifact-storage volume, not a peer directory, symlink, nested mount or overlapping Report profile. The existing Report boundary behavior is preserved via the shared validator. Acknowledgement remains required and the footer action is disabled until checked. No native/nonDEV path is enabled.
+
+
+> Superseded design history: the DEV-only Archive cutoff and Report historical migration sections above are not the current normal configuration contract. See the global storage configuration authority under #5816 and #5821.

@@ -201,6 +201,11 @@ def runtime_status_selection(domain: str) -> RuntimeSelection | None:
         return read_runtime_status(connection, domain)
 
 
+def storage_configuration_available() -> bool:
+    """The UI-owned storage contract requires PostgreSQL, not an APP_ENV value."""
+    return 'sqlalchemy' in current_app.extensions and db.engine.dialect.name == 'postgresql'
+
+
 def development_report_storage() -> bool:
     """Use the UI-owned Report path in the PostgreSQL development runtime."""
     return (

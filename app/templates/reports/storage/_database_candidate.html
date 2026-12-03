@@ -22,31 +22,9 @@
 {% set candidate_verify_url = url_for('reports.verify_database_storage_candidate') %}
 {% set candidate_bucket_placeholder = 'kaori-reports' %}
 {% set candidate_prefix_placeholder = 'reports' %}
-{% set candidate_approval_message = 'Verification requires an independently admitted destination and TLS trust. Existing deployment settings remain authoritative until migration is accepted.' %}
+{% set candidate_approval_message = 'Verify & Save checks the independently admitted destination and TLS trust before activation.' %}
 {% set candidate_recovery_url = url_for('reports.apply_database_storage_recovery') %}
 {% set candidate_configuration_committed = payload.configuration_authority == 'committed' %}
 {% set candidate_embedded = true %}
 {% include 'components/storage_candidate_form.html' %}
 
-{% if candidate_simple_flow %}
-    {% if payload.artifact_summary.s3_reports and payload.configuration_authority != 'committed' %}
-        <div class="px-5 py-3 sm:px-6">{{ operational_callout.render("Retained S3 Reports", "Existing S3 reports need their original S3 destination and a valid credential pair to restore access.", icon="info", tone="info") }}</div>
-    {% endif %}
-{% elif payload.configuration_authority == 'committed' %}
-    <div class="px-5 py-3 sm:px-6" data-storage-historical-review>
-        {{ operational_callout.render("Committed Historical Readers", "Retained artifacts use their committed storage revision bindings. Use Verify Storage and Integrity Scan to review current availability.", icon="shield-check", tone="info") }}
-    </div>
-{% elif database_candidate is not none and database_candidate.initial_activation is defined %}
-    {% set posture = database_candidate.initial_activation %}
-    <div class="px-5 py-3 sm:px-6" data-storage-historical-review>
-    {% if posture.state == 'local_estate_only' %}
-        {{ operational_callout.render("Initial Activation Preflight", "No retained S3 or unclassified references. Local artifacts remain on Local storage. Activation and recovery approval are still required.", icon="shield-check", tone="info") }}
-    {% elif posture.state == 'historical_review_required' %}
-        {{ operational_callout.render("Historical Reference Review Required", posture.s3_reports ~ " retained S3 and " ~ posture.unclassified_reports ~ " unclassified references require destination or recovery evidence before activation. Save and verify the existing S3 target, then Apply Configuration. The worker checks retained references automatically.", icon="triangle-alert", tone="warning") }}
-    {% elif posture.state == 'transition_review_required' %}
-        {{ operational_callout.render("Storage Transition Review Required", "The active backend is not Local. Credential replacement or destination changes require separate admission.", icon="triangle-alert", tone="warning") }}
-    {% else %}
-        {{ operational_callout.render("Activation Preflight Unavailable", "Retained artifact counts are unavailable or inconsistent. Activation remains unqualified.", icon="triangle-alert", tone="warning") }}
-    {% endif %}
-    </div>
-{% endif %}

@@ -80,7 +80,7 @@ def require_committed_selection(
             'schema_version', 'domain', 'backend', 'revision', 'target_revision', 'target_digest',
             'epoch', 'transition_id', 'estate_fingerprint', 'prepared_fingerprint', 'previous',
         }
-        or type(receipt['schema_version']) is not int or receipt['schema_version'] != 1
+        or type(receipt['schema_version']) is not int or receipt['schema_version'] not in {1, 2}
         or receipt['domain'] != domain or receipt['backend'] != backend or receipt['revision'] != revision
         or type(receipt['epoch']) is not int or receipt['epoch'] != epoch
         or not isinstance(receipt['target_revision'], str)
@@ -88,7 +88,12 @@ def require_committed_selection(
         or not isinstance(receipt['transition_id'], str)
         or re.fullmatch(r'[a-f0-9]{32}', receipt['transition_id']) is None
         or any(not isinstance(receipt[key], str) or re.fullmatch(r'[a-f0-9]{64}', receipt[key]) is None
-               for key in ('target_digest', 'estate_fingerprint', 'prepared_fingerprint'))
+               for key in ('target_digest', 'prepared_fingerprint'))
+        or (receipt['schema_version'] == 1 and (
+            not isinstance(receipt['estate_fingerprint'], str)
+            or re.fullmatch(r'[a-f0-9]{64}', receipt['estate_fingerprint']) is None
+        ))
+        or (receipt['schema_version'] == 2 and receipt['estate_fingerprint'] is not None)
         or not _valid_previous(receipt['previous'])
         or not (
             (backend == 'local' and revision is None)
@@ -97,7 +102,8 @@ def require_committed_selection(
     ):
         raise StorageRuntimeFenced('Committed storage activation receipt is unqualified.')
     prepared_identity = {
-        'schema_version': 1, 'domain': domain, 'transition_id': receipt['transition_id'], 'epoch': epoch - 1,
+        'schema_version': receipt['schema_version'], 'domain': domain,
+        'transition_id': receipt['transition_id'], 'epoch': epoch - 1,
         'backend': backend, 'revision': receipt['target_revision'], 'target_digest': receipt['target_digest'],
     }
     fingerprint = hashlib.sha256(json.dumps(

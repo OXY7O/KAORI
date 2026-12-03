@@ -13,7 +13,7 @@
 {% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
 {% set candidate_title_id = 'archive-database-candidate-title' %}
 {% set candidate_local_location = lifecycle.get('archive_managed_local_root') if candidate_archive_flow else (lifecycle.storage.location if candidate_active_backend == 'local' else lifecycle.storage.local_root) %}
-{% set candidate_local_readiness = lifecycle.storage.status_label if candidate_active_backend == 'local' else 'Local is not active; verification requires a separate transition.' %}
+{% set candidate_local_readiness = lifecycle.storage.status_label if candidate_active_backend == 'local' else 'Local is not active. Verify & Save to select it.' %}
 {% set candidate_local_verify_href = url_for('platform_operations.data_lifecycle.index', tab='history') %}
 {% set candidate_local_verify_label = 'View Archive Evidence' %}
 {% set candidate_description = 'Configure an independent Archive S3 destination and encrypted access credentials.' %}
@@ -21,5 +21,5 @@
 {% set candidate_verify_url = url_for('platform_operations.data_lifecycle.verify_storage_candidate') %}
 {% set candidate_bucket_placeholder = 'kaori-archives' %}
 {% set candidate_prefix_placeholder = 'archives' %}
-{% set candidate_approval_message = 'Verification requires the independently approved Archive destination and TLS trust. Activation and independent offline recovery remain separate.' %}
+{% set candidate_approval_message = 'Verify & Save checks the independently approved destination and TLS trust before activation.' %}
 {% include 'components/storage_candidate_form.html' %}
