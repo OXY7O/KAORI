@@ -713,6 +713,42 @@ def verify_external_instance_archive_contents(
     require(observed == expected, 'Restored External instance payload differs')
 
 
+def verify_external_instance_permissions(volume: str, image: str, uid: int, gid: int) -> None:
+    """Inspect effective non-root access without writing a probe or replaying data."""
+    probe = """
+import os, stat, sys
+from pathlib import Path
+uid, gid = map(int, sys.argv[1:])
+def reject():
+    raise SystemExit(1)
+def check(path):
+    info = path.lstat()
+    directory = stat.S_ISDIR(info.st_mode)
+    if (info.st_uid != uid or info.st_gid != gid
+            or not (directory or stat.S_ISREG(info.st_mode))
+            or info.st_mode & (stat.S_IWOTH | stat.S_ISUID | stat.S_ISGID)
+            or not os.access(path, os.R_OK | os.W_OK | (os.X_OK if directory else 0))):
+        reject()
+def walk_error(error):
+    reject()
+if os.getuid() != uid or os.getgid() != gid or uid <= 0 or gid <= 0:
+    reject()
+root = Path('/app/instance')
+check(root)
+for parent, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+    for name in dirs + files:
+        check(Path(parent) / name)
+"""
+    result = subprocess.run(
+        ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+         '--mount', f'type=volume,source={volume},target=/app/instance,volume-nocopy',
+         '--entrypoint', 'python', image, '-c', probe, str(uid), str(gid)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    require(result.returncode == 0, 'External instance ownership or effective access differs')
+
+
 def verify_external_instance_restore_candidate(
     *, source_project: str, target: str, source: str, application_image: str,
     provider_image: str, redis_image: str, checkpoint_sha256: str,
@@ -740,9 +776,10 @@ def verify_external_instance_restore_candidate(
         env = _provider_env(source_file(cfg / 'deploy.env', private=True).decode('ascii').splitlines())
         require(env.get('KAORI_INSTANCE_VOLUME') == volume, 'External instance volume selector differs')
         prepared = _recovery_host_prepared(cfg, state, target, source, application_image, provider_image)
+        uid, gid = image_user(application_image)
         require(run('docker', 'image', 'inspect', '--format',
                     '{{index .Config.Labels "org.opencontainers.image.revision"}}', application_image) == source
-                and image_user(application_image)[0] == prepared['application_uid'],
+                and uid == prepared['application_uid'],
                 'External instance reader image identity differs')
 
         def volume_binding() -> str:
@@ -758,13 +795,14 @@ def verify_external_instance_restore_candidate(
             return raw
 
         original_volume = volume_binding()
+        verify_external_instance_permissions(volume, application_image, uid, gid)
         # Same isolated, pinned, read-only tar reader as native checkpoint capture.
         # Never emit the archive or individual payload hashes to the terminal.
         with tempfile.TemporaryFile(dir=state) as restored:
             result = subprocess.run(
                 ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
                  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-                 '--mount', f'type=volume,source={volume},target=/data,readonly',
+                 '--mount', f'type=volume,source={volume},target=/data,readonly,volume-nocopy',
                  '--entrypoint', 'tar', application_image, '-C', '/data', '-cf', '-', '.'],
                 stdout=restored, stderr=subprocess.DEVNULL, check=False,
             )
@@ -776,7 +814,78 @@ def verify_external_instance_restore_candidate(
             )
         require(volume_binding() == original_volume and recovery_witness() == witness,
                 'External recovery witness or instance volume changed during read-back')
-        return witness
+        return witness | {'instance_volume_sha256': hashlib.sha256(original_volume.encode()).hexdigest()}
+
+
+def _external_instance_attempt_bytes(witness: dict) -> bytes:
+    return (json.dumps(witness, sort_keys=True) + '\n').encode('ascii')
+
+
+def external_instance_restore_phase(
+    *, phase: str, source_project: str, target: str, source: str,
+    application_image: str, provider_image: str, redis_image: str,
+    checkpoint_sha256: str, lifecycle_lock_fd: int, source_lock_fd: int,
+) -> None:
+    """Internal two-phase receipt boundary; never creates or extracts a volume."""
+    require(phase in ('attempt', 'complete') and lifecycle_lock_fd == 8 and source_lock_fd == 9
+            and source_project != target, 'Unqualified External instance restore phase')
+    local_docker()
+    cfg, state = _external_authority_state(target)
+    _, original_state = _external_authority_state(source_project)
+    attempt = state / 'external-postgres-instance-restore-attempted.json'
+    completed = state / 'external-postgres-instance-restored.json'
+
+    def witness() -> dict:
+        return inspect_external_recovery_binding(
+            source_project=source_project, target=target, source=source,
+            application_image=application_image, provider_image=provider_image, redis_image=redis_image,
+            checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd,
+            source_lock_fd=source_lock_fd,
+        )
+
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        require(not os.path.lexists(completed), 'External instance restore already committed')
+        current = witness()
+        expected = _external_instance_attempt_bytes(current)
+        volume = f'{target}-instance'
+        env = _provider_env(source_file(cfg / 'deploy.env', private=True).decode('ascii').splitlines())
+        require(env.get('KAORI_INSTANCE_VOLUME') == volume, 'External instance volume selector differs')
+        if phase == 'attempt':
+            require(not os.path.lexists(attempt), 'External instance restore already attempted; preserve target')
+            require(volume not in run('docker', 'volume', 'ls', '--format', '{{.Name}}').splitlines(),
+                    'External restore refuses existing instance volume')
+            prepared = _recovery_host_prepared(cfg, state, target, source, application_image, provider_image)
+            require(run('docker', 'image', 'inspect', '--format',
+                        '{{index .Config.Labels "org.opencontainers.image.revision"}}', application_image) == source
+                    and image_user(application_image)[0] == prepared['application_uid'],
+                    'External restore image identity differs')
+            require(witness() == current, 'External restore witness changed before attempt')
+            write(attempt, expected)
+        else:
+            require(source_file(attempt, private=True) == expected,
+                    'External instance restore attempt differs')
+            observed = verify_external_instance_restore_candidate(
+                source_project=source_project, target=target, source=source,
+                application_image=application_image, provider_image=provider_image, redis_image=redis_image,
+                checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd,
+                source_lock_fd=source_lock_fd,
+            )
+            volume_digest = observed.pop('instance_volume_sha256')
+            require(observed == current and witness() == current
+                    and source_file(attempt, private=True) == expected,
+                    'External instance restore evidence changed')
+            write(completed, _external_instance_attempt_bytes(
+                current | {'instance_volume_sha256': volume_digest},
+            ))
+        # The exclusive file writer fsyncs file data; persist the directory
+        # entry before the caller may mutate the volume or consume the receipt.
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def commit_external_paired_checkpoint(
@@ -1743,6 +1852,22 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-instance-restore-phase':
+        # Internal phase of the fenced recovery continuation, never public deploy dispatch.
+        try:
+            parser = argparse.ArgumentParser(description='Record External instance restore evidence')
+            parser.add_argument('--external-instance-restore-phase', choices=('attempt', 'complete'), required=True)
+            for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
+                         'redis-image', 'checkpoint-sha256'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            parser.add_argument('--source-lock-fd', type=int, choices=(9,), required=True)
+            args = vars(parser.parse_args())
+            args['phase'] = args.pop('external_instance_restore_phase')
+            external_instance_restore_phase(**args)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: External instance restore incomplete; preserve target.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-checkpoint-commit':
         # Internal handoff from the fenced source-only capture continuation.
         try:

@@ -446,3 +446,19 @@ def test_external_checkpoint_capture_candidate_preserves_stop_fence_and_uses_exi
     assert source.count('capture_external_checkpoint_candidate') == 1
     assert 'External source fenced or checkpoint incomplete' in source
     assert 'pg_dump' not in capture and 'pg_restore' not in capture
+
+
+def test_external_instance_restore_uses_shared_writer_and_receipts_without_public_dispatch():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    restore = source.split('restore_external_instance_candidate() {', 1)[1].split(
+        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+    )[0]
+    steps = ('flock -n 8 && flock -n 9', 'private_checkpoint_file', 'confirm ',
+             '--external-instance-restore-phase attempt', 'prepare_native_restore_instance_volume',
+             'restore_native_instance_archive', '--external-instance-restore-phase complete',
+             'EXTERNAL_INSTANCE_RESTORE=RECORDED')
+    positions = [restore.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert restore.count('verify_external_redis_binding') == 2
+    assert 'pg_restore' not in restore and 'operator init' not in restore
+    assert source.count('restore_external_instance_candidate') == 1

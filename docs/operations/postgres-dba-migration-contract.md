@@ -613,3 +613,34 @@ reuse native extraction, verify restored ownership and effective
 permissions, then consume this read-back before publishing target
 authority. No SQL admission, authority publication, public dispatch or
 runtime activation is introduced by this candidate.
+
+
+### External instance restoration and receipt continuation
+
+The internal, undispatched External continuation borrows the existing
+source and target locks and rechecks the paired DBA checkpoint, stopped
+source, target provider witness, original custody, exact image and Redis
+binding. After private human confirmation, an exclusive
+`external-postgres-instance-restore-attempted.json` receipt binds the
+current lineage and provider/profile evidence before the shared native
+virgin-volume preparation and non-root archive extraction are called.
+The previous scheduler state is not replayed. No Bundled database
+preparation, migration or database restore is called.
+
+Completion requires the unchanged attempt, canonical unattached local
+volume, original payload and source/target witness re-read, plus effective
+non-root read/write access (directories also require traverse permission)
+and exact image UID/GID ownership for the restored tree. The isolated
+permission probe mounts the volume writable solely to evaluate effective
+access; it makes no file changes. Special members, world-writable and
+set-ID entries are rejected. A distinct exclusive
+`external-postgres-instance-restored.json` receipt includes the original
+witness and SHA-256 of the inspected volume metadata; both receipt files
+and their directory entries are fsynced. The attempt remains after
+success or failure. No automatic replay, overwrite or cleanup occurs.
+
+These internal receipt names and the fail-closed ownership/access policy
+are source-candidate decisions pending integrated QA. The receipt proves
+only the instance phase, not target SQL admission, credential recovery,
+authority publication or application readiness. Provider preparation and
+actual DBA fencing remain prerequisites; public dispatch remains closed.

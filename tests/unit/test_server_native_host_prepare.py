@@ -840,7 +840,7 @@ def test_external_instance_restore_requires_exact_payload(tmp_path, monkeypatch,
 def test_external_instance_readback_remains_undispatched_and_read_only():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     reader = source.split('def verify_external_instance_restore_candidate(', 1)[1].split(
-        'def commit_external_paired_checkpoint(', 1,
+        'def _external_instance_attempt_bytes(', 1,
     )[0]
     steps = ('_borrow_recovery_lock(stack, state', '_borrow_recovery_lock(stack, original_state',
              'witness = recovery_witness()', 'original_volume = volume_binding()',
@@ -851,3 +851,95 @@ def test_external_instance_readback_remains_undispatched_and_read_only():
     assert 'target=/data,readonly' in reader and "'--network', 'none'" in reader
     assert 'verify_external_instance_restore_candidate' not in source.split('def main()', 1)[1]
     assert 'write(' not in reader and 'directory(' not in reader
+
+
+@pytest.mark.parametrize('scenario', [
+    'attempt', 'complete', 'existing-attempt', 'existing-volume', 'existing-complete',
+    'missing-attempt', 'different-attempt', 'payload-failure', 'witness-drift',
+])
+def test_external_instance_restore_receipt_boundary(tmp_path, monkeypatch, scenario):
+    cfg, state, original = (tmp_path / name for name in ('cfg', 'state', 'original'))
+    for path in (cfg, state, original):
+        path.mkdir()
+    target = 'kaori-app-target'
+    source_project = 'kaori-app-source'
+    witness = {'lineage': {'instance_sha256': 'a' * 64}, 'target_profile_sha256': 'b' * 64}
+    expected = prepare._external_instance_attempt_bytes(witness)
+    attempt = state / 'external-postgres-instance-restore-attempted.json'
+    complete = state / 'external-postgres-instance-restored.json'
+    phase = 'attempt' if scenario in ('attempt', 'existing-attempt', 'existing-volume', 'existing-complete') else 'complete'
+    if scenario in ('existing-attempt', 'complete', 'payload-failure', 'witness-drift'):
+        attempt.write_bytes(expected)
+    elif scenario == 'different-attempt':
+        attempt.write_bytes(b'different')
+    elif scenario == 'existing-complete':
+        complete.write_bytes(b'existing')
+    (cfg / 'deploy.env').write_text(f'KAORI_INSTANCE_VOLUME={target}-instance\n')
+    monkeypatch.setattr(prepare, 'local_docker', lambda: None)
+    monkeypatch.setattr(prepare, '_external_authority_state',
+                        lambda project: (cfg, state if project == target else original))
+    monkeypatch.setattr(prepare, '_borrow_recovery_lock', lambda *args: None)
+    monkeypatch.setattr(prepare, 'source_file', lambda path, private=False: path.read_bytes())
+    monkeypatch.setattr(prepare, '_recovery_host_prepared', lambda *args: {'application_uid': 100})
+    monkeypatch.setattr(prepare, 'image_user', lambda image: (100, 100))
+    monkeypatch.setattr(prepare, 'run', lambda *args: (
+        f'{target}-instance' if scenario == 'existing-volume' else ''
+    ) if args[1] == 'volume' else 'c' * 40)
+    observations = []
+
+    def inspect(**kwargs):
+        observations.append(kwargs)
+        if scenario == 'witness-drift' and len(observations) > 1:
+            return witness | {'target_profile_sha256': 'd' * 64}
+        return witness.copy()
+
+    def verify(**kwargs):
+        if scenario == 'payload-failure':
+            raise RuntimeError('payload differs')
+        return witness | {'instance_volume_sha256': 'e' * 64}
+
+    monkeypatch.setattr(prepare, 'inspect_external_recovery_binding', inspect)
+    monkeypatch.setattr(prepare, 'verify_external_instance_restore_candidate', verify)
+    # The real exclusive writer uses root ownership; preserve O_EXCL in this synthetic fixture.
+    def write(path, content):
+        with path.open('xb') as handle:
+            handle.write(content)
+
+    monkeypatch.setattr(prepare, 'write', write)
+    args = dict(phase=phase, source_project=source_project, target=target, source='c' * 40,
+                application_image='app', provider_image='provider', redis_image='redis',
+                checkpoint_sha256='f' * 64, lifecycle_lock_fd=8, source_lock_fd=9)
+    if scenario in ('attempt', 'complete'):
+        prepare.external_instance_restore_phase(**args)
+        assert attempt.read_bytes() == expected
+        assert complete.exists() == (scenario == 'complete')
+        if scenario == 'complete':
+            assert complete.read_bytes() == prepare._external_instance_attempt_bytes(
+                witness | {'instance_volume_sha256': 'e' * 64},
+            )
+    else:
+        with pytest.raises((RuntimeError, OSError)):
+            prepare.external_instance_restore_phase(**args)
+        if scenario == 'existing-complete':
+            assert complete.read_bytes() == b'existing'
+        else:
+            assert not complete.exists()
+
+
+def test_external_instance_permission_probe_uses_pinned_nonroot_identity(monkeypatch):
+    from types import SimpleNamespace
+
+    commands = []
+
+    def invoke(args, **kwargs):
+        commands.append(args)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(prepare.subprocess, 'run', invoke)
+    with pytest.raises(RuntimeError, match='ownership or effective access'):
+        prepare.verify_external_instance_permissions('kaori-app-target-instance', 'pinned-image', 100, 101)
+    command = commands[0]
+    assert 'type=volume,source=kaori-app-target-instance,target=/app/instance,volume-nocopy' in command
+    assert command[-2:] == ['100', '101']
+    assert '--read-only' in command and '--network' in command
+    assert 'os.access' in command[-3] and 'path.lstat()' in command[-3]
