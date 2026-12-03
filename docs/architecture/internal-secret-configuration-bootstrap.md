@@ -1485,3 +1485,8 @@ After validating the existing Compose target with `config --quiet`, use the norm
 ### Archive storage configuration modal alignment (#5929)
 
 The DEV Archive modal reuses the Report destination and TLS fieldsets and shared dialog footer. The inactive Local view shows the declared managed root (when available), without an unqualified activation action or editable path. The primary S3 action is Verify & Save Candidate: one request-scoped strict current-password proof authorizes the atomic candidate save and subsequent canonical verification enqueue. A dispatch failure leaves the saved inactive candidate and reports the distinct outcome; a retry requires fresh proof and exact revision. The existing non-DEV flow remains separate. The DEV Report-only password exception is not silently extended to Archive. Candidate verification is not active selection, historical reader qualification, independent restore or ENV retirement. Those gates remain under #5931 and #5822.
+
+
+### DEV Archive session parity (#5929)
+
+The maintainer explicitly approved the same DEV PostgreSQL session-based admission as the Report simple storage configuration flow. Only the combined Archive candidate save/verify request and explicit saved-candidate verification retry omit the additional KAORI password. Both require the existing CSRF validation, locked active local actor, matching authenticated session generation, lifecycle permission and rate limits; no global session freshness change is made. Non-DEV requests, legacy/manual candidate save/adoption and verification without the DEV-specific flow retain strict current-password proof. Independent TLS admission, inactive candidate state, worker verification and activation/recovery gates are unchanged.
