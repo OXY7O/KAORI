@@ -255,7 +255,7 @@
                     {% endif %}
                     <div class="grid xl:grid-cols-2 xl:divide-x xl:divide-outline-subtle"
                          data-storage-overview-main-grid="target-readiness">
-                        <section class="min-w-0 px-5 py-5 sm:px-6"
+                        <section class="min-w-0 px-5 py-4 sm:px-6"
                                  data-storage-backend-connection="{{ payload.active_backend }}">
                             <div class="flex items-center gap-3">
                                 <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="server" class="h-5 w-5"></i></span>
@@ -265,26 +265,26 @@
                                 </div>
                             </div>
                             {% if payload.active_backend == 's3' and payload.s3 %}
-                                <dl class="mt-4 grid gap-x-6 gap-y-0 sm:grid-cols-2">
-                                    <div class="border-t border-outline-subtle py-2.5 sm:col-span-2 sm:grid sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
+                                <dl class="mt-3 grid gap-x-5 gap-y-0 sm:grid-cols-2">
+                                    <div class="border-t border-outline-subtle py-2 sm:col-span-2 sm:grid sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Endpoint</dt>
                                         <dd class="break-all text-sm font-semibold leading-5 text-content-primary">
                                             {{ payload.s3.endpoint_url }}
                                         </dd>
                                     </div>
-                                    <div class="border-t border-outline-subtle py-2.5">
+                                    <div class="border-t border-outline-subtle py-2">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Bucket</dt>
                                         <dd class="mt-0.5 text-sm font-semibold text-content-primary">
                                             {{ payload.s3.bucket }}
                                         </dd>
                                     </div>
-                                    <div class="border-t border-outline-subtle py-2.5">
+                                    <div class="border-t border-outline-subtle py-2">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Region</dt>
-                                        <dd class="mt-0.5 text-sm font-semibold text-content-primary">
+                                        <dd class="mt-0.5 break-words text-sm font-semibold text-content-primary">
                                             {{ payload.s3.region }}
                                         </dd>
                                     </div>
-                                    <div class="border-t border-outline-subtle py-2.5 sm:col-span-2 sm:grid sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
+                                    <div class="border-t border-outline-subtle py-2 sm:col-span-2 sm:grid sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Prefix</dt>
                                         <dd class="break-all font-mono text-xs font-semibold leading-5 text-content-primary">
                                             {{ payload.s3.prefix }}
@@ -293,13 +293,13 @@
                                 </dl>
                             {% elif payload.active_backend == 'local' and payload.local %}
                                 <dl class="mt-3 divide-y divide-outline-subtle border-t border-outline-subtle">
-                                    <div class="grid gap-1 py-2.5 sm:grid-cols-[8rem_minmax(0,1fr)]">
+                                    <div class="grid gap-1 py-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Root Path</dt>
                                         <dd class="break-all font-mono text-xs font-semibold leading-5 text-content-primary">
                                             {{ payload.local.root_path }}
                                         </dd>
                                     </div>
-                                    <div class="grid gap-1 py-2.5 sm:grid-cols-[8rem_minmax(0,1fr)]">
+                                    <div class="grid gap-1 py-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Reports Path</dt>
                                         <dd class="break-all font-mono text-xs font-semibold leading-5 text-content-primary">
                                             {{ payload.local.reports_path }}
@@ -310,10 +310,10 @@
                                 <p class="mt-3 text-sm text-status-warning-text" role="status">Active destination unavailable. Publication remains paused until storage authority is qualified.</p>
                             {% endif %}
                         </section>
-                        <section class="min-w-0 border-t border-outline-subtle px-5 py-5 sm:px-6 xl:border-t-0"
+                        <section class="min-w-0 border-t border-outline-subtle px-5 py-4 sm:px-6 xl:border-t-0"
                                  data-storage-backend-access="{{ payload.active_backend }}"
                                  data-report-storage-readiness-monitor="true">
-                            <div class="flex items-center justify-between gap-3">
+                            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                                 <div class="flex min-w-0 items-center gap-3">
                                     <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="shield-check" class="h-5 w-5"></i></span>
                                     <div>
@@ -323,47 +323,47 @@
                                 </div>
                                 <span class="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-content-muted"><i data-lucide="clock-3" class="h-3.5 w-3.5" aria-hidden="true"></i>Every {{ payload.readiness_monitor.interval_minutes }} min</span>
                             </div>
-                            <dl class="mt-4 grid gap-x-6 gap-y-0 sm:grid-cols-2">
-                                <div class="flex items-center justify-between gap-3 border-t border-outline-subtle py-2.5">
+                            <dl class="mt-3 grid gap-x-5 gap-y-0 sm:grid-cols-2">
+                                <div class="flex items-center justify-between gap-3 border-t border-outline-subtle py-2">
                                     <dt class="text-xs font-medium leading-5 text-content-secondary">Read</dt>
                                     <dd>
                                         {{ table_label.status_indicator_label(posture.read_label, posture.read_tone) }}
                                     </dd>
                                 </div>
-                                <div class="flex items-center justify-between gap-3 border-t border-outline-subtle py-2.5">
+                                <div class="flex items-center justify-between gap-3 border-t border-outline-subtle py-2">
                                     <dt class="text-xs font-medium leading-5 text-content-secondary">Write</dt>
                                     <dd>
                                         {{ table_label.status_indicator_label(posture.write_label, posture.write_tone) }}
                                     </dd>
                                 </div>
                                 {% if payload.active_backend == 's3' and payload.s3 %}
-                                    <div class="border-t border-outline-subtle py-2.5">
+                                    <div class="border-t border-outline-subtle py-2">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Credentials</dt>
                                         <dd class="mt-0.5 break-words text-sm font-medium leading-5 text-content-primary">
                                             {{ payload.s3.credential_mode }}
                                         </dd>
                                     </div>
-                                    <div class="border-t border-outline-subtle py-2.5">
+                                    <div class="border-t border-outline-subtle py-2">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Addressing</dt>
                                         <dd class="mt-0.5 break-words text-sm font-medium leading-5 text-content-primary">
                                             {{ 'Path style' if payload.s3.force_path_style else 'Virtual-host' }}
                                         </dd>
                                     </div>
                                 {% elif payload.active_backend == 'local' and payload.local %}
-                                    <div class="border-t border-outline-subtle py-2.5">
+                                    <div class="border-t border-outline-subtle py-2">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Root Writable</dt>
                                         <dd class="mt-0.5 text-xs font-semibold text-content-primary">
                                             {{ 'Yes' if payload.local.root_writable else 'No' }}
                                         </dd>
                                     </div>
-                                    <div class="border-t border-outline-subtle py-2.5">
+                                    <div class="border-t border-outline-subtle py-2">
                                         <dt class="text-xs font-medium leading-5 text-content-secondary">Local References</dt>
                                         <dd class="mt-0.5 text-xs font-semibold text-content-primary">
                                             {{ payload.artifact_summary.local_reports }} retained references (database metadata; filesystem not enumerated)
                                         </dd>
                                     </div>
                                 {% endif %}
-                                <div class="border-t border-outline-subtle py-2.5 sm:col-span-2 sm:grid sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
+                                <div class="border-t border-outline-subtle py-2 sm:col-span-2 sm:grid sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
                                     <dt class="text-xs font-medium leading-5 text-content-secondary">Monitor</dt>
                                     <dd class="break-words text-sm font-medium leading-5 text-content-primary">
                                         {{ posture.source_label }}
@@ -374,7 +374,7 @@
                     </div>
                     <div class="grid xl:grid-cols-2 xl:divide-x xl:divide-outline-subtle"
                          data-storage-overview-bottom-grid="coverage-governance">
-                        <section class="min-w-0 px-5 py-5 sm:px-6"
+                        <section class="min-w-0 px-5 py-4 sm:px-6"
                                  data-storage-artifact-evidence="coverage-contract">
                             <div class="flex items-center gap-3">
                                 <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="files" class="h-5 w-5"></i></span>
@@ -383,20 +383,20 @@
                                     <p class="mt-0.5 text-xs leading-5 text-content-muted">Retained artifact counts from the report registry.</p>
                                 </div>
                             </div>
-                            <dl class="mt-4 grid gap-x-6 gap-y-0 sm:grid-cols-2">
-                                <div class="border-t border-outline-subtle py-2.5">
+                            <dl class="mt-3 grid gap-x-5 gap-y-0 sm:grid-cols-2">
+                                <div class="border-t border-outline-subtle py-2">
                                     <dt class="text-xs font-medium leading-5 text-content-secondary">Local References</dt>
                                     <dd class="mt-1 text-xl font-semibold tabular-nums text-content-primary">
                                         {{ payload.artifact_summary.local_reports }}
                                     </dd>
                                 </div>
-                                <div class="border-t border-outline-subtle py-2.5">
+                                <div class="border-t border-outline-subtle py-2">
                                     <dt class="text-xs font-medium leading-5 text-content-secondary">S3 References</dt>
                                     <dd class="mt-1 text-xl font-semibold tabular-nums text-content-primary">
                                         {{ payload.artifact_summary.s3_reports }}
                                     </dd>
                                 </div>
-                                <div class="border-t border-outline-subtle py-2.5 sm:col-span-2 sm:grid sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
+                                <div class="border-t border-outline-subtle py-2 sm:col-span-2 sm:grid sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
                                     <dt class="text-xs font-medium leading-5 text-content-secondary">Reference Coverage</dt>
                                     <dd class="text-xs leading-5 text-content-secondary">
                                         Registry metadata only; use Integrity &amp; Verification to confirm availability.
@@ -404,7 +404,7 @@
                                 </div>
                             </dl>
                         </section>
-                        <aside class="min-w-0 border-t border-outline-subtle px-5 py-5 sm:px-6 xl:border-t-0"
+                        <aside class="min-w-0 border-t border-outline-subtle px-5 py-4 sm:px-6 xl:border-t-0"
                                data-storage-configuration-boundary="true"
                                data-storage-governance-contract="compact">
                             <div class="flex items-center gap-3">
@@ -414,8 +414,8 @@
                                     <p class="mt-0.5 text-xs leading-5 text-content-secondary">Current selection authority and artifact key convention.</p>
                                 </div>
                             </div>
-                            <dl class="mt-4 border-t border-outline-subtle">
-                                <div class="grid gap-1 py-2.5 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
+                            <dl class="mt-3 border-t border-outline-subtle">
+                                <div class="grid gap-1 py-2 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
                                     <dt class="text-xs font-medium leading-5 text-content-secondary">Configuration Source</dt>
                                     <dd class="break-words text-sm font-medium leading-5 text-content-primary">
                                         {{ payload.configuration_source }}
@@ -429,7 +429,7 @@
                                        aria-hidden="true"></i>
                                     <h4 class="text-xs font-semibold text-content-primary">Object Key Contract</h4>
                                 </div>
-                                <div class="mt-2 flex min-w-0 items-start gap-2 rounded-md bg-surface-subtle px-3 py-2"
+                                <div class="mt-1.5 flex min-w-0 items-center gap-2 rounded-md bg-surface-subtle px-3 py-2"
                                      data-storage-object-key-contract="readable"
                                      data-kaori-copy-root>
                                     <p class="min-w-0 flex-1 break-words font-mono text-xs leading-5 text-content-primary"
