@@ -478,7 +478,8 @@ def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
     assert 'External startup recovery requires' in helper
     assert 'recover-startup "$cluster" "${refs[@]}"' in helper
     assert helper.index('recover-startup "$cluster"') < helper.index('native-restore-material-recovered')
-    assert source.count('independent_recover_startup_candidate') == 1
+    assert source.count('independent_recover_startup_candidate') == 2
+    assert 'independent_restore_material_and_certificates_candidate' not in source.split('finish_native_recovery() {', 1)[1]
 
 
 @pytest.mark.parametrize('scenario', ['valid', 'missing-lock', 'stale-receipt', 'insecure-receipt',
@@ -706,3 +707,118 @@ def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypa
             assert writes == [role_paths[0], revoke_paths[0]]
         else:
             assert writes == []
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'wrong-source', 'wrong-cluster', 'wrong-hash', 'duplicate',
+                                     'invalid-fingerprint', 'extra-line', 'insecure', 'missing', 'symlink'])
+def test_checkpoint_certificate_evidence_exact_binding(tmp_path, scenario):
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
+    evidence = tmp_path / 'evidence'
+    project = 'kaori-app-source'
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    digest = 'a' * 64
+    fields = [project, cluster, digest, 'b' * 64, 'c' * 64]
+    if scenario == 'wrong-source':
+        fields[0] = 'kaori-app-other'
+    elif scenario == 'wrong-cluster':
+        fields[1] = '12345678-1234-4234-9234-123456789abd'
+    elif scenario == 'wrong-hash':
+        fields[2] = 'd' * 64
+    elif scenario == 'duplicate':
+        fields[4] = fields[3]
+    elif scenario == 'invalid-fingerprint':
+        fields[4] = 'invalid'
+    if scenario != 'missing':
+        path = tmp_path / 'actual' if scenario == 'symlink' else evidence
+        path.write_text(' '.join(fields) + ('\n\n' if scenario == 'extra-line' else '\n'))
+        path.chmod(0o644 if scenario == 'insecure' else 0o600)
+        if scenario == 'symlink':
+            evidence.symlink_to(path)
+    result = subprocess.run([
+        'bash', '-c', r'''
+set -Eeuo pipefail
+source "$1"
+fail() { echo "$*" >&2; exit 1; }
+native_checkpoint_certificate_evidence "$2" "$3" "$4" "$5"
+''', 'fixture', str(source), str(evidence), project, cluster, digest,
+    ], capture_output=True, text=True, check=False)
+    if scenario == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == 'b' * 64 + ' ' + 'c' * 64
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'prior-leaf-reuse', 'missing-evidence', 'material-failure',
+                                     'certificate-failure'])
+def test_ordered_candidate_preflights_certificate_plan_before_material(tmp_path, scenario):
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
+    result = subprocess.run([
+        'bash', '-c', r'''
+set -Eeuo pipefail
+umask 077
+source "$1"
+source_state="$2"
+scenario="$3"
+source_project=kaori-app-source
+project=kaori-app-target
+cluster=12345678-1234-4234-9234-123456789abc
+checkpoint_hash=$(printf '%064d' 1)
+KAORI_NATIVE_PROVIDER_USER=1000:1000
+old_checkpoint=$(printf '%064d' 2)
+old_registration=$(printf '%064d' 3)
+new_checkpoint=$(printf '%064d' 4)
+new_registration=$(printf '%064d' 5)
+if [[ "$scenario" = prior-leaf-reuse ]]; then new_registration="$old_checkpoint"; fi
+if [[ "$scenario" != missing-evidence ]]; then
+  printf '%s\n' "$source_project $cluster $checkpoint_hash $old_checkpoint $old_registration" > \
+    "$source_state/native-checkpoint-certificates-$checkpoint_hash"
+fi
+exec 9<>"$source_state/native-lifecycle.lock"
+flock -n 9
+fail() { echo "$*" >&2; exit 1; }
+independent_recovery_model() { :; }
+native_proxy_fingerprints() { printf '%s %s\n' "$new_checkpoint" "$new_registration"; }
+independent_recover_startup_candidate() {
+  echo MATERIAL
+  if [[ "$scenario" = material-failure ]]; then return 1; fi
+  return 0
+}
+independent_recover_certificates_candidate() {
+  [[ "$restore_certificate_plan" = "$old_checkpoint $old_registration $new_checkpoint $new_registration" ]]
+  echo CERTIFICATES
+  if [[ "$scenario" = certificate-failure ]]; then return 1; fi
+  return 0
+}
+independent_restore_material_and_certificates_candidate
+echo COMPLETE
+''', 'fixture', str(source), str(tmp_path), scenario,
+    ], capture_output=True, text=True, check=False)
+    expected = {
+        'valid': ['MATERIAL', 'CERTIFICATES', 'COMPLETE'],
+        'prior-leaf-reuse': [], 'missing-evidence': [],
+        'material-failure': ['MATERIAL'], 'certificate-failure': ['MATERIAL', 'CERTIFICATES'],
+    }
+    assert result.stdout.splitlines() == expected[scenario]
+    assert (result.returncode == 0) is (scenario == 'valid')
+
+
+def test_checkpoint_capture_binds_public_evidence_before_eligibility_pointer():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
+    capture = source.split('capture_native_checkpoint() {', 1)[1].split('validate_native_checkpoint() {', 1)[0]
+    assert capture.index('native_proxy_fingerprints') < capture.index('compare_startup_material')
+    assert capture.count('native_proxy_fingerprints') == 2
+    assert capture.index('source not fully stopped') < capture.index('native-checkpoint-certificates-')
+    assert capture.index('native-checkpoint-certificates-') < capture.index('mv -T -- "$pointer"')
+    assert 'native-server-v2' in capture
+    assert 'native-restore-certificates-attempted' in source
+    assert 'native-restore-certificates-replaced' in source

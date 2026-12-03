@@ -87,7 +87,7 @@ independent_recover_startup_candidate() (
 # Public certificate evidence, bound to the existing paired checkpoint and
 # source-state custody. No private key or new backup format is introduced.
 native_proxy_fingerprints() {
-  local root="$1" owner="$2" scope directory cert key ca path mode digest cert_key private_key
+  local root="$1" owner="$2" scope directory cert key ca path mode digest cert_key key_public
   local -a fingerprints=()
   [[ "$root" = /* && "$owner" =~ ^[1-9][0-9]*:[1-9][0-9]*$ &&
      "$(readlink -f -- "$root")" = "$root" &&
@@ -115,8 +115,8 @@ native_proxy_fingerprints() {
       openssl x509 -in "$cert" -noout -checkend 86400 >/dev/null 2>&1 ||
       fail 'proxy client leaf or listener trust not qualified'
     cert_key=$(openssl x509 -in "$cert" -pubkey -noout 2>/dev/null) &&
-      private_key=$(openssl pkey -in "$key" -passin pass: -pubout 2>/dev/null) &&
-      [[ -n "$cert_key" && "$cert_key" = "$private_key" ]] ||
+      key_public=$(openssl pkey -in "$key" -passin pass: -pubout 2>/dev/null) &&
+      [[ -n "$cert_key" && "$cert_key" = "$key_public" ]] ||
       fail 'proxy client key pair not qualified'
     digest=$(openssl x509 -in "$cert" -outform DER 2>/dev/null | sha256sum | cut -d ' ' -f1) ||
       fail 'proxy certificate fingerprint unavailable'
@@ -136,9 +136,23 @@ native_checkpoint_certificate_evidence() {
      "$digest" =~ ^[0-9a-f]{64}$ &&
      "$old_checkpoint" =~ ^[0-9a-f]{64}$ && "$old_registration" =~ ^[0-9a-f]{64}$ &&
      "$old_checkpoint" != "$old_registration" &&
-     "$line" = "$source $identity $digest $old_checkpoint $old_registration" ]] ||
+     "$line" = "$source $identity $digest $old_checkpoint $old_registration" ]] &&
+    printf '%s\n' "$line" | cmp -s - "$evidence" ||
     fail 'checkpoint certificate evidence binding differs'
   printf '%s %s\n' "$old_checkpoint" "$old_registration"
+}
+native_restore_certificate_plan() {
+  local previous replacement old_checkpoint old_registration new_checkpoint new_registration
+  previous=$(native_checkpoint_certificate_evidence "$source_state/native-checkpoint-certificates-$checkpoint_hash" \
+    "$source_project" "$cluster" "$checkpoint_hash") || fail 'original certificate custody evidence required'
+  replacement=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
+    fail 'replacement certificate custody not qualified'
+  read -r old_checkpoint old_registration <<< "$previous"
+  read -r new_checkpoint new_registration <<< "$replacement"
+  [[ "$new_checkpoint" != "$old_checkpoint" && "$new_checkpoint" != "$old_registration" &&
+     "$new_registration" != "$old_checkpoint" && "$new_registration" != "$old_registration" ]] ||
+    fail 'previous certificate reuse refused'
+  printf '%s %s\n' "$previous" "$replacement"
 }
 # This candidate is intentionally not dispatched by finish_native_recovery.
 # The caller must already hold both lifecycle locks and validated checkpoint.
@@ -149,7 +163,7 @@ independent_recover_certificates_candidate() (
   [[ "$(readlink -- "/proc/$$/fd/9")" = "$source_state/native-lifecycle.lock" ]] &&
     flock -n 9 || fail 'independent recovery source lock unavailable'
   independent_recovery_model
-  local receipt running previous replacement old_checkpoint old_registration new_checkpoint new_registration
+  local receipt running plan previous replacement old_checkpoint old_registration new_checkpoint new_registration
   for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" \
     "$KAORI_STATE_DIR/native-restore-material-attempted" "$KAORI_STATE_DIR/native-restore-material-recovered" \
     "$source_state/native-recovery-fence"; do
@@ -169,15 +183,11 @@ independent_recover_certificates_candidate() (
   running=$(docker ps -q --filter "label=com.docker.compose.project=$source_project") ||
     fail 'recovery source inventory unavailable'
   [[ -z "$running" ]] || fail 'recovery source is not stopped'
-  previous=$(native_checkpoint_certificate_evidence "$source_state/native-checkpoint-certificates-$checkpoint_hash" \
-    "$source_project" "$cluster" "$checkpoint_hash") || fail 'original certificate custody evidence required'
-  replacement=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
-    fail 'replacement certificate custody not qualified'
-  read -r old_checkpoint old_registration <<< "$previous"
-  read -r new_checkpoint new_registration <<< "$replacement"
-  [[ "$new_checkpoint" != "$old_checkpoint" && "$new_checkpoint" != "$old_registration" &&
-     "$new_registration" != "$old_checkpoint" && "$new_registration" != "$old_registration" ]] ||
-    fail 'previous certificate reuse refused'
+  plan=$(native_restore_certificate_plan) || fail 'certificate recovery plan not qualified'
+  [[ "$plan" = "$restore_certificate_plan" ]] || fail 'certificate recovery plan changed after material admission'
+  read -r old_checkpoint old_registration new_checkpoint new_registration <<< "$plan"
+  previous="$old_checkpoint $old_registration"
+  replacement="$new_checkpoint $new_registration"
   recovery_operator+=(-f "$SCRIPT_DIR/secret-store/compose.native-recovery-certificates.yml")
   "${recovery_operator[@]}" config --quiet || fail 'certificate recovery operator model not qualified'
   local services volumes
@@ -193,6 +203,20 @@ independent_recover_certificates_candidate() (
   [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$replacement" ]] ||
     fail 'replacement certificate custody changed during recovery'
   record "$KAORI_STATE_DIR/native-restore-certificates-replaced" "$recovery_binding $previous $replacement"
+)
+# Ordered candidate only. Existing finish_native_recovery remains the
+# dispatch owner; do not expose this path before integrated qualification.
+independent_restore_material_and_certificates_candidate() (
+  [[ "${external_postgres:-false}" = false ]] || fail 'External recovery authority not qualified'
+  [[ "$(readlink -- "/proc/$$/fd/9")" = "$source_state/native-lifecycle.lock" ]] &&
+    flock -n 9 || fail 'independent recovery source lock unavailable'
+  independent_recovery_model
+  local restore_certificate_plan
+  restore_certificate_plan=$(native_restore_certificate_plan) || fail 'certificate plan required before material recovery'
+  independent_recover_startup_candidate
+  independent_recover_certificates_candidate
+  # Application database grants and the existing Proxy comparison and
+  # registration verifiers are separate required lifecycle gates.
 )
 private_checkpoint_file() {
   [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&

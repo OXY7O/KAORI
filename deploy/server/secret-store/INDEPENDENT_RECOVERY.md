@@ -213,3 +213,14 @@ restore dispatch. The candidate helper is intentionally not called by
 `finish_native_recovery`; normal installation and restore activation
 remain on HOLD. Actual TLS, role replacement, Proxy login, original-leaf
 denial, canonical registration and runtime verification remain unexecuted.
+
+
+The ordered candidate preflights original and replacement certificate
+fingerprints before material recovery, then revalidates the same plan
+before certificate mutation. Material recovery success is recorded
+separately from the pre-existing attempt receipt. A changed plan, missing
+evidence or failed material recovery does not proceed to certificate
+replacement. The existing capture emits the receipt on future checkpoint
+creation; it is not retroactively added to old backups. Existing normal
+restore call sites remain unchanged until host preparation and the full
+runtime proof are coordinated.
