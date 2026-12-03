@@ -13,13 +13,12 @@ import os
 import sys
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import psycopg2
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from psycopg2 import sql
-from psycopg2.extensions import parse_dsn
 
 # The four PostgreSQL trigger functions introduced by the admitted Capsule
 # migrations at 20261013_limit_exposure. Never transfer unrelated functions.
@@ -692,37 +691,11 @@ _EXTERNAL_SYSTEM_ID = Path('/run/kaori/external-postgres-system-id.input')
 
 
 def external_connection(raw: str) -> dict[str, str]:
-    """Validate the exact libpq URI contract without echoing its contents."""
+    from app.security.runtime_connection_material import parse_external_database_url
+
     try:
-        if not 0 < len(raw) <= 4096 or any(char.isspace() or not char.isprintable() for char in raw):
-            raise ValueError
-        uri = urlsplit(raw)
-        query = parse_qsl(uri.query, strict_parsing=True)
-        if (
-            uri.scheme != 'postgresql' or uri.fragment or not uri.hostname
-            or not uri.username or not uri.password or not uri.path.startswith('/')
-            or len(query) != 2 or {key for key, _ in query} != {'sslmode', 'sslrootcert'}
-        ):
-            raise ValueError
-        values = parse_dsn(raw)
-        if not {'host', 'dbname', 'user', 'password', 'sslmode', 'sslrootcert'} <= values.keys():
-            raise ValueError
-        if values.keys() - {'host', 'port', 'dbname', 'user', 'password', 'sslmode', 'sslrootcert'}:
-            raise ValueError
-        if (
-            values['sslmode'] != 'verify-full'
-            or not Path(values['sslrootcert']).is_absolute()
-            or not 1 <= int(values.get('port', '5432')) <= 65535
-            or any(not values[key] for key in ('user', 'password', 'dbname', 'host'))
-            or any(char in values['host'] for char in (',', '/', ' '))
-            or values['dbname'] != unquote(uri.path[1:])
-            or values['user'] != unquote(uri.username)
-            or values['host'].lower() != uri.hostname.lower()
-        ):
-            raise ValueError
-        values['port'] = values.get('port', '5432')
-        return values
-    except (ValueError, KeyError, psycopg2.Error):
+        return parse_external_database_url(raw)
+    except RuntimeError:
         raise RuntimeError('External PostgreSQL connection profile is unqualified') from None
 
 
@@ -906,14 +879,12 @@ def external_storage_guard(cursor, runtime_user: str, migrator_user: str) -> Non
 
 
 def external_system_identifier(value: object) -> str:
-    """Exact positive PostgreSQL uint64 system identifier from independent DBA custody."""
-    if (
-        not isinstance(value, str) or not 1 <= len(value) <= 20
-        or not value.isascii() or not value.isdecimal() or value.startswith('0')
-        or int(value) > 18446744073709551615
-    ):
-        fail('External PostgreSQL system identifier is unqualified')
-    return value
+    from app.security.runtime_connection_material import qualify_postgres_system_identifier
+
+    try:
+        return qualify_postgres_system_identifier(value)
+    except RuntimeError:
+        raise RuntimeError('External PostgreSQL system identifier is unqualified') from None
 
 
 def external_cluster_guard(cursor, expected_system_id: str) -> None:
@@ -926,8 +897,8 @@ def external_cluster_guard(cursor, expected_system_id: str) -> None:
 
 def external_fresh_preflight(
     runtime_url: str, migration_url: str, storage_url: str, *, expected_system_id: str,
-) -> None:
-    """Read-only first-stage preflight; no DDL, provider init or runtime admission."""
+) -> dict[str, str]:
+    """Qualify three read-only sessions; return only a candidate runtime payload in memory."""
     expected_system_id = external_system_identifier(expected_system_id)
     runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
     # Reject libpq ambient connection and session selectors in this operator job.
@@ -965,10 +936,12 @@ def external_fresh_preflight(
                         external_storage_guard(cursor, runtime['user'], migrator['user'])
     except psycopg2.Error:
         raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
-    print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; lifecycle qualification still required')
+    from app.security.runtime_connection_material import external_database_payload
+
+    return external_database_payload(runtime_url, expected_system_id=expected_system_id)
 
 
-def external_preflight_inputs() -> None:
+def external_preflight_inputs() -> dict[str, str]:
     from scripts.devcontainer.provision_native_startup import _private_file
 
     try:
@@ -976,7 +949,7 @@ def external_preflight_inputs() -> None:
         expected_system_id = _private_file(_EXTERNAL_SYSTEM_ID).removesuffix('\n')
     except (OSError, UnicodeError, RuntimeError):
         raise RuntimeError('External PostgreSQL protected input unavailable') from None
-    external_fresh_preflight(runtime_url, migration_url, storage_url, expected_system_id=expected_system_id)
+    return external_fresh_preflight(runtime_url, migration_url, storage_url, expected_system_id=expected_system_id)
 
 
 def main() -> None:
@@ -985,6 +958,7 @@ def main() -> None:
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
     if mode == 'external-preflight':
         external_preflight_inputs()
+        print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; lifecycle qualification still required')
         return
     if mode == 'native-bootstrap':
         native_fresh_role_bootstrap()

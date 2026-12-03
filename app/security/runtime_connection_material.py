@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from hmac import compare_digest
-from urllib.parse import urlsplit
+from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from flask import Flask
 from sqlalchemy.engine import make_url
@@ -15,6 +16,7 @@ from sqlalchemy.engine import make_url
 from app.security.protected_startup_material import parse_version, read_protected_material
 
 DATABASE_SCHEMA = 'kaori.secrets.kv2.postgresql_runtime_connection.v1'
+EXTERNAL_DATABASE_SCHEMA = 'kaori.secrets.kv2.postgresql_external_runtime_connection.v1'
 DATABASE_DATA_PATH = 'kaori-config/data/application/postgresql-runtime'
 REDIS_SCHEMA = 'kaori.secrets.kv2.redis_client_connections.v1'
 REDIS_DATA_PATH = 'kaori-config/data/application/redis-clients'
@@ -56,6 +58,96 @@ def qualify_database_payload(payload: object) -> str:
             raise _deny()
         if url.port is not None and not 1 <= url.port <= 65535:
             raise _deny()
+        return raw
+    except Exception:
+        raise _deny() from None
+
+
+def qualify_postgres_system_identifier(value: object) -> str:
+    if (
+        not isinstance(value, str) or not 1 <= len(value) <= 20
+        or not value.isascii() or not value.isdecimal() or value.startswith('0')
+        or int(value) > 18446744073709551615
+    ):
+        raise _deny()
+    return value
+
+
+def parse_external_database_url(raw: str, *, runtime: bool = False) -> dict[str, str]:
+    """One strict URI parser for external preflight and candidate envelope."""
+    from psycopg2.extensions import parse_dsn
+
+    try:
+        raw = _text(raw)
+        uri = urlsplit(raw)
+        query = parse_qsl(uri.query, strict_parsing=True)
+        allowed = {'sslmode', 'sslrootcert'}
+        if runtime:
+            allowed |= {'gssencmode', 'ssl_min_protocol_version'}
+        if (
+            uri.scheme != 'postgresql' or uri.fragment or not uri.hostname
+            or not uri.username or not uri.password or not uri.path.startswith('/')
+            or len(query) != len(allowed) or {key for key, _ in query} != allowed
+        ):
+            raise _deny()
+        values = parse_dsn(raw)
+        required = {'host', 'dbname', 'user', 'password', *allowed}
+        if not required <= values.keys() or values.keys() - (required | {'port'}):
+            raise _deny()
+        if (
+            values['sslmode'] != 'verify-full'
+            or not Path(values['sslrootcert']).is_absolute()
+            or not 1 <= int(values.get('port', '5432')) <= 65535
+            or any(not values[key] for key in required)
+            or any(not char.isprintable() for value in values.values() for char in value)
+            or any(char in values['host'] for char in (',', '/', ' '))
+            or values['dbname'] != unquote(uri.path[1:])
+            or values['user'] != unquote(uri.username)
+            or values['password'] != unquote(uri.password)
+            or values['host'].lower() != uri.hostname.lower()
+            or runtime and (
+                values['gssencmode'] != 'disable' or values['ssl_min_protocol_version'] != 'TLSv1.2'
+            )
+        ):
+            raise _deny()
+        # Prove that SQLAlchemy and libpq interpret the same identity and query.
+        url = make_url(raw)
+        if (
+            url.username != values['user'] or url.password != values['password']
+            or url.database != values['dbname'] or not url.host
+            or url.host.lower() != values['host'].lower()
+            or (url.port or 5432) != int(values.get('port', '5432'))
+            or dict(url.query) != dict(query)
+        ):
+            raise _deny()
+        values['port'] = values.get('port', '5432')
+        return values
+    except Exception:
+        raise _deny() from None
+
+
+def external_database_payload(runtime_url: str, *, expected_system_id: str) -> dict[str, str]:
+    """Construct the external candidate only after caller-owned live admission."""
+    parse_external_database_url(runtime_url)
+    system_id = qualify_postgres_system_identifier(expected_system_id)
+    protected_url = runtime_url + '&gssencmode=disable&ssl_min_protocol_version=TLSv1.2'
+    parse_external_database_url(protected_url, runtime=True)
+    return {'schema': EXTERNAL_DATABASE_SCHEMA, 'DATABASE_URL': protected_url, 'system_identifier': system_id}
+
+
+def qualify_external_database_payload(payload: object, *, expected_system_id: str) -> str:
+    """Explicit external candidate validator; not a selector for normal startup."""
+    try:
+        if type(payload) is not dict or set(payload) != {'schema', 'DATABASE_URL', 'system_identifier'}:
+            raise _deny()
+        if payload['schema'] != EXTERNAL_DATABASE_SCHEMA:
+            raise _deny()
+        if qualify_postgres_system_identifier(payload['system_identifier']) != qualify_postgres_system_identifier(
+            expected_system_id
+        ):
+            raise _deny()
+        raw = _text(payload['DATABASE_URL'])
+        parse_external_database_url(raw, runtime=True)
         return raw
     except Exception:
         raise _deny() from None

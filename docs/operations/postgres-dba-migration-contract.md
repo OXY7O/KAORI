@@ -72,6 +72,27 @@ single-writer routing, fencing, and later lifecycle revalidation remain
 required. This does not perform migrations, verify post-migration runtime
 ACL, or authorize deployment.
 
+## External protected runtime material candidate
+
+After all three independently authenticated sessions pass, preflight returns
+only an in-memory runtime payload to its caller. The CLI discards it and
+prints a names-only result. The candidate reuses the existing PostgreSQL
+KV scope path but has a distinct external schema identifier and includes
+the pinned system identifier. It contains neither migrator nor OpenBao
+storage credentials. The shared URI validator compares libpq and SQLAlchemy
+interpretation, rejects overrides, and adds explicit GSS disable and TLS 1.2
+minimum to the candidate runtime URI. The separate candidate validator
+requires an independently supplied system identifier; the currently admitted
+bundled validator rejects this schema.
+
+This is not a native publication, startup selector, or runtime admission.
+The installer must bind a reviewed external profile to the target, mount
+approved CA material, revalidate cluster identity and role boundaries,
+publish/read back the exact native scope, and carry the independent
+migrator and storage inputs through their own custody paths before normal
+runtime consumers may accept external material. Existing bundled envelope
+and normal startup behavior are unchanged.
+
 ## Migration execution policy
 
 **Mode A — controlled migrator:** a separate, protected migration process

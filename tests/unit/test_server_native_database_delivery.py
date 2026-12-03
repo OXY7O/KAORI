@@ -131,7 +131,7 @@ def _mock_external_sessions(monkeypatch):
 
 def test_external_preflight_uses_read_only_sessions_and_explicit_tls(monkeypatch, capsys):
     connect, connections = _mock_external_sessions(monkeypatch)
-    boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
+    payload = boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     assert connect.call_count == 3
     for call, conn in zip(connect.call_args_list, connections, strict=True):
         assert call.kwargs['sslmode'] == 'verify-full'
@@ -146,8 +146,11 @@ def test_external_preflight_uses_read_only_sessions_and_explicit_tls(monkeypatch
         cursor = conn.cursor.return_value.__enter__.return_value
         assert all(call.args[0].strip().startswith('SELECT') for call in cursor.execute.call_args_list)
     output = capsys.readouterr().out
-    assert 'EXTERNAL_POSTGRES_PREFLIGHT=PASS' in output
-    assert 'runtime-test' not in output
+    assert output == ''
+    assert payload['system_identifier'] == _SYSTEM_ID
+    assert 'runtime-test' in payload['DATABASE_URL']
+    assert 'migrate-test' not in str(payload) and 'storage-test' not in str(payload)
+    assert 'gssencmode=disable&ssl_min_protocol_version=TLSv1.2' in payload['DATABASE_URL']
 
 
 @pytest.mark.parametrize('index,result', [

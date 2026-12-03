@@ -132,3 +132,53 @@ def test_exact_equivalence_rejects_changed_db_index_and_missing_value() -> None:
         material.require_equivalent(_REDIS['CELERY_BROKER_URL'], _REDIS['CELERY_RESULT_BACKEND'])
     with pytest.raises(material.RuntimeConnectionMaterialError):
         material.require_equivalent(None, _DATABASE_URL)
+
+
+_EXTERNAL_SYSTEM_ID = '7450000000000000001'
+_EXTERNAL_URL = (
+    'postgresql://app_login:synthetic%40password@db.example.invalid:5432/appdb'
+    '?sslmode=verify-full&sslrootcert=/run/kaori/trust/db-ca.pem'
+)
+
+
+def test_external_candidate_has_distinct_schema_and_strict_tls():
+    payload = material.external_database_payload(_EXTERNAL_URL, expected_system_id=_EXTERNAL_SYSTEM_ID)
+    raw = material.qualify_external_database_payload(payload, expected_system_id=_EXTERNAL_SYSTEM_ID)
+    assert raw == _EXTERNAL_URL + '&gssencmode=disable&ssl_min_protocol_version=TLSv1.2'
+    assert set(payload) == {'schema', 'DATABASE_URL', 'system_identifier'}
+    with pytest.raises(material.RuntimeConnectionMaterialError):
+        material.qualify_database_payload(payload)
+    with pytest.raises(material.RuntimeConnectionMaterialError):
+        material.qualify_external_database_payload(_database_payload(), expected_system_id=_EXTERNAL_SYSTEM_ID)
+
+
+@pytest.mark.parametrize('scenario', ['system', 'schema', 'tls', 'gss', 'min-tls', 'extra', 'missing'])
+def test_external_candidate_refuses_changed_authority(scenario):
+    payload = material.external_database_payload(_EXTERNAL_URL, expected_system_id=_EXTERNAL_SYSTEM_ID)
+    if scenario == 'system':
+        payload['system_identifier'] = '7450000000000000002'
+    elif scenario == 'schema':
+        payload['schema'] = material.DATABASE_SCHEMA
+    elif scenario == 'tls':
+        payload['DATABASE_URL'] = payload['DATABASE_URL'].replace('verify-full', 'require')
+    elif scenario == 'gss':
+        payload['DATABASE_URL'] = payload['DATABASE_URL'].replace('gssencmode=disable', 'gssencmode=prefer')
+    elif scenario == 'min-tls':
+        payload['DATABASE_URL'] = payload['DATABASE_URL'].replace('TLSv1.2', 'TLSv1.1')
+    elif scenario == 'extra':
+        payload['migration'] = 'private-test-value'
+    else:
+        del payload['system_identifier']
+    with pytest.raises(material.RuntimeConnectionMaterialError) as exc:
+        material.qualify_external_database_payload(payload, expected_system_id=_EXTERNAL_SYSTEM_ID)
+    assert 'synthetic' not in str(exc.value) and 'private-test-value' not in str(exc.value)
+
+
+def test_external_candidate_cannot_activate_current_runtime(tmp_path: Path):
+    app = _app(tmp_path)
+    payload = material.external_database_payload(_EXTERNAL_URL, expected_system_id=_EXTERNAL_SYSTEM_ID)
+    app.config['DATABASE_MATERIAL_FILE'] = _write(tmp_path / 'external.json', payload)
+    before = dict(app.config)
+    with pytest.raises(material.RuntimeConnectionMaterialError):
+        material.init_runtime_connections(app)
+    assert dict(app.config) == before
