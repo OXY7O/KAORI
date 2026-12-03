@@ -53,6 +53,7 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
 def _storage_form_environment():
     return Environment(loader=DictLoader({
         'form': SHARED.read_text(),
+        'components/storage_tls_trust.html': (ROOT / 'app/templates/components/storage_tls_trust.html').read_text(),
         'reports/storage/_historical_handling.html': (
             ROOT / 'app/templates/reports/storage/_historical_handling.html'
         ).read_text(),
@@ -901,3 +902,33 @@ def test_report_domain_policy_uses_password_proven_dev_reauthentication():
     assert "expected_revision=int(request.form['revision'])" in code
     assert 'REPORT_DOMAIN_POLICY_SAVE=FAIL stage=%s error=%s' in code
     assert 'db.session.rollback()' in code and 'db.session.commit()' in code
+
+
+@pytest.mark.parametrize('mode', ['system', 'custom'])
+def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured', 'trust_mode': mode},
+        candidate_editable=True, candidate_explicit_tls=True,
+        candidate_title_id='archive', candidate_domain_label='Archive Storage',
+        candidate_active_backend='s3', candidate_selected_backend='s3',
+        candidate_save_url='/save', candidate_verify_url='/verify',
+        candidate_local_url='/local', candidate_s3_url='/s3',
+        csrf_token=lambda: 'synthetic',
+    )
+    assert 'enctype="multipart/form-data"' in html
+    assert f'name="trust_mode" value="{mode}" required checked' in html
+    assert 'type="file" name="ca_file"' in html
+    panel = html.split('data-storage-custom-ca', 1)[1].split('>', 1)[0]
+    assert ('hidden' in panel) == (mode != 'custom')
+    assert 'Save Configuration' in html
+
+
+def test_archive_candidate_uses_runtime_backend_and_explicit_trust_before_commit():
+    source = (ROOT / 'app/platform_operations/data_lifecycle/routes.py').read_text()
+    handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
+    assert 'uploaded_ca = submitted_storage_ca() if explicit_tls else None' in handler
+    assert handler.index('stage_candidate_target(') < handler.index('db.session.commit()')
+    assert 'uploaded_ca=uploaded_ca, require_custom_ca_file=True' in handler
+    template = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_candidate.html').read_text()
+    assert 'lifecycle.storage.backend' in template
+    assert "config.get('ARCHIVE_STORAGE_BACKEND'" not in template
