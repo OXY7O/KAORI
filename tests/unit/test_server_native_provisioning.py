@@ -323,9 +323,19 @@ def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
     assert set(model['services']) == {'native-external-preinit', 'native-external-startup-provision',
                                       'native-external-migrate', 'native-external-first-admin'}
     assert model['networks']['kaori_production']['external'] is True
-    assert set(model['volumes']) == {'kaori_production_instance'}
+    assert 'volumes' not in model
+    admin_overlay = yaml.safe_load(
+        (ROOT / 'deploy/server/secret-store/compose.external-postgres-first-admin.yml').read_text()
+    )
+    assert set(admin_overlay['services']) == {'native-external-first-admin'}
+    assert set(admin_overlay['volumes']) == {'kaori_production_instance'}
+    assert admin_overlay['services']['native-external-first-admin']['volumes'] == [
+        'kaori_production_instance:/app/instance',
+    ]
     for name, service in model['services'].items():
-        assert service['profiles'] == ['external-operator-bootstrap']
+        assert service['profiles'] == [
+            'external-first-admin' if name == 'native-external-first-admin' else 'external-operator-bootstrap',
+        ]
         assert service['read_only'] is True
         if name not in ('native-external-migrate', 'native-external-first-admin'):
             assert 'env_file' not in service
@@ -341,7 +351,7 @@ def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
             assert set(mounts) == {'/openbao/config/tls', '/run/kaori/external-postgres-authority',
                                    '/run/kaori/startup'}
             assert all(mount['read_only'] for mount in mounts.values())
-            assert 'kaori_production_instance:/app/instance' in service['volumes']
+            assert 'kaori_production_instance:/app/instance' not in service['volumes']
             assert len(service['env_file']) == 2
             continue
         if name == 'native-external-migrate':

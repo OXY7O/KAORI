@@ -1,0 +1,10 @@
+# Only append after migration qualification. Keep volume creation outside
+# the virgin infrastructure/pre-init model.
+services:
+  native-external-first-admin:
+    volumes:
+      - kaori_production_instance:/app/instance
+
+volumes:
+  kaori_production_instance:
+    name: ${KAORI_INSTANCE_VOLUME:?Supply exact target instance volume}

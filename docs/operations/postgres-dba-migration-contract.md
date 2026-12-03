@@ -201,8 +201,8 @@ and operator models for a prepared External target. It validates canonical
 non-bundled target paths, approved CA and role input custody, immutable local
 images and virgin Local application storage; normal lifecycle calls remain
 fenced unless explicitly qualifying the infrastructure phase. It renders only
-Redis/OpenBao and the four operator jobs (no PostgreSQL or normal application service,
-Redis and canonical application instance volume declarations). The infrastructure model reuses the existing
+Redis/OpenBao and the three pre-init/operator jobs; a separate render checks the first-admin job (no PostgreSQL or normal application service,
+Redis volume in the infrastructure model; no volume in the pre-init operator model). The infrastructure model reuses the existing
 provider overlay, resets its bundled dependency, and mirrors the admitted
 native Redis ACL/health/persistence contract with a structural parity test.
 No normal install or runtime selection is enabled.
@@ -345,8 +345,10 @@ Local Report/Archive transaction. It requires protected version-1 runtime
 material, the committed deployment authority and a private TTY. It denies
 all raw DBA inputs and privileged credential variables. The actual runtime
 connection is guarded before use, and the full runtime schema/administrator
-admission is repeated after the command. The isolated operator model declares
-only the existing canonical instance volume for Local storage. It does not
+admission is repeated after the command. A separate post-migration Compose overlay declares the existing canonical
+instance volume for Local storage; the pre-init operator model declares no
+volumes. Both models are render-qualified without creating resources. The
+admin command requires an actual writable instance mount. It does not
 create a PostgreSQL data volume or start the application. The default
 command is incomplete; ordinary startup remains fenced. The explicit
 `external-runtime-verify CLUSTER_UUID SOURCE_SHA` operator mode is read-only

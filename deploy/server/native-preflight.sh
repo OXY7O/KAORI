@@ -277,15 +277,22 @@ if [[ "$external_postgres" = true ]]; then
   external_operator=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
     --project-name "$project" --profile external-operator-bootstrap
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
-  "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet ||
+  external_admin=("${external_operator[@]}" --profile external-first-admin
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-first-admin.yml")
+  "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet &&
+    "${external_admin[@]}" config --quiet ||
     fail 'external infrastructure or operator Compose render failed'
   rendered_services=$("${compose[@]}" config --services | sort)
   rendered_volumes=$("${compose[@]}" config --volumes)
   operator_services=$("${external_operator[@]}" config --services | sort)
   operator_volumes=$("${external_operator[@]}" config --volumes)
-  [[ "$operator_volumes" = kaori_production_instance && "$rendered_services" = "$(printf '%s\n' redis secret-store)" &&
+  admin_volumes=$("${external_admin[@]}" config --volumes)
+  admin_services=$("${external_admin[@]}" config --services | sort)
+  [[ -z "$operator_volumes" && "$admin_volumes" = kaori_production_instance &&
+     "$admin_services" = "$(printf '%s\n' native-external-first-admin native-external-migrate native-external-preinit native-external-startup-provision)" &&
+     "$rendered_services" = "$(printf '%s\n' redis secret-store)" &&
      "$rendered_volumes" = kaori_vps_redis_data &&
-     "$operator_services" = "$(printf '%s\n' native-external-first-admin native-external-migrate native-external-preinit native-external-startup-provision)" ]] ||
+     "$operator_services" = "$(printf '%s\n' native-external-migrate native-external-preinit native-external-startup-provision)" ]] ||
     fail 'external infrastructure model contains unexpected services or volumes'
   printf 'NATIVE_EXTERNAL_INFRA_PREFLIGHT=PASS; target=%s; source=%s; render only\n' "$project" "$sha"
   if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then exit 0; else return 0; fi

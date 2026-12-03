@@ -1286,8 +1286,11 @@ def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = Fa
         or any(path.exists() or path.is_symlink() for path in (*_EXTERNAL_INPUTS, _EXTERNAL_SYSTEM_ID))
     ):
         fail('External first administrator custody is unqualified')
-    if not verify_only and not sys.stdin.isatty():
-        fail('External first administrator requires private interactive input')
+    if not verify_only and (
+        not sys.stdin.isatty() or not os.path.ismount('/app/instance')
+        or bool(os.statvfs('/app/instance').f_flag & os.ST_RDONLY)
+    ):
+        fail('External first administrator requires private interactive input and mounted writable instance storage')
     authority = _read_external_authority(cluster_id, source)
     system_id = authority['system_identifier']
     runtime_identity, _, storage_identity = authority['identities']
@@ -1324,7 +1327,10 @@ def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
     if len(sys.argv) == 4 and sys.argv[1] in ('external-first-admin', 'external-runtime-verify'):
-        external_first_admin(sys.argv[2], sys.argv[3], verify_only=sys.argv[1] == 'external-runtime-verify')
+        try:
+            external_first_admin(sys.argv[2], sys.argv[3], verify_only=sys.argv[1] == 'external-runtime-verify')
+        except Exception:
+            raise RuntimeError('External first administrator or runtime verification failed; preserve target') from None
         return
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
     if mode == 'external-preinit-authority':
