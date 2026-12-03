@@ -171,7 +171,6 @@ RC_INHERITED_SAFE_DEFAULT_KEYS = {
     'REPORT_DOWNLOAD_CACHE_DIR',
     'ARCHIVE_DOWNLOAD_CACHE_DIR',
     'ARCHIVE_STAGING_DIR',
-    'REPORT_SCHEDULE_TIMEZONE',
     'AUTOMATION_EXECUTION_ENABLED',
     'CUSTOM_RUNBOOK_AUTHORING_ENABLED',
 }
@@ -202,6 +201,8 @@ COMMON_EXTRA_KEYS = {
     'KAORI_GOOGLE_CLIENT_SECRET',
     'WAIT_FOR_DB',
 }
+
+RETIRED_REPORT_DOMAIN_KEYS = {'REPORT_SCHEDULE_TIMEZONE', 'REPORT_PDF_CLASSIFICATION'}
 
 FORBIDDEN_ENV_TOKENS = {
     'KAORI_LDAP_CA_BUNDLE',
@@ -416,6 +417,9 @@ def verify() -> None:
 
     runtime_sources = runtime_python_sources()
     runtime_keys = accessed_env_keys(*runtime_sources)
+    retired_report_keys = RETIRED_REPORT_DOMAIN_KEYS & (runtime_keys | development_keys | persistent_union | rc_keys)
+    if retired_report_keys:
+        raise AssertionError('Retired Report Domain Defaults ENV inputs remain: ' + ', '.join(sorted(retired_report_keys)))
     worker_only_secrets = verify_worker_only_secrets(
         runtime_sources=runtime_sources,
         shared_documented_keys=development_keys | persistent_union | rc_keys,

@@ -63,9 +63,9 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h4 class="text-base font-semibold leading-6 text-content-primary">Report Domain Defaults</h4>
-                        {{ table_label.status_label('Committed' if report_domain_policy.source == 'committed' else 'Adoption required', 'normal' if report_domain_policy.source == 'committed' else 'warning') }}
+                        {{ table_label.status_label('Committed' if report_domain_policy.source == 'committed' else 'Default', 'normal') }}
                     </div>
-                    <p class="mt-1 text-xs leading-5 text-content-muted">Save the current values or change them explicitly. Saving this policy does not activate storage, change retention, or rewrite existing reports.</p>
+                    <p class="mt-1 text-xs leading-5 text-content-muted">Built-in defaults apply until you save your preferred values. Changes affect new schedules and publications, not existing schedules or artifacts.</p>
                 </div>
             </div>
             {% if candidate_editable and current_user.has_permission('reports.manage_schedules') %}

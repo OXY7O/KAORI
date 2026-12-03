@@ -279,3 +279,14 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
         contract['verify_mode_specific_ownership'](
             development, {**persistent, APP_ENV: persistent[APP_ENV] | {'DATABASE_MATERIAL_FILE'}}
         )
+
+
+def test_report_domain_defaults_are_not_environment_inputs() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    keys = {'REPORT_SCHEDULE_TIMEZONE', 'REPORT_PDF_CLASSIFICATION'}
+    assert contract['RETIRED_REPORT_DOMAIN_KEYS'] == keys
+    for path in ('.env.example', APP_ENV, SECRETS_ENV, DEPLOY_ENV, RC_ENV):
+        assert not keys & contract['documented_env_keys'](path), path
+    for path in ('app/config/default.py', 'app/reports/domain_policy.py'):
+        assert not keys & contract['accessed_env_keys'](path), path
+        assert all(key not in read(path) for key in keys), path

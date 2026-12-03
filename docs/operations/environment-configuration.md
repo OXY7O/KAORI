@@ -59,6 +59,10 @@ The canonical overlay supplies four startup envelope versions and host paths (Fl
 
 Keep PostgreSQL bootstrap/migrator, provider storage DSN, CA private key, recovery shares and independent recovery material separately protected. Do not remove or regenerate them during ordinary runtime recreation. For native rotation, authorize exact-scope write with CAS and requalify consumers; the initial publish policies cannot update existing material. Use the existing lifecycle and recovery contracts; never restore retired ENV values as fallback.
 
+## Report domain defaults (#5822)
+
+Report schedule timezone and publication classification are no longer ENV inputs. The built-in values are `Asia/Jakarta` and `Internal` until an authorized operator saves Report Domain Defaults. Scheduling and PDF/XLSX/CSV rendering use the same committed policy; existing schedules retain their stored timezone. Saving defaults does not activate storage or alter retention. The Environment Contract rejects reintroduction of `REPORT_SCHEDULE_TIMEZONE` and `REPORT_PDF_CLASSIFICATION` in shared templates or normal runtime ENV readers.
+
 ## Archive configuration isolation (#5822)
 
 Archive defaults no longer inherit Report's backend, filesystem root, S3 destination, addressing mode or credential values. An incomplete Archive S3 credential pair fails before SDK construction; ambient SDK credentials are not a substitute. Explicit Archive-only ENV settings remain temporarily supported until committed selection and managed independent Local defaults replace the startup path. This is a bounded source correction for the fresh target, not storage ENV retirement or migration of existing objects. Runtime qualification remains required.
