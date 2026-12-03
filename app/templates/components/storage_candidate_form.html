@@ -397,7 +397,7 @@
                         {% if archive_apply_pending|default(false) %}
                             <button type="button" disabled class="{{ action_button.classes('primary') }}">Verifying…</button>
                         {% elif candidate_editable and archive_apply_epoch is defined and archive_apply_epoch is not none and (selected_backend == 'local' or (selected_backend == 's3' and database_candidate is not none and database_candidate.status not in ['Queued', 'Verifying'])) %}
-                            <button type="submit" form="{{ candidate_title_id }}-configuration-form" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
+                            <button type="submit" form="{{ candidate_title_id }}-configuration-form" disabled class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
                         {% endif %}
                     </div>
                 {% else %}
