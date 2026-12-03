@@ -12,7 +12,9 @@ from flask_wtf.csrf import validate_csrf
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.access.rbac.decorators import permission_required
+from app.artifact_storage.ca_upload import submitted_storage_ca
 from app.artifact_storage.database_cutover import stage_candidate_target
+from app.artifact_storage.runtime_lock import development_report_storage
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -92,7 +94,8 @@ def index() -> ResponseReturnValue:
                 db.session.rollback()
                 current_app.logger.warning('Archive S3 candidate metadata is unavailable.')
                 context['database_candidate'] = None
-            context['candidate_editable'] = login_fresh() and not current_user.is_external
+            context['candidate_editable'] = (login_fresh() or development_report_storage()) and not current_user.is_external
+            context['candidate_explicit_tls'] = development_report_storage()
         return make_response(
             render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
             200,
@@ -180,7 +183,8 @@ def _storage_candidate_actor() -> User:
     presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
     actor = db.session.get(User, int(current_user.id), with_for_update=True, populate_existing=True)
     if (
-        not login_fresh() or actor is None or not actor.is_active or actor.is_external
+        (not login_fresh() and not development_report_storage())
+        or actor is None or not actor.is_active or actor.is_external
         or actor.id != presented_id or actor.auth_session_version != generation
         or not actor.has_permission('platform_operations.manage_data_lifecycle')
     ):
@@ -193,12 +197,17 @@ def _storage_candidate_actor() -> User:
 @permission_required('platform_operations.manage_data_lifecycle')
 @limiter.limit('5 per minute', methods=['POST'])
 def save_storage_candidate() -> ResponseReturnValue:
+    stage = 'authorization'
     try:
         actor = _storage_candidate_actor()
         fields = {
             'csrf_token', 'current_password', 'revision', 'endpoint_url', 'bucket', 'region',
             'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
         }
+        stage = 'input'
+        explicit_tls = development_report_storage()
+        if explicit_tls:
+            fields.add('trust_mode')
         adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
         submitted = set(request.form)
         if submitted not in (fields, adoption_fields) or any(
@@ -206,12 +215,23 @@ def save_storage_candidate() -> ResponseReturnValue:
         ):
             raise ValueError('Invalid candidate input.')
         adopting = submitted == adoption_fields
+        if request.files and (adopting or not explicit_tls):
+            raise ValueError('Unexpected storage CA file.')
         if adopting:
             if request.form['adopt_existing'] != 'true' or request.form['revision'] != '':
                 raise ValueError('Legacy adoption requires an empty candidate.')
             revision = save_candidate(legacy_adoption_values('archive'))
         else:
+            uploaded_ca = submitted_storage_ca() if explicit_tls else None
             revision = save_candidate(request.form)
+            if explicit_tls:
+                stage = 'candidate_target'
+                db.session.flush()
+                stage_candidate_target(
+                    'archive', revision, trust_mode=request.form['trust_mode'],
+                    uploaded_ca=uploaded_ca, require_custom_ca_file=True,
+                )
+        stage = 'audit'
         feedback = stage_operational_activity(
             user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
             title='Archive S3 Configuration Adopted' if adopting else 'Archive S3 candidate saved',
@@ -219,13 +239,26 @@ def save_storage_candidate() -> ResponseReturnValue:
             metadata={'revision': revision, 'outcome': 'legacy_adopted' if adopting else 'saved', 'feedback_delivery': 'toast'},
         )
         db.session.commit()
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
+        current_app.logger.warning('ARCHIVE_STORAGE_SAVE=FAIL stage=%s error=%s', stage, type(exc).__name__)
+        messages = {
+            'Independent storage outbound authority is unavailable.': 'Configure independent storage outbound authority first.',
+            'Storage endpoint is outside approved outbound origins.': 'The endpoint is outside approved outbound origins.',
+            'Storage outbound trust material differs.': 'Review approved endpoint CA custody.',
+            'Upload the approved CA certificate for this destination.': 'Upload the approved CA certificate for this destination.',
+            'Uploaded CA certificate differs from approved endpoint trust.': 'The uploaded CA does not match independently approved trust.',
+            'Storage TLS trust mode differs from approved endpoint trust.': 'Select the TLS mode matching approved endpoint trust.',
+            'Invalid storage CA file.': 'Choose one bounded public PEM certificate file.',
+            'Storage CA bundle must contain only PEM certificates.': 'Upload public PEM certificates only.',
+            'Your current password was not accepted.': 'Your current password was not accepted.',
+        }
+        message = messages.get(str(exc)) if isinstance(exc, ValueError) else None
         record_operational_activity(
             user_id=int(current_user.id), event_type='archive_storage_database_candidate', status='error',
             title='Archive Storage Configuration Rejected',
-            message='Configuration or authorization was rejected. No new revision was saved.',
-            metadata={'outcome': 'save_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+            message=(message or 'Configuration or authorization was rejected.') + ' No new revision was saved.',
+            metadata={'outcome': 'save_rejected', 'stage': stage, 'feedback_delivery': 'toast'}, queue_feedback=True,
         )
     else:
         queue_operational_feedback(feedback)
