@@ -354,6 +354,8 @@ case "$action" in
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
+    python3 "$ROOT_DIR/scripts/verify_environment_contract.py" --fresh-storage-env "$KAORI_APP_ENV_FILE" ||
+      fail 'fresh application storage ENV not qualified'
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
     record "$pending" "$binding"
     trap 'echo "Native install incomplete; preserve target and pending receipt. No automatic replay." >&2' ERR
