@@ -14,7 +14,10 @@ def test_native_checkpoint_reuses_quiesced_capture_and_checksums():
     assert 'retired application secret assignments' in qualification
     assert 'qualify_native_checkpoint_material' in action
     assert 'read_protected_material' in source
-    assert 'native-startup-compare --compare' in source
+    assert 'native-startup-proxy-compare --proxy-compare' in qualification
+    assert 'native Proxy registration required for checkpoint qualification' in qualification
+    assert '--legacy-compare' not in qualification
+    assert 'REGISTRATION_AUTH_METHOD=jwt' not in qualification
     assert action.index('stop_writers') < action.index('\n    checkpoint\n')
     assert 'manifest+=(checkpoint-format startup-versions web-port)' in source
     assert 'sha256sum "${manifest[@]}"' in source

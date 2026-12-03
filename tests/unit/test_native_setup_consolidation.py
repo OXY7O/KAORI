@@ -96,7 +96,8 @@ def test_fresh_native_checkpoint_does_not_fallback_to_legacy_authority():
     local = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     server = (SERVER / 'native-lifecycle.sh').read_text()
     local_compare = local.split('qualify_native_checkpoint_material() {', 1)[1]
-    native_compare = local_compare.split('if [[ "${1:-}" = native_proxy ]]', 1)[1].split('elif ', 1)[0]
+    native_compare = local_compare.split('\n}', 1)[0]
+    assert 'native Proxy registration required for checkpoint qualification' in native_compare
     server_compare = server.split('compare_startup_material() {', 1)[1].split('verify_container_identity() {', 1)[0]
     for source in (native_compare, server_compare):
         assert 'native-startup-proxy-compare' in source

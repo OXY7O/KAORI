@@ -377,7 +377,7 @@ if [[ "$command_name" = backup ]]; then
   cli_banner "Native paired backup"
   cli_field Target "$project"
   cli_status ACTION "Stop foreground web, drain queues and exclude external writers before capture."
-  cli_status ACTION "Native workload targets compare startup material automatically; legacy targets require separately admitted operator authority."
+  cli_status ACTION "Native Proxy registration and protected startup comparison are required."
   stage="Quiesced checkpoint capture"
   life native-checkpoint
   cli_status PASS "Checkpoint captured; recoverability still requires local restore UAT"

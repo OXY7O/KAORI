@@ -535,6 +535,11 @@ unseal_existing_native() {
 }
 
 qualify_native_checkpoint_material() {
+    # Bootstrap passes explicit native authority before canonical registration.
+    # Existing targets must prove their registered native Proxy identity.
+    if [[ "${1:-}" != native_proxy ]] && ! grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
+      abort 'native Proxy registration required for checkpoint qualification'
+    fi
     # Reject retired application inputs; arbitrary ENV is never archived.
     [[ -f "$root/.env" && ! -L "$root/.env" && -r "$root/.env" ]] ||
       abort 'native application configuration unavailable'
@@ -569,25 +574,16 @@ except Exception:
         abort 'unexpected native version reference output'
     done
     mapfile -t version_refs <<< "$native_versions"
-    if [[ "${1:-}" = native_proxy ]] || grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
-      start_native_proxy native-checkpoint-proxy
-      local attempt
-      for attempt in {1..30}; do
-        if "${compose[@]}" run --rm --no-deps -T native-startup-proxy-compare --proxy-compare "$cluster_id" "${version_refs[@]}"; then
-          stop_native_proxy native-checkpoint-proxy
-          return 0
-        fi
-        sleep 2
-      done
-      abort 'native checkpoint Proxy comparison failed'
-    elif grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
-      "${compose[@]}" run --rm --no-deps -T native-startup-compare --compare "$cluster_id" "${version_refs[@]}"
-    elif grep -Fxq 'REGISTRATION_AUTH_METHOD=approle' <<< "${registration_result:-}"; then
-      [[ -t 0 && -t 1 && -t 2 ]] || abort 'legacy checkpoint requires independent operator authority'
-      "${compose[@]}" run --rm --no-deps native-startup-compare --legacy-compare "$cluster_id" "${version_refs[@]}"
-    else
-      abort 'registration authentication method unqualified'
-    fi
+    start_native_proxy native-checkpoint-proxy
+    local attempt
+    for attempt in {1..30}; do
+      if "${compose[@]}" run --rm --no-deps -T native-startup-proxy-compare --proxy-compare "$cluster_id" "${version_refs[@]}"; then
+        stop_native_proxy native-checkpoint-proxy
+        return 0
+      fi
+      sleep 2
+    done
+    abort 'native checkpoint Proxy comparison failed'
 }
 
 if [[ "$(cat "$state/install-mode")" = native ]]; then
