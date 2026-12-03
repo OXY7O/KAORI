@@ -1,7 +1,7 @@
 # KAORI production PostgreSQL — governed migration authority and DBA SQL handoff
 
 **Authorities:** #619 → #621 / #622, bounded workstreams #1439 / #1440 and DBA SQL-package child #1467.
-**Status:** architecture and operator contract only. The existing
+**Status:** architecture and operator contract, with a bounded external preflight source candidate under #5966. The existing
 `deploy/server` production adapter currently starts bundled PostgreSQL and
 Redis and executes its migration service with the application environment.
 **External production adapters, privileged secret isolation and DBA-approved
@@ -21,6 +21,37 @@ offline SQL packages are NOT yet implemented/admitted.**
 Merely obtaining DBA host/database/username/password authorizes **runtime
 connectivity**, not DDL, CREATE ROLE, CREATEDB, SUPERUSER or database restore.
 Never use runtime `DATABASE_URL` to run `flask db upgrade`.
+
+## External PostgreSQL first-stage preflight (#5966)
+
+The existing role-admission module exposes a read-only `external-preflight` mode
+for the reviewed operator job; it is not yet connected to the installer,
+Compose or runtime startup. It accepts three separately mounted, owner-only
+0600 files containing one PostgreSQL URI each (optional final newline):
+
+| Protected input path | Authority |
+| --- | --- |
+| `/run/kaori/external-postgres-runtime.input` | Restricted application login |
+| `/run/kaori/external-postgres-migrate.input` | Separate migration owner |
+| `/run/kaori/external-postgres-storage.input` | Restricted OpenBao storage login |
+
+Use DBA-assigned names, three different credentials, one PostgreSQL endpoint,
+two distinct databases, and explicit `sslmode=verify-full` and absolute
+`sslrootcert` paths to approved CA files. The DBA supplies the database and
+schema ownership, CONNECT/USAGE and storage DML grants. Revoke PUBLIC CONNECT
+on the two dedicated databases, deny cross-database access, and deny runtime
+CREATE/TEMPORARY and inherited privileged membership. The application schema
+must be virgin; the dedicated storage table must already be prepared. No DBA
+superuser credential is accepted by this preflight. No DSN or password is
+printed or written to shared application ENV.
+
+The preflight verifies the declared endpoint/profile and actual restricted
+sessions, TLS, database isolation, basic ownership, empty application schema
+and basic storage-table ACL. It does not qualify the full OpenBao storage
+schema/index/owner contract, prove cluster identity behind a load balancer,
+perform migrations, verify post-migration runtime ACL, or authorize deployment.
+The existing bundled-only runtime and full DBA schema verification remain
+unchanged. Actual external UAT and installer integration are pending.
 
 ## Migration execution policy
 

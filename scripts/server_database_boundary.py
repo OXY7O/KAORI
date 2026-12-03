@@ -1,4 +1,4 @@
-"""Bundled KAORI PostgreSQL migrator and runtime admission (Issue #1439).
+"""KAORI PostgreSQL role admission (Issues #1439 and #5966).
 
 First-run provisioning is permitted only for a provably empty bundled database.
 No existing schema/data is reset; legacy ownership always fails closed.
@@ -13,12 +13,13 @@ import os
 import sys
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import psycopg2
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from psycopg2 import sql
+from psycopg2.extensions import parse_dsn
 
 # The four PostgreSQL trigger functions introduced by the admitted Capsule
 # migrations at 20261013_limit_exposure. Never transfer unrelated functions.
@@ -680,15 +681,202 @@ def native_fresh_role_bootstrap() -> None:
     print('NATIVE_PRE_ENVELOPE_ROLES=PASS')
 
 
+# External admission is intentionally separate from bundled DDL and does not
+# enable deployment. Three individually mounted operator inputs are required.
+_EXTERNAL_INPUTS = (
+    Path('/run/kaori/external-postgres-runtime.input'),
+    Path('/run/kaori/external-postgres-migrate.input'),
+    Path('/run/kaori/external-postgres-storage.input'),
+)
+
+
+def external_connection(raw: str) -> dict[str, str]:
+    """Validate the exact libpq URI contract without echoing its contents."""
+    try:
+        if not 0 < len(raw) <= 4096 or any(char.isspace() or not char.isprintable() for char in raw):
+            raise ValueError
+        uri = urlsplit(raw)
+        query = parse_qsl(uri.query, strict_parsing=True)
+        if (
+            uri.scheme != 'postgresql' or uri.fragment or not uri.hostname
+            or not uri.username or not uri.password or not uri.path.startswith('/')
+            or len(query) != 2 or {key for key, _ in query} != {'sslmode', 'sslrootcert'}
+        ):
+            raise ValueError
+        values = parse_dsn(raw)
+        if not {'host', 'dbname', 'user', 'password', 'sslmode', 'sslrootcert'} <= values.keys():
+            raise ValueError
+        if values.keys() - {'host', 'port', 'dbname', 'user', 'password', 'sslmode', 'sslrootcert'}:
+            raise ValueError
+        if (
+            values['sslmode'] != 'verify-full'
+            or not Path(values['sslrootcert']).is_absolute()
+            or not 1 <= int(values.get('port', '5432')) <= 65535
+            or any(not values[key] for key in ('user', 'password', 'dbname', 'host'))
+            or any(char in values['host'] for char in (',', '/', ' '))
+            or values['dbname'] != unquote(uri.path[1:])
+            or values['user'] != unquote(uri.username)
+            or values['host'].lower() != uri.hostname.lower()
+        ):
+            raise ValueError
+        values['port'] = values.get('port', '5432')
+        return values
+    except (ValueError, KeyError, psycopg2.Error):
+        raise RuntimeError('External PostgreSQL connection profile is unqualified') from None
+
+
+def external_profile(runtime_url: str, migration_url: str, storage_url: str) -> tuple[dict[str, str], ...]:
+    """One explicitly selected endpoint, two databases, three independent logins."""
+    runtime, migrator, storage = (external_connection(url) for url in (runtime_url, migration_url, storage_url))
+    if (
+        len({(value['host'].lower(), int(value['port'])) for value in (runtime, migrator, storage)}) != 1
+        or runtime['dbname'] != migrator['dbname']
+        or runtime['dbname'] == storage['dbname']
+        or len({value['user'] for value in (runtime, migrator, storage)}) != 3
+        or len({value['password'] for value in (runtime, migrator, storage)}) != 3
+    ):
+        fail('External PostgreSQL endpoint, database or role separation is unqualified')
+    return runtime, migrator, storage
+
+
+def external_role_guard(cursor, connection: dict[str, str], other_database: str, *, migrator: bool) -> None:
+    """Check live session identity, TLS, membership and effective database ACL."""
+    cursor.execute(
+        """
+        SELECT current_user, session_user, current_database(), rolcanlogin,
+               rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+          FROM pg_roles WHERE rolname = current_user
+        """
+    )
+    if cursor.fetchone() != (connection['user'], connection['user'], connection['dbname'], True, False):
+        fail('External PostgreSQL session identity or role privileges are unqualified')
+    if scalar(cursor, 'SELECT pg_is_in_recovery()'):
+        fail('External PostgreSQL primary is required')
+    if scalar(cursor, """
+        SELECT EXISTS (SELECT 1 FROM pg_stat_ssl WHERE pid = pg_backend_pid()
+          AND ssl AND version IN ('TLSv1.2', 'TLSv1.3') AND bits >= 128)
+    """) is not True:
+        fail('External PostgreSQL encrypted session is unqualified')
+    cursor.execute(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_roles
+          WHERE rolname <> current_user AND NOT (%s AND rolname = 'pg_database_owner')
+            AND pg_has_role(current_user, oid, 'MEMBER'))
+        """,
+        (migrator,),
+    )
+    if cursor.fetchone() != (False,):
+        fail('External PostgreSQL service role has unexpected membership')
+    cursor.execute(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = %s),
+               has_database_privilege(current_user, current_database(), 'CONNECT'),
+               has_database_privilege(current_user, %s, 'CONNECT'),
+               has_schema_privilege(current_user, 'public', 'USAGE')
+        """,
+        (other_database, other_database),
+    )
+    if cursor.fetchone() != (True, True, False, True):
+        fail('External PostgreSQL cross-database isolation is unqualified')
+    if migrator:
+        if scalar(cursor, """
+            SELECT (SELECT pg_get_userbyid(datdba) = current_user FROM pg_database
+                     WHERE datname = current_database())
+               AND (SELECT pg_get_userbyid(nspowner) IN (current_user, 'pg_database_owner')
+                      FROM pg_namespace WHERE nspname = 'public')
+               AND has_schema_privilege(current_user, 'public', 'CREATE')
+        """) is not True:
+            fail('External PostgreSQL migrator ownership is unqualified')
+    elif scalar(cursor, """
+        SELECT NOT has_database_privilege(current_user, current_database(), 'CREATE')
+           AND NOT has_database_privilege(current_user, current_database(), 'TEMPORARY')
+           AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
+           AND (SELECT pg_get_userbyid(datdba) <> current_user FROM pg_database
+                WHERE datname = current_database())
+           AND (SELECT pg_get_userbyid(nspowner) <> current_user FROM pg_namespace WHERE nspname = 'public')
+    """) is not True:
+        fail('External PostgreSQL runtime has unexpected DDL authority')
+
+
+def external_fresh_preflight(runtime_url: str, migration_url: str, storage_url: str) -> None:
+    """Read-only first-stage preflight; no DDL, provider init or runtime admission."""
+    runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
+    # Reject libpq ambient connection and session selectors in this operator job.
+    if any(os.environ.get(key) for key in (
+        'PGSERVICE', 'PGSERVICEFILE', 'PGHOSTADDR', 'PGOPTIONS', 'PGSSLCERT', 'PGSSLKEY',
+        'PGSSLCRL', 'PGSSLCRLDIR', 'PGREQUIREPEER', 'PGTARGETSESSIONATTRS',
+    )):
+        fail('External PostgreSQL preflight refuses ambient libpq overrides')
+    try:
+        for label, connection, other in (
+            ('runtime', runtime, storage['dbname']),
+            ('migrator', migrator, storage['dbname']),
+            ('storage', storage, runtime['dbname']),
+        ):
+            with closing(psycopg2.connect(
+                **connection, connect_timeout=5, gssencmode='disable',
+                ssl_min_protocol_version='TLSv1.2',
+                options='-c statement_timeout=5000 -c lock_timeout=5000',
+            )) as conn:
+                conn.set_session(readonly=True)
+                with conn.cursor() as cursor:
+                    external_role_guard(cursor, connection, other, migrator=label == 'migrator')
+                    if label == 'migrator':
+                        if scalar(cursor, """
+                            SELECT EXISTS (SELECT 1 FROM pg_namespace
+                              WHERE nspname NOT IN ('public', 'information_schema') AND left(nspname, 3) <> 'pg_')
+                            OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+                            OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
+                            OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = 'public'::regnamespace)
+                            OR EXISTS (SELECT 1 FROM pg_extension WHERE extname <> 'plpgsql')
+                        """) is not False:
+                            fail('External application database is not virgin')
+                    if label == 'storage':
+                        if scalar(cursor, """
+                            SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                              WHERE n.nspname = 'public' AND c.relname = 'openbao_kv_store'
+                                AND c.relkind = 'r' AND c.relpersistence = 'p'
+                                AND pg_get_userbyid(c.relowner) <> current_user)
+                        """) is not True:
+                            fail('External Secret Store schema is not prepared')
+                        if scalar(cursor, """
+                            SELECT NOT EXISTS (
+                              SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p(privilege)
+                              WHERE NOT has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
+                                 OR has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege || ' WITH GRANT OPTION')
+                            ) AND NOT EXISTS (
+                              SELECT 1 FROM unnest(ARRAY['TRUNCATE','REFERENCES','TRIGGER']) AS p(privilege)
+                              WHERE has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
+                            )
+                        """) is not True:
+                            fail('External Secret Store effective table ACL is unqualified')
+    except psycopg2.Error:
+        raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
+    print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; full schema, isolation and lifecycle qualification still required')
+
+
+def external_preflight_inputs() -> None:
+    from scripts.devcontainer.provision_native_startup import _private_file
+
+    try:
+        values = tuple(_private_file(path).removesuffix('\n') for path in _EXTERNAL_INPUTS)
+    except (OSError, UnicodeError, RuntimeError):
+        raise RuntimeError('External PostgreSQL protected input unavailable') from None
+    external_fresh_preflight(*values)
+
+
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
+    if mode == 'external-preflight':
+        external_preflight_inputs()
+        return
     if mode == 'native-bootstrap':
         native_fresh_role_bootstrap()
         return
     if mode not in {'bootstrap', 'cutover', 'migrator', 'grant', 'runtime'}:
-        fail('Usage: server_database_boundary.py bootstrap|native-bootstrap|cutover|migrator|grant|runtime')
+        fail('Usage: server_database_boundary.py bootstrap|native-bootstrap|external-preflight|cutover|migrator|grant|runtime')
     runtime_url = runtime_database_url()
     if mode == 'runtime':
         with closing(psycopg2.connect(runtime_url, connect_timeout=5)) as conn:
