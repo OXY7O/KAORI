@@ -1,8 +1,9 @@
 """Independent native OpenBao recovery operator (source candidate, #5968).
 
-No KAORI database, application context, root token file or workload identity.
-All credentials remain in process memory; native provider owns authentication,
+No KAORI database connection, application context or root token file.
+Operator credentials remain in process memory; native provider owns authentication,
 quorum and token issuance. Only the fixed private server origin is admitted.
+Explicit bundled material recovery reuses the existing protected envelope writer.
 """
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ import stat
 import sys
 import warnings
 from collections.abc import Callable
+from contextlib import redirect_stdout
 from getpass import GetPassWarning, getpass
+from io import StringIO
 from typing import TextIO
 from uuid import UUID
 
@@ -180,11 +183,56 @@ def decode_native_token(encoded: str, otp: str) -> str:
         raise SecretProviderError('Native encoded token format is unqualified.') from None
 
 
+def startup_recovery_preflight(references: list[str]) -> None:
+    """Validate the existing bundled recovery boundary before generating root."""
+    from scripts.devcontainer import provision_native_startup as startup
+
+    startup._server_target()
+    startup._recovery_versions(references, server=True)
+    info = startup.OUTPUT.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700 and not any(startup.OUTPUT.iterdir()))
+    # These inputs are independently custodied and only mounted in the
+    # existing material recovery job, never the CA-only operator job.
+    startup._private_file(startup.DB_ROOT)
+    startup._server_redis_password()
+
+
+def recover_startup_material(transport, cluster_id: str, root: str, references: list[str]) -> None:
+    """Reuse the bundled exact-version delivery and comparison; no legacy fallback."""
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint
+    from scripts.devcontainer import provision_native_startup as startup
+
+    startup_recovery_preflight(references)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    root_authority(transport, root)
+    mounts = _read_metadata(transport, root, '/v1/sys/auth')
+    require(mounts.get(native_checkpoint.MOUNT + '/', {}).get('type') == 'cert')
+    require(startup.CHECKPOINT_MOUNT + '/' not in mounts)
+    for path in (
+        '/v1/' + startup.CHECKPOINT_DATA_PATH.replace('/data/', '/metadata/'),
+        '/v1/sys/policies/acl/' + startup.CHECKPOINT_POLICY,
+    ):
+        require(transport._request(path, token=root)[0] == 404)
+    # Do not print the existing delivery marker before the final comparison
+    # and generated-root/operator retirement have completed.
+    with redirect_stdout(StringIO()):
+        startup.recover(cluster_id, root, references, server=True)
+        versions = startup._recovery_versions(references, server=True)
+        require({path.name for path in startup.OUTPUT.iterdir()} ==
+                {f'{scope}.json' for scope in versions})
+        startup.recover(cluster_id, root, references, server=True, compare_only=True)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
 def prove_quorum(
     transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
-    *, verify_identity: bool = False,
+    *, verify_identity: bool = False, startup_references: list[str] | None = None,
 ) -> None:
-    """Generate, optionally verify fixed identity metadata, then retire root."""
+    """Generate, perform the fixed admitted operation, then retire root."""
+    if startup_references is not None:
+        require(verify_identity)
+        startup_recovery_preflight(startup_references)
     _require_current_cluster(transport, cluster_id=cluster_id)
     idle = verify_operator_boundary(transport, operator_token)
     import secrets
@@ -223,6 +271,8 @@ def prove_quorum(
         root_authority(transport, generated)
         if verify_identity:
             verify_enrolled_identity(transport, cluster_id, generated)
+        if startup_references is not None:
+            recover_startup_material(transport, cluster_id, generated, startup_references)
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -267,8 +317,12 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
 
 def main() -> None:
     try:
-        require(len(sys.argv) == 3 and sys.argv[1] in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery'))
-        action, cluster_id = sys.argv[1:]
+        require(len(sys.argv) in (3, 8))
+        action, cluster_id = sys.argv[1:3]
+        require(action in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery',
+                           'recover-startup'))
+        require(len(sys.argv) == (8 if action == 'recover-startup' else 3))
+        references = sys.argv[3:] if action == 'recover-startup' else None
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
         if installer:
@@ -300,6 +354,8 @@ def main() -> None:
             print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
             return
         _require_current_cluster(transport, cluster_id=cluster_id)
+        if references is not None:
+            startup_recovery_preflight(references)
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
             require(password == hidden('Confirm independent operator password: '))
@@ -310,15 +366,18 @@ def main() -> None:
         del password
         try:
             verify_operator_boundary(transport, token)
-            if action in ('rehearse', 'verify-recovery'):
-                require(input('Confirm independent three-share root generation rehearsal [REHEARSE]: ') == 'REHEARSE')
-                prove_quorum(transport, cluster_id, token, hidden, verify_identity=action == 'verify-recovery')
+            if action in ('rehearse', 'verify-recovery', 'recover-startup'):
+                confirmation = 'RECOVER' if references is not None else 'REHEARSE'
+                require(input(f'Confirm independent three-share operation [{confirmation}]: ') == confirmation)
+                prove_quorum(transport, cluster_id, token, hidden,
+                             verify_identity=action != 'rehearse', startup_references=references)
         finally:
             revoke(transport, token)
         print({
             'verify': 'NATIVE_OPERATOR_LOGIN=PASS',
             'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
             'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
+            'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
         }[action])
     except (Exception, KeyboardInterrupt):
         raise SystemExit('ABORT: native recovery incomplete; preserve target and independent custody. No automatic retry.') from None

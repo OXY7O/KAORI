@@ -54,6 +54,33 @@ independent_recovery_before_retirement() (
   unset recovery_password recovery_confirmation
   independent_recovery_proof
 )
+# Candidate only: use the existing bundled recovery service and its narrowly
+# scoped input/output mounts, not the independent CA-only operator service.
+independent_recover_startup_candidate() (
+  set +x
+  set +a
+  [[ "${external_postgres:-false}" = false ]] ||
+    fail 'External startup recovery requires separately qualified database authority'
+  [[ -f "$pending" && ! -L "$pending" &&
+     "$(cat "$pending")" = "$recovery_binding" &&
+     -f "$KAORI_STATE_DIR/native-restore-data-ready" &&
+     ! -L "$KAORI_STATE_DIR/native-restore-data-ready" &&
+     "$(cat "$KAORI_STATE_DIR/native-restore-data-ready")" = "$recovery_binding" &&
+     -f "$KAORI_STATE_DIR/native-restore-material-attempted" &&
+     ! -L "$KAORI_STATE_DIR/native-restore-material-attempted" &&
+     "$(cat "$KAORI_STATE_DIR/native-restore-material-attempted")" = "$recovery_binding" &&
+     -f "$source_state/native-recovery-fence" && ! -L "$source_state/native-recovery-fence" &&
+     "$(cat "$source_state/native-recovery-fence")" = "$project $cluster $checkpoint_hash" &&
+     ! -e "$qualified" && ! -L "$qualified" ]] ||
+    fail 'independent startup recovery requires exact fenced restore boundary'
+  assert_no_writers
+  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$source_project")" ]] ||
+    fail 'recovery source is not stopped'
+  independent_recovery_model
+  "${compose[@]}" run --rm --no-deps --pull never --entrypoint python native-startup-recover \
+    -m scripts.openbao_native_recovery recover-startup "$cluster" "${refs[@]}" ||
+    fail 'independent startup recovery incomplete; preserve attempt and output'
+)
 private_checkpoint_file() {
   [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&
      "$(stat -c %a "$1")" = 600 ]] || fail 'checkpoint file is incomplete or not private'

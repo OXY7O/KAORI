@@ -64,7 +64,7 @@ def test_revoke_requires_authoritative_denial():
 
 
 @pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'early-complete', 'nonce-drift', 'legacy-open',
-     'identity-success', 'identity-failure'])
+     'identity-success', 'identity-failure', 'material-success', 'material-failure'])
 def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenario):
     from uuid import UUID
 
@@ -77,6 +77,9 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
     identity = Mock(side_effect=ValueError('identity drift') if scenario == 'identity-failure' else None)
     monkeypatch.setattr(recovery, 'verify_enrolled_identity', identity)
+    material = Mock(side_effect=ValueError('material drift') if scenario == 'material-failure' else None)
+    monkeypatch.setattr(recovery, 'recover_startup_material', material)
+    monkeypatch.setattr(recovery, 'startup_recovery_preflight', Mock())
 
     def request(path, *, method='GET', token=None, payload=None):
         if token is None:
@@ -125,23 +128,28 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     transport = Mock()
     transport._request.side_effect = request
     prompt = Mock(side_effect=shares)
-    verify_identity = scenario.startswith('identity-')
-    if scenario in ('success', 'identity-success'):
+    verify_identity = scenario.startswith(('identity-', 'material-'))
+    references = ['synthetic'] if scenario.startswith('material-') else None
+    if scenario in ('success', 'identity-success', 'material-success'):
         assert recovery.prove_quorum(
-            transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity,
+            transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity, startup_references=references,
         ) is None
         assert state['revoked'] and len(updates) == 3
     else:
         with pytest.raises(ValueError):
             recovery.prove_quorum(
-                transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity,
+                transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity, startup_references=references,
             )
-        assert state['revoked'] is (scenario == 'identity-failure')
-        assert (len(updates) == 3) is (scenario == 'identity-failure')
+        assert state['revoked'] is (scenario in ('identity-failure', 'material-failure'))
+        assert (len(updates) == 3) is (scenario in ('identity-failure', 'material-failure'))
     if verify_identity:
         identity.assert_called_once_with(transport, cluster, generated_root)
     else:
         identity.assert_not_called()
+    if references is not None:
+        material.assert_called_once_with(transport, cluster, generated_root, references)
+    else:
+        material.assert_not_called()
     assert not state['started']
 
 
@@ -357,3 +365,110 @@ echo MODEL_OK
     else:
         assert result.returncode != 0
         assert 'MODEL_OK' not in result.stdout
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'wrong-mode', 'legacy-mount', 'legacy-key', 'legacy-policy', 'missing-envelope',
+    'extra-envelope', 'comparison-failure',
+])
+def test_startup_recovery_reuses_existing_delivery_and_exact_compare(monkeypatch, tmp_path, capsys, scenario):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint
+    from scripts.devcontainer import provision_native_startup as startup
+
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    root = 'synthetic-root'
+    refs = ['synthetic-reference']
+    versions = {'flask-signing': 1, 'integration-keyring': 1, 'resolver-signing': 1,
+                'postgresql-runtime': 1, 'redis-clients': 1}
+    transport = Mock()
+    transport._request.side_effect = [
+        (200 if scenario == 'legacy-key' else 404, {}),
+        (200 if scenario == 'legacy-policy' else 404, {}),
+    ]
+    monkeypatch.setattr(recovery, 'startup_recovery_preflight', Mock())
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    monkeypatch.setattr(recovery, 'root_authority', Mock())
+    mounts = {native_checkpoint.MOUNT + '/': {'type': 'cert'}}
+    if scenario == 'wrong-mode':
+        mounts.clear()
+    if scenario == 'legacy-mount':
+        mounts[startup.CHECKPOINT_MOUNT + '/'] = {'type': 'jwt'}
+    monkeypatch.setattr(recovery, '_read_metadata', Mock(return_value=mounts))
+    monkeypatch.setattr(startup, 'OUTPUT', tmp_path)
+    monkeypatch.setattr(startup, '_recovery_versions', Mock(return_value=versions))
+
+    def deliver(cluster_id, token, references, *, server, compare_only=False):
+        assert (cluster_id, token, references, server) == (cluster, root, refs, True)
+        print('synthetic intermediate success marker')
+        if compare_only:
+            if scenario == 'comparison-failure':
+                raise ValueError('synthetic mismatch')
+            return
+        for scope in versions:
+            if scenario == 'missing-envelope' and scope == 'redis-clients':
+                continue
+            (tmp_path / f'{scope}.json').touch()
+        if scenario == 'extra-envelope':
+            (tmp_path / 'unexpected.json').touch()
+
+    delivery = Mock(side_effect=deliver)
+    monkeypatch.setattr(startup, 'recover', delivery)
+    if scenario == 'valid':
+        recovery.recover_startup_material(transport, cluster, root, refs)
+        assert delivery.call_count == 2
+        assert delivery.call_args.kwargs['compare_only'] is True
+    else:
+        with pytest.raises(ValueError):
+            recovery.recover_startup_material(transport, cluster, root, refs)
+        expected = 2 if scenario == 'comparison-failure' else 1 if scenario in (
+            'missing-envelope', 'extra-envelope',
+        ) else 0
+        assert delivery.call_count == expected
+    assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'nonempty', 'bad-mode', 'version-drift'])
+def test_startup_recovery_preflight_precedes_root_issuance(monkeypatch, tmp_path, scenario):
+    from scripts.devcontainer import provision_native_startup as startup
+
+    tmp_path.chmod(0o755 if scenario == 'bad-mode' else 0o700)
+    if scenario == 'nonempty':
+        (tmp_path / 'existing.json').touch()
+    monkeypatch.setattr(startup, 'OUTPUT', tmp_path)
+    monkeypatch.setattr(startup, '_server_target', Mock())
+    monkeypatch.setattr(startup, '_recovery_versions',
+                        Mock(side_effect=ValueError('version drift') if scenario == 'version-drift' else None))
+    db = Mock()
+    redis = Mock()
+    monkeypatch.setattr(startup, '_private_file', db)
+    monkeypatch.setattr(startup, '_server_redis_password', redis)
+    if scenario == 'valid':
+        recovery.startup_recovery_preflight(['synthetic'])
+        db.assert_called_once_with(startup.DB_ROOT)
+        redis.assert_called_once()
+    else:
+        transport = Mock()
+        with pytest.raises(ValueError):
+            recovery.prove_quorum(transport, 'synthetic-cluster', 'synthetic-operator', Mock(),
+                                  verify_identity=True, startup_references=['synthetic'])
+        transport._request.assert_not_called()
+        db.assert_not_called()
+        redis.assert_not_called()
+
+
+def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
+    from pathlib import Path
+
+    server = Path(__file__).resolve().parents[2] / 'deploy/server'
+    source = (server / 'native-recovery.sh').read_text()
+    helper = source.split('independent_recover_startup_candidate() (', 1)[1].split(
+        'private_checkpoint_file() {', 1,
+    )[0]
+    assert helper.index('native-restore-data-ready') < helper.index('assert_no_writers')
+    assert helper.index('native-restore-material-attempted') < helper.index('assert_no_writers')
+    assert helper.index('native-recovery-fence') < helper.index('assert_no_writers')
+    assert helper.index('assert_no_writers') < helper.index('independent_recovery_model')
+    assert helper.index('independent_recovery_model') < helper.index('native-startup-recover')
+    assert 'External startup recovery requires' in helper
+    assert 'recover-startup "$cluster" "${refs[@]}"' in helper
+    assert source.count('independent_recover_startup_candidate') == 1

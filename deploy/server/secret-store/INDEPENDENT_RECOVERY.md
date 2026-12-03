@@ -36,8 +36,8 @@ shares, passwords and tokens remain in memory. Do not record the terminal,
 use shell tracing, pass secrets as arguments or save operator tokens.
 The rehearsal deliberately returns no generated root. The explicit
 `verify-recovery` mode consumes the generated root only for a fixed read-only
-identity proof, then verifies revocation. Actual material recovery and
-identity repair remain separately fenced. PGP and distributed remote custodian workflow are not yet wired.
+identity proof, then verifies revocation. Explicit bundled startup material
+recovery is a separate protected job; identity repair remains fenced. PGP and distributed remote custodian workflow are not yet wired.
 An in-progress or interrupted attempt is not automatically resumed; preserve
 the target and review native audit and exact attempt state. Response loss
 during root generation or revocation is an unresolved custody failure,
@@ -112,3 +112,35 @@ original cluster UUID. It proves identity metadata only, not restored
 startup envelopes, certificate re-enrollment, or actual application
 recovery. Provider-side audit redaction, credential continuity, Docker
 stdin pipe behavior and exact pinned image execution remain unverified.
+
+
+## Bundled exact-version startup recovery candidate
+
+The explicit internal `recover-startup` action uses the same five canonical
+version references and the existing `native-startup-recover` service mounts.
+It is not part of the CA-only authentication job. Before root generation,
+validate the existing private empty output directory and independently
+custodied database/Redis inputs. Require the native certificate checkpoint
+mount and absence of legacy checkpoint JWT mount, policy and key metadata.
+No legacy fallback is permitted.
+
+After independent operator authentication and quorum, the generated root
+is retained in the same process for the fixed existing
+`provision_native_startup.recover` operation. It verifies existing scoped
+read policies, uses exact current KV versions and writes create-only
+0600 protected envelopes. Compare the delivered five-envelope set to the
+same native versions using the existing comparison operation. The
+intermediate delivery marker is suppressed; final success is emitted only
+after comparison and verified generated-root and operator-token retirement.
+Partial delivery, drift or ambiguous retirement requires inspection; never
+delete output or automatically replay a failed attempt.
+
+The candidate host helper requires the original paired checkpoint restore
+boundary, data-ready and material-attempted receipts, source fence and
+stopped source, no application writers and the existing locked provider
+identity proof. It reuses the bundled service through an explicit Python
+entrypoint override; normal restore dispatch is unchanged. External
+PostgreSQL material recovery needs the separate pinned DBA authority and
+is explicitly refused. Certificate re-enrollment and real restored
+application verification remain pending. No live provider, installation,
+restore or official admission has been executed by this source change.
