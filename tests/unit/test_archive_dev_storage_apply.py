@@ -108,3 +108,35 @@ def test_shared_managed_directory_boundary_rejects_peer_and_external(tmp_path, d
         (managed / 'alias').symlink_to(tmp_path)
         with pytest.raises(ValueError):
             validate_managed_local_directory(str(managed / 'alias' / domain), domain=domain)
+
+
+def test_archive_local_path_change_stages_new_profile_without_copying(tmp_path, monkeypatch):
+    from flask import Flask
+
+    from app.artifact_storage import runtime_lock
+    from app.artifact_storage.local_profile import local_profile_digest
+
+    app = Flask(__name__, instance_path=str(tmp_path))
+    old_root = tmp_path / 'artifact-storage' / 'archive'
+    old_root.mkdir(parents=True)
+    original = old_root / 'old.json'
+    original.write_text('old data')
+    revision = 'a' * 32
+    profile = SimpleNamespace(root_dir=str(old_root), revision=revision,
+                              verified_digest=local_profile_digest('archive', revision, old_root))
+    session = Mock()
+    session.get.side_effect = [None, SimpleNamespace(active_source='committed', active_backend='s3'), profile]
+    session.scalar.return_value = None
+    monkeypatch.setattr(storage_apply, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(runtime_lock, 'require_exclusive_runtime_lock', Mock())
+    monkeypatch.setattr(storage_apply, 'development_report_storage', lambda: True)
+    monkeypatch.setattr(storage_apply, 'stage_operational_activity', Mock())
+    intended = tmp_path / 'artifact-storage' / 'archive-uat'
+    with app.app_context():
+        result = storage_apply.stage_development_archive_local_path(str(intended), actor_id=1)
+    assert result is profile
+    assert result.root_dir == str(intended) and result.revision != revision
+    assert result.verified_digest == local_profile_digest('archive', result.revision, intended)
+    assert original.read_text() == 'old data'
+    assert list(intended.iterdir()) == []
+    session.commit.assert_not_called()
