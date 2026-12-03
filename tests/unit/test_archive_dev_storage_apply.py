@@ -20,7 +20,7 @@ def setup_configuration(monkeypatch):
     monkeypatch.setattr(configuration, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(configuration, 'storage_configuration_available', lambda: True)
     monkeypatch.setattr(configuration, 'require_exclusive_runtime_lock', Mock())
-    monkeypatch.setattr(configuration, 'require_transition_quiescence', Mock())
+    monkeypatch.setattr(configuration, 'require_configuration_quiescence', Mock())
     monkeypatch.setattr(configuration, '_locked_state', Mock(return_value=authority))
     monkeypatch.setattr(configuration, 'stage_operational_activity', Mock())
     monkeypatch.setattr(configuration, 'stage_configured_local_profile',
@@ -54,6 +54,8 @@ def test_global_configuration_selects_verified_target(setup_configuration, domai
     actor.has_permission.assert_called_once_with(permission)
     configuration.require_exclusive_runtime_lock.assert_any_call('report')
     configuration.require_exclusive_runtime_lock.assert_any_call('archive')
+    assert configuration.require_configuration_quiescence.call_count == 2
+    configuration.require_configuration_quiescence.assert_called_with(current_job_id=1)
     configuration.stage_operational_activity.assert_called_once()
     session.commit.assert_not_called()
 
@@ -131,3 +133,30 @@ def test_shared_managed_directory_boundary_rejects_peer_and_external(tmp_path, d
         (managed / 'alias').symlink_to(tmp_path)
         with pytest.raises(ValueError):
             validate_managed_local_directory(str(managed / 'alias' / domain), domain=domain)
+
+
+def test_configuration_quiescence_only_checks_storage_jobs(monkeypatch):
+    session = Mock()
+    session.scalar.return_value = None
+    monkeypatch.setattr(configuration, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(configuration, 'require_exclusive_runtime_lock', Mock())
+    configuration.require_configuration_quiescence(current_job_id=17)
+    query = session.scalar.call_args_list[0].args[0]
+    sql = str(query.compile(compile_kwargs={'literal_binds': True}))
+    assert "job_type IN ('report_generation', 'report_schedule', 'report_storage', 'data_lifecycle')" in sql
+    assert '!= 17' in sql
+    assert session.scalar.call_count == 3
+    session.scalar.return_value = 18
+    with pytest.raises(ValueError, match='Storage operation estate is not quiescent'):
+        configuration.require_configuration_quiescence(current_job_id=17)
+
+
+@pytest.mark.parametrize('reason,code', [
+    ('Storage operation estate is not quiescent.', 'storage_configuration_busy'),
+    ('Report and Archive storage directories overlap.', 'storage_configuration_local_overlap'),
+    ('Storage configuration payload is unqualified.', 'storage_configuration_payload'),
+    ('synthetic-private-value', 'storage_configuration_failed'),
+])
+def test_configuration_failure_reasons_are_bounded(reason, code):
+    assert configuration.configuration_failure_code(ValueError(reason)) == code
+    assert 'synthetic-private-value' not in configuration.configuration_failure_message(code)

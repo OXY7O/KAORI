@@ -473,6 +473,7 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
 
     task_id = str(self.request.id)
     job = require_recovery_job(job_execution_id, task_id)
+    configuration_only = (job.payload_json or {}).get('configuration_only') is True
     lifecycle = JobExecutionContext(task_id, job_execution_id)
     if 'reconnect_report_id' in (job.payload_json or {}):
         from app.reports.storage.historical_recovery import apply_reconnect
@@ -506,13 +507,24 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
         logger.warning('Report Local relocation preflight rejected: %s', exc.code)
         lifecycle.fail('Local relocation preflight failed. Review the storage configuration.', error_code=exc.code)
         raise ReportStorageVerificationIncomplete('Report Local relocation preflight failed.') from None
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
-        logger.warning('Report same-target recovery did not complete; inspect committed authority before retry.')
-        lifecycle.fail(
-            'Apply failed. Review the verified revision, existing artifact access and worker logs.',
-            error_code='report_storage_recovery_failed',
-        )
+        if configuration_only:
+            from traceback import extract_tb
+
+            from app.artifact_storage.configuration import configuration_failure_code, configuration_failure_message
+
+            code = configuration_failure_code(exc)
+            frames = extract_tb(exc.__traceback__)
+            location = f'{frames[-1].name}:{frames[-1].lineno}' if frames else 'unknown'
+            logger.warning('REPORT_STORAGE_APPLY=FAIL reason=%s error=%s location=%s', code, type(exc).__name__, location)
+            lifecycle.fail(configuration_failure_message(code), error_code=code)
+        else:
+            logger.warning('Report same-target recovery did not complete; inspect committed authority before retry.')
+            lifecycle.fail(
+                'Apply failed. Review the verified revision, existing artifact access and worker logs.',
+                error_code='report_storage_recovery_failed',
+            )
         raise ReportStorageVerificationIncomplete('Report storage recovery did not complete.') from None
     from app.artifact_storage.runtime_lock import storage_runtime_lock
 
