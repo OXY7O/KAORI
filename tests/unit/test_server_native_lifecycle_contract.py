@@ -336,7 +336,7 @@ report_database_command_proof verify-database-transition-write TRANSITION_WRITE 
 def test_external_infrastructure_phase_stops_before_initialization_and_uses_one_lock():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     phase = source.split('qualify_external_infrastructure() {', 1)[1].split(
-        '\nif [[ "$action" = --native-external-infrastructure ]]', 1,
+        '\n# Read-only checkpoint continuation guard.', 1,
     )[0]
     assert source.index('flock -n 8') < source.index('qualify_external_infrastructure()')
     assert phase.index('record "$stage_pending"') < phase.index('up -d --no-deps --pull never redis')
@@ -346,11 +346,26 @@ def test_external_infrastructure_phase_stops_before_initialization_and_uses_one_
     assert phase.index('external provider is not virgin and sealed') < phase.index('--external-authority-phase pre-init')
     assert '--lifecycle-lock-fd 8' in phase
     assert phase.count('run --rm --no-deps --pull never -T native-external-preinit') == 2
-    assert phase.index('external Redis image, network or persistence binding differs') < phase.index('native-external-preinit')
+    assert phase.index('verify_external_redis_binding') < phase.index('native-external-preinit')
+    assert 'external Redis image, network or persistence binding differs' in source
     assert phase.index('external pre-init authority changed') < phase.index('--external-authority-phase pre-init')
-    assert 'len .HostConfig.PortBindings' in phase
+    assert 'len .HostConfig.PortBindings' in source
     assert phase.index('--external-authority-phase pre-init') < phase.index('record "$stage_qualified"')
     assert 'initialize_native_provider' not in phase and 'bootstrap_root' not in phase
     assert 'native-storage prepare' not in phase and 'up -d --no-deps --pull never postgres' not in phase
     assert 'migration' not in phase and 'record "$qualified"' not in phase
     assert '--native-external-infrastructure|' in (SERVER / 'deploy.sh').read_text()
+
+
+def test_external_revalidation_is_read_only_and_under_existing_lock():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    phase = source.split('revalidate_external_infrastructure() {', 1)[1].split(
+        '\nif [[ "$action" = --native-external-infrastructure ]]', 1,
+    )[0]
+    assert source.index('flock -n 8') < source.index('revalidate_external_infrastructure()')
+    assert phase.index('external infrastructure checkpoint differs') < phase.index('wait_infra')
+    assert phase.index('verify_external_redis_binding') < phase.index('native-external-preinit')
+    assert '--external-authority-phase recheck-pre-init' in phase
+    assert '--lifecycle-lock-fd 8' in phase
+    for forbidden in ('up -d', 'initialize_native_provider', 'bootstrap_root', 'record "', 'rm --'):
+        assert forbidden not in phase

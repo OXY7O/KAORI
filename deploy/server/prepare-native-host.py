@@ -440,7 +440,7 @@ def bind_external_deployment_authority(
     migration or normal runtime activation. The same lifecycle lock fences
     these create-only writes against competing host lifecycle actions.
     """
-    require(phase in ('pre-init', 'post-init') and type(application_uid) is int and application_uid > 0,
+    require(phase in ('pre-init', 'recheck-pre-init', 'post-init') and type(application_uid) is int and application_uid > 0,
             'Unqualified external authority phase')
     cfg, state = _external_authority_state(target)
     require(not any(os.path.lexists(cfg / name) for name in (
@@ -494,11 +494,17 @@ def bind_external_deployment_authority(
             database = qualify_external_preinit_authority(preinit['database'], target)
             require(not os.path.lexists(receipt), 'External pre-init authority already exists')
         else:
-            require(preinit is None, 'Post-init must reuse committed pre-init authority')
             saved = _unique_json(source_file(receipt, private=True))
             require(type(saved) is dict and set(saved) == {'database', 'provider', 'host'}
                     and saved['host'] == prepared, 'Unqualified committed pre-init authority')
             database = qualify_external_preinit_authority(saved['database'], target)
+            if phase == 'recheck-pre-init':
+                require(type(preinit) is dict and set(preinit) == {'database', 'source', 'application_image'}
+                        and preinit['source'] == source and preinit['application_image'] == app_image
+                        and qualify_external_preinit_authority(preinit['database'], target) == database,
+                        'External operator re-admission differs from committed authority')
+            else:
+                require(preinit is None, 'Post-init must reuse committed pre-init authority')
         # The operator input is app-owned 0600; root observes the same bytes
         # without exposing the URI to argv/stdout. DBA CA is independent.
         storage_url = _provider_public_file(
@@ -513,7 +519,8 @@ def bind_external_deployment_authority(
             target=target, source=source, provider_image=provider_image,
             provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
         )
-        cluster = _external_provider_status(proof['container_id'], phase=phase)
+        status_phase = 'pre-init' if phase == 'recheck-pre-init' else phase
+        cluster = _external_provider_status(proof['container_id'], phase=status_phase)
         require(inspect_external_provider_binding(
             target=target, source=source, provider_image=provider_image,
             provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
@@ -523,6 +530,13 @@ def bind_external_deployment_authority(
             write(receipt, json.dumps({'database': database, 'provider': proof, 'host': prepared}, sort_keys=True) + '\n')
             return
         require(saved['provider'] == proof, 'Provider changed after pre-init database admission')
+        original = _unique_json(source_file(state / 'external-postgres-provider-pre-init.json', private=True))
+        require(original == {'phase': 'pre-init', **proof}, 'Committed provider witness differs')
+        if phase == 'recheck-pre-init':
+            require(cluster is None and not os.path.lexists(state / 'external-postgres-provider-post-init.json'),
+                    'External provider no longer virgin')
+            print('EXTERNAL_POSTGRES_PREINIT_RECHECK=PASS; no receipt changed')
+            return
         require(cluster is not None, 'Missing post-init provider identity')
         record_external_provider_binding(proof, phase='post-init')
         # Root-owned read-only directory is the existing authority_files
@@ -950,13 +964,13 @@ def main() -> None:
         # Internal host phase, not an installation or profile selector.
         try:
             parser = argparse.ArgumentParser(description='Bind admitted external PostgreSQL authority')
-            parser.add_argument('--external-authority-phase', choices=('pre-init', 'post-init'), required=True)
+            parser.add_argument('--external-authority-phase', choices=('pre-init', 'recheck-pre-init', 'post-init'), required=True)
             for name in ('target', 'source', 'provider-image', 'provider-user'):
                 parser.add_argument('--' + name, required=True)
             parser.add_argument('--application-uid', type=int, required=True)
             parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,))
             args = parser.parse_args()
-            preinit = _unique_json(sys.stdin.buffer.read(16385)) if args.external_authority_phase == 'pre-init' else None
+            preinit = _unique_json(sys.stdin.buffer.read(16385)) if args.external_authority_phase in ('pre-init', 'recheck-pre-init') else None
             bind_external_deployment_authority(
                 target=args.target, source=args.source, provider_image=args.provider_image,
                 provider_user=args.provider_user, application_uid=args.application_uid,

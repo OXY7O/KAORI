@@ -179,7 +179,7 @@ def test_external_preinit_authority_exact_nonsecret_contract(scenario):
 
 
 @pytest.mark.parametrize('scenario', ['success', 'provider-drift', 'storage-drift', 'already-delivered',
-                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift', 'inherited-lock'])
+                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift', 'inherited-lock', 'recheck-success', 'recheck-db-drift', 'recheck-provider-drift'])
 def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, scenario):
     import json
     from unittest.mock import Mock
@@ -216,7 +216,10 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     monkeypatch.setattr(prepare, 'inspect_external_provider_binding', witness)
     cluster = '11111111-1111-4111-8111-111111111111'
     monkeypatch.setattr(prepare, '_external_provider_status', lambda _, *, phase: None if phase == 'pre-init' else cluster)
-    binding = Mock()
+    def record_binding(value, *, phase):
+        (state / f'external-postgres-provider-{phase}.json').write_text(json.dumps({'phase': phase, **value}))
+
+    binding = Mock(side_effect=record_binding)
     monkeypatch.setattr(prepare, 'record_external_provider_binding', binding)
     # Existing write/directory are exclusive. Avoid privileged chown in unit test.
     def write(path, content, owner=(0, 0), mode=0o600):
@@ -260,6 +263,21 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     assert not delivery.exists()
     with pytest.raises(RuntimeError):
         prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=preinit)
+    if scenario.startswith('recheck-'):
+        before = {path.name: path.read_bytes() for path in state.iterdir()}
+        if scenario == 'recheck-db-drift':
+            preinit['database']['system_identifier'] = '7450000000000000002'
+        if scenario == 'recheck-provider-drift':
+            witness.return_value = {**proof, 'container_id': 'a' * 64}
+        if scenario == 'recheck-success':
+            prepare.bind_external_deployment_authority(**kwargs, phase='recheck-pre-init', preinit=preinit)
+        else:
+            with pytest.raises(RuntimeError):
+                prepare.bind_external_deployment_authority(**kwargs, phase='recheck-pre-init', preinit=preinit)
+        assert before == {path.name: path.read_bytes() for path in state.iterdir()}
+        assert not delivery.exists()
+        binding.assert_called_once()
+        return
     if scenario == 'provider-drift':
         witness.return_value = {**proof, 'container_id': 'a' * 64}
     elif scenario == 'storage-drift':

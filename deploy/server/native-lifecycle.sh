@@ -18,7 +18,9 @@ case "$action" in
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
 preflight_identity=("${identity[@]}")
-if [[ "$action" = --native-external-infrastructure ]]; then preflight_identity+=(--external-infrastructure); fi
+if [[ "$action" = --native-external-infrastructure || "$action" = --native-external-revalidate ]]; then
+  preflight_identity+=(--external-infrastructure)
+fi
 source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 and flock required'
@@ -185,12 +187,28 @@ wait_infra() {
     test "$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null)" != PONG
   ' || fail 'authenticated Redis or anonymous denial failed'
 }
+verify_external_redis_binding() {
+  local redis_cid
+  [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_NETWORK_NAME")" = "$project" &&
+     "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_REDIS_VOLUME")" = "$project" ]] ||
+    fail 'external infrastructure resource ownership mismatch'
+  redis_cid=$("${compose[@]}" ps -q redis) || fail 'Redis identity inspection failed'
+  [[ "$redis_cid" =~ ^[0-9a-f]{12,64}$ &&
+     "$(docker inspect --format '{{.Config.Image}}' "$redis_cid")" = "$KAORI_REDIS_IMAGE" &&
+     "$(docker inspect --format '{{.Image}}' "$redis_cid")" = "$(docker image inspect --format '{{.Id}}' "$KAORI_REDIS_IMAGE")" &&
+     "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$redis_cid")" = "$project" &&
+     "$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$redis_cid")" = "$KAORI_NETWORK_NAME" &&
+     "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Name}}{{end}}{{end}}' "$redis_cid")" = "volume:$KAORI_REDIS_VOLUME" &&
+     "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$redis_cid")" = 0 ]] ||
+    fail 'external Redis image, network or persistence binding differs'
+}
+
 # Bounded External phase. Keep fd 8 across the database job, provider
 # observation and receipt handoff. Never initialize or publish secrets here.
 qualify_external_infrastructure() {
   [[ "$external_postgres" = true && "$action" = --native-external-infrastructure ]] ||
     fail 'explicit external infrastructure phase required'
-  local name observed application_uid authority rechecked redis_cid config_root="/etc/kaori/targets/$project"
+  local name observed application_uid authority rechecked config_root="/etc/kaori/targets/$project"
   for name in native-install-pending native-qualified native-upgrade-pending native-recovery-fence \
     host-recovery-intent external-postgres-infrastructure-pending external-postgres-infrastructure-qualified \
     external-postgres-preinit.json external-postgres-provider-pre-init.json external-postgres-provider-post-init.json; do
@@ -219,18 +237,7 @@ qualify_external_infrastructure() {
   trap 'echo "External infrastructure incomplete; preserve target and pending receipt. No automatic replay." >&2' ERR
   "${compose[@]}" up -d --no-deps --pull never redis
   wait_infra
-  [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_NETWORK_NAME")" = "$project" &&
-     "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_REDIS_VOLUME")" = "$project" ]] ||
-    fail 'external infrastructure resource ownership mismatch'
-  redis_cid=$("${compose[@]}" ps -q redis) || fail 'Redis identity inspection failed'
-  [[ "$redis_cid" =~ ^[0-9a-f]{12,64}$ &&
-     "$(docker inspect --format '{{.Config.Image}}' "$redis_cid")" = "$KAORI_REDIS_IMAGE" &&
-     "$(docker inspect --format '{{.Image}}' "$redis_cid")" = "$(docker image inspect --format '{{.Id}}' "$KAORI_REDIS_IMAGE")" &&
-     "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$redis_cid")" = "$project" &&
-     "$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$redis_cid")" = "$KAORI_NETWORK_NAME" &&
-     "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Name}}{{end}}{{end}}' "$redis_cid")" = "volume:$KAORI_REDIS_VOLUME" &&
-     "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$redis_cid")" = 0 ]] ||
-    fail 'external Redis image, network or persistence binding differs'
+  verify_external_redis_binding
   authority=$("${external_operator[@]}" run --rm --no-deps --pull never -T native-external-preinit) ||
     fail 'external database pre-init admission failed'
   [[ -n "$authority" && ${#authority} -le 16384 ]] || fail 'external operator authority unavailable'
@@ -255,8 +262,55 @@ qualify_external_infrastructure() {
   echo 'NATIVE_EXTERNAL_INFRASTRUCTURE=PASS; virgin provider only; installation not admitted'
 }
 
+# Read-only checkpoint continuation guard. No provider initialization,
+# publication, migration, service creation or receipt replacement.
+revalidate_external_infrastructure() {
+  [[ "$external_postgres" = true ]] || fail 'External profile required'
+  local name receipt observed authority application_uid config_root="/etc/kaori/targets/$project"
+  for name in native-install-pending native-qualified native-upgrade-pending native-recovery-fence \
+    host-recovery-intent external-postgres-infrastructure-pending external-postgres-provider-post-init.json; do
+    [[ ! -e "$KAORI_STATE_DIR/$name" && ! -L "$KAORI_STATE_DIR/$name" ]] ||
+      fail 'existing or pending transaction; no automatic continuation'
+  done
+  receipt="$KAORI_STATE_DIR/external-postgres-infrastructure-qualified"
+  [[ -f "$receipt" && ! -L "$receipt" && "$(stat -c %u:%a:%h "$receipt")" = 0:600:1 &&
+     "$(cat -- "$receipt")" = "$binding" ]] || fail 'external infrastructure checkpoint differs'
+  observed=$(find "$KAORI_NATIVE_STARTUP_DIR" -mindepth 1 -maxdepth 1 -print -quit) ||
+    fail 'protected startup directory inspection failed'
+  [[ -z "$observed" && ! -e "$config_root/external-postgres-authority" &&
+     ! -L "$config_root/external-postgres-authority" ]] || fail 'existing native material'
+  observed=$(docker ps -a --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.service"}}' | sort) || fail 'target inspection failed'
+  [[ "$observed" = "$(printf '%s\n' redis secret-store)" ]] ||
+    fail 'unexpected target container set'
+  observed=$(docker volume ls --format '{{.Name}}') || fail 'volume inspection failed'
+  for name in "$KAORI_INSTANCE_VOLUME" "$project-postgres-data"; do
+    if grep -Fxq "$name" <<< "$observed"; then fail 'unexpected target volume'; fi
+  done
+  wait_infra
+  verify_external_redis_binding
+  wait_provider
+  [[ "$initialized" = false && "$sealed" = true && "$observed_cluster" = - ]] ||
+    fail 'provider is not virgin and sealed'
+  authority=$("${external_operator[@]}" run --rm --no-deps --pull never -T native-external-preinit) ||
+    fail 'external database re-admission failed'
+  [[ -n "$authority" && ${#authority} -le 16384 ]] || fail 'external operator authority unavailable'
+  application_uid=$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")
+  [[ "$application_uid" =~ ^[1-9][0-9]*$ ]] || fail 'non-root operator identity required'
+  printf '%s\n' "$authority" | python3 "$SCRIPT_DIR/prepare-native-host.py" \
+    --external-authority-phase recheck-pre-init --target "$project" --source "$sha" \
+    --provider-image "$KAORI_SECRET_STORE_IMAGE" --provider-user "$KAORI_NATIVE_PROVIDER_USER" \
+    --application-uid "$application_uid" --lifecycle-lock-fd 8
+  unset authority
+  echo 'NATIVE_EXTERNAL_INFRASTRUCTURE_REVALIDATED=PASS; no initialization or state change'
+}
+
 if [[ "$action" = --native-external-infrastructure ]]; then
   qualify_external_infrastructure
+  exit 0
+fi
+if [[ "$action" = --native-external-revalidate ]]; then
+  revalidate_external_infrastructure
   exit 0
 fi
 

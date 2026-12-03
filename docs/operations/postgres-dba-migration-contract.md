@@ -221,8 +221,14 @@ second lock. A separate pending/qualified infrastructure receipt records the
 bounded phase; it never writes the installation-qualified receipt, performs
 OpenBao initialization, publishes secrets, runs migrations or enables
 application services. A partial attempt is retained; no automatic replay.
-The future continuation must revalidate the committed infrastructure checkpoint
-and provider process identity under the same lock before initialization.
+The explicit `--native-external-revalidate` action now reuses the same
+lifecycle lock and verifies the immutable infrastructure receipt, exact target
+container set, Redis binding, virgin provider status and fresh three-role
+admission. The host `recheck-pre-init` phase compares the new authority to
+both committed pre-init receipts and the same process-visible provider
+witness. It does not replace receipts, initialize the provider or start
+services. The future initialization continuation must invoke this same
+guard inside its locked transaction before mutation.
 Normal External start/stop/recovery/install remain fenced.
 This separation avoids interpolation of mandatory bundled inputs when
 rendering the limited external operator job model.
