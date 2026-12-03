@@ -1,12 +1,14 @@
 """#1405 DevContainer PostgreSQL least-privilege runtime source contracts.
 
-Source-only regression (not executed while CI/CD remains HOLD).
+Source and parsed Compose contract regression; no live database or Docker required.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPOSE = ROOT / '.devcontainer' / 'compose.devcontainer.yml'
@@ -27,9 +29,20 @@ def _services(compose: str) -> dict[str, str]:
     return values
 
 
+class ComposeContractLoader(yaml.SafeLoader):
+    """Read Compose mappings with the existing Compose override tag."""
+
+
+ComposeContractLoader.add_constructor(
+    '!override', lambda loader, node: loader.construct_mapping(node, deep=True)
+)
+
+
 def test_devcontainer_all_runtime_services_use_canonical_non_owner_database_url() -> None:
     compose = COMPOSE.read_text()
     services = _services(compose)
+    parsed = yaml.load(compose, Loader=ComposeContractLoader)['services']
+    native = yaml.safe_load((ROOT / '.devcontainer/compose.fresh-native.yml').read_text())['services']
     assert compose.startswith('name: kaori-dev\n')
     assert len(services) >= 14
     expected = {
@@ -49,7 +62,23 @@ def test_devcontainer_all_runtime_services_use_canonical_non_owner_database_url(
     assert expected <= services.keys()
     for service in expected:
         section = services[service]
-        assert section.count('DATABASE_URL: ${DATABASE_URL:?') == 1
+        env = parsed[service]['environment']
+        assert env['APP_ENV'] == 'development'
+        assert env['DATABASE_URL'] == '${DATABASE_URL:-}'
+        assert env['REDIS_URL'] == 'redis://redis:6379/0'
+        assert env['CELERY_BROKER_URL'] == 'redis://redis:6379/1'
+        assert env['CELERY_RESULT_BACKEND'] == 'redis://redis:6379/3'
+        assert env['RATELIMIT_STORAGE_URI'] == 'redis://redis:6379/2'
+        assert env['POSTGRES_HOST'] == 'db'
+        assert env['POSTGRES_INTERNAL_PORT'] == 5432
+        assert 'POSTGRES_PASSWORD' not in env
+        assert 'KAORI_MIGRATOR_PASSWORD' not in env
+        assert 'KAORI_RUNTIME_PASSWORD' not in env
+        native_env = native[service]['environment']
+        assert native_env['DATABASE_URL_SOURCE'] == 'protected-file'
+        assert native_env['DATABASE_URL'] == ''
+        assert native_env['DATABASE_MATERIAL_FILE'] == '/run/kaori/startup/postgresql-runtime.json'
+        assert native_env['KAORI_CONFIG_ENV_MODE'] == 'process'
         assert 'KAORI_DEV_RUNTIME_DATABASE_URL' not in section
         assert 'DATABASE_URL: postgresql://${POSTGRES_USER' not in section
         if service == 'workspace':
@@ -57,6 +86,17 @@ def test_devcontainer_all_runtime_services_use_canonical_non_owner_database_url(
         else:
             assert 'WAIT_FOR_SCHEMA: "true"' in section
     assert 'db' in services and 'db-bootstrap' in services
+    for service in ('db-first-run', 'db-bootstrap'):
+        env = parsed[service]['environment']
+        assert env['APP_ENV'] == 'development'
+        assert env['DATABASE_URL'] == '${DATABASE_URL:-}'
+        assert env['REDIS_URL'] == 'redis://redis:6379/0'
+        assert env['CELERY_BROKER_URL'] == 'redis://redis:6379/1'
+        assert env['CELERY_RESULT_BACKEND'] == 'redis://redis:6379/3'
+        assert env['WAIT_FOR_DB'] == 'true'
+        assert env['WAIT_FOR_SCHEMA'] == 'false'
+        assert ('RATELIMIT_STORAGE_URI' in env) == (service == 'db-bootstrap')
+        assert native[service]['environment']['DATABASE_URL_SOURCE'] == 'protected-file'
 
 
 def test_devcontainer_role_provisioning_is_transactional_and_not_data_destructive() -> None:
@@ -107,8 +147,8 @@ def test_devcontainer_runbook_requires_backup_and_explicit_operator_cutover() ->
     example = EXAMPLE.read_text()
     guide = RUNBOOK.read_text()
     assert 'KAORI_DEV_RUNTIME_DATABASE_URL=' not in example
-    assert 'DATABASE_URL=postgresql://kaori_runtime:' in example
-    assert 'KAORI_DB_MIGRATION_URL' in example
+    assert 'DATABASE_URL=' not in example
+    assert 'KAORI_DB_MIGRATION_URL=' not in example
     assert 'pg_dump' in guide and 'pg_restore --list' in guide
     assert r'\password kaori_runtime' in guide
     assert 'ALTER ROLE kaori_runtime LOGIN;' in guide
@@ -276,9 +316,9 @@ def test_devcontainer_app_environment_template_documents_real_three_file_ownersh
         for line in example.splitlines()
         if line and not line.lstrip().startswith('#') and '=' in line
     }
-    assert {'APP_ENV', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PORT', 'DATABASE_URL'} <= entries
+    assert {'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PORT'} <= entries
     assert 'POSTGRES_USER=postgres' in example
-    assert 'DATABASE_URL=postgresql://kaori_runtime:' in example
+    assert not {'APP_ENV', 'DATABASE_URL', 'REDIS_URL', 'CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND', 'RATELIMIT_STORAGE_URI'} & entries
     for elevated in (
         'POSTGRES_PASSWORD',
         'KAORI_MIGRATOR_PASSWORD',

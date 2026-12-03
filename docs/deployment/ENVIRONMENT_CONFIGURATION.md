@@ -1,6 +1,6 @@
 # KAORI Environment Configuration
 
-KAORI uses one canonical variable inventory with explicit ownership by runtime. The templates are intentionally not identical: development defines portable application settings and bundled-service defaults, the disposable RC-image example is minimal, and production separates application configuration, runtime secrets, deployment-adapter configuration, and generated immutable release identity. Real environment files and credentials must never be committed.
+KAORI uses one canonical public product ENV schema with explicit ownership by runtime. The two root templates use identical ordered keys and descriptions; only reviewed worker capacity recommendations differ. The existing disposable RC example and governed server split files are adapter-specific contracts pending native installation consolidation. Real environment files and credentials must never be committed.
 
 ## Three supported runtime modes
 
@@ -107,9 +107,9 @@ Use the template that owns the runtime you are configuring:
 
 `.env.production.example` is a product installation candidate, not an admitted production deployment instruction. The existing governed server still consumes the split authorities under `deploy/env/` plus generated release identity until the shared native engine is qualified.
 
-## Why the templates have different sizes
+## Why adapter-specific templates differ from the canonical product schema
 
-The Dev Container contract is intentionally comprehensive because engineering needs supported settings to be discoverable and directly overridable during development.
+The contributor adapter uses one shared Compose connection mapping across workspace, workers, Beat and database bootstrap jobs. Native startup overlays replace credential delivery; each service retains its own readiness and migration controls. This is a source-level consolidation only: normal VS Code startup still uses the transitional ENV initializer until a cross-platform native bootstrap/reopen contract is implemented (#5965, #5636). The current unauthenticated Redis URLs remain transitional until #5967; they are not a product security baseline.
 
 `WAIT_FOR_SCHEMA` is a development/Dev Container orchestration control. The committed development template documents it as `false`, while the Dev Container worker and Beat service definitions override it to `true` so background processing waits for the exact current Alembic migration head. It is not a production application setting; production keeps the governed backup/migration/start sequence.
 

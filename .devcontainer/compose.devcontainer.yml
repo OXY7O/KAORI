@@ -7,6 +7,21 @@ name: kaori-dev
 # A guarded db-first-run job initializes only a virgin database; existing schemas
 # are never implicitly migrated or provisioned.
 
+# Adapter-owned settings shared by web, workers, Beat and database jobs.
+# The native overlay replaces credential delivery; service readiness remains explicit.
+x-connection-env: &connection-env
+  APP_ENV: development
+  DATABASE_URL: ${DATABASE_URL:-}
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/1
+  CELERY_RESULT_BACKEND: redis://redis:6379/3
+
+x-runtime-env: &runtime-env
+  <<: *connection-env
+  RATELIMIT_STORAGE_URI: redis://redis:6379/2
+  POSTGRES_HOST: db
+  POSTGRES_INTERNAL_PORT: 5432
+
 services:
   db:
     env_file:
@@ -41,14 +56,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "false"
     volumes:
       - .:/workspace/kaori
@@ -73,14 +81,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -114,14 +115,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -155,14 +149,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -195,14 +182,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -234,14 +214,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -273,14 +246,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -312,14 +278,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -352,14 +311,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -391,14 +343,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -430,14 +375,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -469,14 +407,7 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      POSTGRES_HOST: db
-      POSTGRES_INTERNAL_PORT: 5432
+      <<: *runtime-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "true"
     command:
@@ -512,13 +443,9 @@ services:
       - path: secrets/devcontainer/postgres-migrate.env
         required: false
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
+      <<: *connection-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "false"
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
     command: ["sh", "scripts/devcontainer/auto-bootstrap-db.sh"]
     volumes:
       - .:/workspace/kaori
@@ -540,13 +467,9 @@ services:
       - path: secrets/devcontainer/postgres-migrate.env
         required: false
     environment:
-      APP_ENV: development
-      DATABASE_URL: ${DATABASE_URL:-}
+      <<: *connection-env
       WAIT_FOR_DB: "true"
       WAIT_FOR_SCHEMA: "false"
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
       RATELIMIT_STORAGE_URI: redis://redis:6379/2
     command: ["sh", "scripts/devcontainer/bootstrap-db.sh"]
     volumes:
