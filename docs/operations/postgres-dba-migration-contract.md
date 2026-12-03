@@ -347,8 +347,9 @@ all raw DBA inputs and privileged credential variables. The actual runtime
 connection is guarded before use, and the full runtime schema/administrator
 admission is repeated after the command. A separate post-migration Compose overlay declares the existing canonical
 instance volume for Local storage; the pre-init operator model declares no
-volumes. Both models are render-qualified without creating resources. The
-admin command requires an actual writable instance mount. It does not
+volumes. Both model renders are included in preflight, but have not been
+executed for this source checkpoint. The admin command requires an actual
+writable instance mount. It does not
 create a PostgreSQL data volume or start the application. The default
 command is incomplete; ordinary startup remains fenced. The explicit
 `external-runtime-verify CLUSTER_UUID SOURCE_SHA` operator mode is read-only
