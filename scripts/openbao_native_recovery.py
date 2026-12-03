@@ -128,7 +128,7 @@ def enroll(transport, cluster_id: str, initial_root: str, password: str) -> None
     require(all(user.get(key) == value for key, value in USER_SETTINGS.items()))
     token = operator_login(transport, password)
     try:
-        require_idle(transport, token)
+        verify_operator_boundary(transport, token)
     finally:
         revoke(transport, token)
 
@@ -138,6 +138,18 @@ def require_idle(transport, token: str) -> dict:
     require(status.get('started') is False and status.get('complete') is False
             and status.get('progress') == 0 and status.get('required') == 3
             and type(status.get('otp_length')) is int and 16 <= status['otp_length'] <= 128)
+    return status
+
+
+def verify_operator_boundary(transport, token: str) -> dict:
+    status = require_idle(transport, token)
+    for path in (ATTEMPT, '/v1/sys/generate-root/attempt'):
+        code, _ = transport._request(path)
+        require(code in (403, 404))
+    # Nonmutating denial probe against policy administration. No secret
+    # material path is read and no privileged mutation is attempted.
+    code, _ = transport._request('/v1/sys/policies/acl/root', token=token)
+    require(code == 403)
     return status
 
 
@@ -158,24 +170,20 @@ def decode_native_token(encoded: str, otp: str) -> str:
 def prove_quorum(transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str]) -> None:
     """Native authenticated generation rehearsal. Never return a root token."""
     _require_current_cluster(transport, cluster_id=cluster_id)
-    idle = require_idle(transport, operator_token)
-    # Reject legacy and unauthenticated routes before any generation request.
-    for path in (ATTEMPT, '/v1/sys/generate-root/attempt'):
-        code, _ = transport._request(path)
-        require(code in (403, 404))
+    idle = verify_operator_boundary(transport, operator_token)
     import secrets
     import string
 
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
     started = data(transport, ATTEMPT, token=operator_token, method='POST', payload={'otp': otp})
     nonce = started.get('nonce')
-    require(isinstance(nonce, str) and str(UUID(nonce)) == nonce
-            and started.get('started') is True and started.get('complete') is False
-            and started.get('progress') == 0 and started.get('required') == 3
-            and started.get('otp_length') == len(otp))
+    require(isinstance(nonce, str) and str(UUID(nonce)) == nonce)
     seen: set[bytes] = set()
     generated = None
     try:
+        require(started.get('started') is True and started.get('complete') is False
+                and started.get('progress') == 0 and started.get('required') == 3
+                and started.get('otp_length') == len(otp))
         for index in range(1, 4):
             share = prompt(f'Independent custodian share {index}/3: ')
             # Normalize the decoded bytes, not textual encodings, to detect duplicates.
@@ -187,7 +195,7 @@ def prove_quorum(transport, cluster_id: str, operator_token: str, prompt: Callab
             seen.add(raw)
             _require_current_cluster(transport, cluster_id=cluster_id)
             result = data(transport, UPDATE, token=operator_token, method='POST',
-                          payload={'key': base64.b64encode(raw).decode('ascii'), 'nonce': nonce})
+                          payload={'key': raw.hex(), 'nonce': nonce})
             del share, raw
             require(result.get('nonce') == nonce and result.get('required') == 3
                     and result.get('progress') == index and result.get('complete') is (index == 3))
@@ -251,7 +259,7 @@ def main() -> None:
         token = operator_login(transport, password)
         del password
         try:
-            require_idle(transport, token)
+            verify_operator_boundary(transport, token)
             if action == 'rehearse':
                 require(input('Confirm independent three-share root generation rehearsal [REHEARSE]: ') == 'REHEARSE')
                 prove_quorum(transport, cluster_id, token, hidden)

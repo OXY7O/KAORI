@@ -11,6 +11,9 @@ Provider-native password verification is authoritative; no password or
 token file is created by KAORI. The fixed operator policy permits only
 authenticated root-generation attempt/update and self-lookup/revocation.
 No KV, auth administration, token creation or wildcard policy is admitted.
+The reviewed HCL explicitly disables legacy unauthenticated root generation.
+Before enrollment is admitted, the operator verifies anonymous denial on
+both attempt routes and scoped denial of root policy administration.
 
 Source references:
 - [OpenBao 2.7 root generation API](https://openbao.org/docs/api/system/generate-root-token/).
@@ -49,3 +52,16 @@ unauthenticated endpoint denial and required recovery identity continuity.
 No live test, official CI/CD, or activation is admitted by this source work.
 
 Refs #5968 #5966 #5944 #5636.
+
+
+## Integrated qualification gate
+
+The recovery job is not a normal service and is not enabled by the
+installer. Before #5966 can dispatch its fenced bootstrap continuation,
+integrate enrollment with transient root custody (without displaying it),
+then independently prove native generation before and after initial-root
+retirement, seal/restart, and restored identity. Do not use the candidate
+manual initial-root prompt as a replacement for in-memory installer custody.
+The operator rehearsal only proves issuance/revocation; it is not yet a
+root-consuming recovery command. Root loss or ambiguous issuance is a
+blocker requiring native audit/custody reconciliation.

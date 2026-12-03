@@ -59,3 +59,91 @@ def test_revoke_requires_authoritative_denial():
     transport._request.side_effect = [(204, {}), (200, {})]
     with pytest.raises(ValueError):
         recovery.revoke(transport, 'synthetic')
+
+
+@pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'early-complete', 'nonce-drift', 'legacy-open'])
+def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenario):
+    from uuid import UUID
+
+    nonce = str(UUID(int=1))
+    cluster = str(UUID(int=2))
+    idle = {'started': False, 'complete': False, 'progress': 0, 'required': 3, 'otp_length': 24}
+    state = {'started': False, 'progress': 0, 'otp': '', 'revoked': False}
+    updates = []
+    generated_root = 'R' * 24
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+
+    def request(path, *, method='GET', token=None, payload=None):
+        if token is None:
+            return (200 if scenario == 'legacy-open' and path != recovery.ATTEMPT else 403), {}
+        if path == '/v1/sys/policies/acl/root':
+            return 403, {}
+        if path == recovery.ATTEMPT:
+            if method == 'POST':
+                state.update(started=True, otp=payload['otp'])
+                return 200, {'data': {**idle, 'started': True, 'nonce': nonce}}
+            if method == 'DELETE':
+                state.update(started=False, progress=0)
+                return 204, {}
+            return 200, {'data': {**idle, 'started': state['started'], 'progress': state['progress'],
+                                  'nonce': nonce if state['started'] else ''}}
+        if path == recovery.UPDATE:
+            updates.append(payload)
+            state['progress'] += 1
+            progress = state['progress']
+            complete = progress == 3
+            encoded = ''
+            if complete:
+                encoded = base64.b64encode(bytes(a ^ b for a, b in zip(
+                    generated_root.encode(), state['otp'].encode(), strict=True,
+                ))).decode().rstrip('=')
+                state.update(started=False, progress=0)
+            return 200, {'data': {
+                'nonce': 'other' if scenario == 'nonce-drift' else nonce,
+                'required': 3, 'progress': progress,
+                'complete': complete or scenario == 'early-complete', 'encoded_token': encoded,
+            }}
+        if path == recovery.LOOKUP:
+            assert token == generated_root
+            return (403, {}) if state['revoked'] else (200, {'data': {'policies': ['root']}})
+        if path == recovery.REVOKE:
+            assert token == generated_root
+            state['revoked'] = True
+            return 204, {}
+        raise AssertionError('unexpected request')
+
+    shares = ['01' * 32, '02' * 32, '03' * 32]
+    if scenario == 'duplicate':
+        shares[1] = base64.b64encode(bytes.fromhex(shares[0])).decode()
+    if scenario == 'insufficient':
+        shares[2] = ''
+    transport = Mock()
+    transport._request.side_effect = request
+    prompt = Mock(side_effect=shares)
+    if scenario == 'success':
+        assert recovery.prove_quorum(transport, cluster, 'scoped-operator', prompt) is None
+        assert state['revoked'] and len(updates) == 3
+    else:
+        with pytest.raises(ValueError):
+            recovery.prove_quorum(transport, cluster, 'scoped-operator', prompt)
+        assert not state['revoked']
+        assert len(updates) < 3
+    assert not state['started']
+
+
+def test_independent_operator_compose_only_mounts_public_ca():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    model = yaml.safe_load((root / 'deploy/server/secret-store/compose.native-recovery-operator.yml').read_text())
+    service = model['services']['native-recovery-operator']
+    assert set(model['services']) == {'native-recovery-operator'}
+    assert 'volumes' not in model and 'env_file' not in service
+    assert service['read_only'] is True and service['cap_drop'] == ['ALL']
+    assert len(service['volumes']) == 1
+    mount = service['volumes'][0]
+    assert mount['target'] == '/run/kaori/operator-ca.crt' and mount['read_only'] is True
+    assert mount['bind']['create_host_path'] is False
+    assert model['networks']['kaori_production']['external'] is True
