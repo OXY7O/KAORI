@@ -512,3 +512,35 @@ immutable provider/Redis images and canonical target paths, with no
 bundled database selectors. Source fence, target intent and both profile
 digests are rechecked after live provider observation; the target profile
 digest accompanies the in-memory witness.
+
+
+### Fenced source checkpoint producer (bootstrap qualification only)
+
+The existing lifecycle now contains an undispatched External capture
+continuation for a bootstrap-qualified source with Local Report/Archive
+storage and no active application writers. It reuses read-only database
+admission, immutable host witness, Redis binding and existing canonical
+native Registration and Checkpoint Proxy verifiers before stop. The
+protected checkpoint attempt receipt binds the source release/profile,
+cluster, intended destination and both original leaf fingerprints.
+Only after the attempt is recorded may the source provider and Redis
+stop. The canonical instance archive uses the existing isolated volume
+reader and safe tar validation; DBA independently owns both database
+backup artifacts. The root-owned source-state
+`external-postgres-dba-backup.json` input has exact fields
+`source_project`, `target`, `pair_id`, `quiescence_id`, and `backups`
+(application/OpenBao database names, backup IDs and SHA-256 digests).
+It must be independently approved after source stop.
+
+The internal host continuation rechecks the protected attempt, original
+authority/witness/profile, stopped provider and source inventory, archive
+digest and DBA pair before exclusive publication of the exact existing
+paired checkpoint metadata and `native-recovery-fence` bound to the
+destination, cluster and checkpoint digest. The pending receipt remains
+as a stop/reconciliation boundary; ordinary External lifecycle rejects
+it and the source fence. No backup engine is introduced. The source
+capture is not exposed through an action; the internal host commit phase
+is not a public installer command. No actual stop or backup is performed
+by this source change. The target preparation and SQL/authority
+publication chain remains to be integrated, and production capture is
+not admitted by this bootstrap-only candidate.

@@ -426,3 +426,23 @@ def test_external_bootstrap_preserves_retirement_evidence_across_registration_re
     assert phase.count('retirement_result=$(') == 1
     assert '<<< "$retirement_result"' in phase
     assert 'External bootstrap activation fenced pending independent recovery' in source
+
+
+def test_external_checkpoint_capture_candidate_preserves_stop_fence_and_uses_existing_verifiers():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    capture = source.split('capture_external_checkpoint_candidate() {', 1)[1].split(
+        '\nsource "$SCRIPT_DIR/native-upgrade.sh"', 1,
+    )[0]
+    steps = (
+        'external-postgres-bootstrap-qualified', 'verify_external_redis_binding',
+        '--external-authority-phase recheck-recovery', 'external-recovery-database-admission',
+        'native_proxy_fingerprints', 'external-registration "$cluster" "$sha" verify',
+        '--server-external-proxy-compare', 'record "$KAORI_STATE_DIR/external-postgres-checkpoint-pending"',
+        'stop secret-store redis', 'instance_archive >', 'validate_instance_archive',
+        '--external-checkpoint-commit',
+    )
+    positions = [capture.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert source.count('capture_external_checkpoint_candidate') == 1
+    assert 'External source fenced or checkpoint incomplete' in source
+    assert 'pg_dump' not in capture and 'pg_restore' not in capture

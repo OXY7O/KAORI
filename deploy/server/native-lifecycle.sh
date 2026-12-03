@@ -53,6 +53,14 @@ for receipt in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image"
 done
 pending="$KAORI_STATE_DIR/native-install-pending"
 qualified="$KAORI_STATE_DIR/native-qualified"
+# A checkpoint attempt is a durable stop/reconciliation boundary. No
+# ordinary lifecycle action can resume it or start the source.
+if [[ "${external_postgres:-false}" = true ]]; then
+  for receipt in external-postgres-checkpoint-pending native-recovery-fence; do
+    [[ ! -e "$KAORI_STATE_DIR/$receipt" && ! -L "$KAORI_STATE_DIR/$receipt" ]] ||
+      fail 'External source fenced or checkpoint incomplete; preserve custody'
+  done
+fi
 workers=(worker registry-security-worker maintenance-worker runtime-worker validation-worker analytics-worker
   reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker)
 app=(web "${workers[@]}" beat)
@@ -576,6 +584,70 @@ source "$SCRIPT_DIR/native-report-candidate.sh"
 source "$SCRIPT_DIR/native-archive-candidate.sh"
 source "$SCRIPT_DIR/native-ldap-candidate.sh"
 source "$SCRIPT_DIR/native-recovery.sh"
+
+# Source-only capture continuation. No public dispatch until combined QA.
+capture_external_checkpoint_candidate() {
+  local destination="$1" receipt certificate_evidence inventory registration_result
+  local -a fingerprints refs=(FLASK_OPENBAO_VERSION=1 INTEGRATION_OPENBAO_VERSION=1
+    RESOLVER_OPENBAO_VERSION=1 DATABASE_OPENBAO_VERSION=1 REDIS_OPENBAO_VERSION=1)
+  [[ "$external_postgres" = true && "$destination" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     "$destination" != "$project" && ${#destination} -le 63 ]] || fail 'External checkpoint target differs'
+  [[ "$report_active" = false && "$archive_active" = false ]] || fail 'External checkpoint requires Local storage'
+  receipt="$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"
+  private_checkpoint_file "$receipt"
+  observe && [[ "$initialized" = true && "$sealed" = false &&
+     "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'External checkpoint provider unavailable'
+  cluster="$observed_cluster"
+  [[ "$(cat "$receipt")" = "$binding $cluster" ]] || fail 'External bootstrap evidence differs'
+  for receipt in external-postgres-checkpoint-pending native-recovery-fence external-postgres-paired-checkpoint.json \
+    external-postgres-dba-backup.json external-postgres-instance.tar native-install-pending native-qualified \
+    native-upgrade-pending report-activation-pending archive-activation-pending; do
+    [[ ! -e "$KAORI_STATE_DIR/$receipt" && ! -L "$KAORI_STATE_DIR/$receipt" ]] ||
+      fail 'External checkpoint already attempted or source transition incomplete'
+  done
+  inventory=$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}' | sort) ||
+    fail 'External source inventory unavailable'
+  [[ "$inventory" = "$(printf '%s\n' redis secret-store)" ]] || fail 'External checkpoint requires stopped application writers'
+  verify_external_redis_binding
+  python3 "$SCRIPT_DIR/prepare-native-host.py" --external-authority-phase recheck-recovery \
+    --target "$project" --source "$sha" --provider-image "$KAORI_SECRET_STORE_IMAGE" \
+    --provider-user "$KAORI_NATIVE_PROVIDER_USER" --application-uid "$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")" --lifecycle-lock-fd 8
+  "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
+    external-recovery-database-admission "$cluster" "$sha"
+  certificate_evidence=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
+    fail 'External checkpoint certificate custody unqualified'
+  read -r -a fingerprints <<< "$certificate_evidence"
+  [[ ${#fingerprints[@]} = 2 ]] || fail 'External checkpoint requires two certificate fingerprints'
+  start_native_proxy native-registration-proxy
+  registration_result=$("${external_registration[@]}" run --rm --no-deps --pull never -T \
+    native-external-registration-proxy-job external-registration "$cluster" "$sha" verify) ||
+    fail 'External checkpoint registration verification failed'
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || fail 'Native registration required'
+  stop_native_proxy native-registration-proxy
+  start_native_proxy native-checkpoint-proxy
+  "${external_registration[@]}" run --rm --no-deps --pull never -T native-external-startup-proxy-compare \
+    --server-external-proxy-compare "$cluster" "$sha" "${refs[@]}"
+  stop_native_proxy native-checkpoint-proxy
+  confirm 'Stop source for paired DBA backup; confirm independent source-write exclusion and destination'
+  record "$KAORI_STATE_DIR/external-postgres-checkpoint-pending" "$binding $cluster $destination $certificate_evidence"
+  "${compose[@]}" stop secret-store redis
+  inventory=$(docker ps -q --filter "label=com.docker.compose.project=$project") || fail 'External source inventory unavailable'
+  [[ -z "$inventory" ]] || fail 'External source not stopped'
+  [[ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_INSTANCE_VOLUME")" = "$project" ]] ||
+    fail 'External instance volume ownership differs'
+  (set -o noclobber; instance_archive > "$KAORI_STATE_DIR/external-postgres-instance.tar")
+  validate_instance_archive "$KAORI_STATE_DIR/external-postgres-instance.tar"
+  confirm 'Confirm DBA paired backup complete and independently approved metadata delivered to protected source state'
+  [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$certificate_evidence" ]] ||
+    fail 'External checkpoint certificate custody changed'
+  python3 "$SCRIPT_DIR/prepare-native-host.py" --external-checkpoint-commit \
+    --project "$project" --target "$destination" --source "$sha" --application-image "$image" \
+    --provider-image "$KAORI_SECRET_STORE_IMAGE" --redis-image "$KAORI_REDIS_IMAGE" \
+    --certificate-fingerprints "${fingerprints[@]}" --lifecycle-lock-fd 8
+  # Preserve the pending receipt as a permanent source stop boundary.
+  echo 'EXTERNAL_PAIRED_CHECKPOINT=RECORDED; source fenced; runtime admission not granted'
+}
 source "$SCRIPT_DIR/native-upgrade.sh"
 source "$SCRIPT_DIR/native-resume-install.sh"
 # Database-selected candidate is intentionally one bounded trial. Do not

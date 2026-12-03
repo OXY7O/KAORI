@@ -711,3 +711,38 @@ def test_external_recovery_profile_matches_existing_lifecycle_hash(tmp_path, mon
     else:
         with pytest.raises(RuntimeError):
             prepare._external_recovery_profile(cfg, state, target, _PROVIDER_IMAGE, redis)
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'traversal', 'symlink-member', 'insecure'])
+def test_external_instance_archive_digest_rejects_unsafe_payload(tmp_path, monkeypatch, scenario):
+    import hashlib
+    import io
+    import tarfile
+
+    archive = tmp_path / 'instance.tar'
+    with tarfile.open(archive, 'w') as handle:
+        member = tarfile.TarInfo('../outside' if scenario == 'traversal' else 'instance/value')
+        if scenario == 'symlink-member':
+            member.type = tarfile.SYMTYPE
+            member.linkname = '/outside'
+            handle.addfile(member)
+        else:
+            member.size = 4
+            handle.addfile(member, io.BytesIO(b'test'))
+    archive.chmod(0o644 if scenario == 'insecure' else 0o600)
+    monkeypatch.setattr(prepare, 'canonical', lambda path: None)
+    from types import SimpleNamespace
+    real_fstat = prepare.os.fstat
+
+    def root_owned(fd):
+        info = real_fstat(fd)
+        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink,
+                               st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                               st_ctime_ns=info.st_ctime_ns)
+
+    monkeypatch.setattr(prepare.os, 'fstat', root_owned)
+    if scenario == 'valid':
+        assert prepare.external_instance_archive_digest(archive) == hashlib.sha256(archive.read_bytes()).hexdigest()
+    else:
+        with pytest.raises(RuntimeError):
+            prepare.external_instance_archive_digest(archive)

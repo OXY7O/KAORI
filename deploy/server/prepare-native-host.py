@@ -11,6 +11,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import tarfile
 from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -621,6 +622,154 @@ def _external_recovery_profile(cfg: Path, state: Path, target: str,
     manifest = ''.join(f'{hashlib.sha256(raw).hexdigest()}  {path}\n'
                        for path, raw in zip(paths, files, strict=True))
     return hashlib.sha256(manifest.encode('ascii')).hexdigest()
+
+
+def external_instance_archive_digest(path: Path) -> str:
+    """Verify a protected plain tar without extraction or reading secret contents."""
+    canonical(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size > 0,
+                'Unqualified external instance archive')
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        stream.seek(0)
+        try:
+            with tarfile.open(fileobj=stream, mode='r:') as archive:
+                for member in archive:
+                    name = Path(member.name)
+                    require(not name.is_absolute() and '..' not in name.parts
+                            and (member.isfile() or member.isdir()),
+                            'Unsupported external instance archive member')
+        except (tarfile.TarError, OSError):
+            raise RuntimeError('External instance archive invalid') from None
+        after = os.fstat(stream.fileno())
+        require((info.st_size, info.st_mtime_ns, info.st_ctime_ns) ==
+                (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                'External instance archive changed during verification')
+        return digest
+
+
+def commit_external_paired_checkpoint(
+    *, project: str, target: str, source: str, application_image: str,
+    provider_image: str, redis_image: str, certificate_fingerprints: list[str],
+    lifecycle_lock_fd: int,
+) -> str:
+    """Publish only an eligible stopped-source checkpoint; DBA owns backup bytes.
+
+    This internal continuation requires the caller's pre-stop verification and
+    capture attempt. It never starts/stops a service or performs DBA backup.
+    """
+    require(PROJECT.fullmatch(project) is not None and PROJECT.fullmatch(target) is not None
+            and project != target and max(len(project), len(target)) <= 63
+            and re.fullmatch(r'[0-9a-f]{40}', source) is not None
+            and all(DIGEST.fullmatch(image) is not None for image in (application_image, provider_image, redis_image))
+            and lifecycle_lock_fd == 8
+            and len(certificate_fingerprints) == 2 and len(set(certificate_fingerprints)) == 2
+            and all(re.fullmatch(r'[0-9a-f]{64}', value) for value in certificate_fingerprints),
+            'Unqualified external checkpoint identity')
+    local_docker()
+    cfg, state = _external_authority_state(project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        prepared = _recovery_host_prepared(cfg, state, project, source, application_image, provider_image)
+        profile = _external_recovery_profile(cfg, state, project, provider_image, redis_image)
+        authority_file = cfg / 'external-postgres-authority/postgresql.json'
+        authority_raw = source_file(authority_file)
+        authority = _unique_json(authority_raw)
+        require(type(authority) is dict and set(authority) == {
+            'schema', 'target', 'system_identifier', 'identities', 'openbao_cluster_id',
+            'provider_binding', 'application_image',
+        } and authority['schema'] == EXTERNAL_AUTHORITY_SCHEMA and authority['application_image'] == application_image,
+                'Unqualified source authority')
+        database = qualify_external_preinit_authority({
+            key: authority[key] for key in ('target', 'system_identifier', 'identities')
+        }, project)
+        cluster = authority['openbao_cluster_id']
+        require(isinstance(cluster, str) and re.fullmatch(
+            r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', cluster,
+        ) is not None, 'Unqualified checkpoint cluster')
+        witness = authority['provider_binding']
+        require(type(witness) is dict and witness.get('target') == project and witness.get('source') == source
+                and witness.get('provider_image') == provider_image
+                and witness.get('ca_sha256') == prepared['ca_sha256']
+                and isinstance(witness.get('container_id'), str)
+                and re.fullmatch(r'[0-9a-f]{64}', witness['container_id']) is not None,
+                'Original provider witness differs')
+        for phase in ('pre-init', 'post-init'):
+            require(_unique_json(source_file(
+                state / f'external-postgres-provider-{phase}.json', private=True,
+            )) == {'phase': phase, **witness}, 'Original provider witness differs')
+        binding = f'{project} {source} {application_image} {profile} {cluster}'
+        require(source_file(state / 'external-postgres-bootstrap-qualified', private=True) ==
+                (binding + '\n').encode(), 'Original External bootstrap evidence differs')
+        pending = state / 'external-postgres-checkpoint-pending'
+        attempt = f'{binding} {target} {" ".join(certificate_fingerprints)}\n'.encode()
+        require(source_file(pending, private=True) == attempt, 'External checkpoint attempt differs')
+        for name in ('native-install-pending', 'native-qualified', 'native-upgrade-pending',
+                     'native-recovery-fence', 'external-postgres-paired-checkpoint.json',
+                     'report-activation-pending', 'archive-activation-pending'):
+            require(not os.path.lexists(state / name), 'Existing or incomplete source transition')
+        def stopped() -> bool:
+            return not run('docker', 'ps', '-q', '--filter', f'label=com.docker.compose.project={project}') and (
+                witness['container_id'] in run('docker', 'ps', '-aq', '--no-trunc', '--filter',
+                                              f'label=com.docker.compose.project={project}').splitlines()
+            ) and run('docker', 'inspect', '--format', '{{.State.Running}}', witness['container_id']) == 'false'
+        require(stopped(), 'External checkpoint source not stopped')
+        app = source_file(cfg / 'app.env', private=True)
+        require(source_file(cfg / 'native-startup.env', private=True) == selectors().encode()
+                and not any(line in app.splitlines() for line in (
+                    b'KAORI_REPORT_NATIVE_ACTIVE=true', b'KAORI_ARCHIVE_NATIVE_ACTIVE=true',
+                    b'REPORT_STORAGE_BACKEND=s3', b'ARCHIVE_STORAGE_BACKEND=s3',
+                )), 'External checkpoint requires original selectors and Local storage')
+        pair_raw = source_file(state / 'external-postgres-dba-backup.json', private=True)
+        pair = _unique_json(pair_raw)
+        require(type(pair) is dict and set(pair) == {
+            'source_project', 'target', 'pair_id', 'quiescence_id', 'backups',
+        } and pair['source_project'] == project and pair['target'] == target,
+                'Independent DBA backup evidence differs')
+        checkpoint = {
+            'schema': EXTERNAL_CHECKPOINT_SCHEMA, 'source_project': project, 'source': source,
+            'application_image': application_image, 'provider_image': provider_image, 'redis_image': redis_image,
+            'openbao_cluster_id': cluster, 'authority_sha256': hashlib.sha256(authority_raw).hexdigest(),
+            'app_config_sha256': hashlib.sha256(app).hexdigest(),
+            'instance_sha256': external_instance_archive_digest(state / 'external-postgres-instance.tar'),
+            'startup_versions': dict.fromkeys(('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'), 1),
+            'certificate_fingerprints': certificate_fingerprints,
+            'pair_id': pair['pair_id'], 'quiescence_id': pair['quiescence_id'], 'backups': pair['backups'],
+        }
+        # Validate checkpoint fields directly. Do not fabricate restore
+        # evidence to call the full lineage consumer.
+        for key in ('pair_id', 'quiescence_id'):
+            require(isinstance(pair[key], str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', pair[key]),
+                    'Unqualified DBA pair identifier')
+        backups = pair['backups']
+        require(type(backups) is dict and set(backups) == {'application', 'openbao'},
+                'Both DBA backup artifacts required')
+        for label, index in (('application', 0), ('openbao', 2)):
+            backup = backups[label]
+            require(type(backup) is dict and set(backup) == {'database', 'backup_id', 'sha256'}
+                    and backup['database'] == database['identities'][index][2]
+                    and isinstance(backup['backup_id'], str)
+                    and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', backup['backup_id'])
+                    and isinstance(backup['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', backup['sha256']),
+                    'External backup artifact binding differs')
+        require(backups['application']['backup_id'] != backups['openbao']['backup_id']
+                and backups['application']['sha256'] != backups['openbao']['sha256'],
+                'Independent paired backup artifacts required')
+        raw = (json.dumps(checkpoint, sort_keys=True) + '\n').encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        require(stopped() and source_file(authority_file) == authority_raw
+                and source_file(state / 'external-postgres-dba-backup.json', private=True) == pair_raw
+                and source_file(pending, private=True) == attempt
+                and _external_recovery_profile(cfg, state, project, provider_image, redis_image) == profile,
+                'External checkpoint evidence changed during capture')
+        # Existing lifecycle fence is the eligibility boundary. If either
+        # exclusive write fails, the pending receipt remains and blocks replay.
+        write(state / 'external-postgres-paired-checkpoint.json', raw)
+        write(state / 'native-recovery-fence', f'{target} {cluster} {digest}\n')
+        return digest
 
 
 def inspect_external_recovery_binding(
@@ -1332,6 +1481,21 @@ def prepare(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-checkpoint-commit':
+        # Internal handoff from the fenced source-only capture continuation.
+        try:
+            parser = argparse.ArgumentParser(description='Commit stopped external paired checkpoint evidence')
+            parser.add_argument('--external-checkpoint-commit', action='store_true')
+            for name in ('project', 'target', 'source', 'application-image', 'provider-image', 'redis-image'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--certificate-fingerprints', nargs=2, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            args = vars(parser.parse_args())
+            del args['external_checkpoint_commit']
+            print('EXTERNAL_PAIRED_CHECKPOINT_SHA256=' + commit_external_paired_checkpoint(**args))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: external checkpoint incomplete; preserve source custody.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-authority-phase':
         # Internal host phase, not an installation or profile selector.
         try:
