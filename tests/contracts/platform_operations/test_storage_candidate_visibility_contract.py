@@ -928,7 +928,7 @@ def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
     assert ('hidden' in panel) == (mode != 'custom')
     assert 'Verify &amp; Save Candidate' in html
     assert 'name="configure_and_verify" value="true"' in html
-    assert html.count('name="current_password"') == 1
+    assert 'name="current_password"' not in html
     assert 'form="archive-configuration-form"' in html
 
 
@@ -961,7 +961,7 @@ def test_archive_local_configuration_is_read_only_until_transition_is_admitted()
 def test_archive_combined_candidate_dispatch_follows_save_commit():
     source = ROUTE.read_text()
     handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
-    assert 'actor = _storage_candidate_actor()' in handler
+    assert 'actor = _storage_candidate_actor(simple_development_storage=combined)' in handler
     assert "combined = explicit_tls and request.form.get('configure_and_verify') == 'true'" in handler
     assert handler.index('db.session.commit()') < handler.index('_enqueue_storage_candidate_verification(revision, actor_id)')
     assert 'Archive Candidate Saved; Verification Not Queued' in handler
