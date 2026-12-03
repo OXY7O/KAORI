@@ -216,3 +216,46 @@ def test_native_certificate_enrollment_denies_conflicting_mount(monkeypatch):
     with pytest.raises(SecretProviderError):
         bootstrap.enroll_native_registration_proxy('fixture', 'root-fixture')
     write.assert_not_called()
+
+
+@pytest.mark.parametrize('change', [
+    {'tls_ca_pem': 'external-public-ca'},
+    {'secret_id': 'unexpected-credential'},
+    {'ownership': 'external'},
+])
+def test_combined_native_proxy_rejects_external_trust_and_credentials(monkeypatch, change):
+    from dataclasses import replace
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import service
+
+    monkeypatch.setattr(service, 'internal_provider_enabled', lambda: True)
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', bootstrap.ENDPOINT)
+    monkeypatch.setenv(service.OpenBaoClient.ca_bundle_env, '/fixture/installer-ca.pem')
+    observe = Mock()
+    monkeypatch.setattr(service, 'verify_native_registration_proxy', observe)
+    values = service.OpenBaoConnectionInput(
+        'KAORI Internal Secret Store', 'internal', bootstrap.ENDPOINT, 'fixture',
+        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_PROXY_ROLE, '',
+    )
+    with pytest.raises(SecretProviderError, match='identity is not qualified'):
+        service.verify_native_registration_values(replace(values, **change))
+    observe.assert_not_called()
+
+
+def test_combined_native_proxy_requires_installer_ca(monkeypatch):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import service
+
+    monkeypatch.setattr(service, 'internal_provider_enabled', lambda: True)
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', bootstrap.ENDPOINT)
+    monkeypatch.delenv(service.OpenBaoClient.ca_bundle_env, raising=False)
+    observe = Mock()
+    monkeypatch.setattr(service, 'verify_native_registration_proxy', observe)
+    values = service.OpenBaoConnectionInput(
+        'KAORI Internal Secret Store', 'internal', bootstrap.ENDPOINT, 'fixture',
+        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_PROXY_ROLE, '',
+    )
+    with pytest.raises(SecretProviderError, match='identity is not qualified'):
+        service.verify_native_registration_values(values)
+    observe.assert_not_called()

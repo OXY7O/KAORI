@@ -28,7 +28,9 @@ def test_operator_modules_are_packaged_without_default_mounts():
 def test_native_optional_s3_remains_fenced():
     assert 'native optional S3 lifecycle not admitted' in (SERVER / 'native-preflight.sh').read_text()
     source = (SERVER / 'prepare-native-host.py').read_text()
-    assert 'ARCHIVE_STORAGE_BACKEND=local' in source
+    assert 'ARCHIVE_STORAGE_BACKEND=local' not in source
+    assert 'REPORT_STORAGE_BACKEND=local' not in source
+    assert 'persisted UI defaults' in source
 
 
 def test_native_queue_and_lock_admission():
