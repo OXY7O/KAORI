@@ -583,3 +583,124 @@ def test_certificate_operation_reuses_native_quorum_without_export(monkeypatch, 
     else:
         verify.assert_not_called()
     transport._request.assert_not_called()
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'expired-old', 'second-fingerprint-drift', 'second-policy-drift',
+    'additional-role', 'binding-disabled', 'shared-key', 'role-constraint',
+    'first-write-failure', 'readback-drift', 'lease-residue', 'lease-list-failure',
+])
+def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypatch, scenario):
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import (
+        bootstrap, native_checkpoint, native_registration,
+    )
+    from scripts.devcontainer import provision_native_startup as startup
+
+    def leaf(key, name, *, expired=False):
+        now = datetime.now(UTC)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+        certificate = (
+            x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=4))
+            .not_valid_after(now + timedelta(days=-1 if expired else 4))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+            .sign(key, hashes.SHA256())
+        )
+        return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii'), certificate.fingerprint(
+            hashes.SHA256(),
+        ).hex()
+
+    keys = [ec.generate_private_key(ec.SECP256R1()) for _ in range(4)]
+    original = [leaf(keys[i], f'old-{i}', expired=scenario == 'expired-old') for i in range(2)]
+    replacements = [
+        leaf(keys[0] if scenario == 'shared-key' and i == 1 else keys[i + 2], f'new-{i}')[0]
+        for i in range(2)
+    ]
+    previous = [fingerprint for _, fingerprint in original]
+    if scenario == 'second-fingerprint-drift':
+        previous[1] = 'f' * 64
+    monkeypatch.setattr(recovery, 'certificate_recovery_inputs', Mock(return_value=tuple(replacements)))
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
+    monkeypatch.setattr(recovery, 'root_authority', Mock())
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    token = 'synthetic-root'
+    rules = [('auth/token/lookup-self', ('read',)), ('auth/token/renew-self', ('update',))]
+    checkpoint_rules = list(rules)
+    for scope, _ in startup._startup_read_scopes(server=True).values():
+        checkpoint_rules.extend([(scope.replace('/data/', '/metadata/'), ('read',)), (scope, ('read',))])
+    specs = [
+        (native_checkpoint.MOUNT, native_checkpoint.ROLE, native_checkpoint.POLICY,
+         bootstrap._policy(*checkpoint_rules)),
+        (native_registration.REGISTRATION_AUTH_MOUNT, native_registration.REGISTRATION_ROLE,
+         native_registration.REGISTRATION_POLICY, bootstrap._policy(*rules)),
+    ]
+    mounts = {mount + '/': {'type': 'cert'} for mount, _, _, _ in specs}
+    monkeypatch.setattr(recovery, '_read_metadata', Mock(return_value=mounts))
+    reads = {}
+    writes = []
+    role_paths = []
+    revoke_paths = []
+    list_paths = []
+    for i, (mount, role, policy, policy_text) in enumerate(specs):
+        prefix = f'/v1/auth/{mount}'
+        role_path = prefix + '/certs/' + role
+        role_paths.append(role_path)
+        revoke_paths.append(f'/v1/sys/leases/revoke-prefix/auth/{mount}/')
+        list_paths.append(f'/v1/sys/leases/lookup/auth/{mount}/')
+        reads['/v1/sys/policies/acl/' + policy] = {
+            'policy': 'drift' if scenario == 'second-policy-drift' and i == 1 else policy_text,
+        }
+        reads[prefix + '/certs'] = {
+            'keys': [role, 'unexpected'] if scenario == 'additional-role' and i == 1 else [role],
+        }
+        reads[prefix + '/config'] = {'disable_binding': scenario == 'binding-disabled' and i == 1}
+        payload = bootstrap._native_registration_role_payload(original[i][0])
+        payload['token_policies'] = [policy]
+        if scenario == 'role-constraint' and i == 1:
+            payload['allowed_common_names'] = ['existing-constraint']
+        reads[role_path] = payload
+
+    def request(path, *, method='GET', token=None, payload=None):
+        assert token == 'synthetic-root'
+        if method == 'POST':
+            writes.append(path)
+            if path in role_paths:
+                if scenario == 'first-write-failure':
+                    return 500, {}
+                if scenario != 'readback-drift':
+                    reads[path] = dict(payload)
+            else:
+                assert path in revoke_paths and payload == {'sync': True}
+            return 204, {}
+        if path in list_paths:
+            assert method == 'LIST'
+            if scenario == 'lease-list-failure':
+                return 403, {}
+            return 200, {'data': {'keys': ['unretired'] if scenario == 'lease-residue' else []}}
+        assert method in ('GET', 'LIST')
+        return 200, {'data': reads[path]}
+
+    transport = Mock()
+    transport._request.side_effect = request
+    if scenario in ('valid', 'expired-old'):
+        recovery.replace_native_certificate_roles(transport, cluster, token, previous)
+        assert writes == [role_paths[0], revoke_paths[0], role_paths[1], revoke_paths[1]]
+        assert [reads[path]['certificate'] for path in role_paths] == replacements
+    else:
+        with pytest.raises(ValueError):
+            recovery.replace_native_certificate_roles(transport, cluster, token, previous)
+        if scenario in ('first-write-failure', 'readback-drift'):
+            assert writes == [role_paths[0]]
+        elif scenario in ('lease-residue', 'lease-list-failure'):
+            assert writes == [role_paths[0], revoke_paths[0]]
+        else:
+            assert writes == []
