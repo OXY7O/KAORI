@@ -1,7 +1,7 @@
 """Review-only Development expiry collection over independently bound deliveries (#5604).
 
 The operator adapter owns current deployment inventory, mount/receipt checks,
-registration custody and exclusion of concurrent lifecycle writers. This module
+file custody and exclusion of concurrent lifecycle writers. This module
 does not admit that adapter, persist evidence, schedule work or issue credentials.
 """
 
@@ -23,7 +23,6 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 )
 
 _DEVELOPMENT_SCOPES = {
-    'registration': ('registration',),
     'report': ('report-workspace', 'report-maintenance', 'report-worker'),
     'archive': ('archive-workspace', 'archive-maintenance'),
     'ldap-1': ('ldap-workspace',),
@@ -77,13 +76,11 @@ def collect_development_runtime_expiry(
 
     Both roster and refs must come from independently admitted deployment
     metadata, not from the receipt being checked. read_current must re-read
-    actual current delivery and validate its private receipt/mount (or the
-    committed canonical registration). Call only under operator lifecycle
+    actual current file delivery and validate its private receipt/mount. Call only under operator lifecycle
     exclusion. No caller-selected provider paths or credential digests.
     """
     if (
         str(UUID(cluster_id)) != cluster_id
-        or 'registration' not in active_scopes
         or not active_scopes <= _DEVELOPMENT_SCOPES.keys()
     ):
         raise ValueError('Development expiry inventory is unqualified.')
@@ -118,7 +115,7 @@ def collect_development_runtime_expiry(
             continue
 
     # Distinct native consumers must not silently share delivered material.
-    # A duplicate invalidates both affected observations, including registration.
+    # A duplicate invalidates both affected observations.
     entries = list(private.items())
     for index, (consumer, current) in enumerate(entries):
         for other, candidate in entries[index + 1 :]:
@@ -183,11 +180,15 @@ def lifetime_readiness(
     """
     if (
         not expected
-        or 'registration' not in expected
-        or expected['registration'][0] != 'registration'
         or len(rows) != len(expected)
         or {row.consumer for row in rows} != set(expected)
     ):
+        return LifetimeReadiness('unknown', ())
+    roster = {consumer: scope for scope, consumers in _DEVELOPMENT_SCOPES.items() for consumer in consumers}
+    if any(roster.get(consumer) != scope for consumer, (scope, _) in expected.items()):
+        return LifetimeReadiness('unknown', ())
+    if any(not set(consumers) <= expected.keys() for consumers in _DEVELOPMENT_SCOPES.values()
+           if set(consumers) & expected.keys()):
         return LifetimeReadiness('unknown', ())
     states = []
     for row in rows:

@@ -90,15 +90,15 @@ def test_insecure_file_denied(delivery):
 
 
 @pytest.mark.parametrize('seconds,state', [(0, 'expired'), (21600, 'rotation_due'), (21601, 'healthy')])
-def test_registration_lifetime_readiness(seconds, state):
+def test_file_lifetime_readiness(seconds, state):
     now = datetime.now(UTC)
     row = ConsumerExpiry(
-        'registration', 'registration', CLUSTER, REF,
-        RuntimeExpiryObservation('registration', CLUSTER, REF, now, now + timedelta(seconds=seconds)),
+        'ldap-workspace', 'ldap-1', CLUSTER, REF,
+        RuntimeExpiryObservation('ldap-1', CLUSTER, REF, now, now + timedelta(seconds=seconds)),
     )
-    expected = {'registration': ('registration', REF)}
+    expected = {'ldap-workspace': ('ldap-1', REF)}
     assert lifetime_readiness([row], cluster_id=CLUSTER, expected=expected, now=now).state == state
     assert lifetime_readiness([], cluster_id=CLUSTER, expected=expected, now=now).state == 'unknown'
     assert lifetime_readiness([row, row], cluster_id=CLUSTER, expected=expected, now=now).state == 'unknown'
-    expected['registration'] = ('registration', 'c' * 64)
+    expected['ldap-workspace'] = ('ldap-1', 'c' * 64)
     assert lifetime_readiness([row], cluster_id=CLUSTER, expected=expected, now=now).state == 'unknown'

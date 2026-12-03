@@ -14,7 +14,7 @@ CLUSTER = '12345678-1234-4234-9234-123456789abc'
 REF = 'a' * 64
 
 
-@pytest.mark.parametrize('scope', ['registration', 'report', 'archive', 'ldap-1'])
+@pytest.mark.parametrize('scope', ['report', 'archive', 'ldap-1'])
 def test_exact_candidate_acl(scope):
     name, policy = issuer.candidate_issuer_policy(scope)
     role = 'auth/' + issuer._ROLE_PATHS[scope]
@@ -67,10 +67,10 @@ def test_root_rejected_before_role_read(monkeypatch):
 ])
 def test_rotation_boundary(remaining, mode):
     now = datetime.now(UTC)
-    observation = RuntimeExpiryObservation('registration', CLUSTER, REF, now, now + timedelta(seconds=remaining))
-    row = ConsumerExpiry('registration', 'registration', CLUSTER, REF, observation)
+    observation = RuntimeExpiryObservation('ldap-1', CLUSTER, REF, now, now + timedelta(seconds=remaining))
+    row = ConsumerExpiry('ldap-workspace', 'ldap-1', CLUSTER, REF, observation)
     plan = issuer.plan_development_rotation(
-        (row,), scope='registration', cluster_id=CLUSTER, expected={'registration': REF}, now=now,
+        (row,), scope='ldap-1', cluster_id=CLUSTER, expected={'ldap-workspace': REF}, now=now,
         execution_budget=timedelta(hours=1),
     )
     assert plan.mode == mode
@@ -82,3 +82,8 @@ def test_incomplete_roster_denied():
             (), scope='report', cluster_id=CLUSTER, expected={}, now=datetime.now(UTC),
             execution_budget=timedelta(hours=1),
         )
+
+
+def test_retired_registration_issuer_is_denied():
+    with pytest.raises(SecretProviderError):
+        issuer.candidate_issuer_policy('registration')

@@ -24,7 +24,6 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.qualifica
 
 _POLICY = 'kaori-runtime-expiry-check'
 _ROLE_PATHS = {
-    'registration': 'kaori-automation-approle/role/kaori-registration',
     'report': 'kaori-report-approle/role/kaori-report-runtime',
     'archive': 'kaori-archive-approle/role/kaori-archive-runtime',
     'ldap-1': 'kaori-identity-approle/role/kaori-identity-ldap-1',

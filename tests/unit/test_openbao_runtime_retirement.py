@@ -12,3 +12,8 @@ def test_retirement_acl_cannot_issue(scope):
     assert 'secret-id-accessor/destroy' in policy
     assert 'capabilities = ["list"]' in policy
     assert '*' not in policy and 'sys/policies' not in policy
+
+
+def test_retired_registration_retirement_is_denied():
+    with pytest.raises(ValueError):
+        retirement.candidate_retirement_policy('registration')

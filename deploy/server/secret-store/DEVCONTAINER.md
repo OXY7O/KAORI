@@ -93,9 +93,9 @@ flask --app run:app bootstrap-secret-store --plan
 ```
 
 Use the independently observed native cluster UUID and exact approved mounts.
-For this pilot `kaori-automation` is the proposed KV v2 mount and
-`kaori-automation-approle` the proposed auth mount; confirm existing state
-before creating either. A separate `kaori-config` KV v2 scope is proposed
+For this pilot `kaori-automation` is the proposed KV v2 mount; internal
+registration uses the dedicated native certificate mount, not the retired
+registration AppRole mount. A separate `kaori-config` KV v2 scope is proposed
 for component-specific platform configuration, not a dump of ENV.
 The historical internal AppRole registration command is retired. For fresh
 internal registration use the guided native Proxy installer in

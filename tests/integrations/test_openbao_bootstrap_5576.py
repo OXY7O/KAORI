@@ -117,8 +117,10 @@ def test_bootstrap_requires_explicit_native_proxy(monkeypatch):
     transport.assert_not_called()
 
 
-def test_native_and_legacy_registration_roles_are_distinct():
-    assert bootstrap.REGISTRATION_ROLE == 'kaori-registration'
+def test_bootstrap_does_not_provision_legacy_registration():
+    assert 'kaori-automation-approle' not in bootstrap.AUTH_MOUNTS
+    assert 'kaori-registration' not in bootstrap.POLICIES
+    assert all(role != 'kaori-registration' for _, role in bootstrap.ROLES)
     assert bootstrap.REGISTRATION_PROXY_ROLE == 'registration'
 
 

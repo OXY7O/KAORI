@@ -18,7 +18,7 @@ def _deny() -> ValueError:
     return ValueError('Credential retirement unqualified; preserve private receipts for reconciliation.')
 
 
-def candidate_retirement_policy(scope: str = 'registration') -> tuple[str, str]:
+def candidate_retirement_policy(scope: str) -> tuple[str, str]:
     if scope not in _ROLE_PATHS:
         raise _deny()
     role = 'auth/' + _ROLE_PATHS[scope]
@@ -31,7 +31,7 @@ def candidate_retirement_policy(scope: str = 'registration') -> tuple[str, str]:
     )
 
 
-def verify_retirement_token(transport: KV2HTTPTransport, token: str, *, scope: str = 'registration') -> None:
+def verify_retirement_token(transport: KV2HTTPTransport, token: str, *, scope: str) -> None:
     if scope not in _ROLE_PATHS:
         raise _deny()
     code, response = transport._request('/v1/auth/token/lookup-self', token=token)
@@ -73,19 +73,21 @@ def _optional(fd: int, name: str) -> dict[str, Any] | None:
 
 
 def _native_role(
-    transport: KV2HTTPTransport, *, cluster_id: str, token: str, scope: str = 'registration',
+    transport: KV2HTTPTransport, *, cluster_id: str, token: str, scope: str,
 ) -> None:
     _require_current_cluster(transport, cluster_id=cluster_id)
     verify_retirement_token(transport, token, scope=scope)
     code, response = transport._request('/v1/auth/' + _ROLE_PATHS[scope], token=token)
     if (
         code != 200 or not isinstance(response.get('data'), dict)
-        or not _role_matches(response['data'], _role(_RUNTIME_POLICIES[scope], report=scope != 'registration'))
+        or not _role_matches(response['data'], _role(_RUNTIME_POLICIES[scope], report=True))
     ):
         raise _deny()
 
 
-def _accessors(transport: KV2HTTPTransport, token: str, *, scope: str = 'registration') -> set[str]:
+def _accessors(transport: KV2HTTPTransport, token: str, *, scope: str) -> set[str]:
+    if scope not in _ROLE_PATHS:
+        raise _deny()
     code, response = transport._request('/v1/auth/' + _ROLE_PATHS[scope] + '/secret-id', method='LIST', token=token)
     data = response.get('data')
     keys = data.get('keys') if isinstance(data, dict) else None

@@ -42,12 +42,10 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.service i
 from app.models.openbao import OpenBaoInstance
 
 ENDPOINT = 'https://secret-store:8200'
-REGISTRATION_MOUNT = 'kaori-automation-approle'
-REGISTRATION_ROLE = 'kaori-registration'
 REPORT_MOUNT = 'kaori-report-approle'
 REPORT_ROLE = 'kaori-report-runtime'
 KV_MOUNTS = ('kaori-automation', 'kaori-config')
-AUTH_MOUNTS = (REGISTRATION_MOUNT, REPORT_MOUNT)
+AUTH_MOUNTS = (REPORT_MOUNT,)
 
 
 def _policy(*rules: tuple[str, tuple[str, ...]]) -> str:
@@ -61,7 +59,6 @@ _LOOKUP = ('auth/token/lookup-self', ('read',))
 _REPORT_METADATA = ('kaori-config/metadata/report-storage/s3', ('read',))
 _REPORT_READ = ('kaori-config/data/report-storage/s3', ('read',))
 POLICIES = {
-    'kaori-registration': _policy(_LOOKUP),
     'kaori-inspection': _policy(
         _LOOKUP, ('sys/mounts', ('read',)), ('sys/auth', ('read',)), ('sys/audit', ('read', 'sudo')),
     ),
@@ -89,7 +86,6 @@ def _role(policy: str, *, report: bool) -> dict[str, Any]:
 
 
 ROLES = {
-    (REGISTRATION_MOUNT, REGISTRATION_ROLE): _role('kaori-registration', report=False),
     (REPORT_MOUNT, REPORT_ROLE): _role('kaori-report-storage-read', report=True),
 }
 

@@ -12,7 +12,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 
 CLUSTER = '12345678-1234-4234-9234-123456789abc'
 REF = 'a' * 64
-EXPECTED = {'registration': ('registration', REF)}
+EXPECTED = {'ldap-workspace': ('ldap-1', REF)}
 
 
 def test_stage_metadata_only(monkeypatch):
@@ -20,8 +20,8 @@ def test_stage_metadata_only(monkeypatch):
     monkeypatch.setattr(evidence, 'stage_operational_activity', stage)
     now = datetime.now(UTC)
     row = ConsumerExpiry(
-        'registration', 'registration', CLUSTER, REF,
-        RuntimeExpiryObservation('registration', CLUSTER, REF, now, now + timedelta(hours=2)),
+        'ldap-workspace', 'ldap-1', CLUSTER, REF,
+        RuntimeExpiryObservation('ldap-1', CLUSTER, REF, now, now + timedelta(hours=2)),
     )
     evidence.stage_lifetime_observation([row], cluster_id=CLUSTER, expected=EXPECTED)
     kwargs = stage.call_args.kwargs
@@ -50,7 +50,7 @@ def test_partial_scope_inventory_denied(monkeypatch):
 def test_latest_warning_projection(monkeypatch, age, remaining, ref, state):
     now = datetime.now(UTC)
     row = SimpleNamespace(metadata_json={'consumers': [{
-        'consumer': 'registration', 'scope': 'registration', 'delivery_ref': ref,
+        'consumer': 'ldap-workspace', 'scope': 'ldap-1', 'delivery_ref': ref,
         'observed_at': (now - timedelta(seconds=age)).isoformat(),
         'expires_at': (now + timedelta(seconds=remaining)).isoformat(),
     }]})
