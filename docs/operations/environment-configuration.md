@@ -22,10 +22,10 @@ descriptions and secure defaults. Only the reviewed inventory/report worker
 capacity recommendations differ; these are not benchmarked sizing guarantees.
 Both remain product installation candidates until the shared engine is qualified.
 Current contributor and governed server adapters still supply their own
-application behavior and protected material. The existing loader precedence
-(process ENV, `.env.<APP_ENV>`, then `.env`) remains an adapter implementation
-pending consolidation; product deployment must not expose environment-specific
-behavior switches or rely on multiple customer ENV files.
+application behavior and protected material. The loader now reads only the canonical `.env` in dotenv mode, with process
+variables taking priority; process-only mode reads no files. Environment-
+specific dotenv overlays are retired. Product runtime behavior must still be
+reconciled with explicit adapter/capability authorities.
 
 Product adapter-owned keys: `APP_ENV`, `REDIS_URL`, `CELERY_BROKER_URL`,
 `CELERY_RESULT_BACKEND`, `RATELIMIT_STORAGE_URI`,

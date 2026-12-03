@@ -26,13 +26,6 @@ def read(relative: str) -> str:
     return path.read_text(encoding='utf-8')
 
 
-def env_value(source: str, key: str) -> str:
-    match = re.search(rf'(?m)^{re.escape(key)}=(.*)$', source)
-    if not match:
-        raise AssertionError(f'Missing {key} release metadata variable')
-    return match.group(1).strip()
-
-
 def reject_active_env_key(source: str, key: str, authority: str) -> None:
     if re.search(rf'(?m)^{re.escape(key)}=', source):
         raise AssertionError(f'{authority} must not actively define deployment-managed {key}')

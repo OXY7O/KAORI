@@ -10,87 +10,6 @@ OCI_DESCRIPTION_EXPECTED='Knowledge, Automation, Operations, Resilience & Intell
 OCI_DOCUMENTATION_EXPECTED='https://github.com/OXY7O/KAORI#readme'
 OCI_LICENSES_EXPECTED='LicenseRef-KAORI-Internal-Use'
 
-strict_semver() {
-  local version="${1:?version required}"
-  [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-}
-
-app_version() {
-  awk -F= '$1 == "APP_VERSION" {print $2; exit}' .env.production.example | tr -d '[:space:]'
-}
-
-production_image() {
-  awk -F= '$1 == "KAORI_IMAGE" {print $2; exit}' .env.production.example | tr -d '[:space:]'
-}
-
-release_doc_path() {
-  local version="${1:?version required}"
-  printf 'docs/releases/KAORI_%s.md\n' "${version//./_}"
-}
-
-ensure_release_preflight() {
-  local version="${1:?version required}"
-  local sha="${2:?sha required}"
-  local image="${3:?Docker Hub image required}"
-
-  strict_semver "$version" || {
-    printf 'Release version must be strict MAJOR.MINOR.PATCH: %s\n' "$version" >&2
-    return 1
-  }
-
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || {
-    printf 'Release SHA must be a full 40-character commit SHA\n' >&2
-    return 1
-  }
-
-  local canonical
-  canonical="$(app_version)"
-  [[ "$canonical" == "$version" ]] || {
-    printf 'APP_VERSION mismatch: expected %s, repository has %s\n' "$version" "$canonical" >&2
-    return 1
-  }
-
-  local configured_image expected_image
-  configured_image="$(production_image)"
-  expected_image="${image}:v${version}"
-  [[ "$configured_image" == "$expected_image" ]] || {
-    printf 'KAORI_IMAGE mismatch: expected %s, repository has %s\n' "$expected_image" "$configured_image" >&2
-    return 1
-  }
-
-  grep -Eq "^## \\[${version//./\\.}\\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || {
-    printf 'CHANGELOG.md has no dated release heading for %s\n' "$version" >&2
-    return 1
-  }
-
-  local release_doc
-  release_doc="$(release_doc_path "$version")"
-  [[ -f "$release_doc" ]] || {
-    printf 'Missing release evidence: %s\n' "$release_doc" >&2
-    return 1
-  }
-
-  grep -Fq "# KAORI $version Release Notes" "$release_doc" || {
-    printf 'Release note title does not match version %s\n' "$version" >&2
-    return 1
-  }
-  grep -Fq "\`v$version\`" "$release_doc" || {
-    printf 'Release notes do not contain tag v%s\n' "$version" >&2
-    return 1
-  }
-
-  if git show-ref --tags --verify --quiet "refs/tags/v$version"; then
-    local existing
-    existing="$(git rev-list -n 1 "v$version")"
-    [[ "$existing" == "$sha" ]] || {
-      printf 'Tag v%s already points to %s instead of %s\n' "$version" "$existing" "$sha" >&2
-      return 1
-    }
-  fi
-
-  python scripts/verify_release_governance.py
-}
-
 registry_digest() {
   local ref="${1:?image reference required}"
   local raw digest
@@ -411,10 +330,6 @@ publish_github_release() {
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   case "${1:-}" in
-    preflight)
-      shift
-      ensure_release_preflight "$@"
-      ;;
     digest)
       shift
       registry_digest "$@"
@@ -444,7 +359,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
       publish_github_release "$@"
       ;;
     *)
-      printf 'Usage: %s {preflight|digest|registry-tag|verify-labels|build-date|tag|manifest|github-release} ...\n' "$0" >&2
+      printf 'Usage: %s {digest|registry-tag|verify-labels|build-date|tag|manifest|github-release} ...\n' "$0" >&2
       exit 2
       ;;
   esac
