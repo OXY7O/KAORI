@@ -492,7 +492,10 @@ def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
     assert 'recover-startup "$cluster" "${refs[@]}"' in helper
     assert helper.index('recover-startup "$cluster"') < helper.index('native-restore-material-recovered')
     assert source.count('independent_recover_startup_candidate') == 2
-    assert 'independent_restore_material_and_certificates_candidate' not in source.split('finish_native_recovery() {', 1)[1]
+    finish = source.split('finish_native_recovery() {', 1)[1]
+    assert 'independent_restore_material_and_certificates_candidate' in finish
+    assert 'native-startup-recover --server-recover' not in finish
+    assert 'restore runtime admission fenced pending old-credential denial' in finish
 
 
 @pytest.mark.parametrize('scenario', ['valid', 'missing-lock', 'stale-receipt', 'insecure-receipt',
@@ -969,3 +972,114 @@ def test_pre_retirement_attempt_and_proof_are_ordered_before_receipt():
     assert before.index('independent_recovery_proof') < before.index(
         'record "$KAORI_STATE_DIR/native-operator-pre-retirement"'
     )
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'missing-material', 'wrong-material', 'wrong-fence', 'missing-replacement',
+    'wrong-replacement', 'source-running', 'inventory-failure', 'writer-running',
+    'registration-failure', 'comparison-failure', 'plan-drift', 'already-verified', 'external',
+])
+def test_restore_proxy_admission_preserves_exact_positive_evidence(tmp_path, scenario):
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
+    result = subprocess.run([
+        'bash', '-c', r'''
+set -Eeuo pipefail
+umask 077
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+project=kaori-app-target
+source_project=kaori-app-source
+cluster=12345678-1234-4234-9234-123456789abc
+checkpoint_hash=fixture-hash
+recovery_binding=fixture-binding
+source_state="$KAORI_STATE_DIR/source"
+mkdir "$source_state"
+pending="$KAORI_STATE_DIR/pending"
+qualified="$KAORI_STATE_DIR/qualified"
+plan='old-checkpoint old-registration new-checkpoint new-registration'
+for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" \
+  "$KAORI_STATE_DIR/native-restore-material-attempted" "$KAORI_STATE_DIR/native-restore-material-recovered"; do
+  printf '%s\n' "$recovery_binding" > "$receipt"
+done
+for receipt in native-restore-certificates-attempted native-restore-certificates-replaced; do
+  printf '%s\n' "$recovery_binding $plan" > "$KAORI_STATE_DIR/$receipt"
+done
+printf '%s\n' "$project $cluster $checkpoint_hash" > "$source_state/native-recovery-fence"
+exec 9<>"$source_state/native-lifecycle.lock"
+flock -n 9
+external_postgres=false
+case "$scenario" in
+  missing-material) rm "$KAORI_STATE_DIR/native-restore-material-recovered";;
+  wrong-material) echo stale > "$KAORI_STATE_DIR/native-restore-material-recovered";;
+  wrong-fence) echo stale > "$source_state/native-recovery-fence";;
+  missing-replacement) rm "$KAORI_STATE_DIR/native-restore-certificates-replaced";;
+  wrong-replacement) echo stale > "$KAORI_STATE_DIR/native-restore-certificates-replaced";;
+  already-verified) touch "$KAORI_STATE_DIR/native-restore-proxy-verified";;
+  external) external_postgres=true;;
+esac
+fail() { echo "$*" >&2; exit 1; }
+independent_recovery_model() { :; }
+assert_no_writers() { [[ "$scenario" != writer-running ]] || fail 'writer running'; }
+docker() {
+  if [[ "$scenario" = source-running ]]; then echo running; fi
+  if [[ "$scenario" = inventory-failure ]]; then return 1; fi
+  return 0
+}
+native_restore_certificate_plan() {
+  if [[ "$scenario" = plan-drift && -e "$KAORI_STATE_DIR/compared" ]]; then echo stale; else echo "$plan"; fi
+}
+verify_registration() {
+  echo REGISTRATION
+  [[ "$scenario" != registration-failure ]] || fail 'registration failed'
+}
+compare_startup_material() {
+  echo COMPARISON
+  [[ "$scenario" != comparison-failure ]] || fail 'comparison failed'
+  touch "$KAORI_STATE_DIR/compared"
+}
+record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
+independent_restore_proxy_admission_candidate
+''', 'fixture', str(source), str(tmp_path), scenario,
+    ], capture_output=True, text=True, check=False)
+    receipt = tmp_path / 'native-restore-proxy-verified'
+    if scenario == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == ['REGISTRATION', 'COMPARISON']
+        assert receipt.read_text() == 'fixture-binding old-checkpoint old-registration new-checkpoint new-registration\n'
+    else:
+        assert result.returncode != 0
+        assert receipt.exists() is (scenario == 'already-verified')
+        expected = {
+            'registration-failure': ['REGISTRATION'],
+            'comparison-failure': ['REGISTRATION', 'COMPARISON'],
+            'plan-drift': ['REGISTRATION', 'COMPARISON'],
+        }
+        assert result.stdout.splitlines() == expected.get(scenario, [])
+
+
+def test_restore_dispatch_fenced_before_mutation_and_no_legacy_root_path():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
+    restore = source.split('restore_native_checkpoint() {', 1)[1].split('resume_native_checkpoint() {', 1)[0]
+    resume = source.split('resume_native_checkpoint() {', 1)[1].split('finish_native_recovery() {', 1)[0]
+    finish = source.split('finish_native_recovery() {', 1)[1]
+    assert restore.index('restore activation fenced') < restore.index('check_virgin')
+    assert restore.index('native_restore_certificate_plan') < restore.index('set -o noclobber')
+    assert resume.index('restore resume fenced') < resume.index('validate_native_checkpoint')
+    steps = (
+        'unseal', 'native-restore-material-attempted', 'independent_restore_material_and_certificates_candidate',
+        'server_database_boundary grant', 'db-verify', 'independent_restore_proxy_admission_candidate',
+        'restore runtime admission fenced', 'up -d --no-deps --pull never --wait web', 'verify_before_beat',
+        'record "$qualified"',
+    )
+    # The attempt receipt is also checked at entry; require its create-only write.
+    steps = tuple('record "$KAORI_STATE_DIR/native-restore-material-attempted"' if step == 'native-restore-material-attempted'
+                  else step for step in steps)
+    positions = [finish.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert 'native-startup-recover --server-recover' not in finish

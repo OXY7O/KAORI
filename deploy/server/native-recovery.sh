@@ -195,7 +195,7 @@ native_restore_certificate_plan() {
     fail 'previous certificate reuse refused'
   printf '%s %s\n' "$previous" "$replacement"
 }
-# This candidate is intentionally not dispatched by finish_native_recovery.
+# Source-only restore continuation; the public restore dispatch remains fenced.
 # The caller must already hold both lifecycle locks and validated checkpoint.
 independent_recover_certificates_candidate() (
   set +x
@@ -245,8 +245,8 @@ independent_recover_certificates_candidate() (
     fail 'replacement certificate custody changed during recovery'
   record "$KAORI_STATE_DIR/native-restore-certificates-replaced" "$recovery_binding $previous $replacement"
 )
-# Ordered candidate only. Existing finish_native_recovery remains the
-# dispatch owner; do not expose this path before integrated qualification.
+# Ordered candidate only. Existing finish_native_recovery owns this continuation;
+# public restore dispatch remains fenced until integrated qualification.
 independent_restore_material_and_certificates_candidate() (
   [[ "${external_postgres:-false}" = false ]] || fail 'External recovery authority not qualified'
   [[ "$(readlink -- "/proc/$$/fd/9")" = "$source_state/native-lifecycle.lock" ]] &&
@@ -258,6 +258,43 @@ independent_restore_material_and_certificates_candidate() (
   independent_recover_certificates_candidate
   # Application database grants and the existing Proxy comparison and
   # registration verifiers are separate required lifecycle gates.
+)
+independent_restore_proxy_admission_candidate() (
+  [[ "${external_postgres:-false}" = false ]] || fail 'External restore authority not qualified'
+  [[ "$(readlink -- "/proc/$$/fd/9")" = "$source_state/native-lifecycle.lock" ]] &&
+    flock -n 9 || fail 'independent recovery source lock unavailable'
+  independent_recovery_model
+  local receipt expected plan running
+  for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" \
+    "$KAORI_STATE_DIR/native-restore-material-attempted" "$KAORI_STATE_DIR/native-restore-material-recovered"; do
+    private_checkpoint_file "$receipt"
+    printf '%s\n' "$recovery_binding" | cmp -s - "$receipt" ||
+      fail 'restore material admission binding differs'
+  done
+  private_checkpoint_file "$source_state/native-recovery-fence"
+  printf '%s\n' "$project $cluster $checkpoint_hash" | cmp -s - "$source_state/native-recovery-fence" ||
+    fail 'restore source fence differs'
+  [[ ! -e "$qualified" && ! -L "$qualified" ]] || fail 'restore already qualified'
+  [[ ! -e "$KAORI_STATE_DIR/native-restore-proxy-verified" &&
+     ! -L "$KAORI_STATE_DIR/native-restore-proxy-verified" ]] || fail 'restore Proxy admission already attempted'
+  assert_no_writers
+  running=$(docker ps -q --filter "label=com.docker.compose.project=$source_project") ||
+    fail 'recovery source inventory unavailable'
+  [[ -z "$running" ]] || fail 'recovery source is not stopped'
+  plan=$(native_restore_certificate_plan) || fail 'restore certificate plan unavailable'
+  expected="$recovery_binding $plan"
+  for receipt in native-restore-certificates-attempted native-restore-certificates-replaced; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$receipt"
+    printf '%s\n' "$expected" | cmp -s - "$KAORI_STATE_DIR/$receipt" ||
+      fail 'restore certificate evidence differs'
+  done
+  # Reuse the existing canonical application and native Proxy owners.
+  # Neither read-back is a substitute for old-credential negative proof.
+  verify_registration
+  compare_startup_material
+  assert_no_writers
+  [[ "$(native_restore_certificate_plan)" = "$plan" ]] || fail 'restore certificate plan changed'
+  record "$KAORI_STATE_DIR/native-restore-proxy-verified" "$expected"
 )
 private_checkpoint_file() {
   [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&
@@ -457,8 +494,10 @@ validate_native_checkpoint() {
     fail 'source identity or stopped state not proven'
 }
 restore_native_checkpoint() {
+  fail 'Bundled restore activation fenced pending independent recovery and integrated qualification'
   check_virgin
   validate_native_checkpoint
+  native_restore_certificate_plan >/dev/null || fail 'certificate plan required before restore mutation'
   [[ ! -e "$source_state/native-recovery-fence" && ! -L "$source_state/native-recovery-fence" ]] || fail 'source already fenced'
   confirm 'Restore independently into virgin target with original recovery custody; source remains fenced'
   # Write source fence while holding its lock, before any target mutation.
@@ -503,7 +542,9 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
   finish_native_recovery
 }
 resume_native_checkpoint() {
+  fail 'Bundled restore resume fenced pending independent recovery and integrated qualification'
   validate_native_checkpoint
+  native_restore_certificate_plan >/dev/null || fail 'certificate plan required before restore continuation'
   [[ -f "$pending" && ! -L "$pending" && "$(cat "$pending")" = "$recovery_binding" &&
      -f "$KAORI_STATE_DIR/native-restore-data-ready" && ! -L "$KAORI_STATE_DIR/native-restore-data-ready" &&
      "$(cat "$KAORI_STATE_DIR/native-restore-data-ready")" = "$recovery_binding" &&
@@ -523,13 +564,15 @@ finish_native_recovery() {
   unseal
   [[ "$observed_cluster" = "$cluster" ]] || fail 'restored native identity mismatch'
   record "$KAORI_STATE_DIR/native-restore-material-attempted" "$recovery_binding"
-  "${compose[@]}" run --rm --no-deps --pull never native-startup-recover --server-recover "$cluster" "${refs[@]}"
+  independent_restore_material_and_certificates_candidate
   # Restored DB role is pre-provisioned from independently held original runtime password;
   # prove material and grants rather than rotating or overwriting credentials.
   "${compose[@]}" run --rm --no-deps --pull never -T migrate python -m scripts.server_database_boundary grant
   "${compose[@]}" run --rm --no-deps --pull never -T db-verify
-  verify_registration
+  independent_restore_proxy_admission_candidate
   "${compose[@]}" run --rm --no-deps --pull never -T validate
+  # Positive evidence is not old certificate/token denial or lifetime proof.
+  fail 'restore runtime admission fenced pending old-credential denial and continuity qualification'
   "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
   verify_before_beat
   "${compose[@]}" up -d --no-deps --pull never beat

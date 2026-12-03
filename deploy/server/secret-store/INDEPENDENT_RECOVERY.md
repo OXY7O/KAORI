@@ -213,9 +213,9 @@ The prior host-preparation v1-only parser conflicted with the existing
 v2 checkpoint producer. The shared host owner in #5970 now contains a
 source candidate for both exact version-specific manifests, including the
 v2 archive catalog and checksum ordering. The combined candidate must be
-qualified before integrated restore dispatch. The candidate helper is intentionally not called by
-`finish_native_recovery`; normal installation and restore activation
-remain on HOLD. Actual TLS, role replacement, Proxy login, original-leaf
+qualified before integrated restore dispatch. The ordered helper is now referenced by the source-only
+`finish_native_recovery` continuation; normal installation and restore
+activation remain on HOLD. Actual TLS, role replacement, Proxy login, original-leaf
 denial, canonical registration and runtime verification remain unexecuted.
 
 
@@ -225,9 +225,8 @@ before certificate mutation. Material recovery success is recorded
 separately from the pre-existing attempt receipt. A changed plan, missing
 evidence or failed material recovery does not proceed to certificate
 replacement. The existing capture emits the receipt on future checkpoint
-creation; it is not retroactively added to old backups. Existing normal
-restore call sites remain unchanged until host preparation and the full
-runtime proof are coordinated.
+creation; it is not retroactively added to old backups. Public restore dispatch remains fenced until host preparation and the
+full runtime proof are coordinated.
 
 
 ## Cross-workstream retirement and manifest integration
@@ -263,3 +262,25 @@ image, profile and cluster, contain no credential and never overwrite
 existing state. The shared lifecycle owner remains responsible for
 canonical registration read-back and all subsequent runtime gates.
 Neither receipt authorizes deployment or Human Acceptance.
+
+
+## Restore continuation and positive Proxy admission
+
+The existing finish function now references the ordered independent
+material and certificate candidate instead of direct transient-root
+material recovery. Both restore/rollback and resume entry points deny
+activation before checkpoint or target mutation while integrated
+qualification is pending. Source-only continuation requires the exact
+certificate plan before target mutation and runs existing DB grant and
+verification steps before native Proxy checks.
+
+The shared positive admission helper requires both locks, original
+checkpoint/source fence, exact material and certificate receipts,
+stopped source, no target writers and the same replacement plan.
+It reuses canonical registration read-back and exact five-scope native
+Checkpoint Proxy comparison, then publishes a separate create-only
+`native-restore-proxy-verified` receipt. It does not certify denial of
+previous credentials, actual provider restart, scheduled execution, or
+human acceptance. A second explicit runtime fence prevents writers and
+Beat from starting before negative and continuity qualification is
+integrated. No old private keys are mounted into the recovery operator.
