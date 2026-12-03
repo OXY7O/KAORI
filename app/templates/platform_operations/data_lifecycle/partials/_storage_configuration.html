@@ -1,20 +1,20 @@
 {% if selected_backend == 'local' %}
     <section class="space-y-3" aria-label="Local Storage Configuration">
         {% if archive_apply_pending|default(false) %}
-        <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
-            <div class="flex items-start gap-2.5">
-                <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+            <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                <div class="flex items-start gap-2.5">
+                    <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                    <div>
+                        <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
+                        <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
+                    </div>
+                </div>
                 <div>
-                    <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
-                    <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
+                    <p class="text-xs font-medium text-content-primary">Storage Location</p>
+                    <p class="mt-1 break-all rounded-lg border border-outline-subtle bg-surface-page px-3 py-2 text-sm text-content-secondary">{{ candidate_local_location|default('Managed deployment volume', true) }}</p>
+                    <p class="mt-1 text-xs leading-5 text-content-muted">Dedicated managed Archive destination. No external credentials required.</p>
                 </div>
             </div>
-            <div>
-                <p class="text-xs font-medium text-content-primary">Storage Location</p>
-                <p class="mt-1 break-all rounded-lg border border-outline-subtle bg-surface-page px-3 py-2 text-sm text-content-secondary">{{ candidate_local_location|default('Managed deployment volume', true) }}</p>
-                <p class="mt-1 text-xs leading-5 text-content-muted">Dedicated managed Archive destination. No external credentials required.</p>
-            </div>
-        </div>
             {{ operational_callout.render('Archive Storage Apply Queued', 'Refresh to review the committed result. Existing storage remains unchanged until verification succeeds.', icon='clock', tone='info', compact_message=true) }}
             <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Verification</a>
         {% elif candidate_editable and archive_apply_epoch is defined and archive_apply_epoch is not none %}
@@ -39,20 +39,20 @@
                 {% include 'platform_operations/data_lifecycle/partials/_storage_cutoff.html' %}
             </form>
         {% else %}
-        <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
-            <div class="flex items-start gap-2.5">
-                <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+            <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                <div class="flex items-start gap-2.5">
+                    <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                    <div>
+                        <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
+                        <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
+                    </div>
+                </div>
                 <div>
-                    <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
-                    <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
+                    <p class="text-xs font-medium text-content-primary">Storage Location</p>
+                    <p class="mt-1 break-all rounded-lg border border-outline-subtle bg-surface-page px-3 py-2 text-sm text-content-secondary">{{ candidate_local_location|default('Managed deployment volume', true) }}</p>
+                    <p class="mt-1 text-xs leading-5 text-content-muted">Dedicated managed Archive destination. No external credentials required.</p>
                 </div>
             </div>
-            <div>
-                <p class="text-xs font-medium text-content-primary">Storage Location</p>
-                <p class="mt-1 break-all rounded-lg border border-outline-subtle bg-surface-page px-3 py-2 text-sm text-content-secondary">{{ candidate_local_location|default('Managed deployment volume', true) }}</p>
-                <p class="mt-1 text-xs leading-5 text-content-muted">Dedicated managed Archive destination. No external credentials required.</p>
-            </div>
-        </div>
             {{ operational_callout.render('Local Transition Required', 'DEV transition authority is unavailable. Existing storage remains unchanged.', icon='shield-check', tone='info', compact_message=true) }}
         {% endif %}
     </section>
