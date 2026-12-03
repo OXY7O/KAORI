@@ -22,7 +22,8 @@ def test_fresh_target_never_uses_default_project_or_volume() -> None:
     assert 'project volume or network already exists' in installer
     assert 'fresh checkout must not contain existing ENV or local secrets' in installer
     assert 'prepare-postgres-env.py' in installer
-    assert 'run --rm --no-deps db-first-run' in installer
+    assert 'run --rm --no-deps db-first-run' not in installer
+    assert 'FRESH_NATIVE_PREINIT=PASS' in installer
     assert 'volume rm' not in installer
     assert 'down -v' not in installer
     assert 'bao operator init' not in installer
@@ -39,7 +40,7 @@ def test_fresh_postgres_reuses_guarded_storage_schema_and_transport() -> None:
     assert 'sslmode=verify-full' in installer
     assert 'verify-storage-transport.sql' in installer
     assert 'PGSSLMODE=disable' in installer
-    assert 'FRESH_OPENBAO_PREINIT=PASS' in installer
+    assert 'FRESH_NATIVE_PREINIT=PASS' in installer
 
 
 def test_four_scenario_lifecycle_preserves_native_and_migration_boundaries() -> None:
@@ -53,7 +54,7 @@ def test_four_scenario_lifecycle_preserves_native_and_migration_boundaries() -> 
     assert 'worker-recreate-pending' in lifecycle
     assert 'pg_dump -U postgres -d kaori_secret_store' in lifecycle
     assert 'pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner' in lifecycle
-    assert 'source target before restoring its provider identity' in lifecycle
+    assert 'stop all source target containers before native recovery' in lifecycle
     assert 'recovery databases are not empty' in lifecycle
     assert 'checkpoint checksum mismatch' in lifecycle
     assert '--single-transaction --exit-on-error' in lifecycle
@@ -86,9 +87,10 @@ def test_isolated_frontend_uses_canonical_build_without_application_secrets() ->
     assert 'run --rm --no-deps frontend-assets' in common
     assert 'test -s /workspace/kaori/app/static/css/output.css' in common
     assert 'git -C "$root" diff --quiet -- app/static/css app/static/vendor app/static/fonts' in common
-    assert 'prepare_frontend' in (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    assert 'prepare_frontend' not in (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
-    assert lifecycle.count('    prepare_frontend\n') == 5
+    assert 'prepare_frontend' in lifecycle
+    assert 'legacy ENV lifecycle retired' in lifecycle
 
 
 def test_native_admission_and_recovery_volume_hygiene() -> None:
@@ -100,7 +102,7 @@ def test_native_admission_and_recovery_volume_hygiene() -> None:
     assert 'OpenBao is sealed; unseal using original shares' in lifecycle
     assert 'same-cluster peer target' in lifecycle
     assert 'flock -n 8' in lifecycle
-    web = lifecycle.split('  web)\n', 1)[1].split('  backup)\n', 1)[0]
+    web = lifecycle.split('  web)\n', 1)[1].split('  native-checkpoint)\n', 1)[0]
     assert web.index('verify_registration') < web.index('flask --app run:app run')
     assert 'complete resume first' in web
     assert 'com.docker.compose.volume=kaori_instance_data' in installer

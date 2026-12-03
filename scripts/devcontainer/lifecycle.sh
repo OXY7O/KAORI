@@ -6,8 +6,11 @@ unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule|start|stop|resume|web|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
+case "$action" in
+  fresh|prepare-recovery|backup|restore) abort 'legacy ENV lifecycle retired; use the native product lifecycle' ;;
+esac
 fresh_context "$2"
 shift 2
 source_sha=$(git -C "$root" rev-parse HEAD)
@@ -57,7 +60,7 @@ validate_native_backup() {
 }
 
 case "$action" in
-  fresh|fresh-native|prepare-recovery|prepare-native-recovery)
+  fresh-native|prepare-native-recovery)
     if [[ "$action" = prepare-native-recovery ]]; then
       [[ $# -eq 2 ]] || abort 'supply alternate loopback web port and absolute native checkpoint'
       git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
@@ -67,7 +70,6 @@ case "$action" in
       [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
     fi
     options=()
-    if [[ "$action" = prepare-recovery ]]; then options=(--prepare-recovery); fi
     if [[ "$action" = fresh-native ]]; then options=(--native); fi
     if [[ "$action" = prepare-native-recovery ]]; then options=(--prepare-native-recovery); fi
     exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
@@ -336,6 +338,7 @@ stop_writers() {
 }
 
 checkpoint() {
+  [[ "$(cat "$state/install-mode")" = native ]] || abort 'native checkpoint requires a native installation'
   local backup_dir
   local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image)
   ensure_quiescent
@@ -350,23 +353,16 @@ checkpoint() {
   printf '%s\n' "$cluster_id" > "$backup_dir/cluster-id"
   printf '%s\n' "$project" > "$backup_dir/source-project"
   printf '%s\n' "$image" > "$backup_dir/provider-image"
-  if [[ "$(cat "$state/install-mode")" = native ]]; then
-    # Native provider storage is authoritative. Never archive arbitrary ENV,
-    # startup envelopes, role passwords or independent recovery shares.
-    # Local delivery versions are references, not native readback proof.
-    printf '%s\n' 'native-v1' > "$backup_dir/checkpoint-format"
-    printf '%s\n' "$native_versions" > "$backup_dir/startup-versions"
-    local web_port
-    web_port=$(cat "$state/web-port")
-    check_port "$web_port"
-    printf '%s\n' "$web_port" > "$backup_dir/web-port"
-    manifest+=(checkpoint-format startup-versions web-port)
-  else
-    # Retain the existing ENV-compatible recovery contract unchanged.
-    cp "$root/.env" "$backup_dir/application.env"
-    chmod 0600 "$backup_dir/application.env"
-    manifest=(application.env "${manifest[@]}")
-  fi
+  # Native provider storage is authoritative. Never archive arbitrary ENV,
+  # startup envelopes, role passwords or independent recovery shares.
+  # Local delivery versions are references, not native readback proof.
+  printf '%s\n' 'native-v1' > "$backup_dir/checkpoint-format"
+  printf '%s\n' "$native_versions" > "$backup_dir/startup-versions"
+  local web_port
+  web_port=$(cat "$state/web-port")
+  check_port "$web_port"
+  printf '%s\n' "$web_port" > "$backup_dir/web-port"
+  manifest+=(checkpoint-format startup-versions web-port)
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori \
     --format=custom --no-owner --no-acl > "$backup_dir/kaori.dump"
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori_secret_store \
@@ -394,53 +390,8 @@ checkpoint() {
   printf '%s\n' "$backup_dir"
 }
 
-validate_backup() {
-  backup=$(cd -- "$1" && pwd -P)
-  [[ -d "$backup" && ! -L "$1" && "$(stat -c %u "$backup")" = "$(id -u)" &&
-     "$(stat -c %a "$backup")" = 700 ]] || abort 'backup must be an owner-only checkpoint directory'
-  [[ ! -e "$backup/checkpoint-format" && ! -L "$backup/checkpoint-format" ]] ||
-    abort 'native checkpoint is not an ENV restore input; use independently admitted native recovery'
-  local file
-  for file in application.env kaori.dump openbao.dump instance.tar source-sha \
-    cluster-id source-project provider-image SHA256SUMS; do
-    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" &&
-       "$(stat -c %u "$backup/$file")" = "$(id -u)" && "$(stat -c %a "$backup/$file")" = 600 ]] ||
-      abort 'checkpoint is incomplete or contains a symlink'
-  done
-  (cd "$backup"; sha256sum application.env kaori.dump openbao.dump instance.tar \
-    source-sha cluster-id source-project provider-image | cmp -s - SHA256SUMS) ||
-    abort 'checkpoint checksum mismatch'
-  [[ "$(cat "$backup/provider-image")" = "$image" && "$(cat "$backup/source-sha")" = "$source_sha" ]] ||
-    abort 'restore requires exact source and pinned provider image'
-  source_project=$(cat "$backup/source-project")
-  cluster_id=$(cat "$backup/cluster-id")
-  [[ "$source_project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$source_project" != "$project" &&
-     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
-    abort 'invalid or same-target recovery identity'
-  [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")" ]] ||
-    abort 'stop the source target before restoring its provider identity'
-}
-
-restore_keys() {
-  # Keep the new target DB authentication and port. Preserve exact key
-  # assignments from the checkpoint without printing or passing values in argv.
-  local key tmp
-  tmp=$(mktemp "$root/.env.recover.XXXXXXXX")
-  grep -Ev '^(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS)=' \
-    "$root/.env" > "$tmp"
-  for key in SECRET_KEY INTEGRATION_CREDENTIAL_KEY INTEGRATION_CREDENTIAL_PREVIOUS_KEYS; do
-    [[ "$(grep -c "^$key=" "$backup/application.env" || true)" -le 1 ]] ||
-      abort 'duplicate recovery key assignment'
-    if [[ "$key" != INTEGRATION_CREDENTIAL_PREVIOUS_KEYS ]]; then
-      grep -q "^$key=." "$backup/application.env" || abort 'required recovery key missing'
-    fi
-    grep "^$key=" "$backup/application.env" >> "$tmp" || [[ "$key" = INTEGRATION_CREDENTIAL_PREVIOUS_KEYS ]]
-  done
-  chmod 0600 "$tmp"
-  mv -- "$tmp" "$root/.env"
-}
-
 restore_payloads() {
+    [[ "$action" = native-restore-data ]] || abort 'native data restore required'
     ensure_quiescent
     verify_storage
     [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
@@ -467,17 +418,12 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
     docker_local run --rm --network none \
       --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
       python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
-    if [[ "$action" = native-restore-data ]]; then
-      # Fence both directions before any database writes. A partial attempt
-      # remains blocked and must never be retried against populated storage.
-      : > "$state/native-restore-pending"
-      printf '%s\n' "$cluster_id" > "$state/cluster-id"
-      printf '%s\n' "$source_project" > "$state/recovery-source-project"
-      printf '%s\n' "$native_versions" > "$state/recovery-startup-versions"
-    else
-      # Legacy restore only: preserve existing encryption/session key roots.
-      restore_keys
-    fi
+    # Fence both directions before any database writes. A partial attempt
+    # remains blocked and must never be retried against populated storage.
+    : > "$state/native-restore-pending"
+    printf '%s\n' "$cluster_id" > "$state/cluster-id"
+    printf '%s\n' "$source_project" > "$state/recovery-source-project"
+    printf '%s\n' "$native_versions" > "$state/recovery-startup-versions"
     "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
       --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
     "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
@@ -585,12 +531,6 @@ except Exception:
     done
     abort 'native checkpoint Proxy comparison failed'
 }
-
-if [[ "$(cat "$state/install-mode")" = native ]]; then
-  case "$action" in
-    backup|restore) abort "native paired recovery/upgrade must be separately admitted; do not use ENV checkpoint/restore" ;;
-  esac
-fi
 
 case "$action" in
   inspect)
@@ -1057,17 +997,10 @@ else:
     checkpoint
     echo 'NATIVE_CHECKPOINT_CAPTURED=PASS; independent native restore qualification remains pending.'
     ;;
-  backup)
-    [[ $# -eq 0 ]] || abort 'backup takes no additional arguments'
-    require_same_source
-    verify_registration
-    confirm 'Confirm job drain, external writer exclusion and protected checkpoint custody'
-    stop_writers
-    checkpoint
-    ;;
   upgrade)
     [[ $# -eq 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || abort 'upgrade requires exact reviewed target SHA'
     require_same_source
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'legacy ENV upgrade retired; native installation required'
     target_sha="$1"
     [[ "$target_sha" != "$installed_sha" ]] || abort 'same source; use existing-state path'
     if git -C "$root" symbolic-ref -q HEAD >/dev/null; then
@@ -1316,25 +1249,6 @@ print("NATIVE_MIGRATION_GRAPH=PASS")
     mv -- "$state/native-restore-data-ready.tmp" "$state/native-restore-data-ready"
     echo 'NATIVE_RESTORE_DATA=PASS; provider and application remain stopped.'
     echo 'Native unseal, startup material re-delivery and role reconciliation are not admitted yet.'
-    ;;
-  restore)
-    [[ $# -eq 1 && -f "$state/recovery-prepared" && ! -e "$state/installed-source" &&
-       "$(cat "$state/install-mode")" = recovery ]] || abort 'restore requires separately prepared empty recovery target'
-    require_clean
-    [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
-    validate_backup "$1"
-    verify_peer_inactive
-    confirm 'Confirm isolated recovery, original Shamir custody and trusted private checkpoint'
-    restore_payloads
-    "${compose[@]}" up -d --no-deps workspace
-    prepare_frontend
-    verify_app
-    printf '%s\n' "$source_sha" > "$state/installed-source"
-    printf '%s\n' "$cluster_id" > "$state/cluster-id"
-    printf '%s\n' "$source_project" > "$state/recovery-source-project"
-    : > "$state/recovery-restored"
-    "${compose[@]}" up -d --no-deps secret-store
-    echo 'PAIRED_RESTORE=PASS (DB/schema/instance only); native unseal with ORIGINAL shares and verify before resume.'
     ;;
   *) abort 'unsupported lifecycle operation' ;;
 esac

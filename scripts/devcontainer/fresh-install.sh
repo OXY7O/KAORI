@@ -2,12 +2,10 @@
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -eq 2 || ( $# -eq 3 && ( "$3" = --prepare-recovery || "$3" = --prepare-native-recovery || "$3" = --native ) ) ]] ||
-  abort 'usage: fresh-install.sh PROJECT WEB_PORT [--prepare-recovery|--prepare-native-recovery|--native]'
-mode=fresh
-if [[ "${3:-}" = --prepare-recovery ]]; then mode=recovery; fi
-if [[ "${3:-}" = --native ]]; then mode=native; fi
-if [[ "${3:-}" = --prepare-native-recovery ]]; then mode=native-recovery; fi
+[[ $# -eq 3 && ( "$3" = --prepare-native-recovery || "$3" = --native ) ]] ||
+  abort 'usage: fresh-install.sh PROJECT WEB_PORT --native|--prepare-native-recovery'
+mode=native
+if [[ "$3" = --prepare-native-recovery ]]; then mode=native-recovery; fi
 fresh_context "$1"
 port="$2"
 check_port "$port"
@@ -52,7 +50,7 @@ docker_local run --rm --user 1000:1000 \
 [[ -f "$root/.env" && -r "$root/secrets/devcontainer/postgres-bootstrap.env" &&
    -r "$root/secrets/devcontainer/postgres-migrate.env" ]] ||
   abort 'canonical initializer output is unreadable; no permission weakening'
-if [[ "$mode" = fresh || "$mode" = native ]]; then
+if [[ "$mode" = native ]]; then
   docker_local run --rm --user 1000:1000 \
     --mount "type=bind,source=$root,target=/workspace,readonly" \
     python:3.12-alpine python /workspace/scripts/verify_environment_contract.py \
@@ -162,7 +160,7 @@ done
   echo "PASS: dedicated role cleartext connection rejected"
 '
 echo 'PASS: dedicated PostgreSQL schema and verify-full TLS'
-if [[ "$mode" = recovery || "$mode" = native-recovery ]]; then
+if [[ "$mode" = native-recovery ]]; then
   # Restore writes this volume before Compose starts workspace. Record the
   # same project/logical-volume ownership expected by Compose.
   docker_local volume create \
@@ -174,20 +172,6 @@ if [[ "$mode" = recovery || "$mode" = native-recovery ]]; then
   exit 0
 fi
 
-if [[ "$mode" != native ]]; then
-# Reuse canonical workspace ownership and virgin application bootstrap.
-"${compose[@]}" up -d --no-deps workspace
-ready=false
-for _ in {1..30}; do
-  if "${compose[@]}" exec -T -u vscode workspace test -w /workspace/kaori/instance; then
-    ready=true; break
-  fi
-  sleep 2
-done
-[[ "$ready" = true ]] || abort 'workspace instance ownership not ready'
-prepare_frontend
-"${compose[@]}" run --rm --no-deps db-first-run
-fi
 "${compose[@]}" up -d --no-deps secret-store
 
 # Native status is safe before initialization. Never automatically init,
@@ -207,12 +191,6 @@ for _ in {1..30}; do
   sleep 2
 done
 [[ "$uninitialized" = true ]] || abort 'fresh provider status could not be qualified'
-if [[ "$mode" = native ]]; then
-  : > "$state/native-preinit"
-  echo 'FRESH_NATIVE_PREINIT=PASS; application schema and workers not started.'
-  echo 'Initialize/unseal natively, then lifecycle bootstrap PROJECT CLUSTER_ID. The approved audit device is declarative; bootstrap verifies it.'
-  exit 0
-fi
-printf '%s\n' "$source_sha" > "$state/installed-source"
-printf 'FRESH_OPENBAO_PREINIT=PASS project=%s web=http://localhost:%s\n' "$project" "$port"
-echo 'Next: native operator initialization/unseal, lifecycle bootstrap and resume. Workers remain stopped.'
+: > "$state/native-preinit"
+echo 'FRESH_NATIVE_PREINIT=PASS; application schema and workers not started.'
+echo 'Initialize/unseal natively, then lifecycle bootstrap PROJECT CLUSTER_ID. The approved audit device is declarative; bootstrap verifies it.'
