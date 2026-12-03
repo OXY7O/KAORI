@@ -99,7 +99,10 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
     require_exclusive_runtime_lock('archive')
     payload = job.payload_json or {}
     expected = {'configuration_only', 'epoch', 'backend', 'revision', 'auth_generation', 'local_path'}
-    if set(payload) != expected or payload['configuration_only'] is not True:
+    if (
+        set(payload) - {'_progress'} != expected or payload['configuration_only'] is not True
+        or ('_progress' in payload and not isinstance(payload['_progress'], dict))
+    ):
         raise ValueError('Storage configuration payload is unqualified.')
     epoch, backend, revision = payload['epoch'], payload['backend'], payload['revision']
     local_path = payload['local_path']

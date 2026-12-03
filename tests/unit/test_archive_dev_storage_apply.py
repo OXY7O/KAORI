@@ -1,4 +1,4 @@
-"""Explicit DEV Archive cutoff keeps original evidence and never deletes objects."""
+"""Global configuration contract for both artifact storage domains."""
 
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -6,87 +6,110 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.artifact_storage import configuration
 from app.platform_operations.data_lifecycle import storage_apply
 
 
-def test_disconnect_preserves_registry_evidence_without_live_locators():
-    row = SimpleNamespace(
-        status='ready', storage_backend='s3', storage_binding={'revision': 'old'},
-        data_object_key='archives/a.gz', manifest_object_key='archives/a.json',
-        data_uri='s3:archives/a.gz', manifest_uri='s3:archives/a.json',
-        size_bytes=123, checksum_sha256='old-checksum',
-        metadata_json={'storage_locator': {'bucket': 'old'},
-                       'supplemental_artifacts': [{'object_key': 'archives/extra'}]},
-    )
-    assert storage_apply.disconnect_archive_estate([row], epoch=3, actor_id=1) == 1
-    assert row.status == 'disconnected'
-    assert row.storage_backend is row.storage_binding is None
-    assert row.data_uri is row.manifest_uri is row.data_object_key is row.manifest_object_key is None
-    assert row.size_bytes == 123 and row.checksum_sha256 == 'old-checksum'
-    evidence = row.metadata_json['storage_disconnect']
-    assert evidence['original_status'] == 'ready'
-    assert evidence['original_binding'] == {'revision': 'old'}
-    assert evidence['original_storage_locator'] == {'bucket': 'old'}
-    assert evidence['original_supplements'] == [{'object_key': 'archives/extra'}]
-    assert 'storage_locator' not in row.metadata_json
-    assert 'supplemental_artifacts' not in row.metadata_json
-
-
-def test_dev_apply_rejects_native_before_lock(monkeypatch):
-    monkeypatch.setattr(storage_apply, 'development_report_storage', lambda: False)
-    lock = Mock()
-    monkeypatch.setattr(storage_apply, 'storage_runtime_pair_lock', lock)
-    with pytest.raises(ValueError, match='Development PostgreSQL'):
-        storage_apply.apply_dev_cutover(1, 'task')
-    lock.assert_not_called()
-
-
-@pytest.mark.parametrize('ack,generation', [(False, 2), (True, 1)])
-def test_dev_apply_rejects_missing_ack_or_stale_actor(monkeypatch, ack, generation):
+@pytest.fixture
+def setup_configuration(monkeypatch):
     actor = SimpleNamespace(id=1, is_active=True, is_external=False, auth_session_version=2,
-                            has_permission=lambda _: True)
-    job = SimpleNamespace(id=1, requested_by_user_id=1, status='running',
-                          payload_json={'epoch': 0, 'backend': 'local', 'revision': None,
-                                        'historical_ack': ack, 'auth_generation': generation, 'local_path': '/managed/archive'})
+                            has_permission=Mock(return_value=True))
     session = Mock()
     session.get.return_value = actor
-    monkeypatch.setattr(storage_apply, 'db', SimpleNamespace(session=session))
-    monkeypatch.setattr(storage_apply, 'development_report_storage', lambda: True)
-    monkeypatch.setattr(storage_apply, 'storage_runtime_pair_lock', lambda *_a, **_kw: nullcontext())
-    monkeypatch.setattr(storage_apply, 'require_apply_job', lambda *_a, **_kw: job)
-    stage = Mock()
-    monkeypatch.setattr(storage_apply, 'stage_transition_intent', stage)
-    with pytest.raises(ValueError, match='unqualified'):
-        storage_apply.apply_dev_cutover(1, 'task')
-    stage.assert_not_called()
-    session.rollback.assert_called_once()
+    authority = SimpleNamespace(phase='idle', epoch=0, active_source='legacy', active_receipt=None)
+    monkeypatch.setattr(configuration, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(configuration, 'storage_configuration_available', lambda: True)
+    monkeypatch.setattr(configuration, 'require_exclusive_runtime_lock', Mock())
+    monkeypatch.setattr(configuration, 'require_transition_quiescence', Mock())
+    monkeypatch.setattr(configuration, '_locked_state', Mock(return_value=authority))
+    monkeypatch.setattr(configuration, 'stage_operational_activity', Mock())
+    monkeypatch.setattr(configuration, 'stage_configured_local_profile',
+                        Mock(return_value=SimpleNamespace(revision='a' * 32, verified_digest='b' * 64)))
+    monkeypatch.setattr(configuration, '_verify_s3', Mock(return_value='b' * 64))
+    return actor, session, authority
 
 
-def test_dev_apply_failed_proof_rolls_back_before_selection(monkeypatch):
-    actor = SimpleNamespace(id=1, is_active=True, is_external=False, auth_session_version=2,
-                            has_permission=lambda _: True)
-    job = SimpleNamespace(id=1, requested_by_user_id=1, status='running',
-                          payload_json={'epoch': 0, 'backend': 'local', 'revision': None,
-                                        'historical_ack': True, 'auth_generation': 2, 'local_path': '/managed/archive'})
-    session = Mock()
-    session.get.return_value = actor
-    monkeypatch.setattr(storage_apply, 'db', SimpleNamespace(session=session))
-    monkeypatch.setattr(storage_apply, 'development_report_storage', lambda: True)
-    monkeypatch.setattr(storage_apply, 'storage_runtime_pair_lock', lambda *_a, **_kw: nullcontext())
-    monkeypatch.setattr(storage_apply, 'require_apply_job', lambda *_a, **_kw: job)
-    monkeypatch.setattr(storage_apply, 'require_transition_quiescence', Mock())
-    monkeypatch.setattr(storage_apply, '_locked_state', Mock(return_value=SimpleNamespace(phase='idle', active_source='legacy')))
-    monkeypatch.setattr(storage_apply, 'stage_development_archive_local_path', Mock())
-    monkeypatch.setattr(storage_apply, 'stage_transition_intent', Mock(return_value=('token', {})))
-    monkeypatch.setattr(storage_apply, '_registry_rows', Mock(return_value=[]))
-    monkeypatch.setattr(storage_apply, 'stage_requested_target_readiness', Mock(side_effect=ValueError('proof failed')))
-    select = Mock()
-    monkeypatch.setattr(storage_apply, '_stage_prepared_selection', select)
-    with pytest.raises(ValueError, match='proof failed'):
-        storage_apply.apply_dev_cutover(1, 'task')
-    select.assert_not_called()
+def _job(backend='local'):
+    return SimpleNamespace(id=1, requested_by_user_id=1, status='running', payload_json={
+        'configuration_only': True, 'epoch': 0, 'backend': backend,
+        'revision': None if backend == 'local' else 'a' * 32, 'auth_generation': 2,
+        'local_path': '/managed/storage' if backend == 'local' else None,
+        '_progress': {'percent': 10},
+    })
+
+
+@pytest.mark.parametrize('domain,permission', [('report', 'reports.manage_storage'),
+    ('archive', 'platform_operations.manage_data_lifecycle')])
+@pytest.mark.parametrize('backend', ['local', 's3'])
+def test_global_configuration_selects_verified_target(setup_configuration, domain, permission, backend):
+    actor, session, authority = setup_configuration
+    receipt = configuration.stage_storage_configuration(domain, _job(backend))
+    assert receipt['schema_version'] == 2
+    assert receipt['estate_fingerprint'] is None
+    assert receipt['target_digest'] == 'b' * 64
+    assert authority.active_source == 'committed'
+    assert authority.active_backend == backend
+    assert authority.active_receipt == receipt
+    assert authority.epoch == 1
+    actor.has_permission.assert_called_once_with(permission)
+    configuration.require_exclusive_runtime_lock.assert_any_call('report')
+    configuration.require_exclusive_runtime_lock.assert_any_call('archive')
+    configuration.stage_operational_activity.assert_called_once()
     session.commit.assert_not_called()
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+@pytest.mark.parametrize('invalid', [{'auth_generation': 1}, {'historical_ack': True},
+                                    {'_progress': 'invalid'}, {'configuration_only': False}])
+def test_configuration_rejects_stale_actor_and_unqualified_payload(setup_configuration, domain, invalid):
+    _, _, authority = setup_configuration
+    job = _job()
+    job.payload_json.update(invalid)
+    with pytest.raises(ValueError, match='unqualified'):
+        configuration.stage_storage_configuration(domain, job)
+    assert authority.active_source == 'legacy'
+    configuration.stage_configured_local_profile.assert_not_called()
+
+
+@pytest.mark.parametrize('domain', ['report', 'archive'])
+def test_failed_verification_does_not_select_destination(setup_configuration, domain):
+    _, _, authority = setup_configuration
+    configuration._verify_s3.side_effect = ValueError('proof failed')
+    with pytest.raises(ValueError, match='proof failed'):
+        configuration.stage_storage_configuration(domain, _job('s3'))
+    assert authority.active_source == 'legacy'
+    assert authority.epoch == 0
+    configuration.stage_operational_activity.assert_not_called()
+
+
+def test_archive_worker_rolls_back_failed_verification(monkeypatch):
+    session = Mock()
+    monkeypatch.setattr(storage_apply, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(storage_apply, 'storage_configuration_available', lambda: True)
+    monkeypatch.setattr(storage_apply, 'storage_runtime_pair_lock', nullcontext)
+    monkeypatch.setattr(storage_apply, 'require_apply_job', Mock(return_value=_job()))
+    monkeypatch.setattr(storage_apply, 'stage_storage_configuration', Mock(side_effect=ValueError('proof failed')))
+    complete = Mock()
+    monkeypatch.setattr(storage_apply, 'mark_job_succeeded', complete)
+    with pytest.raises(ValueError, match='proof failed'):
+        storage_apply.apply_storage_configuration(1, 'task')
     session.rollback.assert_called_once()
+    complete.assert_not_called()
+
+
+@pytest.mark.parametrize('environment', ['development', 'staging', 'production'])
+def test_postgresql_configuration_capability_is_environment_independent(monkeypatch, environment):
+    from flask import Flask
+
+    from app.artifact_storage import runtime_lock
+
+    app = Flask(__name__)
+    app.config['APP_ENV'] = environment
+    app.extensions['sqlalchemy'] = object()
+    monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(engine=SimpleNamespace(
+        dialect=SimpleNamespace(name='postgresql'))))
+    with app.app_context():
+        assert runtime_lock.storage_configuration_available()
 
 
 @pytest.mark.parametrize('domain,peer', [('archive', 'report'), ('report', 'archive')])
@@ -108,35 +131,3 @@ def test_shared_managed_directory_boundary_rejects_peer_and_external(tmp_path, d
         (managed / 'alias').symlink_to(tmp_path)
         with pytest.raises(ValueError):
             validate_managed_local_directory(str(managed / 'alias' / domain), domain=domain)
-
-
-def test_archive_local_path_change_stages_new_profile_without_copying(tmp_path, monkeypatch):
-    from flask import Flask
-
-    from app.artifact_storage import runtime_lock
-    from app.artifact_storage.local_profile import local_profile_digest
-
-    app = Flask(__name__, instance_path=str(tmp_path))
-    old_root = tmp_path / 'artifact-storage' / 'archive'
-    old_root.mkdir(parents=True)
-    original = old_root / 'old.json'
-    original.write_text('old data')
-    revision = 'a' * 32
-    profile = SimpleNamespace(root_dir=str(old_root), revision=revision,
-                              verified_digest=local_profile_digest('archive', revision, old_root))
-    session = Mock()
-    session.get.side_effect = [None, SimpleNamespace(active_source='committed', active_backend='s3'), profile]
-    session.scalar.return_value = None
-    monkeypatch.setattr(storage_apply, 'db', SimpleNamespace(session=session))
-    monkeypatch.setattr(runtime_lock, 'require_exclusive_runtime_lock', Mock())
-    monkeypatch.setattr(storage_apply, 'development_report_storage', lambda: True)
-    monkeypatch.setattr(storage_apply, 'stage_operational_activity', Mock())
-    intended = tmp_path / 'artifact-storage' / 'archive-uat'
-    with app.app_context():
-        result = storage_apply.stage_development_archive_local_path(str(intended), actor_id=1)
-    assert result is profile
-    assert result.root_dir == str(intended) and result.revision != revision
-    assert result.verified_digest == local_profile_digest('archive', result.revision, intended)
-    assert original.read_text() == 'old data'
-    assert list(intended.iterdir()) == []
-    session.commit.assert_not_called()
