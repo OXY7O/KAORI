@@ -33,6 +33,14 @@ independent_recovery_proof() (
   "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator verify-recovery "$cluster" ||
     fail 'independent recovery proof incomplete; preserve custody'
 )
+independent_retirement_binding() {
+  private_checkpoint_file "$pending"
+  [[ "$(cat "$pending")" = "$binding" &&
+     "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     ! -e "$qualified" && ! -L "$qualified" ]] ||
+    fail 'initial retirement requires exact pending bootstrap'
+  printf '%s %s\n' "$binding" "$cluster"
+}
 independent_recovery_before_retirement() (
   set +x
   set +a
@@ -40,6 +48,13 @@ independent_recovery_before_retirement() (
   local recovery_password recovery_confirmation
   [[ -t 0 && -t 1 && -n "${bootstrap_root:-}" ]] || fail 'private installer authority required'
   independent_recovery_model
+  assert_no_writers
+  local retirement_binding
+  retirement_binding=$(independent_retirement_binding) || fail 'initial retirement binding unavailable'
+  for receipt in native-operator-enrollment-attempted native-operator-pre-retirement native-operator-post-retirement; do
+    [[ ! -e "$KAORI_STATE_DIR/$receipt" && ! -L "$KAORI_STATE_DIR/$receipt" ]] ||
+      fail 'independent enrollment already attempted; preserve custody'
+  done
   confirm 'Enroll independent native recovery operator before initial root retirement'
   read -r -s -p 'Independent OpenBao operator password (32-64 printable non-space ASCII characters): ' recovery_password </dev/tty ||
     fail 'independent password input incomplete'
@@ -48,11 +63,35 @@ independent_recovery_before_retirement() (
     fail 'independent password confirmation incomplete'
   printf '\n' >/dev/tty
   [[ "$recovery_password" = "$recovery_confirmation" ]] || fail 'independent password confirmation differs'
+  record "$KAORI_STATE_DIR/native-operator-enrollment-attempted" "$retirement_binding"
   printf '%s\n' "$project" "$bootstrap_root" "$recovery_password" "$recovery_confirmation" |
     "${recovery_operator[@]}" run --rm --no-deps --pull never -T native-recovery-operator enroll-installer-stdin "$cluster" ||
     fail 'independent enrollment incomplete; preserve initial authority and target'
   unset recovery_password recovery_confirmation
   independent_recovery_proof
+  record "$KAORI_STATE_DIR/native-operator-pre-retirement" "$retirement_binding"
+)
+independent_recovery_after_retirement() (
+  set +x
+  set +a
+  [[ ! -v bootstrap_root ]] || fail 'transient initial authority must be unset'
+  independent_recovery_model
+  assert_no_writers
+  local retirement_binding receipt
+  retirement_binding=$(independent_retirement_binding) || fail 'initial retirement binding unavailable'
+  for receipt in native-operator-enrollment-attempted native-operator-pre-retirement; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$receipt"
+    printf '%s\n' "$retirement_binding" | cmp -s - "$KAORI_STATE_DIR/$receipt" ||
+      fail 'independent pre-retirement evidence differs'
+  done
+  [[ ! -e "$KAORI_STATE_DIR/native-operator-post-retirement" &&
+     ! -L "$KAORI_STATE_DIR/native-operator-post-retirement" ]] ||
+    fail 'post-retirement proof already recorded'
+  [[ "$(grep -Fxc 'ROOT_TOKEN_RETIREMENT=PASS' <<< "${registration_result:-}")" = 1 &&
+     "$(grep -Fxc 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}")" = 1 ]] ||
+    fail 'initial root retirement evidence missing'
+  independent_recovery_proof
+  record "$KAORI_STATE_DIR/native-operator-post-retirement" "$retirement_binding"
 )
 # Candidate only: use the existing bundled recovery service and its narrowly
 # scoped input/output mounts, not the independent CA-only operator service.

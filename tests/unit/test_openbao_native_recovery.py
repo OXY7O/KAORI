@@ -303,14 +303,17 @@ def test_independent_recovery_helpers_reuse_locked_operator_without_activation()
     lifecycle = (server / 'native-lifecycle.sh').read_text()
     source = (server / 'native-recovery.sh').read_text()
     assert lifecycle.index('flock -n 8') < lifecycle.index('source "$SCRIPT_DIR/native-recovery.sh"')
-    assert 'independent_recovery_before_retirement' not in lifecycle
-    assert 'independent_recovery_proof' not in lifecycle
+    # Standalone recovery branch has no call sites until the shared lifecycle
+    # owner is combined. When present, require pre-mutation dispatch fencing.
+    if 'independent_recovery_before_retirement' in lifecycle:
+        assert 'bootstrap activation fenced pending independent recovery' in lifecycle
+        assert 'Bundled install activation fenced pending independent recovery' in lifecycle
     model = source.split('independent_recovery_model() {', 1)[1].split('independent_recovery_proof() (', 1)[0]
     assert model.index('flock -n 8') < model.index('observe &&')
     assert 'compose.native-recovery-operator.yml' in model
     assert 'config --services' in model and 'config --volumes' in model
     before = source.split('independent_recovery_before_retirement() (', 1)[1].split(
-        'private_checkpoint_file() {', 1,
+        'independent_recovery_after_retirement() (', 1,
     )[0]
     assert before.index('independent_recovery_model') < before.index('read -r -s')
     assert before.index('enroll-installer-stdin') < before.rindex('unset recovery_password recovery_confirmation')
@@ -889,3 +892,80 @@ def test_certificate_host_dispatch_carries_both_original_and_replacement_fingerp
     )[0]
     assert 'recover-certificates "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration"' in helper
     assert helper.index('plan" = "$restore_certificate_plan') < helper.index('recover-certificates "$cluster"')
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'root-retained', 'missing-pre', 'stale-pre', 'insecure-pre',
+    'missing-attempt', 'wrong-pending', 'missing-marker', 'duplicate-marker',
+    'wrong-auth', 'already-proved', 'proof-failure', 'writer-running',
+])
+def test_post_retirement_requires_exact_prior_receipts_and_native_proof(tmp_path, scenario):
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
+    result = subprocess.run([
+        'bash', '-c', r'''
+set -Eeuo pipefail
+umask 077
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+binding='kaori-app-fixture source image profile'
+cluster=12345678-1234-4234-9234-123456789abc
+pending="$KAORI_STATE_DIR/pending"
+qualified="$KAORI_STATE_DIR/qualified"
+unset bootstrap_root
+printf '%s\n' "$binding" > "$pending"
+for name in native-operator-enrollment-attempted native-operator-pre-retirement; do
+  printf '%s\n' "$binding $cluster" > "$KAORI_STATE_DIR/$name"
+done
+registration_result=$'REGISTRATION_AUTH_METHOD=native_proxy\nROOT_TOKEN_RETIREMENT=PASS'
+case "$scenario" in
+  root-retained) bootstrap_root=synthetic;;
+  missing-pre) rm "$KAORI_STATE_DIR/native-operator-pre-retirement";;
+  stale-pre) echo stale > "$KAORI_STATE_DIR/native-operator-pre-retirement";;
+  insecure-pre) chmod 644 "$KAORI_STATE_DIR/native-operator-pre-retirement";;
+  missing-attempt) rm "$KAORI_STATE_DIR/native-operator-enrollment-attempted";;
+  wrong-pending) echo stale > "$pending";;
+  missing-marker) registration_result=none;;
+  duplicate-marker) registration_result+=$'\nROOT_TOKEN_RETIREMENT=PASS';;
+  wrong-auth) registration_result=$'REGISTRATION_AUTH_METHOD=approle\nROOT_TOKEN_RETIREMENT=PASS';;
+  already-proved) touch "$KAORI_STATE_DIR/native-operator-post-retirement";;
+esac
+fail() { echo "$*" >&2; exit 1; }
+independent_recovery_model() { :; }
+assert_no_writers() { [[ "$scenario" != writer-running ]] || fail 'writer running'; }
+independent_recovery_proof() {
+  echo QUORUM
+  [[ "$scenario" != proof-failure ]] || fail 'proof failure'
+}
+record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
+independent_recovery_after_retirement
+''', 'fixture', str(source), str(tmp_path), scenario,
+    ], capture_output=True, text=True, check=False)
+    receipt = tmp_path / 'native-operator-post-retirement'
+    if scenario == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == 'QUORUM'
+        assert receipt.read_text() == 'kaori-app-fixture source image profile 12345678-1234-4234-9234-123456789abc\n'
+    else:
+        assert result.returncode != 0
+        assert result.stdout.strip() == ('QUORUM' if scenario == 'proof-failure' else '')
+        assert receipt.exists() is (scenario == 'already-proved')
+
+
+def test_pre_retirement_attempt_and_proof_are_ordered_before_receipt():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
+    before = source.split('independent_recovery_before_retirement() (', 1)[1].split(
+        'independent_recovery_after_retirement() (', 1,
+    )[0]
+    assert before.index('independent_retirement_binding') < before.index('read -r -s')
+    assert before.index('record "$KAORI_STATE_DIR/native-operator-enrollment-attempted"') < before.index(
+        'enroll-installer-stdin'
+    )
+    assert before.index('independent_recovery_proof') < before.index(
+        'record "$KAORI_STATE_DIR/native-operator-pre-retirement"'
+    )

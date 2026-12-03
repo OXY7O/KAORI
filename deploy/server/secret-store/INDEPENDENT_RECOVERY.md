@@ -240,3 +240,26 @@ root retirement and registration read-back, before bootstrap qualification.
 The External dispatch fence remains in place. The helpers require the
 combined #5971 source. Bundled installation call sites remain unchanged
 until integrated qualification, and no official admission is authorized.
+
+
+## Initial root retirement receipts
+
+Before enrollment, the locked bootstrap must have the exact original
+pending receipt, no qualification receipt and no application writers.
+An exclusive enrollment-attempt receipt precedes operator mutation.
+Independent authenticated quorum and temporary-root retirement must
+succeed before the separate pre-retirement receipt is recorded. A
+failed attempt is not replayed automatically.
+
+After the existing registration CLI returns authoritative
+`ROOT_TOKEN_RETIREMENT=PASS` and `REGISTRATION_AUTH_METHOD=native_proxy`
+markers, the installer must unset its transient root, stop the Proxy,
+and pass the preserved output to the shared post-retirement helper.
+The helper requires each exact marker once, matching attempt/pre-proof
+receipts and the original locked pending bootstrap. It independently
+authenticates and generates/retires a new root, then records a separate
+post-retirement receipt. Receipts bind project, source SHA, application
+image, profile and cluster, contain no credential and never overwrite
+existing state. The shared lifecycle owner remains responsible for
+canonical registration read-back and all subsequent runtime gates.
+Neither receipt authorizes deployment or Human Acceptance.
