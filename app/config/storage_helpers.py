@@ -20,12 +20,12 @@ def _resolve_path(value: str | None, default: Path) -> str:
 
 
 def _archive_legacy_credentials() -> tuple[str | None, str | None]:
-    """Keep legacy ENV semantics only in the explicit/default ENV mode."""
+    """Read only Archive's own explicit ENV pair until ENV retirement."""
     if _env_str('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env') != 'env':
         return None, None
     return (
-        _env_optional_str('ARCHIVE_S3_ACCESS_KEY_ID') or _env_optional_str('REPORT_S3_ACCESS_KEY_ID'),
-        _env_optional_str('ARCHIVE_S3_SECRET_ACCESS_KEY') or _env_optional_str('REPORT_S3_SECRET_ACCESS_KEY'),
+        _env_optional_str('ARCHIVE_S3_ACCESS_KEY_ID'),
+        _env_optional_str('ARCHIVE_S3_SECRET_ACCESS_KEY'),
     )
 
 

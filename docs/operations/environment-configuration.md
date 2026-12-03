@@ -59,6 +59,10 @@ The canonical overlay supplies four startup envelope versions and host paths (Fl
 
 Keep PostgreSQL bootstrap/migrator, provider storage DSN, CA private key, recovery shares and independent recovery material separately protected. Do not remove or regenerate them during ordinary runtime recreation. For native rotation, authorize exact-scope write with CAS and requalify consumers; the initial publish policies cannot update existing material. Use the existing lifecycle and recovery contracts; never restore retired ENV values as fallback.
 
+## Archive configuration isolation (#5822)
+
+Archive defaults no longer inherit Report's backend, filesystem root, S3 destination, addressing mode or credential values. An incomplete Archive S3 credential pair fails before SDK construction; ambient SDK credentials are not a substitute. Explicit Archive-only ENV settings remain temporarily supported until committed selection and managed independent Local defaults replace the startup path. This is a bounded source correction for the fresh target, not storage ENV retirement or migration of existing objects. Runtime qualification remains required.
+
 ## Configuration validation
 
 Review names and source selectors without printing values. Run the relevant Compose model with config --quiet; never paste resolved model or docker inspect ENV into a ticket. Confirm actual non-root file permissions, provider identities, schema readiness and application/worker admission. For a new native install, use the explicit fresh-native lifecycle in FRESH_INSTALL.md; independently prove fresh initialization, first admin replacement, restart and recovery. Native paired backup/restore and explicit upgrade are blocked until separately admitted; do not use the legacy ENV recovery procedure. Existing runtime tests do not prove fresh install or production. If admission fails, preserve data and inspect the first failing operation rather than changing permissions, dropping volumes or reverting secret sources.
