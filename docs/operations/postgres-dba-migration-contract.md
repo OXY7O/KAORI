@@ -237,6 +237,19 @@ are extracted as a shared callable without changing the bundled admission
 path. External migration execution, role grants, startup integration and
 post-migration dispatch remain pending; no DDL is enabled by this checkpoint.
 
+## External migration connection and grants candidate
+
+The existing role boundary now supplies a guarded DBAPI connection for
+future External Alembic execution. It checks actual TLS, cluster identity,
+role, ownership and database separation before returning a connection.
+Fresh-only admission rejects pre-existing schema and other clients.
+Runtime grants use quoted DBA identifiers and preserve the bundled immutable
+evidence and Alembic ACL contract; excessive effective ACLs fail before the
+caller commits. A separate read-only runtime check can verify release schema
+before first-administrator initialization. Normal runtime startup is not
+enabled. The explicit migration runner and its protected delivery remain
+pending. No DDL or grants executed for this source checkpoint.
+
 ## Migration execution policy
 
 **Mode A — controlled migrator:** a separate, protected migration process

@@ -398,3 +398,45 @@ def test_external_preinit_authority_returns_only_nonsecret_identity(monkeypatch,
     assert set(authority) == {'target', 'system_identifier', 'identities'}
     assert authority['system_identifier'] == _SYSTEM_ID
     assert all(secret not in str(authority) for secret in ('runtime-test', 'migrate-test', 'storage-test', 'independent-redis'))
+
+
+def test_external_migrator_connection_guards_actual_ddl_connection(monkeypatch):
+    from app.security.runtime_connection_material import external_database_identity
+
+    runtime, migration, storage = map(external_connection, _external_inputs())
+    connect, connections = _mock_external_sessions(monkeypatch)
+    connect.side_effect = None
+    connect.return_value = connections[1]
+    conn = boundary.external_migrator_connection(
+        _external_inputs()[1], system_id=_SYSTEM_ID,
+        runtime_identity=external_database_identity(runtime),
+        migrator_identity=external_database_identity(migration), storage_database=storage['dbname'],
+    )
+    assert conn is connections[1]
+    assert connect.call_args.kwargs['sslmode'] == 'verify-full'
+    assert connect.call_args.kwargs['gssencmode'] == 'disable'
+    cursor = conn.cursor.return_value.__enter__.return_value
+    assert cursor.execute.call_args.args == ('SET search_path TO public',)
+    conn.commit.assert_called_once()
+
+
+def test_external_grants_quote_dba_identifiers_and_refuse_inherited_acl():
+    cursor = MagicMock()
+    cursor.fetchone.return_value = (False,)
+    with pytest.raises(RuntimeError, match='grants rolled back'):
+        boundary.external_runtime_grants(cursor, database='db"quoted', runtime_user='role"quoted')
+    first = cursor.execute.call_args_list[0].args[0]
+    assert boundary.sql.Identifier('db"quoted') in first.seq
+    assert boundary.sql.Identifier('role"quoted') in first.seq
+    assert cursor.execute.call_args.args[1] == ('role"quoted',) * 5
+
+
+@pytest.mark.parametrize('result', [(False,), (True,), (None,)])
+def test_external_virgin_application_guard_refuses_existing_state_or_clients(result):
+    cursor = MagicMock()
+    cursor.fetchone.return_value = result
+    if result == (False,):
+        boundary.external_virgin_application_guard(cursor)
+    else:
+        with pytest.raises(RuntimeError):
+            boundary.external_virgin_application_guard(cursor)

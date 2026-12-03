@@ -211,7 +211,7 @@ def runtime_guard(cursor) -> None:
     runtime_schema_guard(cursor)
 
 
-def runtime_schema_guard(cursor) -> None:
+def runtime_schema_guard(cursor, *, require_admin: bool = True) -> None:
     """Shared release schema, immutable evidence and first-admin admission."""
     for table in (
         'alembic_version',
@@ -281,7 +281,7 @@ def runtime_schema_guard(cursor) -> None:
         """,
     ):
         fail('PostgreSQL WAL or trigger execution is not durable')
-    if not scalar(
+    if require_admin and not scalar(
         cursor,
         """
         SELECT EXISTS (
@@ -949,6 +949,125 @@ def external_migration_objects_guard(cursor, runtime_user: str) -> None:
     )
     if cursor.fetchone() != (True,):
         fail('External PostgreSQL migration object ownership or runtime DDL privileges are unqualified')
+
+
+def external_migrator_connection(migration_url: str, *, system_id: str,
+                                 runtime_identity: tuple[str, int, str, str, str],
+                                 migrator_identity: tuple[str, int, str, str, str],
+                                 storage_database: str):
+    """Qualify the actual DBAPI connection used for DDL or grants."""
+    from app.security.runtime_connection_material import external_database_identity
+
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
+        fail('External PostgreSQL migration refuses ambient libpq overrides')
+    values = external_connection(migration_url)
+    if external_database_identity(values) != migrator_identity or runtime_identity[:3] != migrator_identity[:3]:
+        fail('External PostgreSQL migration authority is unqualified')
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            **values, connect_timeout=5, gssencmode='disable', ssl_min_protocol_version='TLSv1.2',
+            options='-c search_path=pg_catalog -c lock_timeout=5000',
+        )
+        with conn.cursor() as cursor:
+            external_role_guard(cursor, values, storage_database, migrator=True)
+            external_cluster_guard(cursor, system_id)
+            external_migration_objects_guard(cursor, runtime_identity[3])
+            # Guard queries use pg_catalog; Alembic DDL belongs in public.
+            # PostgreSQL implicitly searches pg_catalog before public.
+            cursor.execute('SET search_path TO public')
+        conn.commit()
+        return conn
+    except Exception:
+        if conn is not None:
+            conn.close()
+        raise RuntimeError('External PostgreSQL migration connection is unqualified') from None
+
+
+def external_virgin_application_guard(cursor) -> None:
+    if scalar(cursor, """
+        SELECT EXISTS (SELECT 1 FROM pg_namespace
+          WHERE nspname NOT IN ('public', 'information_schema') AND left(nspname, 3) <> 'pg_')
+        OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+        OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
+        OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = 'public'::regnamespace)
+        OR EXISTS (SELECT 1 FROM pg_extension WHERE extname <> 'plpgsql')
+        OR EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND pid <> pg_backend_pid() AND backend_type = 'client backend')
+    """) is not False:
+        fail('External application database is not virgin or has other clients')
+
+
+def external_runtime_grants(cursor, *, database: str, runtime_user: str) -> None:
+    """Preserve bundled runtime and immutable evidence ACLs for DBA names."""
+    db, role = sql.Identifier(database), sql.Identifier(runtime_user)
+    for template in (
+        'GRANT CONNECT ON DATABASE {} TO {}',
+        'GRANT USAGE ON SCHEMA public TO {}',
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}',
+        'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}',
+    ):
+        identifiers = (db, role) if template.startswith('GRANT CONNECT') else (role,)
+        cursor.execute(sql.SQL(template).format(*identifiers))
+    for table in (
+        'alembic_version', 'capsule_handoff_ledger_events', 'capsule_handoff_audit_batches',
+        'capsule_handoff_resource_consent_records',
+    ):
+        relation = sql.Identifier('public', table)
+        cursor.execute(sql.SQL('REVOKE ALL PRIVILEGES ON TABLE {} FROM {}').format(relation, role))
+        statement = 'GRANT SELECT ON TABLE {} TO {}' if table == 'alembic_version' else (
+            'GRANT SELECT, INSERT ON TABLE {} TO {}'
+        )
+        cursor.execute(sql.SQL(statement).format(relation, role))
+    cursor.execute("""
+        SELECT NOT EXISTS (
+          SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+            AND c.relkind IN ('r', 'p')
+            AND (
+              has_table_privilege(%s, c.oid, 'TRUNCATE,REFERENCES,TRIGGER')
+              OR has_table_privilege(%s, c.oid, 'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION,DELETE WITH GRANT OPTION')
+              OR (c.relname IN ('alembic_version', 'capsule_handoff_ledger_events',
+                                'capsule_handoff_audit_batches', 'capsule_handoff_resource_consent_records')
+                  AND (has_table_privilege(%s, c.oid, 'UPDATE,DELETE')
+                       OR has_any_column_privilege(%s, c.oid, 'UPDATE')))
+              OR (c.relname = 'alembic_version' AND has_any_column_privilege(%s, c.oid, 'INSERT'))
+            )
+        )
+    """, (runtime_user,) * 5)
+    if cursor.fetchone() != (True,):
+        fail('External runtime effective privilege denied; grants rolled back')
+    if int(str(scalar(cursor, "SELECT current_setting('server_version_num')"))) >= 170000:
+        cursor.execute("""
+            SELECT NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+              AND c.relkind IN ('r', 'p', 'm') AND has_table_privilege(%s, c.oid, 'MAINTAIN'))
+        """, (runtime_user,))
+        if cursor.fetchone() != (True,):
+            fail('External runtime MAINTAIN privilege denied; grants rolled back')
+
+
+def external_runtime_admission(runtime_url: str, *, system_id: str,
+                               runtime_identity: tuple[str, int, str, str, str],
+                               storage_database: str, require_admin: bool = True) -> None:
+    """Read-only explicit operator admission; does not activate normal startup."""
+    from app.security.runtime_connection_material import external_database_identity, parse_external_database_url
+
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
+        fail('External PostgreSQL runtime refuses ambient libpq overrides')
+    values = parse_external_database_url(runtime_url, runtime=True)
+    if external_database_identity(values) != runtime_identity:
+        fail('External PostgreSQL runtime identity differs')
+    try:
+        with closing(psycopg2.connect(
+            **values, connect_timeout=5,
+            options='-c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=5000',
+        )) as conn:
+            conn.set_session(readonly=True)
+            with conn.cursor() as cursor:
+                external_role_guard(cursor, values, storage_database, migrator=False)
+                external_cluster_guard(cursor, system_id)
+                runtime_schema_guard(cursor, require_admin=require_admin)
+    except psycopg2.Error:
+        raise RuntimeError('External PostgreSQL runtime admission failed') from None
 
 
 def external_provider_activity_guard(cursor, target: str) -> None:
