@@ -343,3 +343,10 @@ def test_native_reopen_refuses_retired_credential_input(tmp_path, monkeypatch) -
         main()
     assert s['APP_ENV'].read_bytes() == previous
     assert s['RUNTIME_OVERRIDES'].read_text() == 'services: {}\n'
+
+
+def test_retired_docker_secret_volume_migration_is_not_shipped() -> None:
+    assert not (ROOT / '.devcontainer' / 'recover-legacy-postgres-secrets.py').exists()
+    initializer = (ROOT / '.devcontainer' / 'devcontainer.json').read_text()
+    assert 'recover-legacy-postgres-secrets' not in initializer
+    assert 'KAORI_DEV_LEGACY_RECOVERY' not in initializer
