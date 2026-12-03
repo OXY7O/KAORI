@@ -219,10 +219,9 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
     try:
         identity = verify_registered_internal(cluster_id)
         row = _registered(cluster_id)
-        if row is None or row.integration_instance_id != identity:
+        if row is None or row.integration_instance_id != identity or row.auth_mount != REGISTRATION_AUTH_MOUNT:
             raise ValueError('Registration identity changed during verification.')
-        method = 'native_proxy'
     except Exception:
         raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')
-    click.echo(f'REGISTRATION_AUTH_METHOD={method}')
+    click.echo('REGISTRATION_AUTH_METHOD=native_proxy')
