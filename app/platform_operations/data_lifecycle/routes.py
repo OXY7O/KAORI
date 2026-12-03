@@ -16,7 +16,9 @@ from app.access.rbac.decorators import permission_required
 from app.artifact_storage.ca_upload import submitted_storage_ca
 from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.local_profile import validate_managed_local_directory
-from app.artifact_storage.runtime_lock import storage_configuration_available, runtime_status_selection
+from app.artifact_storage.runtime_lock import (
+    StorageJobDispatchDeferred, runtime_status_selection, storage_configuration_available,
+)
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -29,8 +31,9 @@ from app.platform_operations.data_lifecycle.storage_candidate import (
     save_candidate,
 )
 from app.platform_operations.data_lifecycle.retention.tasks import apply_archive_storage_task, verify_archive_storage_candidate_task
-from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
-from app.platform_operations.notifications.feedback import queue_operational_feedback
+from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
+from app.platform_operations.jobs.dispatcher import JobDispatchOptions, JobWorkerUnavailable, enqueue_canonical_job
+from app.platform_operations.jobs.service import JobQuotaExceeded
 from app.platform_operations.notifications.service import stage_operational_activity, record_operational_activity
 
 from app.platform_operations.data_lifecycle.presentation import build_workspace_context
@@ -110,6 +113,16 @@ def index() -> ResponseReturnValue:
                     JobExecution.job_type == 'data_lifecycle', JobExecution.operation == 'apply_archive_storage',
                     JobExecution.status.in_(('queued', 'running', 'retrying', 'cancel_requested')),
                 ).first() is not None
+                if request.args.get('configuration_job'):
+                    job = _get_archive_configuration_job(request.args.get('configuration_job', type=int))
+                    if job is None:
+                        return redirect(url_for('platform_operations.data_lifecycle.index', tab='storage'), code=303)
+                    if job.status in ACTIVE_JOB_STATUSES:
+                        context['configuration_job'] = job
+                    else:
+                        context['configuration_result'] = _archive_configuration_result(job)
+                if request.args.get('configuration_failed') == '1':
+                    context['configuration_failure_message'] = session.pop('archive_storage_configuration_failure', None)
         return make_response(
             render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
             200,
@@ -196,7 +209,7 @@ def _storage_candidate_actor(*, simple_storage_configuration: bool = False) -> U
     """Use the admitted local session for normal storage configuration."""
     validate_csrf(request.form.get('csrf_token'))
     presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
-    actor = db.session.get(User, int(current_user.id), with_for_update=True, populate_existing=True)
+    actor = db.session.get(User, int(current_user.id), with_for_update={'of': User}, populate_existing=True)
     if (
         (not login_fresh() and not storage_configuration_available())
         or actor is None or not actor.is_active or actor.is_external
@@ -252,50 +265,127 @@ def _enqueue_archive_configuration(*, actor_id: int, auth_generation: int, epoch
     )
 
 
+def _get_archive_configuration_job(job_id: int | None) -> JobExecution | None:
+    job = db.session.get(JobExecution, job_id) if job_id is not None else None
+    if (job is None or job.requested_by_user_id != int(current_user.id)
+            or job.job_type != 'data_lifecycle' or job.operation != 'apply_archive_storage'
+            or job.scope_type != 'archive_storage_candidate' or job.scope_key != 'apply'
+            or (job.payload_json or {}).get('configuration_only') is not True):
+        return None
+    return job
+
+
+def _archive_configuration_result(job: JobExecution) -> dict[str, str]:
+    if job.status == 'succeeded' and (job.result_summary_json or {}).get('outcome') == 'committed':
+        return {'state': 'success', 'title': 'Archive Storage Saved',
+                'message': 'The storage configuration was saved and verified.',
+                'icon': 'circle-check', 'tone': 'normal'}
+    return {'state': 'failed', 'title': 'Archive Storage Configuration Failed',
+            'message': 'Review the current storage configuration and job evidence before retrying.',
+            'icon': 'circle-x', 'tone': 'critical'}
+
+
+@bp.get('/storage/configuration-status')
+@permission_required('platform_operations.manage_data_lifecycle')
+def storage_configuration_status() -> ResponseReturnValue:
+    job = _get_archive_configuration_job(request.args.get('job_id', type=int)) if storage_configuration_available() else None
+    if job is None:
+        response = make_response('', 200)
+        response.headers['HX-Redirect'] = url_for('platform_operations.data_lifecycle.index', tab='storage')
+    elif job.status not in ACTIVE_JOB_STATUSES:
+        backend = 's3' if (job.payload_json or {}).get('backend') == 's3' else 'local'
+        response = make_response('', 200)
+        response.headers['HX-Redirect'] = url_for(
+            'platform_operations.data_lifecycle.index', tab='storage', configure_backend=backend,
+            open_configuration='1', configuration_job=job.id,
+        )
+    else:
+        response = make_response(render_template(
+            'reports/storage/_configuration_status.html', configuration_job=job,
+            configuration_status_url=url_for('platform_operations.data_lifecycle.storage_configuration_status', job_id=job.id),
+        ))
+    response.headers['Cache-Control'] = 'no-store, max-age=0'
+    return response
+
+
+def _archive_submit_failure(stage: str, error: Exception) -> str:
+    current_app.logger.warning('ARCHIVE_STORAGE_SUBMIT=FAIL stage=%s error=%s', stage, type(error).__name__)
+    if isinstance(error, JobWorkerUnavailable):
+        return 'Archive storage worker is unavailable or has not loaded the configuration task. Restart the maintenance worker and retry.'
+    if isinstance(error, JobQuotaExceeded):
+        return 'The active job limit has been reached. Retry when an active job finishes.'
+    if isinstance(error, StorageJobDispatchDeferred):
+        return 'Storage is busy. Retry after the current storage operation finishes.'
+    return {
+        'authorization': 'Your session cannot authorize this storage change.',
+        'input': 'The submitted storage settings are invalid. Check the fields and retry.',
+        'selection': 'The storage configuration changed. Refresh and retry.',
+        'local_destination': 'Choose a writable Archive folder inside KAORI artifact-storage.',
+        'audit': 'The configuration request could not be recorded in PostgreSQL.',
+        'dispatch': 'The configuration job could not be queued. Check the maintenance worker and job dispatcher.',
+    }.get(stage, 'The configuration request could not be completed.')
+
+
 @bp.post('/storage/local')
 @permission_required('platform_operations.manage_data_lifecycle')
 @limiter.limit('5 per minute', methods=['POST'])
 def apply_local_storage() -> ResponseReturnValue:
+    job_id = None
+    stage = 'authorization'
+    session.pop('archive_storage_configuration_failure', None)
     try:
         if not storage_configuration_available():
             raise ValueError('PostgreSQL storage configuration is required.')
+        actor = _storage_candidate_actor(simple_storage_configuration=True)
+        stage = 'input'
         fields = {'csrf_token', 'epoch', 'local_path'}
         if set(request.form) != fields or request.files or any(
             len(request.form.getlist(key)) != 1 for key in fields
         ):
             raise ValueError('Invalid storage configuration.')
-        actor = _storage_candidate_actor(simple_storage_configuration=True)
+        stage = 'selection'
         epoch = _archive_configuration_epoch()
+        stage = 'local_destination'
         local_path = str(validate_managed_local_directory(request.form['local_path'].strip(), domain='archive'))
         actor_id, generation = actor.id, actor.auth_session_version
+        stage = 'audit'
         db.session.commit()
-        _enqueue_archive_configuration(actor_id=actor_id, auth_generation=generation,
-                                 epoch=epoch, backend='local', revision=None, local_path=local_path)
+        stage = 'dispatch'
+        job, _created = _enqueue_archive_configuration(
+            actor_id=actor_id, auth_generation=generation, epoch=epoch,
+            backend='local', revision=None, local_path=local_path,
+        )
+        job_id = job.id
     except Exception as exc:
         db.session.rollback()
-        current_app.logger.warning('ARCHIVE_LOCAL_APPLY=FAIL error=%s', type(exc).__name__)
+        message = _archive_submit_failure(stage, exc)
+        session['archive_storage_configuration_failure'] = message
         record_operational_activity(
             user_id=int(current_user.id), event_type='archive_storage_transition', status='error',
-            title='Archive Storage Apply Rejected',
-            message='Use a dedicated directory inside KAORI artifact-storage and retry when storage jobs are idle.',
-            metadata={'feedback_delivery': 'toast'}, queue_feedback=True,
+            title='Archive Storage Configuration Not Queued', message=message,
+            metadata={'outcome': 'configuration_rejected', 'stage': stage, 'feedback_delivery': 'activity_center'},
+            queue_feedback=False,
         )
     else:
         record_operational_activity(
             user_id=actor_id, event_type='archive_storage_transition', status='info',
             title='Archive Local Apply Queued',
             message='The maintenance worker will verify and select the managed Local destination.',
-            metadata={'feedback_delivery': 'toast'}, queue_feedback=True,
+            metadata={'job_execution_id': job_id, 'feedback_delivery': 'activity_center'}, queue_feedback=False,
         )
-    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage',
-                                          configure_backend='local', open_configuration='1'), code=303),
-                         303, {'Cache-Control': 'no-store, max-age=0'})
+    return make_response(redirect(url_for(
+        'platform_operations.data_lifecycle.index', tab='storage', configure_backend='local', open_configuration='1',
+        configuration_job=job_id, configuration_failed='1' if job_id is None else None,
+    ), code=303), 303, {'Cache-Control': 'no-store, max-age=0'})
 
 
 @bp.post('/storage/database-candidate')
 @permission_required('platform_operations.manage_data_lifecycle')
 @limiter.limit('5 per minute', methods=['POST'])
 def save_storage_candidate() -> ResponseReturnValue:
+    job_id = None
+    failure = False
+    session.pop('archive_storage_configuration_failure', None)
     stage = 'authorization'
     try:
         explicit_tls = storage_configuration_available()
@@ -346,11 +436,11 @@ def save_storage_candidate() -> ResponseReturnValue:
                 )
         actor_id, generation = actor.id, actor.auth_session_version
         stage = 'audit'
-        feedback = stage_operational_activity(
+        stage_operational_activity(
             user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
             title='Archive S3 Configuration Adopted' if adopting else 'Archive S3 candidate saved',
             message='Independent encrypted candidate saved; active Archive storage is unchanged.',
-            metadata={'revision': revision, 'outcome': 'legacy_adopted' if adopting else 'saved', 'feedback_delivery': 'toast'},
+            metadata={'revision': revision, 'outcome': 'legacy_adopted' if adopting else 'saved', 'feedback_delivery': 'activity_center'},
         )
         db.session.commit()
     except Exception as exc:
@@ -370,14 +460,16 @@ def save_storage_candidate() -> ResponseReturnValue:
             'Archive storage authority changed. Refresh and retry.': 'Archive storage authority changed. Refresh and retry.',
         }
         message = messages.get(str(exc)) if isinstance(exc, ValueError) else None
+        message = (message or _archive_submit_failure(stage, exc)) + ' No new revision was saved.'
+        failure = True
+        session['archive_storage_configuration_failure'] = message
         record_operational_activity(
             user_id=int(current_user.id), event_type='archive_storage_database_candidate', status='error',
             title='Archive Storage Configuration Rejected',
-            message=(message or 'Configuration or authorization was rejected.') + ' No new revision was saved.',
-            metadata={'outcome': 'save_rejected', 'stage': stage, 'feedback_delivery': 'toast'}, queue_feedback=True,
+            message=message,
+            metadata={'outcome': 'save_rejected', 'stage': stage, 'feedback_delivery': 'activity_center'}, queue_feedback=False,
         )
     else:
-        queue_operational_feedback(feedback)
         if combined:
             try:
                 if activate and epoch is not None:
@@ -387,15 +479,19 @@ def save_storage_candidate() -> ResponseReturnValue:
                     job, created = _enqueue_storage_candidate_verification(revision, actor_id)
             except Exception as exc:
                 db.session.rollback()
-                current_app.logger.warning('ARCHIVE_STORAGE_VERIFY_DISPATCH=FAIL error=%s', type(exc).__name__)
+                message = _archive_submit_failure('dispatch', exc) + ' Configuration is saved; active storage is unchanged.'
+                failure = True
+                session['archive_storage_configuration_failure'] = message
                 record_operational_activity(
                     user_id=actor_id, event_type='archive_storage_database_candidate', status='error',
                     title='Archive Candidate Saved; Verification Not Queued',
-                    message='Configuration is saved. Retry verification of this exact revision. Active storage is unchanged.',
-                    metadata={'revision': revision, 'outcome': 'dispatch_failed', 'feedback_delivery': 'toast'},
-                    queue_feedback=True,
+                    message=message,
+                    metadata={'revision': revision, 'outcome': 'dispatch_failed', 'feedback_delivery': 'activity_center'},
+                    queue_feedback=False,
                 )
             else:
+                if activate:
+                    job_id = job.id
                 record_operational_activity(
                     user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
                     title=('Archive Storage Apply Queued' if activate else 'Archive Storage Verification Queued')
@@ -403,10 +499,11 @@ def save_storage_candidate() -> ResponseReturnValue:
                     message=('The worker verifies and applies the saved configuration.' if activate
                              else 'The worker verifies the saved revision. Active storage is unchanged.'),
                     metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
-                              'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
-                    queue_feedback=True,
+                              'job_execution_id': job.id if job else None, 'feedback_delivery': 'activity_center'},
+                    queue_feedback=False,
                 )
-    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1'), code=303),
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1',
+                                          configuration_job=job_id, configuration_failed='1' if failure else None), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})
 
 
@@ -440,7 +537,7 @@ def verify_storage_candidate() -> ResponseReturnValue:
             user_id=int(current_user.id), event_type='archive_storage_database_candidate', status='error',
             title='Archive Storage Verification Rejected',
             message='Verification could not be requested. Review configuration and authorization before retrying.',
-            metadata={'outcome': 'verification_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+            metadata={'outcome': 'verification_rejected', 'feedback_delivery': 'activity_center'}, queue_feedback=False,
         )
     else:
         record_operational_activity(
@@ -448,8 +545,8 @@ def verify_storage_candidate() -> ResponseReturnValue:
             title='Archive Storage Verification Queued' if created else 'Archive Storage Verification Already Active',
             message='The worker owns verification of the saved revision. Active storage is unchanged.',
             metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
-                      'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
-            queue_feedback=True,
+                      'job_execution_id': job.id if job else None, 'feedback_delivery': 'activity_center'},
+            queue_feedback=False,
         )
     return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1'), code=303),
                          303, {'Cache-Control': 'no-store, max-age=0'})

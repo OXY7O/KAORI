@@ -101,7 +101,11 @@
                             </div>
                         {% else %}
                             <div id="{{ candidate_title_id }}-feedback" class="empty:hidden" aria-live="polite">{% if configuration_failed|default(false) %}{% include 'reports/storage/_configuration_rejection.html' %}{% endif %}</div>
-                            {% include 'reports/storage/_simple_configuration.html' %}
+                            {% if candidate_archive_flow|default(false) %}
+                                {% include 'platform_operations/data_lifecycle/partials/_storage_configuration.html' %}
+                            {% else %}
+                                {% include 'reports/storage/_simple_configuration.html' %}
+                            {% endif %}
                         {% endif %}
                     {% elif candidate_archive_flow|default(false) %}
                         {% include 'platform_operations/data_lifecycle/partials/_storage_configuration.html' %}
@@ -384,7 +388,7 @@
                             <button type="button" disabled class="{{ action_button.classes('primary') }}">
                                 <i data-lucide="loader-circle" class="h-4 w-4 animate-spin" aria-hidden="true"></i> Verifying…
                             </button>
-                        {% elif candidate_editable and ((selected_backend == 'local' and candidate_local_apply) or (selected_backend == 's3' and database_candidate is not none)) %}
+                        {% elif candidate_editable and ((selected_backend == 'local' and candidate_local_apply) or (selected_backend == 's3' and database_candidate is not none and (not candidate_archive_flow|default(false) or (candidate_local_apply and database_candidate.status not in ['Queued', 'Verifying'])))) %}
                             <button type="submit" form="{{ candidate_title_id }}-configuration-form" class="{{ action_button.classes('primary') }}">Verify &amp; Save</button>
                         {% elif selected_backend == 'local' and active_backend == 'local' and candidate_local_verify_url is defined %}
                             <button type="submit" form="{{ candidate_title_id }}-configuration-form" class="{{ action_button.classes('secondary') }}">Verify Storage</button>

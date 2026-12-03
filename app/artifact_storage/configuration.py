@@ -173,6 +173,6 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
         user_id=actor.id, event_type=f'{domain}_storage_transition', status='success',
         title='Storage Configuration Verified',
         message='Verified storage configuration selected. Existing artifact references were not changed.',
-        metadata=receipt,
+        metadata={**receipt, 'feedback_delivery': 'activity_center'},
     )
     return receipt

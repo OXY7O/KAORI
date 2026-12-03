@@ -1,5 +1,5 @@
 <div id="report-storage-configuration-status" data-report-storage-configuration-poll data-storage-configuration-feedback="processing"
-     hx-get="{{ url_for('reports.storage_configuration_status', job_id=configuration_job.id) }}"
+     hx-get="{{ configuration_status_url|default(url_for('reports.storage_configuration_status', job_id=configuration_job.id)) }}"
      hx-trigger="load delay:2s" hx-swap="outerHTML"
      class="flex items-start gap-3 rounded-xl border border-outline-subtle bg-surface-card p-3"
      role="status" aria-live="polite">
