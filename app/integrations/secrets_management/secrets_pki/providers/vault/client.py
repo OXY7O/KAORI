@@ -8,4 +8,7 @@ VaultProviderError = SecretProviderError
 class VaultClient(KV2HTTPClient):
     provider_label = 'Vault'
     allowed_origins_env = 'INTEGRATION_VAULT_ALLOWED_ORIGINS'
+    # Independent issuer enrollment still uses its explicitly pinned CA.
+    # Normal provider clients never read this legacy ENV authority.
     ca_bundle_env = 'INTEGRATION_VAULT_CA_BUNDLE'
+    instance_ca_owned = True

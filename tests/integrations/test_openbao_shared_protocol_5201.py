@@ -65,7 +65,7 @@ def test_provider_transport_cannot_borrow_other_allowlist(provider_env, client_t
 @pytest.mark.parametrize(
     ('client_type', 'endpoint', 'ca'),
     [
-        (VaultClient, 'https://vault.example.invalid:8200', '/trust/vault.pem'),
+        (VaultClient, 'https://vault.example.invalid:8200', True),
         (OpenBaoClient, 'https://openbao:8200', '/trust/openbao.pem'),
         (OpenBaoClient, 'https://bao.example.invalid:8200', '/trust/openbao.pem'),
     ],
@@ -173,3 +173,15 @@ def test_secret_store_status_requires_admitted_provider(provider_env, monkeypatc
     result = app.test_cli_runner().invoke(args=['secret-store-status'])
     assert result.exit_code != 0
     assert 'provider is missing or unsupported' in result.output
+
+
+def test_vault_invalid_committed_ca_denies_before_request(provider_env, monkeypatch):
+    def denied(*args, **kwargs):
+        pytest.fail('Invalid CA reached the HTTP transport.')
+
+    monkeypatch.setattr(requests.Session, 'request', denied)
+    with pytest.raises(SecretProviderError, match='public CA'):
+        VaultClient(
+            endpoint='https://vault.example.invalid:8200', role_id='fixture-role',
+            secret_id='fixture-secret', tls_ca_pem='invalid',
+        )

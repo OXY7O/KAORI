@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from flask import request
 from flask_wtf import FlaskForm
-from wtforms import BooleanField, IntegerField, PasswordField, SelectField, StringField, TextAreaField
+from flask_wtf.file import FileField
+from werkzeug.datastructures import FileStorage
+from wtforms import BooleanField, IntegerField, PasswordField, RadioField, SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Length, NumberRange, Optional, ValidationError
 
 from app.integrations.secrets_management.secrets_pki.providers.vault.application.types import VaultConnectionInput
@@ -16,6 +18,9 @@ from app.integrations.secrets_management.secrets_pki.providers.vault.transport i
 )
 from app.kubernetes.cluster.constants import ENVIRONMENTS
 from app.models.vault import VaultInstance
+from app.security.public_ca import validate_public_ca
+
+_CA_LIMIT = 128 * 1024
 
 
 class VaultConnectionForm(FlaskForm):
@@ -67,10 +72,16 @@ class VaultConnectionForm(FlaskForm):
     pki_mounts = StringField('Approved PKI Mounts', validators=[Optional(), Length(max=650)])
     pki_stored_certs_enabled = BooleanField('Enable Stored PKI Certificate Collection', default=False)
     connection_test_proof = StringField('Connection Test Proof', validators=[Optional()])
+    ca_trust_mode = RadioField(
+        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system',
+    )
+    ca_file = FileField('Custom CA Certificate File')
+    ca_pem = TextAreaField('Public CA material')
 
     def __init__(self, *args, existing: VaultInstance | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.existing = existing
+        self._qualified_ca_pem: str | None = None
         # Compatibility for Vault forms opened before the selector was added:
         # retain their custom AppRole mount rather than silently using default.
         if self.is_submitted() and not self.auth_mount_mode.raw_data:
@@ -82,6 +93,8 @@ class VaultConnectionForm(FlaskForm):
                 'custom' if existing is not None and existing.auth_mount != 'approle' else 'approle'
             )
             self.secret_id.data = ''
+            self.ca_trust_mode.data = 'custom' if existing is not None and existing.tls_ca_pem else 'system'
+            self.ca_pem.data = existing.tls_ca_pem if existing is not None else None
             self.kv2_mounts.data = ', '.join(existing.kv2_mounts or ()) if existing is not None else ''
             self.pki_mounts.data = ', '.join(existing.pki_mounts or ()) if existing is not None else ''
             self.pki_stored_certs_enabled.data = (
@@ -129,10 +142,52 @@ class VaultConnectionForm(FlaskForm):
             if action == 'test' or not self.connection_test_proof.data:
                 raise ValidationError('AppRole SecretID is required for Test Connection.')
 
+    def validate_ca_trust_mode(self, field: RadioField) -> None:
+        material = self.ca_pem.data
+        self.ca_pem.data = None
+        self._qualified_ca_pem = None
+        upload = self.ca_file.data
+        current = self.existing
+        endpoint = str(self.endpoint.data or '')
+        try:
+            if len(request.files.getlist('ca_file')) > 1 or field.data not in {'system', 'custom'}:
+                raise ValueError('Invalid CA selection.')
+            if upload:
+                if not isinstance(upload, FileStorage) or not upload.filename or field.data != 'custom':
+                    raise ValueError('Invalid CA submission.')
+                raw = upload.stream.read(_CA_LIMIT + 1)
+                if len(raw) > _CA_LIMIT:
+                    raise ValueError('CA exceeds form limit.')
+                material = raw.decode('ascii')
+            if field.data == 'custom':
+                if not material and current is not None and current.endpoint == endpoint:
+                    material = current.tls_ca_pem
+                if not material or len(material) > _CA_LIMIT:
+                    raise ValueError('Upload the public CA certificate.')
+                validate_public_ca(material.encode('ascii'))
+                self._qualified_ca_pem = material
+                self.ca_pem.data = material
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ValidationError(
+                'Choose System CA or upload valid public PEM CA certificates (up to 128 KiB).'
+            ) from exc
+        action = str(request.form.get('action') or 'test').strip().lower()
+        if (
+            current is not None
+            and (current.endpoint != endpoint or current.tls_ca_pem != self._qualified_ca_pem)
+            and not self.secret_id.data
+            and (action != 'save' or not self.connection_test_proof.data)
+        ):
+            raise ValidationError('Re-enter the SecretID before testing changed endpoint or trust settings.')
+
     def to_input(self) -> VaultConnectionInput:
-        secret_id = str(self.secret_id.data or '') or (
-            str(self.existing.secret_id) if self.existing is not None else ''
-        )
+        action = str(request.form.get('action') or 'test').strip().lower()
+        # Save consumes the credential bound to the exact signed test proof.
+        # A blank Save after testing a rotated credential must not substitute
+        # the previous persisted credential.
+        secret_id = str(self.secret_id.data or '')
+        if not secret_id and self.existing is not None and action != 'save':
+            secret_id = str(self.existing.secret_id)
         return VaultConnectionInput(
             name=str(self.name.data or '').strip(),
             environment=str(self.environment.data or '').strip(),
@@ -149,4 +204,5 @@ class VaultConnectionForm(FlaskForm):
             kv2_mounts=parse_approved_kv2_mounts(str(self.kv2_mounts.data or '')),
             pki_mounts=parse_approved_pki_mounts(str(self.pki_mounts.data or '')),
             pki_stored_certs_enabled=bool(self.pki_stored_certs_enabled.data),
+            tls_ca_pem=self._qualified_ca_pem,
         )
