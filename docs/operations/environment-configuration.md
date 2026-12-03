@@ -2,6 +2,23 @@
 
 KAORI separates application behavior, deployment configuration, secret authority and bootstrap/recovery roots. Copy only the template for the intended adapter. Never commit filled ENV files, native tokens, SecretIDs, unseal shares, envelopes or database backups. Review comments before changing defaults. Keep credentials in operator-approved custody; owner-only files and TLS trust are mandatory. A local bind-mounted checkout is not a production isolation boundary.
 
+## Fresh-only installation baseline (2026-12-03)
+
+The maintainer has selected a new installation for Development and Production,
+including replacement of the current production installation. Do not carry old
+ENV, provider IDs, persisted profiles or prior credential material into the new
+target. Migration of old state, legacy adoption, compatibility and recovery of
+superseded installations are not acceptance prerequisites for this baseline.
+Correct deviations in the canonical implementation and tests instead of creating
+recovery workarounds. Ordinary schema initialization, independent bootstrap
+custody, security controls, future backup/restore capability and release admission
+remain mandatory. Actual destructive replacement of an existing deployment is a
+separately scoped operational action; this source decision does not execute it.
+
+The table below also records historical and currently implemented adapters;
+these are not alternative target standards. Native-first fresh startup and the
+server adapter still require executable qualification before production use.
+
 ## Select the installation contract
 
 | Mode | Template / authority | Status |
@@ -55,19 +72,19 @@ still generates the four private first-run values; native delivery is separate.
 | --- | --- |
 | Primary first-run generated material | `ADMIN_PASSWORD`, `DATABASE_URL`, `SECRET_KEY`, `INTEGRATION_CREDENTIAL_KEY` |
 | Legacy startup compatibility (server secret authority) | `INTEGRATION_CREDENTIAL_PREVIOUS_KEYS`, `RESOLVER_TOKEN_SIGNING_KEY` |
-| Legacy static credentials (server secrets example; commented only) | `REPORT_S3_ACCESS_KEY_ID`, `REPORT_S3_SECRET_ACCESS_KEY`, `ARCHIVE_S3_ACCESS_KEY_ID`, `ARCHIVE_S3_SECRET_ACCESS_KEY`, `KAORI_LDAP_BIND_PASSWORD`, `KAORI_GOOGLE_CLIENT_SECRET`, `KAORI_GITHUB_CLIENT_SECRET` |
+| Retired static ENV inputs (names-only residual consumer inventory; absent from normal templates) | `REPORT_S3_ACCESS_KEY_ID`, `REPORT_S3_SECRET_ACCESS_KEY`, `ARCHIVE_S3_ACCESS_KEY_ID`, `ARCHIVE_S3_SECRET_ACCESS_KEY`, `KAORI_LDAP_BIND_PASSWORD`, `KAORI_GOOGLE_CLIENT_SECRET`, `KAORI_GITHUB_CLIENT_SECRET` |
 | Legacy S3 destination/source (existing admitted deployment only) | `REPORT_S3_BUCKET`, `REPORT_S3_REGION`, `REPORT_S3_ENDPOINT_URL`, `REPORT_S3_PREFIX`, `REPORT_S3_FORCE_PATH_STYLE`, `REPORT_S3_CA_BUNDLE`, `REPORT_S3_CREDENTIAL_SOURCE`, `REPORT_S3_DATABASE_REVISION`, `ARCHIVE_S3_BUCKET`, `ARCHIVE_S3_REGION`, `ARCHIVE_S3_ENDPOINT_URL`, `ARCHIVE_S3_PREFIX`, `ARCHIVE_S3_FORCE_PATH_STYLE`, `ARCHIVE_S3_CA_BUNDLE`, `ARCHIVE_S3_CREDENTIAL_SOURCE`, `ARCHIVE_S3_DATABASE_REVISION` |
 | Protected startup selectors (native-startup.env.example) | `KAORI_CONFIG_ENV_MODE`, `FLASK_SKIP_DOTENV`, `SECRET_KEY_SOURCE`, `FLASK_OPENBAO_VERSION`, `FLASK_SIGNING_KEY_FILE`, `INTEGRATION_CREDENTIAL_KEY_SOURCE`, `INTEGRATION_OPENBAO_VERSION`, `INTEGRATION_KEYRING_FILE`, `RESOLVER_TOKEN_SIGNING_KEY_SOURCE`, `RESOLVER_OPENBAO_VERSION`, `RESOLVER_SIGNING_KEY_FILE`, `DATABASE_URL_SOURCE`, `DATABASE_OPENBAO_VERSION`, `DATABASE_MATERIAL_FILE`, `REDIS_CONNECTION_SOURCE`, `REDIS_OPENBAO_VERSION`, `REDIS_MATERIAL_FILE` |
 | Native storage candidate/delivery (existing scoped overlays and candidate profiles) | `REPORT_OPENBAO_PROVIDER_ID`, `REPORT_OPENBAO_ROLE_ID`, `REPORT_OPENBAO_VERSION`, `REPORT_OPENBAO_SECRET_ID_FILE`, `KAORI_REPORT_NATIVE_ACTIVE`, `KAORI_REPORT_NATIVE_CLUSTER_ID`, `KAORI_REPORT_NATIVE_S3_CA`, `KAORI_REPORT_NATIVE_CONSUMER`, `KAORI_REPORT_NATIVE_CANDIDATE`, `ARCHIVE_OPENBAO_PROVIDER_ID`, `ARCHIVE_OPENBAO_ROLE_ID`, `ARCHIVE_OPENBAO_VERSION`, `ARCHIVE_OPENBAO_SECRET_ID_FILE`, `KAORI_ARCHIVE_NATIVE_ACTIVE`, `KAORI_ARCHIVE_NATIVE_CLUSTER_ID`, `KAORI_ARCHIVE_NATIVE_S3_CA`, `KAORI_ARCHIVE_NATIVE_CONSUMER`, `KAORI_ARCHIVE_NATIVE_CANDIDATE` |
 | Isolated development, operator or SDK controls (not shared fresh ENV) | `KAORI_DEV_SESSION_NAMESPACE`, `KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW`, `KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW`, `KAORI_LOCAL_REMOTE_REVIEW_WORKER`, `KAORI_LOCAL_REMOTE_REVIEW_SOURCE`, `KAORI_LOCAL_INVENTORY_PROVIDER_ID`, `KAORI_LOCAL_INVENTORY_KV_MOUNT`, `KAORI_REGISTRATION_WORKLOAD_CANDIDATE`, `KAORI_LDAP_NATIVE_CANDIDATE`, `KAORI_LDAP_NATIVE_PROVIDER_ID`, `KAORI_LDAP_NATIVE_CLUSTER_ID`, `KAORI_LDAP_NATIVE_OPERATOR`, `AWS_CA_BUNDLE` |
 
-The normal server secrets template retains runtime startup credentials under the
-existing ENV adapter; optional static compatibility fields are commented only.
-Both normal examples explicitly select Local/Local; existing stored profiles,
-legacy consumers and candidate scripts are not retired by this template change.
-Production native delivery and server UI storage activation remain unadmitted.
-Retain generic platform mounts, caches, transport limits and operational policy
-until their owning domain completes migration under #5822. Use the existing
+The normal server secrets template retains only the currently implemented startup
+ENV delivery pending native-first server qualification; it contains no legacy
+static credential assignments, even commented. Both examples explicitly select
+Local/Local. Residual runtime readers are tracked for removal under #5822 and
+related implementation work; old-state recovery is not a prerequisite. Production
+native delivery and server UI storage activation remain unadmitted. Retain generic
+platform mounts, caches, transport limits and operational policy. Use the existing
 `python3 scripts/verify_environment_contract.py` gate before fresh bootstrap.
 
 ## Bounded local configuration inspection and baseline candidate (#5643)

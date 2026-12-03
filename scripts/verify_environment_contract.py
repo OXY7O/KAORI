@@ -119,8 +119,9 @@ ISOLATED_PROFILE_KEYS = {
 }
 MODE_SPECIFIC_KEYS = (
     LEGACY_STORAGE_TARGET_KEYS | NATIVE_STARTUP_KEYS | NATIVE_STORAGE_KEYS | ISOLATED_PROFILE_KEYS
+    | LEGACY_STATIC_CREDENTIAL_KEYS
 )
-DEV_PRIVATE_KEYS = DEV_GENERATED_KEYS | LEGACY_STARTUP_KEYS | LEGACY_STATIC_CREDENTIAL_KEYS
+DEV_PRIVATE_KEYS = DEV_GENERATED_KEYS | LEGACY_STARTUP_KEYS
 COMPOSE_COMPAT_KEYS = {'KAORI_ENV_FILE', 'KAORI_BIND_ADDRESS', 'KAORI_PORT', 'KAORI_RELEASE_ENV_FILE'}
 # The root Compose default has POSTGRES_PASSWORD for non-DevContainer uses.
 # In the DevContainer this value comes exclusively from the host-only
@@ -344,8 +345,6 @@ def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: 
         raise AssertionError('Mode-specific inputs in normal server templates: ' + ', '.join(leaked_production))
     if not DEV_PRIVATE_KEYS.issubset(persistent_sets[SECRETS_TEMPLATE]):
         raise AssertionError('Legacy server or installer credential authority is undocumented')
-    if LEGACY_STATIC_CREDENTIAL_KEYS & set(active_env_keys(SECRETS_TEMPLATE)):
-        raise AssertionError('Fresh server template must not activate legacy static credential inputs')
     for relative in ('.env.example', APP_TEMPLATE):
         source = read(relative)
         for domain in ('REPORT', 'ARCHIVE'):
@@ -434,7 +433,7 @@ def verify() -> None:
     app_keys = persistent_sets[APP_TEMPLATE]
     secret_keys = persistent_sets[SECRETS_TEMPLATE]
     deploy_keys = persistent_sets[DEPLOY_TEMPLATE]
-    missing_sensitive = sorted(SENSITIVE_KEYS - secret_keys)
+    missing_sensitive = sorted(SENSITIVE_KEYS - LEGACY_STATIC_CREDENTIAL_KEYS - secret_keys)
     if missing_sensitive:
         raise AssertionError('secrets.env.example is missing sensitive keys: ' + ', '.join(missing_sensitive))
     leaked_sensitive = sorted(SENSITIVE_KEYS & (app_keys | deploy_keys))

@@ -161,7 +161,7 @@ def test_server_provider_ca_trust_is_scoped_read_only_and_host_managed() -> None
     assert 'INTEGRATION_VAULT_CA_BUNDLE=' in app_env
     assert 'KAORI_LDAP_CA_BUNDLE=' in app_env
     assert 'KAORI_LDAP_BIND_PASSWORD=' not in app_env
-    assert 'KAORI_LDAP_BIND_PASSWORD=' in secrets_env
+    assert 'KAORI_LDAP_BIND_PASSWORD=' not in secrets_env
 
     # The operational runbook must not treat a successful self-signed
     # endpoint handshake as CA:TRUE or use local DevContainer paths on hosts.

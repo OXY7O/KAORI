@@ -249,6 +249,9 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
     assert 'ARCHIVE_S3_BUCKET' in owned
     assert 'REPORT_STORAGE_BACKEND' not in owned
     assert 'KAORI_UNKNOWN_UNDOCUMENTED_KEY' not in owned
+    for key in contract['LEGACY_STATIC_CREDENTIAL_KEYS']:
+        assert key in owned
+        assert all(key not in keys for keys in persistent.values())
     with pytest.raises(AssertionError, match='Private or mode-specific'):
         contract['verify_mode_specific_ownership'](development | {'SECRET_KEY'}, persistent)
     with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
