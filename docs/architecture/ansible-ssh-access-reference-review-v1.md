@@ -34,7 +34,7 @@ In addition to isolated orchestration tests, the persisted fixture exercises the
 
 The architecture direction was accepted by donibawono in [#5183](https://github.com/OXY7O/KAORI/issues/5183#issuecomment-7126946218). This increment records the concrete contract for Access review; it does not register or grant a permission. The source-controlled Access catalog currently defines `secrets_pki.view` and `secrets_pki.sync`, neither of which grants material use. `jobs.execute` is not a credential-use grant.
 
-- **Proposed permission key (pending Access review):** `secrets_pki.use_automation_credential`. Purpose: allow only a qualified internal read-only automation workflow to consume one provider-owned, typed SSH credential version, never reveal/export it to a human. No default role or implicit super-admin/ownership/team grant. The canonical Access registry and delegation/seed contract remain authoritative.
+- **Proposed permission key (pending Access review):** `secrets_pki.use_automation_credential`. Purpose: allow only a qualified internal read-only automation workflow to consume one provider-owned, typed SSH credential version, never reveal/export it to a human. The initial proposal excluded default roles; the later Admin baseline decision below supersedes that role-composition restriction. No implicit super-admin/ownership/team scoped grant. The canonical Access registry and delegation/seed contract remain authoritative.
 - **Proposed exact scope extension:** retain the canonical ScopeAccessPolicy principal/permission and revision lifecycle. The existing `instance` and `vault_mount` scopes remain metadata-only; neither is inherited into material use. A new exact automation credential-use selector must bind the initiating user, Ansible connection, canonical host asset and inventory assignment (including role and host revision), Vault connection/namespace/mount, Secret identity/representation/current version, approved operation/profile and immutable source revision. Review the storage and constraint extension under #724 before introducing it; no resource IDs in permission keys, wildcard selectors, parallel grant store or caller-provided approval flag.
 - **Grant versus operation:** an independently approved, currently effective policy revision is necessary but not sufficient. Require separately approved target/operation intent, typed provider credential/version authority, independent host-key trust (#5185), signed EE and worker identity (#5186). Re-evaluate active initiating actor, latest policy revision, current host/binding/provider version and operation immediately before provider use and dispatch. Retry/replay may not reuse an old allowed decision as a permit. Mandatory sanitized audit and rollback/deny on unavailable evidence apply.
 - **Secret boundary:** provider-owned typed credential and narrowly scoped access must be qualified separately; generic KV metadata does not establish SSH type or permission to read material. Never persist private material in the binding, broker, JobExecution, logs or UI. No provider retrieval or worker admission is implemented here.
@@ -44,7 +44,7 @@ The existing scoped-grant regression suite now explicitly tests that an active a
 
 ### Canonical permission registration increment (#5184)
 
-Following independent review of #5187 and its staging merge, the canonical Access catalog registers `secrets_pki.use_automation_credential` with explicit dependencies on `secrets_pki.view`, `inventory.view` and `jobs.execute`. No protected default role receives it, and no other permission implies it. Catalog registration is not an active grant; normal explicit seed/convergence and Access delegation boundaries remain unchanged. The existing metadata-only evaluator rejects this key even for an actor with an explicit role mapping and an independently approved metadata grant. The exact resource scope extension, typed provider authority, operation approval, independent trust and worker admission remain separately gated. No material retrieval or remote execution path is introduced.
+Following independent review of #5187 and its staging merge, the canonical Access catalog registers `secrets_pki.use_automation_credential` with explicit dependencies on `secrets_pki.view`, `inventory.view` and `jobs.execute`. The initial registration excluded all protected default roles; the maintainer's 2026-12-03 decision below supersedes that role-composition restriction. No other permission implies it. Catalog registration and baseline assignment are not active scoped grants; normal explicit seed/convergence and Access delegation boundaries remain unchanged. The existing metadata-only evaluator rejects this key even for an actor with an explicit role mapping and an independently approved metadata grant. The exact resource scope extension, typed provider authority, operation approval, independent trust and worker admission remain separately gated. No material retrieval or remote execution path is introduced.
 
 ### Proposed provider-owned exact-version typed proof (#5184)
 
@@ -463,3 +463,14 @@ grant activation, signature generation, provider calls, job creation or
 evidence writes are introduced. See
 `docs/operations/kubernetes-lifecycle-devcontainer-review.md` for the
 exploratory review sequence and the outstanding native admission boundary.
+
+## Admin baseline convergence (2026-12-03, #5184)
+
+The maintainer directs normal built-in RBAC convergence rather than mandatory custom
+roles for the automation administrator. The code-owned `admin` role explicitly includes
+`secrets_pki.use_automation_credential`; no other default role receives this capability.
+Use the existing idempotent `flask --app run:app seed-rbac` command for existing installations.
+This changes only the coarse capability prerequisite, not the separately approved exact
+host/credential scope, typed version, maker/checker, worker admission or runtime execution
+requirements. Issuer request/approve/revoke permissions remain excluded from default roles.
+The explicit active-role check is unchanged; no super-admin shortcut is introduced.
