@@ -8,6 +8,12 @@ KAORI_ACTIVE_RELEASE_ENV_FILE="${KAORI_ACTIVE_RELEASE_ENV_FILE:-/var/lib/kaori/d
 kaori_validate_target_config() {
   local expected_secret_mode="${1:-env}"
   local selected_secret_mode="${KAORI_SERVER_SECRET_MODE:-env}"
+  # External host preparation is admitted for operator evidence only until
+  # the external lifecycle and recovery paths are integrated under #5966.
+  if [[ "${KAORI_POSTGRES_DEPLOYMENT_PROFILE:-bundled}" != bundled ]]; then
+    printf 'External PostgreSQL lifecycle is not yet admitted; preserve prepared target\n' >&2
+    return 1
+  fi
   if [[ "$expected_secret_mode" != env && "$expected_secret_mode" != native-candidate ]] ||
      [[ "$selected_secret_mode" != "$expected_secret_mode" ]]; then
     printf 'Server secret mode mismatch; native candidate requires its explicit preflight and independent lifecycle admission\n' >&2

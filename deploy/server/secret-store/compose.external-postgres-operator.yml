@@ -1,0 +1,97 @@
+# External PostgreSQL operator-only model (#5966).
+# Intentionally standalone: the bundled service model requires a local
+# PostgreSQL image/admin inputs at interpolation time. No provider, Redis,
+# application or PostgreSQL service/volume is created by this model.
+x-external-operator: &external-operator
+  profiles: [external-operator-bootstrap]
+  image: ${KAORI_IMAGE:?Supply exact governed candidate image}
+  environment:
+    APP_ENV: production
+    WAIT_FOR_DB: "false"
+    KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+    INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+    INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+  networks: [kaori_production]
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+
+x-external-runtime: &external-runtime
+  type: bind
+  source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-runtime.input
+  target: /run/kaori/external-postgres-runtime.input
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-external-migrator: &external-migrator
+  <<: *external-runtime
+  source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-migrate.input
+  target: /run/kaori/external-postgres-migrate.input
+
+x-external-storage: &external-storage
+  <<: *external-runtime
+  source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-storage.input
+  target: /run/kaori/external-postgres-storage.input
+
+x-external-system-id: &external-system-id
+  <<: *external-runtime
+  source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-system-id.input
+  target: /run/kaori/external-postgres-system-id.input
+
+x-external-trust: &external-trust
+  <<: *external-runtime
+  source: ${KAORI_TRUST_DIR:?Supply target-owned public trust}
+  target: /openbao/config/tls
+
+x-redis-input: &redis-input
+  <<: *external-runtime
+  source: ${KAORI_REDIS_ENV_FILE:?Supply independent Redis authentication}
+  target: /run/kaori/redis-auth.input
+
+services:
+  native-external-preinit:
+    <<: *external-operator
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    command: ["external-preinit-authority"]
+    volumes:
+      - *external-runtime
+      - *external-migrator
+      - *external-storage
+      - *external-system-id
+      - *external-trust
+      - *redis-input
+
+  native-external-startup-provision:
+    <<: *external-operator
+    entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]
+    # Fails closed unless the locked adapter supplies exact cluster/source
+    # and the existing transient-root stdin convention.
+    command: ["--server-external-provision"]
+    volumes:
+      - *external-runtime
+      - *external-migrator
+      - *external-storage
+      - *external-system-id
+      - *external-trust
+      - *redis-input
+      - <<: *external-runtime
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
+        target: /run/kaori/external-postgres-authority
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
+        target: /run/kaori/operator-ca.crt
+      - <<: *external-runtime
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/checkpoint/client.crt
+        target: /run/kaori/checkpoint-public/client.crt
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/native-startup
+        read_only: false
+
+networks:
+  kaori_production:
+    external: true
+    name: ${KAORI_NETWORK_NAME:?Supply already prepared target network}

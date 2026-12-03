@@ -238,3 +238,62 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     if scenario == 'already-delivered':
         with pytest.raises(RuntimeError):
             prepare.bind_external_deployment_authority(**kwargs, phase='post-init')
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'shared-password', 'unknown-file', 'ca-private-key', 'invalid-system'])
+def test_external_host_preparation_imports_only_independent_custody(tmp_path, monkeypatch, scenario):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    custody = tmp_path / 'custody'
+    custody.mkdir(mode=0o700)
+    urls = [
+        _STORAGE_URL.replace('bao_login:synthetic-storage', 'app_login:synthetic-runtime').replace('/baodb?', '/appdb?'),
+        _STORAGE_URL.replace('bao_login:synthetic-storage', 'ddl_login:synthetic-migration').replace('/baodb?', '/appdb?'),
+        _STORAGE_URL,
+    ]
+    if scenario == 'shared-password':
+        urls[1] = urls[1].replace('synthetic-migration', 'synthetic-runtime')
+    for name, value in zip(prepare.EXTERNAL_DB_FILES, urls, strict=True):
+        (custody / name).write_text(value + '\n')
+        (custody / name).chmod(0o600)
+    (custody / prepare.EXTERNAL_SYSTEM_FILE).write_text('0\n' if scenario == 'invalid-system' else '7450000000000000001\n')
+    ca = b'-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----\n'
+    if scenario == 'ca-private-key':
+        ca += b'-----BEGIN PRIVATE KEY-----\n'
+    (custody / prepare.EXTERNAL_CA_FILE).write_bytes(ca)
+    if scenario == 'unknown-file':
+        (custody / 'postgres-admin.env').write_text('unexpected')
+    monkeypatch.setattr(prepare, 'canonical', lambda path: None)
+    monkeypatch.setattr(prepare, 'source_file', lambda path, **kwargs: path.read_bytes())
+    real_lstat = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if path == custody:
+            return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+        return info
+    monkeypatch.setattr(Path, 'lstat', lstat)
+    verify_ca = Mock()
+    monkeypatch.setattr(prepare, 'run', verify_ca)
+    if scenario == 'valid':
+        inputs, approved_ca = prepare.external_preparation_inputs(custody, _TARGET)
+        assert approved_ca == ca
+        assert set(inputs) == {*prepare.EXTERNAL_DB_FILES, prepare.EXTERNAL_SYSTEM_FILE}
+        writes = Mock()
+        monkeypatch.setattr(prepare, 'write', writes)
+        cfg = tmp_path / 'target'
+        prepare.write_external_postgres_inputs(
+            cfg, _TARGET, inputs, approved_ca, app_owner=(1000, 1000), bao_owner=(100, 100),
+            redis_password='independent-redis',
+        )
+        paths = {str(call.args[0].relative_to(cfg)) for call in writes.call_args_list}
+        assert paths == {*prepare.EXTERNAL_DB_FILES, prepare.EXTERNAL_SYSTEM_FILE,
+                         'trust/postgres-ca.pem', 'secret-store/tls/postgres-ca.pem', 'secret-store.env'}
+        env = next(call.args[1] for call in writes.call_args_list if call.args[0].name == 'secret-store.env')
+        assert env == 'BAO_PG_CONNECTION_URL=' + _STORAGE_URL + '&application_name=' + _TARGET + '\n'
+        verify_ca.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError) as exc:
+            prepare.external_preparation_inputs(custody, _TARGET)
+        assert 'synthetic-runtime' not in str(exc.value)

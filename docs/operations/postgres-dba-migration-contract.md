@@ -164,6 +164,34 @@ receipt transfer through the actual Compose mount still require qualification.
 The host phase and internal provisioner entrypoint now share the receipt
 contract. The existing bundled lifecycle does not invoke them yet.
 
+## External host preparation and operator model
+
+The existing host preparation adapter accepts the mutually exclusive
+internal input `--external-postgres-input-dir` instead of a bundled
+`--postgres-image`. It imports only the three DBA-issued URI files,
+`external-postgres-system-id.input`, and approved `postgres-ca.pem`
+from independent root-owned 0700 custody before creating target files.
+The operator receives app-owned 0600 input files; OpenBao receives only its
+separate service environment and CA. No bundled admin credentials, local
+PostgreSQL TLS server material, image selector or PostgreSQL volume selector
+are generated for External. Recovery preparation is still bundled-only.
+The generated deployment profile explicitly fences current bundled lifecycle
+actions in release-state.sh. This is host preparation, not installation.
+
+The existing operator engine has a bounded Compose delivery model,
+`deploy/server/secret-store/compose.external-postgres-operator.yml`. It
+contains only the pre-init admission and native publication jobs, using the
+already-created target network. It introduces no PostgreSQL, Redis, OpenBao
+or application services, no named data volumes, no shared app ENV and no
+bundled placeholder variables. Both jobs mount independent inputs and trust
+read-only; publication alone receives the committed authority mount,
+checkpoint public identity and protected output. The default publication
+command refuses execution without exact cluster/source and transient-root
+stdin. No normal CLI or lifecycle auto-selects this file until external
+provider/Redis service selection and migration/runtime/recovery are wired.
+This separation avoids interpolation of mandatory bundled inputs when
+rendering the limited external operator job model.
+
 ## Migration authority source checkpoint
 
 The external preflight now binds the independent migration DSN to the same

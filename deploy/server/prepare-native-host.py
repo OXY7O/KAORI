@@ -443,6 +443,9 @@ def bind_external_deployment_authority(
     require(phase in ('pre-init', 'post-init') and type(application_uid) is int and application_uid > 0,
             'Unqualified external authority phase')
     cfg, state = _external_authority_state(target)
+    require(not any(os.path.lexists(cfg / name) for name in (
+        'postgres-admin.env', 'postgres-migrate.env', 'postgres-runtime.input', 'postgres-tls',
+    )), 'External PostgreSQL refuses bundled host inputs')
     lock = state / 'native-lifecycle.lock'
     fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, 'rb+') as handle:
@@ -478,6 +481,7 @@ def bind_external_deployment_authority(
         require(_storage_input_identity(storage_url) == database['identities'][2],
                 'Provider storage identity differs from pre-init database authority')
         approved_ca = source_file(cfg / 'trust/postgres-ca.pem')
+        require(len(approved_ca) <= 16384, 'External PostgreSQL CA exceeds authority reader bound')
         proof = inspect_external_provider_binding(
             target=target, source=source, provider_image=provider_image,
             provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
@@ -644,6 +648,62 @@ def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
     return application.decode(), runtime, redis, hashlib.sha256(manifest).hexdigest()
 
 
+EXTERNAL_DB_FILES = (
+    'external-postgres-runtime.input', 'external-postgres-migrate.input', 'external-postgres-storage.input',
+)
+EXTERNAL_SYSTEM_FILE = 'external-postgres-system-id.input'
+EXTERNAL_CA_FILE = 'postgres-ca.pem'
+
+
+def external_preparation_inputs(custody: Path, target: str) -> tuple[dict[str, str], bytes]:
+    """Import DBA custody before any target writes; live admission is operator-owned."""
+    canonical(custody)
+    info = custody.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
+            'Independent root-owned external PostgreSQL custody required')
+    require({path.name for path in custody.iterdir()} == {*EXTERNAL_DB_FILES, EXTERNAL_SYSTEM_FILE, EXTERNAL_CA_FILE},
+            'Unexpected external PostgreSQL custody file set')
+    values: dict[str, str] = {}
+    for name in (*EXTERNAL_DB_FILES, EXTERNAL_SYSTEM_FILE):
+        raw = source_file(custody / name, private=True).decode('ascii').removesuffix('\n')
+        require(0 < len(raw) <= 4096 and all(33 <= ord(char) <= 126 for char in raw),
+                'Unqualified external PostgreSQL protected input')
+        values[name] = raw
+    urls = [values[name] for name in EXTERNAL_DB_FILES]
+    # env_text rejects shell/interpolation-sensitive characters in the provider
+    # URI; use percent encoding for authentication components.
+    env_text({'BAO_PG_CONNECTION_URL': urls[2] + '&application_name=' + target})
+    identities = [_storage_input_identity(url) for url in urls]
+    qualify_external_preinit_authority({
+        'target': target, 'system_identifier': values[EXTERNAL_SYSTEM_FILE], 'identities': identities,
+    }, target)
+    require(len({unquote(urlsplit(url).password or '') for url in urls}) == 3,
+            'Independent external PostgreSQL credentials required')
+    ca = source_file(custody / EXTERNAL_CA_FILE)
+    require(0 < len(ca) <= 16384 and b'-----BEGIN CERTIFICATE-----' in ca
+            and b'PRIVATE KEY-----' not in ca, 'Unqualified external PostgreSQL CA bundle')
+    run('openssl', 'crl2pkcs7', '-nocrl', '-certfile', str(custody / EXTERNAL_CA_FILE))
+    return values, ca
+
+
+def write_external_postgres_inputs(
+    cfg: Path, target: str, values: dict[str, str], ca: bytes, *,
+    app_owner: tuple[int, int], bao_owner: tuple[int, int], redis_password: str,
+) -> None:
+    """Protected, create-only delivery; no local database provisioning."""
+    require(set(values) == {*EXTERNAL_DB_FILES, EXTERNAL_SYSTEM_FILE},
+            'Incomplete external PostgreSQL custody')
+    require(all(unquote(urlsplit(values[name]).password or '') != redis_password
+                for name in EXTERNAL_DB_FILES), 'PostgreSQL and Redis credentials must be independent')
+    for name, value in values.items():
+        write(cfg / name, value + '\n', app_owner)
+    write(cfg / 'trust' / EXTERNAL_CA_FILE, ca, mode=0o644)
+    write(cfg / 'secret-store/tls/postgres-ca.pem', ca, bao_owner, 0o644)
+    write(cfg / 'secret-store.env', env_text({
+        'BAO_PG_CONNECTION_URL': values[EXTERNAL_DB_FILES[2]] + '&application_name=' + target,
+    }))
+
+
 def prepare(args: argparse.Namespace) -> None:
     require(PROJECT.fullmatch(args.target) is not None and len(args.target) <= 48,
             'Distinct target namespace required')
@@ -660,7 +720,15 @@ def prepare(args: argparse.Namespace) -> None:
     require(run('git', '-C', str(ROOT), 'rev-parse', 'HEAD') == args.source and
             not run('git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no'),
             'Exact clean checkout required')
-    for image in (args.image, args.postgres_image, args.redis_image, args.provider_image):
+    external_dir = getattr(args, 'external_postgres_input_dir', None)
+    external = external_dir is not None
+    require(not external or not (args.checkpoint or args.custody_dir or args.postgres_image),
+            'External fresh preparation refuses bundled image and recovery inputs')
+    require(external or bool(args.postgres_image), 'Bundled PostgreSQL image required')
+    images = (args.image, args.redis_image, args.provider_image)
+    if not external:
+        images = (*images, args.postgres_image)
+    for image in images:
         require(DIGEST.fullmatch(image) is not None, 'Immutable local digest required')
         run('docker', 'image', 'inspect', '--format', '{{.Id}}', image)
     require(run('docker', 'image', 'inspect', '--format',
@@ -668,12 +736,13 @@ def prepare(args: argparse.Namespace) -> None:
             == args.source, 'Application image revision mismatch')
     created = run('docker', 'image', 'inspect', '--format', '{{.Created}}', args.image)
     app_owner = image_user(args.image)
-    postgres_owner = image_user(args.postgres_image, 'postgres')
+    postgres_owner = None if external else image_user(args.postgres_image, 'postgres')
     redis_owner = image_user(args.redis_image, 'redis')
     # Explicit named provider identity must exist in the reviewed image.
     bao_owner = image_user(args.provider_image, 'openbao')
     tls = Path(args.tls_dir)
-    pg_tls = verify_tls(tls / 'postgres', 'postgres')
+    pg_tls = {} if external else verify_tls(tls / 'postgres', 'postgres')
+    external_materials = external_preparation_inputs(Path(external_dir), args.target) if external else None
     bao_tls = verify_tls(tls / 'openbao', 'secret-store')
     proxy_tls = {scope: verify_client_tls(tls / scope) for scope in ('registration', 'checkpoint')}
     require(proxy_tls['registration']['client.crt'] != proxy_tls['checkpoint']['client.crt']
@@ -704,6 +773,9 @@ def prepare(args: argparse.Namespace) -> None:
     else:
         application = app_config(args.hostname, args.admin_email)
         runtime, redis = (secrets.token_hex(32) for _ in range(2))
+    if external_materials is not None:
+        require(all(unquote(urlsplit(external_materials[0][name]).password or '') != redis
+                    for name in EXTERNAL_DB_FILES), 'PostgreSQL and Redis credentials must be independent')
     native = selectors()
     require(input(f'Confirm virgin isolated target {args.target}: ') == args.target, 'Target not confirmed')
     # Exclusive roots reserve the target. Any failure leaves partial state for
@@ -718,25 +790,32 @@ def prepare(args: argparse.Namespace) -> None:
     directory(state / 'secret-store-audit', owner=bao_owner)
     directory(cfg / 'redis')
     directory(cfg / 'trust', 0o755)
-    directory(cfg / 'postgres-tls')
+    if not external:
+        directory(cfg / 'postgres-tls')
     directory(cfg / 'secret-store', owner=bao_owner)
     directory(cfg / 'secret-store/tls', owner=bao_owner)
-    admin, migration, storage = (secrets.token_hex(32) for _ in range(3))
-    require(len({admin, migration, runtime, redis, storage}) == 5, 'Independent root generation failed')
-    write(cfg / 'postgres-admin.env', env_text({'POSTGRES_PASSWORD': admin}))
-    write(cfg / 'postgres-migrate.env', env_text({
-        'KAORI_DB_MIGRATION_URL': f'postgresql://kaori_migrator:{migration}@postgres:5432/kaori'}))
-    write(cfg / 'postgres-runtime.input', env_text({'KAORI_RUNTIME_PASSWORD': runtime}), app_owner)
+    if external_materials is not None:
+        values, ca = external_materials
+        write_external_postgres_inputs(cfg, args.target, values, ca, app_owner=app_owner,
+                                       bao_owner=bao_owner, redis_password=redis)
+    else:
+        admin, migration, storage = (secrets.token_hex(32) for _ in range(3))
+        require(len({admin, migration, runtime, redis, storage}) == 5, 'Independent root generation failed')
+        write(cfg / 'postgres-admin.env', env_text({'POSTGRES_PASSWORD': admin}))
+        write(cfg / 'postgres-migrate.env', env_text({
+            'KAORI_DB_MIGRATION_URL': f'postgresql://kaori_migrator:{migration}@postgres:5432/kaori'}))
+        write(cfg / 'postgres-runtime.input', env_text({'KAORI_RUNTIME_PASSWORD': runtime}), app_owner)
+        write(cfg / 'secret-store.env', env_text({'BAO_PG_CONNECTION_URL':
+              f'postgresql://kaori_secret_store:{storage}@postgres:5432/kaori_secret_store'
+              '?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem'}))
+        assert postgres_owner is not None
+        for name, content in pg_tls.items():
+            write(cfg / 'postgres-tls' / name, content, postgres_owner, 0o600 if name == 'server.key' else 0o644)
+        # Initdb runs as postgres; bind source parent must be traversable by its UID.
+        os.chown(cfg / 'postgres-tls', *postgres_owner)
     write(cfg / 'redis.env', env_text({'REDIS_PASSWORD': redis}), app_owner)
     write(cfg / 'redis/users.acl', 'user default on #' + hashlib.sha256(redis.encode()).hexdigest() +
           ' ~* &* +@all\n', redis_owner)
-    write(cfg / 'secret-store.env', env_text({'BAO_PG_CONNECTION_URL':
-          f'postgresql://kaori_secret_store:{storage}@postgres:5432/kaori_secret_store'
-          '?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem'}))
-    for name, content in pg_tls.items():
-        write(cfg / 'postgres-tls' / name, content, postgres_owner, 0o600 if name == 'server.key' else 0o644)
-    # Initdb runs as postgres; bind source parent must be traversable by its UID.
-    os.chown(cfg / 'postgres-tls', *postgres_owner)
     for name, content in bao_tls.items():
         write(cfg / 'secret-store/tls' / name, content, bao_owner, 0o600 if name == 'server.key' else 0o644)
     directory(cfg / 'proxy-identities')
@@ -748,7 +827,8 @@ def prepare(args: argparse.Namespace) -> None:
         write(cfg / 'proxy-identities' / scope / 'ca.crt', bao_tls['ca.crt'], bao_owner, 0o644)
     write(cfg / 'secret-store/tls/client-ca.crt',
           b'\n'.join(material['ca.crt'] for material in proxy_tls.values()), bao_owner, 0o644)
-    write(cfg / 'secret-store/tls/postgres-ca.pem', pg_tls['ca.crt'], bao_owner, 0o644)
+    if not external:
+        write(cfg / 'secret-store/tls/postgres-ca.pem', pg_tls['ca.crt'], bao_owner, 0o644)
     write(cfg / 'trust/openbao-ca.crt', bao_tls['ca.crt'], mode=0o644)
     write(cfg / 'secret-store/openbao.hcl',
           (ROOT / 'deploy/server/secret-store/openbao.hcl.example').read_bytes(), bao_owner)
@@ -801,10 +881,19 @@ def prepare(args: argparse.Namespace) -> None:
         'POSTGRES_DB': 'kaori',
         'KAORI_BUNDLED_FRESH_BOOTSTRAP': 'true',
         'KAORI_BUNDLED_SCHEMA_CUTOVER': 'false',
-        'KAORI_POSTGRES_IMAGE': args.postgres_image,
+        'KAORI_POSTGRES_IMAGE': args.postgres_image or '',
         'KAORI_REDIS_IMAGE': args.redis_image,
         'KAORI_SECRET_STORE_IMAGE': args.provider_image,
     }
+    if external:
+        # Do not invent a bundled image, admin path, role or data volume to
+        # satisfy the existing bundled Compose interpolation contract.
+        for key in ('KAORI_POSTGRES_VOLUME', 'KAORI_POSTGRES_ADMIN_ENV_FILE',
+                    'KAORI_POSTGRES_MIGRATION_ENV_FILE', 'KAORI_NATIVE_DB_INPUT_FILE',
+                    'KAORI_NATIVE_POSTGRES_TLS_DIR', 'POSTGRES_USER', 'POSTGRES_DB', 'KAORI_POSTGRES_IMAGE'):
+            values.pop(key)
+        values['KAORI_POSTGRES_DEPLOYMENT_PROFILE'] = 'external'
+        values['KAORI_BUNDLED_FRESH_BOOTSTRAP'] = 'false'
     write(cfg / 'deploy.env', env_text(values))
     write(state / 'deploy-state/candidate-release.env', env_text({
         'KAORI_IMAGE': args.image, 'APP_VERSION': args.release[1:],
@@ -816,6 +905,8 @@ def prepare(args: argparse.Namespace) -> None:
         write(state / 'deploy-state/host-recovery-intent', recovery_hash + '\n')
     (state / 'deploy-state/host-prepare-pending').unlink()
     print('NATIVE_HOST_PREPARED=PASS; private material created; no services started')
+    if external:
+        print('EXTERNAL_POSTGRES=PREPARED_ONLY; normal lifecycle remains fenced pending integrated qualification')
     print(f'Target: {args.target}; retain independent recovery custody before install')
 
 
@@ -839,9 +930,12 @@ def main() -> None:
             raise SystemExit('ABORT: external PostgreSQL authority incomplete; preserve target.') from None
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('target', 'image', 'source', 'release', 'postgres-image', 'redis-image',
+    for name in ('target', 'image', 'source', 'release', 'redis-image',
                  'provider-image', 'tls-dir', 'hostname', 'admin-email'):
         parser.add_argument('--' + name, required=True)
+    database = parser.add_mutually_exclusive_group(required=True)
+    database.add_argument('--postgres-image')
+    database.add_argument('--external-postgres-input-dir')
     parser.add_argument('--checkpoint')
     parser.add_argument('--custody-dir')
     try:

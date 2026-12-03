@@ -308,3 +308,33 @@ def test_external_provision_entrypoint_requires_receipt_before_root(monkeypatch)
     reader.return_value = authority
     startup.main()
     provision.assert_called_once_with(cluster, 'synthetic-root', server=True, native_proxy=True, external_authority=authority)
+
+
+def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
+    model = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.external-postgres-operator.yml').read_text())
+    assert set(model['services']) == {'native-external-preinit', 'native-external-startup-provision'}
+    assert model['networks']['kaori_production']['external'] is True
+    assert 'volumes' not in model
+    for name, service in model['services'].items():
+        assert service['profiles'] == ['external-operator-bootstrap']
+        assert service['read_only'] is True and 'env_file' not in service
+        assert 'depends_on' not in service
+        mounts = {item['target']: item for item in service['volumes']}
+        assert '/run/kaori/postgres-runtime.input' not in mounts
+        for mount in mounts.values():
+            assert mount['bind']['create_host_path'] is False
+        for suffix in ('runtime', 'migrate', 'storage', 'system-id'):
+            assert mounts[f'/run/kaori/external-postgres-{suffix}.input']['read_only'] is True
+        assert mounts['/openbao/config/tls']['read_only'] is True
+        if name == 'native-external-preinit':
+            assert service['command'] == ['external-preinit-authority']
+            assert all(mount['read_only'] for mount in mounts.values())
+            assert '/run/kaori/external-postgres-authority' not in mounts
+        else:
+            assert service['command'] == ['--server-external-provision']
+            assert mounts['/run/kaori/external-postgres-authority']['read_only'] is True
+            assert mounts['/run/kaori/native-startup']['read_only'] is False
+    for filename in ('deploy.sh', 'native-preflight.sh', 'native-lifecycle.sh'):
+        assert 'compose.external-postgres-operator.yml' not in (ROOT / 'deploy/server' / filename).read_text()
+    state = (ROOT / 'deploy/server/release-state.sh').read_text()
+    assert 'External PostgreSQL lifecycle is not yet admitted' in state
