@@ -30,7 +30,7 @@ class _Response:
 def provider_env(monkeypatch):
     monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
     monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.invalid:8200')
-    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'https://openbao:8200,https://bao.example.invalid:8200')
+    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'https://openbao:8200,https://secret-store:8200,https://bao.example.invalid:8200')
     monkeypatch.setenv('INTEGRATION_VAULT_CA_BUNDLE', '/trust/vault.pem')
     monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/trust/openbao.pem')
 
@@ -125,11 +125,11 @@ def test_openbao_missing_own_allowlist_fails_closed(provider_env, monkeypatch):
     [(501, False, True, 'uninitialized'), (503, True, True, 'sealed'), (200, True, False, 'active')],
 )
 def test_openbao_operator_status_needs_no_approle(provider_env, monkeypatch, code, initialized, sealed, state):
-    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', 'https://openbao:8200')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', 'https://secret-store:8200')
 
     def request(session, method, url, **kwargs):
         assert method == 'GET'
-        assert url == 'https://openbao:8200/v1/sys/health'
+        assert url == 'https://secret-store:8200/v1/sys/health'
         assert kwargs['headers'] == {'Accept': 'application/json'}
         assert kwargs['verify'] == '/trust/openbao.pem'
         return _Response(code, {'initialized': initialized, 'sealed': sealed, 'unexpected': 'never-print'})
@@ -155,7 +155,7 @@ def test_secret_store_status_denies_external_vault_endpoint(provider_env, monkey
     app.cli.add_command(secret_store_status)
     result = app.test_cli_runner().invoke(args=['secret-store-status'])
     assert result.exit_code != 0
-    assert 'status unavailable' in result.output
+    assert 'approved private service origin' in result.output
     assert 'vault.example.invalid' not in result.output
 
 
