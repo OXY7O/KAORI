@@ -1174,8 +1174,8 @@ classification, not evidence that these variables have been removed.
 | `REPORT_S3_CREDENTIAL_SOURCE`, `REPORT_S3_DATABASE_REVISION`, `REPORT_S3_CA_BUNDLE`, `REPORT_OPENBAO_*` | Committed authority and protected bootstrap/recovery custody | Retire legacy selectors only after admitted recovery; do not discard bootstrap material |
 | `REPORT_SCHEDULE_TIMEZONE` | Persisted schedule timezone; domain default policy | Retired from normal ENV; built-in default until saved |
 | `REPORT_PDF_CLASSIFICATION` | Reports publication policy | Retired from normal ENV; built-in default until saved |
-| `REPORT_RETENTION_DAYS` | Data Lifecycle generated-report hot retention | Persisted policy takes precedence; legacy fallback retirement pending |
-| `REPORT_ARCHIVE_RETENTION_DAYS` | Data Lifecycle generated-report archive retention | Persisted policy takes precedence; legacy fallback retirement pending |
+| `REPORT_RETENTION_DAYS` | Retired; canonical `GENERATED_REPORT_RETENTION_DAYS` | Persisted Data Lifecycle policy takes precedence; no legacy fallback |
+| `REPORT_ARCHIVE_RETENTION_DAYS` | Retired; canonical `GENERATED_REPORT_ARCHIVE_RETENTION_DAYS` | Persisted Data Lifecycle policy takes precedence; no legacy fallback |
 | `REPORT_ORPHAN_DETECTION_ENABLED` | Governed lifecycle/integrity policy | Audit actual consumers before moving or retiring |
 | `REPORT_RENDER_STAGING_DIR` | Managed render scratch directory | Preserve current mount; move to code-owned layout/generic runtime mount contract |
 | `REPORT_DOWNLOAD_CACHE_DIR` | Managed transient download cache | Same |

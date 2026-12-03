@@ -311,3 +311,14 @@ def test_fresh_storage_selector_ownership_rejects_template_reintroduction() -> N
             contract['verify_mode_specific_ownership'](
                 development, {**persistent, APP_ENV: persistent[APP_ENV] | {key}},
             )
+
+
+def test_report_retention_aliases_are_retired() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    keys = {'REPORT_RETENTION_DAYS', 'REPORT_ARCHIVE_RETENTION_DAYS'}
+    assert contract['RETIRED_REPORT_RETENTION_KEYS'] == keys
+    for path in ('.env.example', APP_ENV, SECRETS_ENV, DEPLOY_ENV, RC_ENV):
+        assert not keys & contract['documented_env_keys'](path), path
+    for path in ('app/config/default.py', 'app/reports/storage/health.py'):
+        assert not keys & contract['accessed_env_keys'](path), path
+        assert all(f"'{key}'" not in read(path) for key in keys), path

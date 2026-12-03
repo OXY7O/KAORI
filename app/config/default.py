@@ -712,14 +712,8 @@ class Config:
     # Generated Report archive-first retention policy. Ready report metadata and
     # binary artifacts are archived together before hot storage cleanup.
     GENERATED_REPORT_RETENTION_ENABLED = _env_bool('GENERATED_REPORT_RETENTION_ENABLED', False)
-    GENERATED_REPORT_RETENTION_DAYS = _env_int(
-        'GENERATED_REPORT_RETENTION_DAYS',
-        _env_int('REPORT_RETENTION_DAYS', 90),
-    )
-    GENERATED_REPORT_ARCHIVE_RETENTION_DAYS = _env_int(
-        'GENERATED_REPORT_ARCHIVE_RETENTION_DAYS',
-        _env_int('REPORT_ARCHIVE_RETENTION_DAYS', 365),
-    )
+    GENERATED_REPORT_RETENTION_DAYS = _env_int('GENERATED_REPORT_RETENTION_DAYS', 90)
+    GENERATED_REPORT_ARCHIVE_RETENTION_DAYS = _env_int('GENERATED_REPORT_ARCHIVE_RETENTION_DAYS', 365)
     GENERATED_REPORT_RETENTION_BATCH_SIZE = _env_int('GENERATED_REPORT_RETENTION_BATCH_SIZE', 250)
     GENERATED_REPORT_FAILED_RETENTION_DAYS = _env_int('GENERATED_REPORT_FAILED_RETENTION_DAYS', 30)
     GENERATED_REPORT_ARCHIVED_RETENTION_DAYS = _env_int('GENERATED_REPORT_ARCHIVED_RETENTION_DAYS', 180)
@@ -787,9 +781,5 @@ class Config:
     REPORT_S3_MAX_ATTEMPTS = _bounded_env_int('REPORT_S3_MAX_ATTEMPTS', 1, 1, 5)
     REPORT_STORAGE_STATUS_CACHE_SECONDS = _bounded_env_int('REPORT_STORAGE_STATUS_CACHE_SECONDS', 15, 0, 300)
 
-    # Legacy report-retention age keys remain as compatibility fallbacks for
-    # deployments upgrading to the Generated Reports Data Lifecycle domain.
-    # Execution mode and destructive cleanup are owned only by Data Lifecycle.
-    REPORT_RETENTION_DAYS = _env_int('REPORT_RETENTION_DAYS', 90)
-    REPORT_ARCHIVE_RETENTION_DAYS = _env_int('REPORT_ARCHIVE_RETENTION_DAYS', 180)
+    # Integrity observation is separate from Data Lifecycle retention and cleanup.
     REPORT_ORPHAN_DETECTION_ENABLED = _env_bool('REPORT_ORPHAN_DETECTION_ENABLED', True)

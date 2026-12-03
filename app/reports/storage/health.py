@@ -292,10 +292,7 @@ def get_generated_report_hot_retention_days() -> int:
     configured_days = (
         stored.hot_retention_days
         if stored is not None
-        else current_app.config.get(
-            'GENERATED_REPORT_RETENTION_DAYS',
-            current_app.config.get('REPORT_RETENTION_DAYS', 90),
-        )
+        else current_app.config.get('GENERATED_REPORT_RETENTION_DAYS', 90)
     )
     try:
         return max(int(configured_days), 1)
@@ -309,18 +306,12 @@ def build_storage_retention_policy() -> dict[str, Any]:
     retention_days = (
         max(int(stored.hot_retention_days), 1)
         if stored is not None
-        else _safe_int_config(
-            'GENERATED_REPORT_RETENTION_DAYS',
-            _safe_int_config('REPORT_RETENTION_DAYS', 90),
-        )
+        else _safe_int_config('GENERATED_REPORT_RETENTION_DAYS', 90)
     )
     archive_retention_days = (
         max(int(stored.archive_retention_days), 1)
         if stored is not None
-        else _safe_int_config(
-            'GENERATED_REPORT_ARCHIVE_RETENTION_DAYS',
-            _safe_int_config('REPORT_ARCHIVE_RETENTION_DAYS', 365),
-        )
+        else _safe_int_config('GENERATED_REPORT_ARCHIVE_RETENTION_DAYS', 365)
     )
     settings = dict(stored.settings_json or {}) if stored is not None else {}
     failed_retention_days = max(int(settings.get('failed_retention_days') or 30), 1)
