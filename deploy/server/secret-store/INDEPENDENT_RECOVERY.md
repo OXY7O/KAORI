@@ -341,3 +341,17 @@ separate approved source-owned key custody and direct old-token proof;
 no old key is mounted into the recovery operator and no token is saved.
 The restore admission fence stays closed. No disposable fixture or
 runtime negative check was executed by this source change.
+
+
+## Shared instance archive restore primitive
+
+The existing Bundled checkpoint restore now calls shared virgin-volume
+preparation and archive extraction helpers. Preparation refuses an
+existing target volume or unavailable volume inventory before creation.
+Extraction retains the existing isolated pinned-image non-root tar
+extraction with the Python data filter and excludes the old Celery Beat
+state. The caller retains responsibility for both lifecycle locks, a
+durable attempt, admitted source checkpoint and target read-back.
+External recovery can reuse the same primitives without invoking Bundled
+database initialization or restore. No public recovery dispatch is
+enabled by this refactor.

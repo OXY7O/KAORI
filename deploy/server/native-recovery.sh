@@ -406,6 +406,47 @@ with tarfile.open(sys.argv[1], "r:") as archive:
             raise SystemExit("ABORT: unsupported instance archive member")
 PY
 }
+# Shared virgin instance-volume preparation and non-root extraction. Callers
+# own the lifecycle locks, durable attempt, checkpoint admission and read-back.
+prepare_native_restore_instance_volume() {
+  local volumes identity attachments
+  volumes=$(docker volume ls --format '{{.Name}}') || fail 'instance volume inventory unavailable'
+  if grep -Fxq -- "$KAORI_INSTANCE_VOLUME" <<< "$volumes"; then
+    fail 'destination instance volume already exists; preserve target'
+  fi
+  # Explicitly create only the virgin target volume using canonical Compose labels.
+  # Mount at the image's existing instance path to seed non-root ownership.
+  docker volume create --label "com.docker.compose.project=$project" \
+    --label com.docker.compose.volume=kaori_production_instance "$KAORI_INSTANCE_VOLUME" >/dev/null ||
+    fail 'instance volume creation failed'
+  identity=$(docker volume inspect --format '{{.Driver}} {{.Scope}} {{index .Labels "com.docker.compose.project"}} {{index .Labels "com.docker.compose.volume"}} {{len .Options}}' "$KAORI_INSTANCE_VOLUME") ||
+    fail 'instance volume identity unavailable'
+  attachments=$(docker ps -aq --filter "volume=$KAORI_INSTANCE_VOLUME") || fail 'instance volume attachment inventory unavailable'
+  [[ "$identity" = "local local $project kaori_production_instance 0" && -z "$attachments" ]] ||
+    fail 'instance volume binding differs'
+  docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
+    --entrypoint sh "$image" -ec 'test -w /app/instance; entries=$(find /app/instance -mindepth 1 ! -type d -print -quit); test -z "$entries"' ||
+    fail 'instance volume seed not qualified'
+}
+restore_native_instance_archive() {
+  local archive="$1"
+  private_checkpoint_file "$archive"
+  validate_instance_archive "$archive" || fail 'instance archive validation failed'
+  # Non-root extraction into the freshly created app instance volume. Never replay Beat state.
+  docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
+    --entrypoint python "$image" -c '
+import pathlib, sys, tarfile
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported archive member")
+        if path.parts and path.parts[0] == "celery-beat":
+            continue
+        archive.extract(member, path="/app/instance", filter="data")
+' < "$archive" || fail 'instance archive extraction incomplete; preserve target'
+}
+
 capture_native_checkpoint() {
   require_qualified
   verify_container_identity
@@ -585,27 +626,10 @@ restore_native_checkpoint() {
     fail 'destination is not empty'
   "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/kaori.dump" >/dev/null
   "${compose[@]}" exec -T postgres pg_restore --list < "$checkpoint/openbao.dump" >/dev/null
-  # Explicitly create only the virgin target volume using canonical Compose labels.
-  # Mount at the image's existing instance path to seed non-root ownership.
-  docker volume create --label "com.docker.compose.project=$project" \
-    --label com.docker.compose.volume=kaori_production_instance "$KAORI_INSTANCE_VOLUME" >/dev/null
-  docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
-    --entrypoint sh "$image" -ec 'test -w /app/instance; test -z "$(find /app/instance -mindepth 1 ! -type d -print -quit)"'
+  prepare_native_restore_instance_volume
   "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori --role=kaori_migrator --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/kaori.dump"
   "${compose[@]}" exec -T postgres sh -ec 'pg_restore -U "$POSTGRES_USER" -d kaori_secret_store --role=kaori_secret_store_owner --data-only --no-owner --no-acl --single-transaction --exit-on-error' < "$checkpoint/openbao.dump"
-  # Non-root extraction into the freshly created app instance volume. Never replay Beat state.
-  docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --mount "type=volume,source=$KAORI_INSTANCE_VOLUME,target=/app/instance" \
-    --entrypoint python "$image" -c '
-import pathlib, sys, tarfile
-with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
-    for member in archive:
-        path = pathlib.PurePosixPath(member.name)
-        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
-            raise SystemExit("ABORT: unsupported archive member")
-        if path.parts and path.parts[0] == "celery-beat":
-            continue
-        archive.extract(member, path="/app/instance", filter="data")
-' < "$checkpoint/instance.tar"
+  restore_native_instance_archive "$checkpoint/instance.tar"
   [[ "$(query_db kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster" ]] || fail 'restored registration identity mismatch'
   "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
   record "$KAORI_STATE_DIR/native-restore-data-ready" "$recovery_binding"
