@@ -12,8 +12,10 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 from contextlib import ExitStack
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 from uuid import UUID
 
@@ -631,8 +633,53 @@ def _external_recovery_profile(cfg: Path, state: Path, target: str,
     return hashlib.sha256(manifest.encode('ascii')).hexdigest()
 
 
-def external_instance_archive_digest(path: Path) -> str:
-    """Verify a protected plain tar without extraction or reading secret contents."""
+def _external_instance_archive_manifest(
+    stream: BinaryIO, *, restored: bool = False, hash_contents: bool = True,
+) -> dict[str, tuple[str, int, str]]:
+    """Compare payload paths and file bytes, not tar order or header metadata."""
+    entries: dict[str, tuple[str, int, str]] = {}
+    seen: set[str] = set()
+    try:
+        with tarfile.open(fileobj=stream, mode='r:') as archive:
+            for member in archive:
+                name = PurePosixPath(member.name)
+                require(not name.is_absolute() and '..' not in name.parts
+                        and (member.isfile() or member.isdir()),
+                        'Unsupported external instance archive member')
+                key = name.as_posix()
+                require(key not in seen, 'Duplicate external instance archive path')
+                seen.add(key)
+                if not name.parts:
+                    require(member.isdir(), 'External instance archive root must be a directory')
+                    continue
+                if name.parts[0] == 'celery-beat':
+                    # Native recovery never replays the old scheduler state.
+                    require(not restored or (len(name.parts) == 1 and member.isdir()),
+                            'Restored instance contains previous scheduler state')
+                    continue
+                if member.isdir():
+                    entries[key] = ('directory', 0, '')
+                else:
+                    digest = ''
+                    if hash_contents:
+                        extracted = archive.extractfile(member)
+                        require(extracted is not None, 'External instance archive member unreadable')
+                        assert extracted is not None
+                        with extracted:
+                            digest = hashlib.file_digest(extracted, 'sha256').hexdigest()
+                    entries[key] = ('file', member.size, digest)
+        for key in entries:
+            for parent in PurePosixPath(key).parents:
+                require(entries.get(parent.as_posix(), ('directory', 0, ''))[0] == 'directory',
+                        'External instance archive file conflicts with parent path')
+    except (tarfile.TarError, OSError, ValueError):
+        raise RuntimeError('External instance archive invalid') from None
+    return entries
+
+
+def _external_instance_archive_snapshot(
+    path: Path, *, include_contents: bool,
+) -> tuple[str, dict[str, tuple[str, int, str]]]:
     canonical(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
@@ -642,20 +689,94 @@ def external_instance_archive_digest(path: Path) -> str:
                 'Unqualified external instance archive')
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         stream.seek(0)
-        try:
-            with tarfile.open(fileobj=stream, mode='r:') as archive:
-                for member in archive:
-                    name = Path(member.name)
-                    require(not name.is_absolute() and '..' not in name.parts
-                            and (member.isfile() or member.isdir()),
-                            'Unsupported external instance archive member')
-        except (tarfile.TarError, OSError):
-            raise RuntimeError('External instance archive invalid') from None
+        manifest = _external_instance_archive_manifest(stream, hash_contents=include_contents)
         after = os.fstat(stream.fileno())
         require((info.st_size, info.st_mtime_ns, info.st_ctime_ns) ==
                 (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
                 'External instance archive changed during verification')
-        return digest
+        return digest, manifest
+
+
+def external_instance_archive_digest(path: Path) -> str:
+    """Verify a protected plain tar without extraction or reading secret contents."""
+    digest, _ = _external_instance_archive_snapshot(path, include_contents=False)
+    return digest
+
+
+def verify_external_instance_archive_contents(
+    source_archive: Path, restored: BinaryIO, expected_sha256: str,
+) -> None:
+    """Require the original checkpoint and exact restored non-scheduler payload."""
+    digest, expected = _external_instance_archive_snapshot(source_archive, include_contents=True)
+    require(digest == expected_sha256, 'Original External instance archive differs')
+    observed = _external_instance_archive_manifest(restored, restored=True)
+    require(observed == expected, 'Restored External instance payload differs')
+
+
+def verify_external_instance_restore_candidate(
+    *, source_project: str, target: str, source: str, application_image: str,
+    provider_image: str, redis_image: str, checkpoint_sha256: str,
+    lifecycle_lock_fd: int, source_lock_fd: int,
+) -> dict:
+    """Undispatched read-back of an already restored target volume, not a restore writer."""
+    require(lifecycle_lock_fd == 8 and source_lock_fd == 9 and source_project != target,
+            'Both inherited external recovery locks required')
+    local_docker()
+    cfg, state = _external_authority_state(target)
+    _, original_state = _external_authority_state(source_project)
+    def recovery_witness() -> dict:
+        return inspect_external_recovery_binding(
+            source_project=source_project, target=target, source=source,
+            application_image=application_image, provider_image=provider_image,
+            redis_image=redis_image, checkpoint_sha256=checkpoint_sha256,
+            lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd,
+        )
+
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        witness = recovery_witness()
+        volume = f'{target}-instance'
+        env = _provider_env(source_file(cfg / 'deploy.env', private=True).decode('ascii').splitlines())
+        require(env.get('KAORI_INSTANCE_VOLUME') == volume, 'External instance volume selector differs')
+        prepared = _recovery_host_prepared(cfg, state, target, source, application_image, provider_image)
+        require(run('docker', 'image', 'inspect', '--format',
+                    '{{index .Config.Labels "org.opencontainers.image.revision"}}', application_image) == source
+                and image_user(application_image)[0] == prepared['application_uid'],
+                'External instance reader image identity differs')
+
+        def volume_binding() -> str:
+            raw = run('docker', 'volume', 'inspect', '--format', '{{json .}}', volume)
+            info = _unique_json(raw.encode())
+            require(isinstance(info, dict) and info.get('Name') == volume
+                    and info.get('Driver') == 'local' and info.get('Scope') == 'local'
+                    and not info.get('Options') and isinstance(info.get('Labels'), dict)
+                    and info['Labels'].get('com.docker.compose.project') == target
+                    and info['Labels'].get('com.docker.compose.volume') == 'kaori_production_instance'
+                    and not run('docker', 'ps', '-aq', '--filter', f'volume={volume}'),
+                    'External instance volume identity or attachment differs')
+            return raw
+
+        original_volume = volume_binding()
+        # Same isolated, pinned, read-only tar reader as native checkpoint capture.
+        # Never emit the archive or individual payload hashes to the terminal.
+        with tempfile.TemporaryFile(dir=state) as restored:
+            result = subprocess.run(
+                ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+                 '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                 '--mount', f'type=volume,source={volume},target=/data,readonly',
+                 '--entrypoint', 'tar', application_image, '-C', '/data', '-cf', '-', '.'],
+                stdout=restored, stderr=subprocess.DEVNULL, check=False,
+            )
+            require(result.returncode == 0, 'External instance read-back failed')
+            restored.seek(0)
+            verify_external_instance_archive_contents(
+                original_state / 'external-postgres-instance.tar', restored,
+                witness['lineage']['instance_sha256'],
+            )
+        require(volume_binding() == original_volume and recovery_witness() == witness,
+                'External recovery witness or instance volume changed during read-back')
+        return witness
 
 
 def commit_external_paired_checkpoint(

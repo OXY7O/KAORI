@@ -762,3 +762,92 @@ def test_external_recovery_preparation_uses_existing_writer_without_public_dispa
     positions = [preparation.index(step) for step in steps]
     assert positions == sorted(positions)
     assert 'prepare_external_recovery_candidate' not in source.split('def main()', 1)[1]
+
+
+@pytest.mark.parametrize('scenario', [
+    'matching', 'reordered', 'missing', 'extra', 'changed', 'scheduler-replay',
+    'duplicate', 'traversal', 'symlink', 'wrong-digest', 'file-parent',
+])
+def test_external_instance_restore_requires_exact_payload(tmp_path, monkeypatch, scenario):
+    import hashlib
+    import io
+    import tarfile
+    from types import SimpleNamespace
+
+    def archive(entries):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w') as handle:
+            for name, content in entries:
+                member = tarfile.TarInfo(name)
+                if content is None:
+                    member.type = tarfile.DIRTYPE
+                    handle.addfile(member)
+                elif content == b'SYMLINK':
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = '/outside'
+                    handle.addfile(member)
+                else:
+                    member.size = len(content)
+                    handle.addfile(member, io.BytesIO(content))
+        buffer.seek(0)
+        return buffer
+
+    original = [('.', None), ('reports', None), ('reports/result', b'original'),
+                ('celery-beat', None), ('celery-beat/schedule', b'old')]
+    observed = [('.', None), ('reports', None), ('reports/result', b'original')]
+    if scenario == 'reordered':
+        observed.reverse()
+    elif scenario == 'missing':
+        observed.pop()
+    elif scenario == 'extra':
+        observed.append(('extra', b'extra'))
+    elif scenario == 'changed':
+        observed[-1] = ('reports/result', b'modified')
+    elif scenario == 'scheduler-replay':
+        observed.append(('celery-beat/schedule', b'old'))
+    elif scenario == 'duplicate':
+        observed.append(('./reports/result', b'original'))
+    elif scenario == 'traversal':
+        observed.append(('../outside', b'bad'))
+    elif scenario == 'symlink':
+        observed.append(('link', b'SYMLINK'))
+    elif scenario == 'file-parent':
+        original.append(('reports/result/child', b'bad'))
+        observed.append(('reports/result/child', b'bad'))
+    source_archive = tmp_path / 'instance.tar'
+    source_archive.write_bytes(archive(original).getvalue())
+    source_archive.chmod(0o600)
+    monkeypatch.setattr(prepare, 'canonical', lambda path: None)
+    real_fstat = prepare.os.fstat
+
+    def root_owned(fd):
+        info = real_fstat(fd)
+        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink,
+                               st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                               st_ctime_ns=info.st_ctime_ns)
+
+    monkeypatch.setattr(prepare.os, 'fstat', root_owned)
+    digest = hashlib.sha256(source_archive.read_bytes()).hexdigest()
+    if scenario == 'wrong-digest':
+        digest = '0' * 64
+    if scenario in ('matching', 'reordered'):
+        prepare.verify_external_instance_archive_contents(source_archive, archive(observed), digest)
+    else:
+        with pytest.raises(RuntimeError):
+            prepare.verify_external_instance_archive_contents(source_archive, archive(observed), digest)
+
+
+def test_external_instance_readback_remains_undispatched_and_read_only():
+    source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
+    reader = source.split('def verify_external_instance_restore_candidate(', 1)[1].split(
+        'def commit_external_paired_checkpoint(', 1,
+    )[0]
+    steps = ('_borrow_recovery_lock(stack, state', '_borrow_recovery_lock(stack, original_state',
+             'witness = recovery_witness()', 'original_volume = volume_binding()',
+             'tempfile.TemporaryFile', 'verify_external_instance_archive_contents(',
+             'volume_binding() == original_volume', 'return witness')
+    positions = [reader.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert 'target=/data,readonly' in reader and "'--network', 'none'" in reader
+    assert 'verify_external_instance_restore_candidate' not in source.split('def main()', 1)[1]
+    assert 'write(' not in reader and 'directory(' not in reader

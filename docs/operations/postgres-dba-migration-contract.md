@@ -588,3 +588,28 @@ independent quorum caller must separately re-admit the actual target
 SQL/provider authority before generating a root. This change does not
 publish cross-target authority, wire the recovery operator action, or
 activate a runtime.
+
+
+### External instance archive read-back candidate
+
+The host-side archive parser now rejects duplicate normalized paths and
+file/parent collisions as well as non-file/non-directory members and
+traversal. A separate internal target read-back continuation borrows both
+existing lifecycle locks, rechecks the original paired checkpoint and
+provider witness, and requires the exact local, unattached target instance
+volume with canonical Compose ownership labels and pinned application
+image/UID. It uses the existing isolated read-only tar-reader pattern
+without exposing archive contents or individual file hashes. The original
+archive SHA-256 and the restored non-scheduler paths, file sizes and file
+content digests must match; tar ordering and header metadata are not the
+comparison oracle. Previous Celery Beat state is not replayed and is
+rejected in the observed target payload (an empty scheduler root directory
+is permitted). The provider and volume binding are rechecked before the
+names-only witness is returned.
+
+This is not an extraction writer or durable restore receipt. The future
+locked continuation must establish the exclusive target restore attempt,
+reuse native extraction, verify restored ownership and effective
+permissions, then consume this read-back before publishing target
+authority. No SQL admission, authority publication, public dispatch or
+runtime activation is introduced by this candidate.
