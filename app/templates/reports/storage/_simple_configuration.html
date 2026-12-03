@@ -4,7 +4,7 @@
             <p class="text-xs text-content-muted">Verifying the selected storage location.</p>
             <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
         {% elif candidate_local_apply and candidate_editable %}
-            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_recovery_url }}" class="space-y-2">
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_recovery_url }}" class="space-y-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="simple_configuration" value="true">
                 <input type="hidden" name="backend" value="local">
@@ -18,13 +18,13 @@
                             <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
                         </div>
                     </div>
-                <label class="block min-w-0">
-                    {{ form_field.label_row("Storage Location") }}
-                    <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
-                           placeholder="{{ managed_local_root|default(candidate_local_location, true) }}"
-                           aria-describedby="{{ candidate_title_id }}-local-path-help" class="{{ form_field.input_classes() }}">
-                </label>
-                <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
+                    <label class="block min-w-0">
+                        {{ form_field.label_row("Storage Location") }}
+                        <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
+                               placeholder="{{ managed_local_root|default(candidate_local_location, true) }}"
+                               aria-describedby="{{ candidate_title_id }}-local-path-help" class="{{ form_field.input_classes() }}">
+                    </label>
+                    <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
                 </div>
                 {% with historical=candidate_local_apply.historical_handling|default({}) %}
                     {% include 'reports/storage/_historical_handling.html' %}
@@ -64,30 +64,30 @@
                         </div>
                     </div>
                     <div class="grid gap-x-4 gap-y-2 sm:grid-cols-2">
-                    {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Object Prefix', candidate_prefix_placeholder)] %}
-                        <label class="block min-w-0 {{ 'sm:col-span-2' if name == 'endpoint_url' else '' }}">
-                            {{ form_field.label_row(label) }}
-                            <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}" placeholder="{{ placeholder }}"
-                                   {% if name != 'prefix' %}required{% endif %} class="{{ form_field.input_classes() }}">
+                        {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Object Prefix', candidate_prefix_placeholder)] %}
+                            <label class="block min-w-0 {{ 'sm:col-span-2' if name == 'endpoint_url' else '' }}">
+                                {{ form_field.label_row(label) }}
+                                <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}" placeholder="{{ placeholder }}"
+                                       {% if name != 'prefix' %}required{% endif %} class="{{ form_field.input_classes() }}">
+                            </label>
+                        {% endfor %}
+                        <label class="block min-w-0">
+                            {{ form_field.label_row("Addressing Style") }}
+                            <select name="force_path_style" class="{{ form_field.select_classes() }}">
+                                {% set path_style = database_candidate.get('force_path_style', true) %}
+                                <option value="true" {% if path_style %}selected{% endif %}>Path style</option>
+                                <option value="false" {% if not path_style %}selected{% endif %}>Virtual-hosted</option>
+                            </select>
                         </label>
-                    {% endfor %}
-                    <label class="block min-w-0">
-                        {{ form_field.label_row("Addressing Style") }}
-                        <select name="force_path_style" class="{{ form_field.select_classes() }}">
-                            {% set path_style = database_candidate.get('force_path_style', true) %}
-                            <option value="true" {% if path_style %}selected{% endif %}>Path style</option>
-                            <option value="false" {% if not path_style %}selected{% endif %}>Virtual-hosted</option>
-                        </select>
-                    </label>
-                    <label class="block min-w-0">
-                        {{ form_field.label_row("S3 Access Key") }}
-                        <input type="password" name="access_key_id" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
-                    </label>
-                    <label class="block min-w-0">
-                        {{ form_field.label_row("S3 Secret Key") }}
-                        <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
-                    </label>
-                </div>
+                        <label class="block min-w-0">
+                            {{ form_field.label_row("S3 Access Key") }}
+                            <input type="password" name="access_key_id" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                        </label>
+                        <label class="block min-w-0">
+                            {{ form_field.label_row("S3 Secret Key") }}
+                            <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                        </label>
+                    </div>
                 </div>
                 {% set trust_mode = database_candidate.get('trust_mode', '') %}
                 <fieldset class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4" data-storage-tls-trust>
