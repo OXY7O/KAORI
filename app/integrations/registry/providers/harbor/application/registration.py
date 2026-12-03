@@ -8,6 +8,7 @@ from typing import Any
 from flask import current_app
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
+from app.integrations.origin_approval import require_origin_revision
 from app.integrations.registry.providers.harbor.application.contracts import HarborRegistrationInput
 
 _REGISTRATION_PROOF_SALT = 'harbor-registration-proof-v1'
@@ -27,8 +28,14 @@ _FINGERPRINT_FIELDS = (
 )
 
 
-def issue_registration_proof(*, values: HarborRegistrationInput, user_id: int) -> str:
-    return _serializer().dumps({'user_id': int(user_id), 'fingerprint': _input_fingerprint(values)})
+def issue_registration_proof(*, values: HarborRegistrationInput, user_id: int, origin_revision: int) -> str:
+    if type(origin_revision) is not int or origin_revision < 1 or (
+        require_origin_revision('harbor', values.endpoint) != origin_revision
+    ):
+        raise ValueError('Origin approval changed during testing. Run Test Connection again.')
+    return _serializer().dumps({
+        'user_id': int(user_id), 'fingerprint': _input_fingerprint(values), 'origin_revision': origin_revision,
+    })
 
 
 def verify_registration_proof(
@@ -49,6 +56,12 @@ def verify_registration_proof(
         return False, 'The connection test belongs to another session. Run Test Connection again.'
     if not hmac.compare_digest(str(payload.get('fingerprint') or ''), _input_fingerprint(values)):
         return False, 'Connection settings changed after testing. Run Test Connection again.'
+    try:
+        current_revision = require_origin_revision('harbor', values.endpoint)
+    except ValueError:
+        return False, 'Origin approval changed after testing. Run Test Connection again.'
+    if type(payload.get('origin_revision')) is not int or payload['origin_revision'] != current_revision:
+        return False, 'Origin approval changed after testing. Run Test Connection again.'
     return True, ''
 
 
