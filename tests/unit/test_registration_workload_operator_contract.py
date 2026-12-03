@@ -136,6 +136,7 @@ require_native_registration_admission
         )
         assert result.stderr.strip() == expected
 
+
 @pytest.mark.parametrize('held_mode', ['unlocked', 'shared', 'exclusive'])
 @pytest.mark.parametrize('action', [
     'doctor', 'registration-workload-cycle', 'registration-workload-status',
