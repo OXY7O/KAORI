@@ -252,6 +252,24 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
         assert key in owned
         assert key not in development
         assert all(key not in values for values in persistent.values())
+    scoped_ca = {'INTEGRATION_OPENBAO_CA_BUNDLE', 'INTEGRATION_VAULT_CA_BUNDLE'}
+    assert scoped_ca == contract['SCOPED_PROVIDER_CA_KEYS']
+    assert scoped_ca <= owned
+    assert not scoped_ca & development
+    assert all(not scoped_ca & keys for keys in persistent.values())
+    scoped_origins = {'INTEGRATION_VAULT_ALLOWED_ORIGINS', 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS'}
+    assert scoped_origins == contract['SCOPED_PROVIDER_ORIGIN_KEYS']
+    provider_trust = contract['SHARED_PROVIDER_TRUST_KEYS']
+    assert len(provider_trust) == 7
+    assert not provider_trust & development
+    assert all(not provider_trust & keys for keys in persistent.values())
+    for key in provider_trust:
+        with pytest.raises(AssertionError, match='Private or mode-specific'):
+            contract['verify_mode_specific_ownership'](development | {key}, persistent)
+        with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
+            contract['verify_mode_specific_ownership'](
+                development, {**persistent, APP_ENV: persistent[APP_ENV] | {key}}
+            )
     assert 'KAORI_LDAP_CA_BUNDLE' not in development
     assert all('KAORI_LDAP_CA_BUNDLE' not in values for values in persistent.values())
     selectors = {'REPORT_STORAGE_BACKEND', 'REPORT_LOCAL_STORAGE_DIR', 'ARCHIVE_STORAGE_BACKEND', 'ARCHIVE_LOCAL_STORAGE_DIR'}
@@ -370,3 +388,12 @@ def test_fresh_installers_gate_application_env_before_database_start():
     install = server.split('  --native-install)', 1)[1]
     assert install.index('--fresh-storage-env') < install.index('record "$pending" "$binding"')
     assert install.index('--fresh-storage-env') < install.index('up -d --no-deps --pull never postgres redis')
+
+
+def test_fresh_application_env_rejects_all_provider_trust_inputs(tmp_path):
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    path = tmp_path / 'app.env'
+    for key in contract['SHARED_PROVIDER_TRUST_KEYS']:
+        path.write_text(key + '=\n', encoding='utf-8')
+        with pytest.raises(AssertionError, match='retired provider trust inputs'):
+            contract['verify_fresh_storage_env'](path)

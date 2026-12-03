@@ -24,6 +24,7 @@ class LocalOpenBaoInventoryScope:
     endpoint: str
     cluster_id: str
     ownership: str
+    tls_ca_pem: str | None = None
 
 
 def _require_selected(instance_id: int, mount: str) -> None:
@@ -48,7 +49,7 @@ def _source_scope(identity: IntegrationInstance | None, instance_id: int, mount:
         raise ValueError('Exact active OpenBao connection required.')
     query = select(OpenBaoInstance).options(load_only(
         OpenBaoInstance.id, OpenBaoInstance.integration_instance_id, OpenBaoInstance.endpoint,
-        OpenBaoInstance.cluster_id, OpenBaoInstance.ownership,
+        OpenBaoInstance.cluster_id, OpenBaoInstance.ownership, OpenBaoInstance.tls_ca_pem,
     )).where(OpenBaoInstance.integration_instance_id == instance_id).execution_options(populate_existing=True)
     if lock:
         query = query.with_for_update(of=OpenBaoInstance)
@@ -64,7 +65,9 @@ def _source_scope(identity: IntegrationInstance | None, instance_id: int, mount:
             raise ValueError('Internal deployment configuration changed.')
     elif row.endpoint == 'https://secret-store:8200':
         raise ValueError('Invalid external ownership.')
-    return LocalOpenBaoInventoryScope(instance_id, mount, row.endpoint, row.cluster_id, row.ownership)
+    if row.ownership == 'internal' and row.tls_ca_pem is not None:
+        raise ValueError('Internal OpenBao trust cannot be UI-owned.')
+    return LocalOpenBaoInventoryScope(instance_id, mount, row.endpoint, row.cluster_id, row.ownership, row.tls_ca_pem)
 
 
 def resolve_local_inventory_scope(instance_id: int, mount: str) -> LocalOpenBaoInventoryScope:

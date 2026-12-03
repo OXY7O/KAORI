@@ -20,3 +20,4 @@ class VaultConnectionInput:
     kv2_mounts: tuple[str, ...] = ()
     pki_mounts: tuple[str, ...] = ()
     pki_stored_certs_enabled: bool = False
+    tls_ca_pem: str | None = None

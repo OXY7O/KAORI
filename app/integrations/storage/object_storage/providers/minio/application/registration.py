@@ -23,6 +23,7 @@ _FINGERPRINT_FIELDS = (
     'addressing_style',
     'timeout',
     'verify_ssl',
+    'tls_ca_pem',
     'declared_release',
     'enabled',
 )

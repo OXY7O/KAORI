@@ -15,3 +15,4 @@ class HarborRegistrationInput:
     timeout: int
     verify_ssl: bool
     enabled: bool
+    tls_ca_pem: str | None = None

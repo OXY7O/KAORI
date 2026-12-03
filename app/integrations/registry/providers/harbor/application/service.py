@@ -25,6 +25,7 @@ def test_harbor_connection(values: HarborRegistrationInput) -> HarborConnectionR
         password=values.password,
         timeout=values.timeout,
         verify_ssl=values.verify_ssl,
+        tls_ca_pem=values.tls_ca_pem,
     )
     # Test Connection proves endpoint identity/reachability only.
     # Compatibility and required capability evidence remain Full Validation authority.
@@ -57,6 +58,7 @@ def create_harbor_instance(values: HarborRegistrationInput) -> HarborInstance:
     instance.password = values.password
     instance.timeout = values.timeout
     instance.verify_ssl = values.verify_ssl
+    instance.tls_ca_pem = values.tls_ca_pem
     db.session.add(instance)
     db.session.flush()
 
@@ -93,8 +95,12 @@ def update_harbor_instance(instance: HarborInstance, values: HarborRegistrationI
             (str(instance.password) if instance.password is not None else None) != values.password,
             instance.timeout != values.timeout,
             instance.verify_ssl != values.verify_ssl,
+            instance.tls_ca_pem != values.tls_ca_pem,
         )
     )
+
+    if instance.endpoint != values.endpoint or instance.tls_ca_pem != values.tls_ca_pem:
+        test_harbor_connection(values)
 
     canonical = instance.integration_instance
     canonical.name = values.name
@@ -108,6 +114,7 @@ def update_harbor_instance(instance: HarborInstance, values: HarborRegistrationI
     instance.password = values.password
     instance.timeout = values.timeout
     instance.verify_ssl = values.verify_ssl
+    instance.tls_ca_pem = values.tls_ca_pem
 
     if connection_changed:
         canonical.readiness_status = 'validation_required'

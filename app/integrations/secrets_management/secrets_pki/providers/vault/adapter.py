@@ -21,6 +21,7 @@ def build_client(instance: VaultInstance) -> VaultClient:
         role_id=instance.role_id,
         secret_id=instance.secret_id,
         timeout=instance.timeout,
+        tls_ca_pem=instance.tls_ca_pem,
     )
 
 

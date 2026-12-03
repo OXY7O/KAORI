@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -228,14 +229,47 @@ def test_harbor_transport_does_not_inherit_proxy_or_follow_redirect(monkeypatch)
     assert observed == [False]
 
 
-def test_harbor_client_uses_approved_ca_bundle(monkeypatch) -> None:
-    monkeypatch.setenv('INTEGRATION_HARBOR_CA_BUNDLE', '/trusted/harbor.pem')
+def test_harbor_client_uses_only_instance_ca(monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Harbor test CA')])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    pem = cert.public_bytes(serialization.Encoding.PEM).decode('ascii')
+    monkeypatch.setenv('INTEGRATION_HARBOR_CA_BUNDLE', '/untrusted/obsolete.pem')
     captures = []
 
     def fake_get(_url, **kwargs):
-        captures.append(kwargs)
+        verify = kwargs['verify']
+        if isinstance(verify, str):
+            assert Path(verify).read_text(encoding='ascii') == pem
+        captures.append(verify)
         return _Response(200, {'status': 'healthy'})
 
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', fake_get)
+    HarborClient(endpoint='https://harbor.example.test', tls_ca_pem=pem).get_health()
     HarborClient(endpoint='https://harbor.example.test').get_health()
-    assert captures[0]['verify'] == '/trusted/harbor.pem'
+    assert isinstance(captures[0], str)
+    assert not Path(captures[0]).exists()
+    assert captures[1] is True
+
+
+def test_harbor_client_rejects_invalid_instance_ca_before_io(monkeypatch) -> None:
+    def forbidden(*args, **kwargs):
+        pytest.fail('invalid CA must not reach transport')
+
+    monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', forbidden)
+    with pytest.raises(ValueError, match='PEM'):
+        HarborClient(endpoint='https://harbor.example.test', tls_ca_pem='not a certificate')

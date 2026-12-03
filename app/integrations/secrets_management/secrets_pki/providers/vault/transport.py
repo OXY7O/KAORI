@@ -8,5 +8,6 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_transport imp
 
 def validate_vault_endpoint(value: str) -> str:
     return validate_secret_endpoint(
-        value, allowed_origins_env='INTEGRATION_VAULT_ALLOWED_ORIGINS', provider_label='Vault'
+        value, allowed_origins_env='INTEGRATION_VAULT_ALLOWED_ORIGINS', provider_label='Vault',
+        committed_provider='vault',
     )

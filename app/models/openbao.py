@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.extensions.db import db
@@ -16,6 +16,7 @@ class OpenBaoInstance(db.Model):
     __tablename__ = 'openbao_instances'
     __table_args__ = (
         CheckConstraint("ownership IN ('internal', 'external')", name='ck_openbao_ownership'),
+        CheckConstraint("ownership = 'external' OR tls_ca_pem IS NULL", name='ck_openbao_internal_ca_owner'),
         CheckConstraint(
             "(ownership = 'internal' AND internal_slot IS NOT NULL AND internal_slot = 'bundled') OR "
             "(ownership = 'external' AND internal_slot IS NULL)",
@@ -34,6 +35,7 @@ class OpenBaoInstance(db.Model):
     auth_mount: Mapped[str] = mapped_column(String(160), nullable=False)
     role_id: Mapped[str] = mapped_column(String(255), nullable=False)
     secret_id: Mapped[str] = mapped_column(EncryptedText(), nullable=False)
+    tls_ca_pem: Mapped[str | None] = mapped_column(Text, nullable=True)
     detected_version: Mapped[str | None] = mapped_column(String(64))
     last_validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     integration_instance: Mapped[IntegrationInstance] = relationship('IntegrationInstance', lazy='joined')

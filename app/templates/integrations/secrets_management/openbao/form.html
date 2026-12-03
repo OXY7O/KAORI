@@ -6,7 +6,7 @@
 {% block dashboard_content %}
     <div class="kaori-integration-semantic space-y-6">
         {{ registration_hero.render("key-round", "Secrets & PKI", "key-round", "Register External OpenBao", "Register a locally qualified external connection with independently verified cluster identity.", "shield-check", "OpenBao HTTP API", url_for("openbao.index"), "OpenBao local registration", binding_label="Approved HTTPS + AppRole", after_save_description="Independent authority remains pending") }}
-        <form method="post" autocomplete="off" class="{{ integration_ui.section_shell_classes() }}">
+        <form method="post" enctype="multipart/form-data" autocomplete="off" class="{{ integration_ui.section_shell_classes() }}">
             {{ form.hidden_tag() }}
             <div class="grid gap-4 p-5 md:grid-cols-2">
                 {% for field in [form.name, form.endpoint, form.cluster_id, form.auth_mount, form.role_id, form.secret_id] %}
@@ -18,6 +18,23 @@
                         {% endfor %}
                     </div>
                 {% endfor %}
+                <fieldset class="space-y-3 rounded-lg border border-outline-subtle p-3 md:col-span-2" x-data="{ trustMode: {{ (form.ca_trust_mode.data or 'system')|tojson|forceescape }} }">
+                                    <legend class="text-sm font-semibold text-content-primary">TLS Trust</legend>
+                                    {% for option in form.ca_trust_mode %}
+                                        <label class="flex items-start gap-2 rounded-lg border border-outline-subtle bg-surface-card p-3">
+                                            {{ option(class_='mt-0.5 accent-kaori-primary', **{'x-model': 'trustMode'}) }}
+                                            <span class="text-sm text-content-primary">{{ option.label.text }}</span>
+                                        </label>
+                                    {% endfor %}
+                                    <label class="block text-sm font-medium text-content-primary" x-show="trustMode === 'custom'">
+                                        {{ form.ca_file.label.text }}
+                                        {{ form.ca_file(accept='.pem,.crt,.cer', class_='mt-2 block w-full min-w-0 rounded-lg border border-outline-default bg-surface-card p-2 text-xs text-content-primary', **{'x-bind:disabled': "trustMode !== 'custom'"}) }}
+                                    </label>
+                                    <p class="text-xs leading-5 text-content-muted">Custom CA only: public PEM certificates, up to 128 KiB. Only external trust can be configured here. Bundled OpenBao trust is installer-managed.</p>
+                                    {% for error in form.ca_trust_mode.errors %}
+                                        <p class="text-xs text-status-critical">{{ error }}</p>
+                                    {% endfor %}
+                                </fieldset>
                 <p class="text-xs leading-5 text-content-muted md:col-span-2">Use only a disposable local provider and independently approved scoped AppRole. SecretID is encrypted at rest and never returned in the form. Registration tests connection before saving; it does not approve secret access.</p>
             </div>
             <footer class="flex flex-wrap justify-end gap-2 border-t border-outline-subtle p-5">
