@@ -849,13 +849,20 @@ def test_simple_s3_form_exposes_only_approved_tls_modes(mode):
         candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
         candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
     )
-    assert 'name="trust_mode" required' in html
     assert 'System CA Trust' in html and 'Custom CA Trust' in html
     assert 'Certificate and hostname verification are always required.' in html
+    assert 'enctype="multipart/form-data"' in html
+    assert 'hx-encoding="multipart/form-data"' in html
+    assert 'type="file" name="ca_file"' in html
     if mode:
-        assert f'<option value="{mode}" selected>' in html
+        assert f'name="trust_mode" value="{mode}" required checked' in html
     else:
-        assert '<option value="" selected disabled>' in html
+        assert 'name="trust_mode" value="system" required checked' not in html
+        assert 'name="trust_mode" value="custom" required checked' not in html
+    panel = html.split('data-storage-custom-ca', 1)[1].split('>', 1)[0]
+    assert ('hidden' in panel) == (mode != 'custom')
+    file_tag = html.split('type="file" name="ca_file"', 1)[1].split('>', 1)[0]
+    assert ('disabled' in file_tag) == (mode != 'custom')
     assert 'name="ca_bundle"' not in html
     assert 'name="verify_ssl"' not in html
 
@@ -863,5 +870,16 @@ def test_simple_s3_form_exposes_only_approved_tls_modes(mode):
 def test_simple_s3_dispatch_passes_expected_trust_to_admission():
     source = (ROOT / 'app/reports/storage/routes.py').read_text()
     helper = source.split('def _configure_development_s3()', 1)[1].split('def _candidate_actor', 1)[0]
-    assert "stage_candidate_target('report', revision, trust_mode=request.form['trust_mode'])" in helper
+    assert "trust_mode=request.form['trust_mode']" in helper
+    assert 'uploaded_ca=uploaded_ca, require_custom_ca_file=True' in helper
+    assert helper.index('_submitted_storage_ca()') < helper.index('save_candidate(request.form)')
+    assert helper.index('stage_candidate_target(') < helper.index('enqueue_report_storage_recovery(')
     assert "Storage TLS trust mode differs from approved endpoint trust." in source
+
+
+def test_storage_file_control_is_reset_when_system_trust_selected():
+    source = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    assert 'panel.hidden = !custom' in source
+    assert 'file.disabled = !custom' in source
+    assert "if (!custom) file.value = ''" in source
+    assert 'form.reset()\n            syncStorageTrust(form)' in source
