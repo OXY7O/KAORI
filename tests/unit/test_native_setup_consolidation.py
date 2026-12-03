@@ -1,5 +1,8 @@
 """Cross-component native setup contracts, no live Docker or provider."""
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / 'deploy/server'
@@ -69,31 +72,73 @@ def test_fresh_install_transports_root_without_operator_token_input():
     assert 'bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin' in lifecycle
     assert 'bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin' in server
     command = (ROOT / 'app/commands/secret_store.py').read_text()
-    assert 'apply_bootstrap(cluster_id, token, native_workload=True)' in command
+    assert 'apply_bootstrap(cluster_id, token, native_proxy=True)' in command
+    assert command.index('apply_bootstrap(cluster_id, token, native_proxy=True)') < command.index('retire_initial_root(cluster_id, token)')
     assert 'retire_initial_root(cluster_id, token)' in command
 
 
-def test_optional_reader_preparation_is_explicit_and_before_root_retirement():
+def test_fresh_install_uses_native_proxy_without_optional_reader_enrollment():
     cli = (ROOT / 'kaori').read_text()
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    server = (SERVER / 'native-lifecycle.sh').read_text()
     command = (ROOT / 'app/commands/secret_store.py').read_text()
-    assert 'prepare_optional_readers=false' in cli
-    assert 'optional reader preparation is initial-install only' in cli
-    assert 'reader_dir="$state/runtime-readers"' in lifecycle
-    assert 'chmod 0600 "$reader_dir/$reader.pem"' in lifecycle
-    assert command.index('enroll_runtime_readers(cluster_id, token, readers)') < command.index('retire_initial_root(cluster_id, token)')
+    assert '--prepare-optional-readers' not in cli
+    assert 'enroll_runtime_readers(cluster_id, token, readers)' not in command
+    for source in (lifecycle, server):
+        assert '--enroll-native-proxy' in source
+        assert '--installer-stdin --native-proxy' in source
+        assert 'REGISTRATION_AUTH_METHOD=native_proxy' in source
 
 
-def test_native_checkpoint_does_not_use_legacy_authority_after_jwt_failure():
+def test_fresh_native_checkpoint_does_not_fallback_to_legacy_authority():
     local = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     server = (SERVER / 'native-lifecycle.sh').read_text()
-    for source in (local, server):
-        assert "REGISTRATION_AUTH_METHOD=jwt" in source
-        assert "REGISTRATION_AUTH_METHOD=approle" in source
-        assert '--legacy-compare' in local
-        assert '--server-legacy-compare' in server
-    assert 'native-startup-compare --server-compare' in server
+    local_compare = local.split('qualify_native_checkpoint_material() {', 1)[1]
+    native_compare = local_compare.split('if [[ "${1:-}" = native_proxy ]]', 1)[1].split('elif ', 1)[0]
+    server_compare = server.split('compare_startup_material() {', 1)[1].split('verify_container_identity() {', 1)[0]
+    for source in (native_compare, server_compare):
+        assert 'native-startup-proxy-compare' in source
+        assert 'native checkpoint Proxy comparison failed' in source
+        assert '--legacy-compare' not in source
+        assert 'REGISTRATION_AUTH_METHOD=jwt' not in source
     assert 'compare_startup_material' in (SERVER / 'native-recovery.sh').read_text()
+
+
+@pytest.mark.parametrize('path', ['scripts/devcontainer/lifecycle.sh', 'deploy/server/native-lifecycle.sh'])
+@pytest.mark.parametrize(('scenario', 'status', 'stop_count'), [
+    ('success', 0, 1),
+    ('operation-failed', 17, 1),
+    ('start-failed', 7, 1),
+    ('cleanup-failed', 17, 1),
+])
+def test_operator_proxy_cleanup_preserves_failure_and_stops_only_owned_service(path, scenario, status, stop_count):
+    source = (ROOT / path).read_text()
+    helpers = source.split("native_proxy_service=''\n", 1)[1].split('wait_registration_proxy() {', 1)[0]
+    result = subprocess.run([
+        'bash', '-c', '''
+set -euo pipefail
+scenario="$1"
+fixture_compose() {
+  local service="${@: -1}"
+  printf '%s %s\\n' "$1" "$service"
+  if [[ "$1" = up && "$scenario" = start-failed ]]; then return 7; fi
+  if [[ "$1" = stop && "$scenario" = cleanup-failed ]]; then return 9; fi
+}
+compose=(fixture_compose)
+native_proxy_service=''
+''' + helpers + '''
+start_native_proxy native-checkpoint-proxy
+if [[ "$scenario" = success ]]; then
+  stop_native_proxy native-checkpoint-proxy
+else
+  exit 17
+fi
+''', 'fixture', scenario,
+    ], capture_output=True, text=True, check=False)
+    assert result.returncode == status
+    assert result.stdout.splitlines() == ['up native-checkpoint-proxy'] + ['stop native-checkpoint-proxy'] * stop_count
+    if scenario == 'cleanup-failed':
+        assert 'Native Proxy cleanup failed' in result.stderr
 
 
 def test_fresh_server_skips_static_credential_enrollment():

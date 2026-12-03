@@ -2,8 +2,9 @@
 
 This is the first consumer slice of the fresh-only replacement selected in
 #5723, #5756 and #5959. The pinned disposable qualification is not deployment
-admission. Existing JWT registration remains unchanged in the default installer until
-independent identity custody and both deployment adapters are qualified.
+admission. The fresh Development and server lifecycle candidates now select native
+Proxy registration and startup checkpoint comparison; runtime qualification of
+these source changes remains pending.
 
 - Use native OpenBao 2.7.3 Proxy with certificate Auto-Auth, forced token
   forwarding, no sink and private loopback. The registration process and Proxy
@@ -43,14 +44,19 @@ first phase is create-only, compares exact certificate fingerprint and role
 list, and retains root. Start the private Proxy, then use the native registration
 phase with the same independently held bootstrap authority via stdin; only
 then retire root. No JWT reader manifest is accepted by the native phase.
-Certificate issuer provenance, rotation, namespace and default lifecycle wiring
-remain deployment admission requirements.
+Certificate issuer provenance, independent rotation, namespace isolation and actual
+execution of both lifecycle adapters remain deployment admission requirements.
 
 The HCL and policy are review candidates, not an installed service.
 Remaining: independently qualify certificate provenance, role enrollment and
-renewal/revocation, wire both fresh installers, exercise database invariants,
-root retirement and restart in the real isolated runtime, and remove the
-custom JWT fresh path. Do not activate this candidate or promote before admission.
+renewal/revocation, exercise both fresh installers, database invariants, root
+retirement and restart in the real isolated runtime, and confirm no custom JWT
+fresh path remains. The fresh CLI no longer accepts optional reader enrollment:
+static Report/Archive credentials are configured through committed UI ownership.
+Both lifecycle adapters stop their operator-only Proxy after success and attempt
+the same scoped cleanup on failure; a cleanup failure remains an operational
+blocker and must not be reported as successful admission. Do not activate this
+candidate or promote before admission.
 
 Candidate invocation uses the existing operator job, not the application web UI:
 

@@ -185,6 +185,31 @@ verify_native_ready() {
     abort 'OpenBao native cluster identity differs from expected receipt'
 }
 
+# Keep privileged operator-only Proxy services scoped to the current lifecycle.
+native_proxy_service=''
+cleanup_native_proxy() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$native_proxy_service" ]] && ! "${compose[@]}" stop "$native_proxy_service"; then
+    printf 'Native Proxy cleanup failed; inspect the isolated target before retrying.\n' >&2
+    if (( status == 0 )); then status=1; fi
+  fi
+  exit "$status"
+}
+start_native_proxy() {
+  [[ -z "$native_proxy_service" ]] || return 1
+  case "$1" in native-registration-proxy|native-checkpoint-proxy) ;; *) return 1 ;; esac
+  native_proxy_service="$1"
+  trap cleanup_native_proxy EXIT
+  "${compose[@]}" up -d --no-deps "$native_proxy_service"
+}
+stop_native_proxy() {
+  [[ "$native_proxy_service" = "$1" ]] || return 1
+  "${compose[@]}" stop "$native_proxy_service"
+  native_proxy_service=''
+  trap - EXIT
+}
+
 wait_registration_proxy() {
   local attempt
   for attempt in {1..30}; do
@@ -200,11 +225,11 @@ verify_registration() {
   verify_peer_inactive
   verify_native_ready
   if [[ "$(cat "$state/install-mode")" = native ]]; then
-    "${compose[@]}" up -d --no-deps native-registration-proxy
+    start_native_proxy native-registration-proxy
     wait_registration_proxy
     registration_result=$("${compose[@]}" run --rm --no-deps -T native-registration verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
     grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || abort 'native registration required'
-    "${compose[@]}" stop native-registration-proxy
+    stop_native_proxy native-registration-proxy
   else
     registration_result=$("${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
   fi
@@ -545,11 +570,11 @@ except Exception:
     done
     mapfile -t version_refs <<< "$native_versions"
     if [[ "${1:-}" = native_proxy ]] || grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
-      "${compose[@]}" up -d --no-deps native-checkpoint-proxy
+      start_native_proxy native-checkpoint-proxy
       local attempt
       for attempt in {1..30}; do
         if "${compose[@]}" run --rm --no-deps -T native-startup-proxy-compare --proxy-compare "$cluster_id" "${version_refs[@]}"; then
-          "${compose[@]}" stop native-checkpoint-proxy
+          stop_native_proxy native-checkpoint-proxy
           return 0
         fi
         sleep 2
@@ -645,12 +670,12 @@ except Exception:
       esac
       verify_app
       qualify_native_checkpoint_material native_proxy
-      "${compose[@]}" up -d --no-deps native-registration-proxy
+      start_native_proxy native-registration-proxy
       printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --enroll-native-proxy
       wait_registration_proxy
       printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --native-proxy
       unset bootstrap_root
-      "${compose[@]}" stop native-registration-proxy
+      stop_native_proxy native-registration-proxy
       verify_registration
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"
