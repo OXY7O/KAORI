@@ -427,7 +427,7 @@ def test_startup_recovery_reuses_existing_delivery_and_exact_compare(monkeypatch
     assert not capsys.readouterr().out
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'nonempty', 'bad-mode', 'version-drift'])
+@pytest.mark.parametrize('scenario', ['valid', 'nonempty', 'bad-mode', 'version-drift', 'bad-db-input'])
 def test_startup_recovery_preflight_precedes_root_issuance(monkeypatch, tmp_path, scenario):
     from scripts.devcontainer import provision_native_startup as startup
 
@@ -438,7 +438,8 @@ def test_startup_recovery_preflight_precedes_root_issuance(monkeypatch, tmp_path
     monkeypatch.setattr(startup, '_server_target', Mock())
     monkeypatch.setattr(startup, '_recovery_versions',
                         Mock(side_effect=ValueError('version drift') if scenario == 'version-drift' else None))
-    db = Mock()
+    db = Mock(return_value='KAORI_RUNTIME_PASSWORD=' + 'p' * 40
+              if scenario != 'bad-db-input' else 'POSTGRES_PASSWORD=wrong')
     redis = Mock()
     monkeypatch.setattr(startup, '_private_file', db)
     monkeypatch.setattr(startup, '_server_redis_password', redis)
@@ -452,7 +453,10 @@ def test_startup_recovery_preflight_precedes_root_issuance(monkeypatch, tmp_path
             recovery.prove_quorum(transport, 'synthetic-cluster', 'synthetic-operator', Mock(),
                                   verify_identity=True, startup_references=['synthetic'])
         transport._request.assert_not_called()
-        db.assert_not_called()
+        if scenario == 'bad-db-input':
+            db.assert_called_once_with(startup.DB_ROOT)
+        else:
+            db.assert_not_called()
         redis.assert_not_called()
 
 
@@ -467,8 +471,70 @@ def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
     assert helper.index('native-restore-data-ready') < helper.index('assert_no_writers')
     assert helper.index('native-restore-material-attempted') < helper.index('assert_no_writers')
     assert helper.index('native-recovery-fence') < helper.index('assert_no_writers')
-    assert helper.index('assert_no_writers') < helper.index('independent_recovery_model')
-    assert helper.index('independent_recovery_model') < helper.index('native-startup-recover')
+    assert helper.index('flock -n 9') < helper.index('private_checkpoint_file "$receipt"')
+    assert helper.index('independent_recovery_model') < helper.index('assert_no_writers')
+    assert helper.index('assert_no_writers') < helper.index('native-startup-recover')
+    assert 'recovery source inventory unavailable' in helper
     assert 'External startup recovery requires' in helper
     assert 'recover-startup "$cluster" "${refs[@]}"' in helper
     assert source.count('independent_recover_startup_candidate') == 1
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'missing-lock', 'stale-receipt', 'insecure-receipt',
+                                     'source-running', 'inventory-failure', 'external'])
+def test_startup_candidate_denies_unqualified_restore_boundary(tmp_path, scenario):
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
+    result = subprocess.run([
+        'bash', '-c', r'''
+set -Eeuo pipefail
+umask 077
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+project=kaori-app-target
+source_project=kaori-app-source
+cluster=12345678-1234-4234-9234-123456789abc
+checkpoint_hash=fixture-hash
+recovery_binding=fixture-binding
+source_state="$KAORI_STATE_DIR/source"
+mkdir "$source_state"
+pending="$KAORI_STATE_DIR/pending"
+qualified="$KAORI_STATE_DIR/qualified"
+printf '%s\n' "$recovery_binding" > "$pending"
+printf '%s\n' "$recovery_binding" > "$KAORI_STATE_DIR/native-restore-data-ready"
+printf '%s\n' "$recovery_binding" > "$KAORI_STATE_DIR/native-restore-material-attempted"
+printf '%s\n' "$project $cluster $checkpoint_hash" > "$source_state/native-recovery-fence"
+if [[ "$scenario" != missing-lock ]]; then
+  exec 9<>"$source_state/native-lifecycle.lock"
+  flock -n 9
+fi
+if [[ "$scenario" = stale-receipt ]]; then echo stale > "$pending"; fi
+if [[ "$scenario" = insecure-receipt ]]; then chmod 644 "$pending"; fi
+external_postgres=false
+if [[ "$scenario" = external ]]; then external_postgres=true; fi
+refs=(one two three four five)
+compose=(fixture_compose)
+fail() { echo "$*" >&2; exit 1; }
+independent_recovery_model() { :; }
+assert_no_writers() { :; }
+docker() {
+  if [[ "$scenario" = source-running ]]; then echo running; fi
+  if [[ "$scenario" = inventory-failure ]]; then return 1; fi
+  return 0
+}
+fixture_compose() {
+  [[ "$*" = "run --rm --no-deps --pull never --entrypoint python native-startup-recover -m scripts.openbao_native_recovery recover-startup $cluster one two three four five" ]] || return 1
+  echo RECOVERY_DISPATCH
+}
+independent_recover_startup_candidate
+''', 'fixture', str(source), str(tmp_path), scenario,
+    ], capture_output=True, text=True, check=False)
+    if scenario == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == 'RECOVERY_DISPATCH'
+    else:
+        assert result.returncode != 0
+        assert 'RECOVERY_DISPATCH' not in result.stdout

@@ -61,22 +61,24 @@ independent_recover_startup_candidate() (
   set +a
   [[ "${external_postgres:-false}" = false ]] ||
     fail 'External startup recovery requires separately qualified database authority'
-  [[ -f "$pending" && ! -L "$pending" &&
-     "$(cat "$pending")" = "$recovery_binding" &&
-     -f "$KAORI_STATE_DIR/native-restore-data-ready" &&
-     ! -L "$KAORI_STATE_DIR/native-restore-data-ready" &&
+  [[ "$(readlink -- "/proc/$$/fd/9")" = "$source_state/native-lifecycle.lock" ]] &&
+    flock -n 9 || fail 'independent recovery source lock unavailable'
+  local receipt running
+  for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" \
+    "$KAORI_STATE_DIR/native-restore-material-attempted" "$source_state/native-recovery-fence"; do
+    private_checkpoint_file "$receipt"
+  done
+  [[ "$(cat "$pending")" = "$recovery_binding" &&
      "$(cat "$KAORI_STATE_DIR/native-restore-data-ready")" = "$recovery_binding" &&
-     -f "$KAORI_STATE_DIR/native-restore-material-attempted" &&
-     ! -L "$KAORI_STATE_DIR/native-restore-material-attempted" &&
      "$(cat "$KAORI_STATE_DIR/native-restore-material-attempted")" = "$recovery_binding" &&
-     -f "$source_state/native-recovery-fence" && ! -L "$source_state/native-recovery-fence" &&
      "$(cat "$source_state/native-recovery-fence")" = "$project $cluster $checkpoint_hash" &&
      ! -e "$qualified" && ! -L "$qualified" ]] ||
     fail 'independent startup recovery requires exact fenced restore boundary'
-  assert_no_writers
-  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$source_project")" ]] ||
-    fail 'recovery source is not stopped'
   independent_recovery_model
+  assert_no_writers
+  running=$(docker ps -q --filter "label=com.docker.compose.project=$source_project") ||
+    fail 'recovery source inventory unavailable'
+  [[ -z "$running" ]] || fail 'recovery source is not stopped'
   "${compose[@]}" run --rm --no-deps --pull never --entrypoint python native-startup-recover \
     -m scripts.openbao_native_recovery recover-startup "$cluster" "${refs[@]}" ||
     fail 'independent startup recovery incomplete; preserve attempt and output'

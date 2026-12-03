@@ -194,7 +194,8 @@ def startup_recovery_preflight(references: list[str]) -> None:
             and stat.S_IMODE(info.st_mode) == 0o700 and not any(startup.OUTPUT.iterdir()))
     # These inputs are independently custodied and only mounted in the
     # existing material recovery job, never the CA-only operator job.
-    startup._private_file(startup.DB_ROOT)
+    lines = startup._private_file(startup.DB_ROOT).splitlines()
+    require(len(lines) == 1 and re.fullmatch(r'KAORI_RUNTIME_PASSWORD=[A-Za-z0-9_-]{32,256}', lines[0]) is not None)
     startup._server_redis_password()
 
 
