@@ -304,3 +304,35 @@ This is a source candidate for pinned-image disposable qualification,
 not an executed restart or seal test. Old-certificate and old-token
 rejection are distinct outstanding negative tests. Public restore,
 rollback and resume dispatch and runtime admission remain fenced.
+
+
+## Previous credential negative qualification (disposable only)
+
+The existing pinned-image `scripts/devcontainer/qualify_native_proxy.py`
+fixture (#5756) now exercises both canonical native certificate auth
+mount prefixes and role names with four distinct synthetic leaves and
+keys, without reading any deployed target, custody directory or real
+credential. For each role it first proves the original token is live,
+replaces the exact leaf, requires provider-level old-certificate login
+denial, synchronously revokes the exact auth mount lease prefix,
+requires old bearer lookup-self HTTP 403 and old accessor lookup HTTP
+400 with invalid-accessor classification, and proves the other mount's
+token remains valid. A fresh replacement login and a repeated old-leaf
+denial are required. Final checks re-prove both replacement tokens,
+previous token denial and scoped retirement of the synthetic replacement
+tokens. No token/accessor is emitted in evidence.
+
+The fixture stays network-none, with no bind mounts or published ports;
+all synthetic private keys are delivered only to its disposable tmpfs
+and removed with the fixture. A certificate or token denial must be
+a specific provider response, not a TLS failure, outage or generic
+command failure. The final marker is
+`DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2`, after both cases; the
+existing overall fixture marker additionally requires cleanup. This
+is a test of the pinned provider primitives and scoped prefix behavior,
+not direct proof against a restored production identity or a runtime
+admission receipt. Actual old-leaf denial on a restored target needs
+separate approved source-owned key custody and direct old-token proof;
+no old key is mounted into the recovery operator and no token is saved.
+The restore admission fence stays closed. No disposable fixture or
+runtime negative check was executed by this source change.

@@ -25,6 +25,11 @@ def test_recovery_fences_source_before_restore_and_never_reinitializes():
     assert 'pg_restore' not in resume
     assert 'operator init' not in resume
     assert 'native-restore-material-attempted' in resume
-    assert '--server-recover' in resume
-    assert 'verify_registration' in resume
+    assert '--server-recover' not in resume
+    assert 'independent_restore_material_and_certificates_candidate' in resume
+    assert 'independent_restore_proxy_admission_candidate' in resume
+    assert 'restore runtime admission fenced pending old-credential denial' in resume
+    assert 'verify_registration' in source.split('independent_restore_proxy_admission_candidate() (', 1)[1].split(
+        'independent_restore_provider_id() {', 1,
+    )[0]
     assert 'native-recovery-fence' in (SERVER / 'native-lifecycle.sh').read_text()
