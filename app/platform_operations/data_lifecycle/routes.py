@@ -15,6 +15,7 @@ from app.access.authentication.session import parse_authenticated_user_identifie
 from app.access.rbac.decorators import permission_required
 from app.artifact_storage.ca_upload import submitted_storage_ca
 from app.artifact_storage.database_cutover import stage_candidate_target
+from app.artifact_storage.local_profile import validate_managed_local_directory
 from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
@@ -237,9 +238,9 @@ def _archive_cutover_epoch() -> int:
 
 
 def _enqueue_archive_cutover(*, actor_id: int, auth_generation: int, epoch: int,
-                             backend: str, revision: str | None) -> tuple[JobExecution, bool]:
+                             backend: str, revision: str | None, local_path: str | None = None) -> tuple[JobExecution, bool]:
     payload = {'backend': backend, 'revision': revision, 'epoch': epoch,
-               'auth_generation': auth_generation, 'historical_ack': True}
+               'auth_generation': auth_generation, 'historical_ack': True, 'local_path': local_path}
     return enqueue_canonical_job(
         task=apply_archive_storage_task, task_kwargs={},
         job_type='data_lifecycle', operation='apply_archive_storage',
@@ -260,24 +261,25 @@ def apply_local_storage() -> ResponseReturnValue:
     try:
         if not development_report_storage():
             raise ValueError('DEV storage apply is required.')
-        fields = {'csrf_token', 'epoch', 'historical_ack'}
+        fields = {'csrf_token', 'epoch', 'historical_ack', 'local_path'}
         if set(request.form) != fields or request.files or any(
             len(request.form.getlist(key)) != 1 for key in fields
         ):
             raise ValueError('Confirm the DEV historical cutoff before applying.')
         actor = _storage_candidate_actor(simple_development_storage=True)
         epoch = _archive_cutover_epoch()
+        local_path = str(validate_managed_local_directory(request.form['local_path'].strip(), domain='archive'))
         actor_id, generation = actor.id, actor.auth_session_version
         db.session.commit()
         _enqueue_archive_cutover(actor_id=actor_id, auth_generation=generation,
-                                 epoch=epoch, backend='local', revision=None)
+                                 epoch=epoch, backend='local', revision=None, local_path=local_path)
     except Exception as exc:
         db.session.rollback()
         current_app.logger.warning('ARCHIVE_LOCAL_APPLY=FAIL error=%s', type(exc).__name__)
         record_operational_activity(
             user_id=int(current_user.id), event_type='archive_storage_transition', status='error',
             title='Archive Storage Apply Rejected',
-            message='Confirm the cutoff, refresh the storage configuration and retry when jobs are idle.',
+            message='Use a dedicated directory inside KAORI artifact-storage, confirm the cutoff and retry when jobs are idle.',
             metadata={'feedback_delivery': 'toast'}, queue_feedback=True,
         )
     else:
