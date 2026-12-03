@@ -119,7 +119,7 @@ Production is intentionally split by responsibility so portable application poli
 
 ## Naming contract
 
-Environment-specific prefixes are not used for application settings. The same canonical keys configure report and archive storage in development and production:
+Environment-specific prefixes are not used for application settings. Fresh development and server examples independently default Report and Archive to Local. Domain UI owns new destination and encrypted static credentials; server admission and complete legacy ENV retirement remain separate (#5822). Existing deployment-owned runtime paths and compatibility keys use the same canonical names:
 
 - `REPORT_*` controls report storage, staging, delivery, and report worker behavior.
 - `ARCHIVE_*` controls reusable archive storage and lifecycle behavior.
