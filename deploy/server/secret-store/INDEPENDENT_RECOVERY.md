@@ -1,0 +1,51 @@
+# Independent native operator recovery (#5968)
+
+## Candidate boundary
+
+OpenBao 2.7.3 is authoritative. The independent operator job uses the private
+provider origin and approved public CA without creating a KAORI application
+context, accessing the application database, or relying on runtime Proxy
+certificates. The proposed native userpass identity is independent of the
+application administrator and must be retained in approved human custody.
+Provider-native password verification is authoritative; no password or
+token file is created by KAORI. The fixed operator policy permits only
+authenticated root-generation attempt/update and self-lookup/revocation.
+No KV, auth administration, token creation or wildcard policy is admitted.
+
+Source references:
+- [OpenBao 2.7 root generation API](https://openbao.org/docs/api/system/generate-root-token/).
+- [Pinned native implementation](https://github.com/openbao/openbao/blob/v2.7.3/internal/vault/logical_system_generate_root.go).
+- [Pinned native encoded token format](https://github.com/openbao/openbao/blob/v2.7.3/sdk/helper/roottoken/decode.go).
+- [Userpass authentication](https://openbao.org/docs/auth/userpass/).
+
+## Operator phases (not yet runtime qualified)
+
+| Phase | Required evidence |
+| --- | --- |
+| Enroll | Exact virgin auth mount/policy; independently chosen password; scoped login and self-revocation; initial root retained |
+| Verify | Independent scoped login; idle native attempt requiring three shares; self-revocation |
+| Rehearse | Approved private terminal; exactly three distinct original shares; native OTP generation; generated root lookup, revoke and 403; operator self-revocation |
+| Post-retirement qualification | Repeat the rehearsal after initial-root revocation; verify unauthorized and insufficient/duplicate-share negatives; seal/restart and restore identity proof |
+
+The source candidate uses the provider's authenticated generate-root-token
+attempt/update endpoints and the pinned modern OTP encoding format. OTP,
+shares, passwords and tokens remain in memory. Do not record the terminal,
+use shell tracing, pass secrets as arguments or save operator tokens.
+The rehearsal deliberately returns no generated root; a future bounded
+recovery operation must consume it under the same authority and verify
+revocation. PGP and distributed remote custodian workflow are not yet wired.
+An in-progress or interrupted attempt is not automatically resumed; preserve
+the target and review native audit and exact attempt state. Response loss
+during root generation or revocation is an unresolved custody failure,
+not success. Only the observed matching nonce may be cancelled by the
+candidate. Do not reset provider state or initialize a restored cluster.
+
+The isolated Compose model mounts only approved public CA and connects to
+an already existing target network. Its incomplete default command fails
+closed. It is not invoked by normal lifecycle. Before integration, prove the
+exact pinned provider's policy capabilities, userpass token metadata, audited
+request/response redaction, OTP/quorum and revocation behavior; verify old
+unauthenticated endpoint denial and required recovery identity continuity.
+No live test, official CI/CD, or activation is admitted by this source work.
+
+Refs #5968 #5966 #5944 #5636.
