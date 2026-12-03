@@ -502,3 +502,44 @@ def test_first_external_ddl_connection_rechecks_virgin_database(monkeypatch, vir
             boundary.external_migrator_connection(_external_inputs()[1], **kwargs)
         connections[1].commit.assert_not_called()
         connections[1].close.assert_called_once()
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'cluster-drift', 'schema-denied'])
+def test_external_first_admin_connection_is_runtime_only(monkeypatch, scenario):
+    from app.security.runtime_connection_material import external_database_identity, external_database_payload
+
+    runtime, _, storage = map(external_connection, _external_inputs())
+    connect, connections = _mock_external_sessions(monkeypatch)
+    connect.side_effect = None
+    connect.return_value = connections[0]
+    if scenario == 'cluster-drift':
+        cursor = connections[0].cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [
+            ('app_login', 'app_login', 'appdb', True, False),
+            (False,), (True,), (False,), (True, True, False, True), (True,), ('7450000000000000002',),
+        ]
+    schema = MagicMock(side_effect=RuntimeError('schema denied') if scenario == 'schema-denied' else None)
+    monkeypatch.setattr(boundary, 'runtime_schema_guard', schema)
+    raw = external_database_payload(_external_inputs()[0], expected_system_id=_SYSTEM_ID)['DATABASE_URL']
+    kwargs = dict(system_id=_SYSTEM_ID, runtime_identity=external_database_identity(runtime),
+                  storage_database=storage['dbname'], require_admin=False)
+    if scenario == 'valid':
+        assert boundary.external_runtime_connection(raw, **kwargs) is connections[0]
+        schema.assert_called_once_with(connections[0].cursor.return_value.__enter__.return_value, require_admin=False)
+        assert connect.call_args.kwargs['user'] == runtime['user']
+        connections[0].commit.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError, match='runtime connection is unqualified'):
+            boundary.external_runtime_connection(raw, **kwargs)
+        connections[0].close.assert_called_once()
+        connections[0].commit.assert_not_called()
+
+
+def test_external_first_admin_rejects_privileged_env_before_authority(monkeypatch):
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('DATABASE_URL_SOURCE', 'protected-file')
+    monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
+    monkeypatch.setenv('DATABASE_OPENBAO_VERSION', '1')
+    monkeypatch.setenv('KAORI_DB_MIGRATION_URL', 'synthetic')
+    with pytest.raises(RuntimeError, match='custody is unqualified'):
+        boundary.external_first_admin('cluster', 'source', verify_only=True)

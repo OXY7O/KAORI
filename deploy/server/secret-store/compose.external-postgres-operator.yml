@@ -111,7 +111,30 @@ services:
         source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
         target: /run/kaori/startup
 
+  native-external-first-admin:
+    <<: *external-operator
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    # Explicit cluster/source and private TTY must be supplied.
+    command: ["external-first-admin"]
+    env_file:
+      - ${KAORI_APP_ENV_FILE:?Supply target application configuration}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply protected native selectors}
+    volumes:
+      - *external-trust
+      - <<: *external-runtime
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
+        target: /run/kaori/external-postgres-authority
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/startup
+      - kaori_production_instance:/app/instance
+
 networks:
   kaori_production:
     external: true
     name: ${KAORI_NETWORK_NAME:?Supply already prepared target network}
+
+# Existing canonical instance volume for first-admin / Local storage.
+volumes:
+  kaori_production_instance:
+    name: ${KAORI_INSTANCE_VOLUME:?Supply exact target instance volume}

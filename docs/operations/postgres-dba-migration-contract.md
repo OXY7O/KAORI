@@ -187,9 +187,9 @@ actions in release-state.sh. This is host preparation, not installation.
 
 The existing operator engine has a bounded Compose delivery model,
 `deploy/server/secret-store/compose.external-postgres-operator.yml`. It
-contains pre-init admission, native publication and migration jobs, using
+contains pre-init admission, native publication, migration and first-admin jobs, using
 the already-created target network. It introduces no PostgreSQL, Redis,
-OpenBao or normal application services, no named data volumes, no shared
+OpenBao or normal application services, no PostgreSQL data volume, no shared
 secrets ENV and no bundled placeholder variables. The pre-init and publication
 jobs mount independent inputs and trust read-only; publication receives the
 committed authority mount, checkpoint public identity and protected output.
@@ -201,8 +201,8 @@ and operator models for a prepared External target. It validates canonical
 non-bundled target paths, approved CA and role input custody, immutable local
 images and virgin Local application storage; normal lifecycle calls remain
 fenced unless explicitly qualifying the infrastructure phase. It renders only
-Redis/OpenBao and the three operator jobs (no PostgreSQL or normal application service,
-only the Redis named volume). The infrastructure model reuses the existing
+Redis/OpenBao and the four operator jobs (no PostgreSQL or normal application service,
+Redis and canonical application instance volume declarations). The infrastructure model reuses the existing
 provider overlay, resets its bundled dependency, and mirrors the admitted
 native Redis ACL/health/persistence contract with a structural parity test.
 No normal install or runtime selection is enabled.
@@ -272,8 +272,7 @@ protected native startup material, read-only deployment authority and CA;
 no raw runtime/storage input or bundled administrator credential. Its default
 command is incomplete and refuses execution. The release heads must match
 before grants, and sequence/column/table effective ACLs are checked before
-commit. Lifecycle continuation, first administrator and normal runtime
-activation remain pending. No DDL or grants executed.
+commit. Lifecycle continuation and normal runtime activation remain pending. No DDL or grants executed.
 
 ## Migration execution policy
 
@@ -336,3 +335,20 @@ The production SQL generator/admission implementation is tracked separately in
 This document describes the **target**, not a claim of external-mode
 availability or production UAT PASS. Implementation authority and gates
 remain tracked in #1439 and #1440.
+
+
+### External first administrator operator
+
+The explicit `external-first-admin CLUSTER_UUID SOURCE_SHA` operator reuses
+`bootstrap-admin --prompt-password`, including its first-administrator and
+Local Report/Archive transaction. It requires protected version-1 runtime
+material, the committed deployment authority and a private TTY. It denies
+all raw DBA inputs and privileged credential variables. The actual runtime
+connection is guarded before use, and the full runtime schema/administrator
+admission is repeated after the command. The isolated operator model declares
+only the existing canonical instance volume for Local storage. It does not
+create a PostgreSQL data volume or start the application. The default
+command is incomplete; ordinary startup remains fenced. The explicit
+`external-runtime-verify CLUSTER_UUID SOURCE_SHA` operator mode is read-only
+and requires an active administrator. Lifecycle dispatch, registration,
+root retirement and exact-head qualification remain pending.

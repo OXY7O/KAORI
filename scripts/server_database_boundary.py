@@ -1061,6 +1061,36 @@ def external_runtime_grants(cursor, *, database: str, runtime_user: str) -> None
             fail('External runtime MAINTAIN privilege denied; grants rolled back')
 
 
+def external_runtime_connection(runtime_url: str, *, system_id: str,
+                                runtime_identity: tuple[str, int, str, str, str],
+                                storage_database: str, require_admin: bool = True):
+    """Guard each actual runtime connection before returning it to an operator."""
+    from app.security.runtime_connection_material import external_database_identity, parse_external_database_url
+
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
+        fail('External PostgreSQL runtime refuses ambient libpq overrides')
+    values = parse_external_database_url(runtime_url, runtime=True)
+    if external_database_identity(values) != runtime_identity or storage_database == values['dbname']:
+        fail('External PostgreSQL runtime identity differs')
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            **values, connect_timeout=5,
+            options='-c search_path=pg_catalog -c lock_timeout=5000',
+        )
+        with conn.cursor() as cursor:
+            external_role_guard(cursor, values, storage_database, migrator=False)
+            external_cluster_guard(cursor, system_id)
+            runtime_schema_guard(cursor, require_admin=require_admin)
+            cursor.execute('SET search_path TO public')
+        conn.commit()
+        return conn
+    except Exception:
+        if conn is not None:
+            conn.close()
+        raise RuntimeError('External PostgreSQL runtime connection is unqualified') from None
+
+
 def external_runtime_admission(runtime_url: str, *, system_id: str,
                                runtime_identity: tuple[str, int, str, str, str],
                                storage_database: str, require_admin: bool = True) -> None:
@@ -1239,9 +1269,63 @@ def external_preflight_inputs(
     )
 
 
+def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = False) -> None:
+    """Run the existing first-admin command under explicit runtime-only custody."""
+    from app.security.protected_startup_material import parse_version, read_protected_material
+    from app.security.runtime_connection_material import qualify_external_database_payload
+    from scripts.devcontainer.provision_native_startup import _read_external_authority
+
+    if (
+        os.getenv('APP_ENV') != 'production' or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+        or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
+        or os.getenv('DATABASE_OPENBAO_VERSION') != '1'
+        or any(name in os.environ for name in (
+            'ADMIN_PASSWORD', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD',
+            'KAORI_MIGRATOR_PASSWORD', 'KAORI_RUNTIME_PASSWORD', 'BAO_PG_CONNECTION_URL',
+        ))
+        or any(path.exists() or path.is_symlink() for path in (*_EXTERNAL_INPUTS, _EXTERNAL_SYSTEM_ID))
+    ):
+        fail('External first administrator custody is unqualified')
+    if not verify_only and not sys.stdin.isatty():
+        fail('External first administrator requires private interactive input')
+    authority = _read_external_authority(cluster_id, source)
+    system_id = authority['system_identifier']
+    runtime_identity, _, storage_identity = authority['identities']
+    payload = read_protected_material(
+        os.environ['DATABASE_MATERIAL_FILE'], version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
+    )
+    runtime = qualify_external_database_payload(
+        payload, expected_system_id=system_id, expected_identity=runtime_identity,
+    )
+    options = dict(system_id=system_id, runtime_identity=runtime_identity, storage_database=storage_identity[2])
+    external_runtime_admission(runtime, **options, require_admin=verify_only)
+    if verify_only:
+        print('EXTERNAL_POSTGRES_RUNTIME_ADMISSION=PASS; normal startup remains fenced')
+        return
+    from app import create_app
+    from app.commands.admin import bootstrap_admin
+
+    app = create_app('production', _external_first_admin=(system_id, runtime_identity, storage_identity[2]))
+    with app.app_context():
+        from app.extensions import db
+
+        # Existing command owns password policy, RBAC and first-admin /
+        # Local Report and Archive initialization. Do not duplicate it.
+        try:
+            bootstrap_admin.main(args=['--prompt-password'], standalone_mode=False)
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+    external_runtime_admission(runtime, **options, require_admin=True)
+    print('EXTERNAL_POSTGRES_FIRST_ADMIN=PASS; full runtime schema admission verified')
+
+
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
+    if len(sys.argv) == 4 and sys.argv[1] in ('external-first-admin', 'external-runtime-verify'):
+        external_first_admin(sys.argv[2], sys.argv[3], verify_only=sys.argv[1] == 'external-runtime-verify')
+        return
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
     if mode == 'external-preinit-authority':
         import json

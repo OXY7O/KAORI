@@ -40,6 +40,7 @@ def _initialize_extensions(app: Flask) -> None:
 def create_app(
     config_name: str | None = None, *, _migration_database_url: str | None = None,
     _external_migration: tuple[str, tuple[str, int, str, str, str], tuple[str, int, str, str, str], str] | None = None,
+    _external_first_admin: tuple[str, tuple[str, int, str, str, str], str] | None = None,
 ) -> Flask:
     """Create one fully initialized KAORI Flask application."""
     app = Flask(__name__)
@@ -50,15 +51,23 @@ def create_app(
 
     if _external_migration is not None and (environment != 'production' or _migration_database_url is None):
         raise ValueError('External migration requires explicit production operator authority.')
+    if _external_first_admin is not None and (
+        environment != 'production' or _migration_database_url is not None or _external_migration is not None
+    ):
+        raise ValueError('External first administrator requires separate production runtime authority.')
+    external_material = (
+        _external_migration[:2] if _external_migration is not None else
+        _external_first_admin[:2] if _external_first_admin is not None else None
+    )
     app.config.from_object(CONFIG_MAP[environment])
     if environment == 'production':
         from app.security.native_server_startup import native_startup_selected, read_native_startup_material
 
         if native_startup_selected(os.environ):
-            if _external_migration is None:
+            if external_material is None:
                 read_native_startup_material(os.environ)
             else:
-                read_native_startup_material(os.environ, external_migration=_external_migration[:2])
+                read_native_startup_material(os.environ, external_migration=external_material)
     if app.config.get('SECRET_KEY_SOURCE', 'env') != 'env':
         from app.security.flask_signing_key import select_startup_signing_key
 
@@ -73,10 +82,10 @@ def create_app(
     ):
         from app.security.runtime_connection_material import init_runtime_connections
 
-        if _external_migration is None:
+        if external_material is None:
             init_runtime_connections(app)
         else:
-            init_runtime_connections(app, external_migration=_external_migration[:2])
+            init_runtime_connections(app, external_migration=external_material)
     if _migration_database_url is not None:
         # Only the dedicated server migration entrypoint supplies this argument.
         # Never read a migrator override from the normal runtime ENV.
@@ -120,6 +129,23 @@ def create_app(
             app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
                 **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}), 'creator': creator,
             }
+    if _external_first_admin is not None:
+        if app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
+            raise ValueError('External first administrator requires protected runtime material.')
+        from scripts.server_database_boundary import external_runtime_connection
+
+        system_id, runtime_identity, storage_database = _external_first_admin
+        runtime_url = str(app.config['SQLALCHEMY_DATABASE_URI'])
+
+        def runtime_creator():
+            return external_runtime_connection(
+                runtime_url, system_id=system_id, runtime_identity=runtime_identity,
+                storage_database=storage_database, require_admin=False,
+            )
+
+        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+            **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}), 'creator': runtime_creator,
+        }
     _apply_proxy_fix(app)
     _initialize_extensions(app)
 
