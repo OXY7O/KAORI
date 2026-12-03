@@ -1,18 +1,27 @@
 {% if historical.count|default(0) %}
-    <fieldset class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-3" data-report-historical-handling>
-        <legend class="px-1 text-xs font-semibold text-content-primary">Historical Artifact Handling</legend>
-        <p class="text-xs text-content-secondary">{{ historical.count }} report(s) at the previous S3 destination: {{ historical.bucket }} / {{ historical.prefix }}</p>
-        <p class="text-xs text-content-muted break-all">{{ historical.endpoint_url }}</p>
-        {% if historical.revision %}
-            <p class="text-xs text-content-muted">Scope: current S3 revision only. Other retained destinations remain unchanged.</p>
-        {% endif %}
+    <fieldset class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4" data-report-historical-handling>
+        <legend class="sr-only">Historical Artifact Handling</legend>
+        <div class="flex items-start gap-2.5">
+            <i data-lucide="history" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+            <div>
+                <h4 class="text-sm font-semibold text-content-primary">Historical Artifact Handling</h4>
+                <p class="text-xs leading-5 text-content-muted">Choose how previous artifacts remain accessible.</p>
+            </div>
+        </div>
+        <div class="space-y-1 rounded-lg bg-surface-page p-3">
+            <p class="break-all text-xs font-semibold text-content-primary">{{ historical.count }} report(s) at the previous S3 destination: {{ historical.bucket }} / {{ historical.prefix }}</p>
+            <p class="break-all text-xs text-content-muted">{{ historical.endpoint_url }}</p>
+            {% if historical.revision %}
+                <p class="text-xs leading-5 text-content-muted">Scope: current S3 revision only. Other retained destinations remain unchanged.</p>
+            {% endif %}
+        </div>
         <input type="hidden" name="historical_scope" value="{{ historical.scope }}">
-        <label class="flex items-start gap-2 rounded-lg border border-outline-subtle p-2">
-            <input type="radio" name="historical_handling" value="retain" checked>
+        <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-outline-default p-3 has-[:checked]:border-kaori-primary has-[:checked]:bg-kaori-soft">
+            <input type="radio" name="historical_handling" value="retain" checked class="mt-0.5 accent-kaori-primary">
             <span><span class="block text-xs font-semibold text-content-primary">Retain Historical Access</span><span class="block text-xs text-content-muted">Keep original downloads available through qualified readers.</span></span>
         </label>
-        <label class="flex items-start gap-2 rounded-lg border border-outline-subtle p-2">
-            <input type="radio" name="historical_handling" value="disconnect">
+        <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-outline-default p-3 has-[:checked]:border-kaori-primary has-[:checked]:bg-kaori-soft">
+            <input type="radio" name="historical_handling" value="disconnect" class="mt-0.5 accent-kaori-primary">
             <span><span class="block text-xs font-semibold text-content-primary">Disconnect Historical Storage</span><span class="block text-xs text-content-muted">Keep records and original files, but disable their downloads. New reports use the new destination.</span></span>
         </label>
         <div data-report-historical-acknowledgement hidden>
