@@ -179,3 +179,37 @@ replacement TLS key pairs and provider listener trust, then verify both
 Proxy logins, exact startup equivalence, canonical registration read-back
 and old-leaf/token denial on a disposable pinned-image target. No actual
 certificate enrollment, token revocation or application recovery executed.
+
+
+## Checkpoint certificate evidence and locked replacement adapter
+
+The existing paired checkpoint capture now records only the two public
+certificate SHA-256 fingerprints in a private source-state receipt named
+`native-checkpoint-certificates-<checkpoint-manifest-sha256>`, bound to
+source project, original cluster UUID and exact manifest hash. This is
+same-host recovery evidence, not a change to the checkpoint payload format.
+It is recorded before the existing eligibility pointer is published and
+after the source is confirmed stopped. Source key-pair/trust qualification
+and fingerprints are checked before native material comparison and again
+after capture. It is not a cryptographic signature or an off-host backup;
+the existing independently approved source-state custody is mandatory.
+
+The candidate restore adapter requires both lifecycle locks, existing
+private restore receipts, successful material recovery receipt, stopped
+source and no target writers. It validates prepared replacement key pairs
+against the target listener client CA, exact measured provider ownership,
+permissions and distinct leaf fingerprints. Only public certificates enter
+the operator overlay. The attempted receipt precedes any provider role
+mutation; a distinct replacement receipt follows successful operator
+exit and rechecked replacement fingerprints. Neither receipt means
+Proxy login or old-token denial has been qualified. No failed attempt
+may be automatically replayed. Legacy checkpoints without the bound
+receipt are not eligible for this candidate; do not synthesize evidence.
+
+Host preparation currently accepts only `native-server-v1` while the
+existing checkpoint lifecycle emits `native-server-v2`. That existing
+cross-owner contract gap must be reconciled with #5970 before integrated
+restore dispatch. The candidate helper is intentionally not called by
+`finish_native_recovery`; normal installation and restore activation
+remain on HOLD. Actual TLS, role replacement, Proxy login, original-leaf
+denial, canonical registration and runtime verification remain unexecuted.

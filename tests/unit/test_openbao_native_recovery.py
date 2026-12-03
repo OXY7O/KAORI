@@ -466,7 +466,7 @@ def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
     server = Path(__file__).resolve().parents[2] / 'deploy/server'
     source = (server / 'native-recovery.sh').read_text()
     helper = source.split('independent_recover_startup_candidate() (', 1)[1].split(
-        'private_checkpoint_file() {', 1,
+        'native_proxy_fingerprints() {', 1,
     )[0]
     assert helper.index('native-restore-data-ready') < helper.index('assert_no_writers')
     assert helper.index('native-restore-material-attempted') < helper.index('assert_no_writers')
@@ -477,6 +477,7 @@ def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
     assert 'recovery source inventory unavailable' in helper
     assert 'External startup recovery requires' in helper
     assert 'recover-startup "$cluster" "${refs[@]}"' in helper
+    assert helper.index('recover-startup "$cluster"') < helper.index('native-restore-material-recovered')
     assert source.count('independent_recover_startup_candidate') == 1
 
 
@@ -529,6 +530,7 @@ fixture_compose() {
   [[ "$*" = "run --rm --no-deps --pull never --entrypoint python native-startup-recover -m scripts.openbao_native_recovery recover-startup $cluster one two three four five" ]] || return 1
   echo RECOVERY_DISPATCH
 }
+record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
 independent_recover_startup_candidate
 ''', 'fixture', str(source), str(tmp_path), scenario,
     ], capture_output=True, text=True, check=False)

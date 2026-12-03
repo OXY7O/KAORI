@@ -82,6 +82,117 @@ independent_recover_startup_candidate() (
   "${compose[@]}" run --rm --no-deps --pull never --entrypoint python native-startup-recover \
     -m scripts.openbao_native_recovery recover-startup "$cluster" "${refs[@]}" ||
     fail 'independent startup recovery incomplete; preserve attempt and output'
+  record "$KAORI_STATE_DIR/native-restore-material-recovered" "$recovery_binding"
+)
+# Public certificate evidence, bound to the existing paired checkpoint and
+# source-state custody. No private key or new backup format is introduced.
+native_proxy_fingerprints() {
+  local root="$1" owner="$2" scope directory cert key ca path mode digest cert_key private_key
+  local -a fingerprints=()
+  [[ "$root" = /* && "$owner" =~ ^[1-9][0-9]*:[1-9][0-9]*$ &&
+     "$(readlink -f -- "$root")" = "$root" &&
+     -d "$root" && "$(stat -c %u:%a "$root")" = 0:700 ]] ||
+    fail 'unqualified proxy certificate custody root'
+  ca="$root/secret-store/tls/client-ca.crt"
+  [[ -f "$ca" && ! -L "$ca" && "$(readlink -f -- "$ca")" = "$ca" &&
+     "$(stat -c %u:%g:%a:%h "$ca")" = "$owner:644:1" && -s "$ca" ]] ||
+    fail 'unqualified provider client trust'
+  for scope in checkpoint registration; do
+    directory="$root/proxy-identities/$scope"
+    [[ -d "$directory" && ! -L "$directory" && "$(readlink -f -- "$directory")" = "$directory" &&
+       "$(stat -c %u:%g:%a "$directory")" = "$owner:700" ]] ||
+      fail 'unqualified proxy identity directory'
+    cert="$directory/client.crt"
+    key="$directory/client.key"
+    for path in "$cert" "$key"; do
+      mode=644
+      if [[ "$path" = "$key" ]]; then mode=600; fi
+      [[ -f "$path" && ! -L "$path" && -s "$path" && "$(readlink -f -- "$path")" = "$path" &&
+         "$(stat -c %u:%g:%a:%h "$path")" = "$owner:$mode:1" ]] ||
+        fail 'unqualified proxy certificate or key'
+    done
+    openssl verify -purpose sslclient -CAfile "$ca" -no-CApath -no-CAstore "$cert" >/dev/null 2>&1 &&
+      openssl x509 -in "$cert" -noout -checkend 86400 >/dev/null 2>&1 ||
+      fail 'proxy client leaf or listener trust not qualified'
+    cert_key=$(openssl x509 -in "$cert" -pubkey -noout 2>/dev/null) &&
+      private_key=$(openssl pkey -in "$key" -passin pass: -pubout 2>/dev/null) &&
+      [[ -n "$cert_key" && "$cert_key" = "$private_key" ]] ||
+      fail 'proxy client key pair not qualified'
+    digest=$(openssl x509 -in "$cert" -outform DER 2>/dev/null | sha256sum | cut -d ' ' -f1) ||
+      fail 'proxy certificate fingerprint unavailable'
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail 'invalid proxy certificate fingerprint'
+    fingerprints+=("$digest")
+  done
+  [[ "${fingerprints[0]}" != "${fingerprints[1]}" ]] || fail 'proxy certificate reuse refused'
+  printf '%s %s\n' "${fingerprints[@]}"
+}
+native_checkpoint_certificate_evidence() {
+  local evidence="$1" source="$2" identity="$3" digest="$4" line old_checkpoint old_registration
+  private_checkpoint_file "$evidence"
+  line=$(cat -- "$evidence") || fail 'checkpoint certificate evidence unavailable'
+  read -r old_checkpoint old_registration <<< "${line#"$source $identity $digest "}"
+  [[ "$source" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     "$identity" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$digest" =~ ^[0-9a-f]{64}$ &&
+     "$old_checkpoint" =~ ^[0-9a-f]{64}$ && "$old_registration" =~ ^[0-9a-f]{64}$ &&
+     "$old_checkpoint" != "$old_registration" &&
+     "$line" = "$source $identity $digest $old_checkpoint $old_registration" ]] ||
+    fail 'checkpoint certificate evidence binding differs'
+  printf '%s %s\n' "$old_checkpoint" "$old_registration"
+}
+# This candidate is intentionally not dispatched by finish_native_recovery.
+# The caller must already hold both lifecycle locks and validated checkpoint.
+independent_recover_certificates_candidate() (
+  set +x
+  set +a
+  [[ "${external_postgres:-false}" = false ]] || fail 'External recovery authority not qualified'
+  [[ "$(readlink -- "/proc/$$/fd/9")" = "$source_state/native-lifecycle.lock" ]] &&
+    flock -n 9 || fail 'independent recovery source lock unavailable'
+  independent_recovery_model
+  local receipt running previous replacement old_checkpoint old_registration new_checkpoint new_registration
+  for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" \
+    "$KAORI_STATE_DIR/native-restore-material-attempted" "$KAORI_STATE_DIR/native-restore-material-recovered" \
+    "$source_state/native-recovery-fence"; do
+    private_checkpoint_file "$receipt"
+  done
+  [[ "$(cat "$pending")" = "$recovery_binding" &&
+     "$(cat "$KAORI_STATE_DIR/native-restore-data-ready")" = "$recovery_binding" &&
+     "$(cat "$KAORI_STATE_DIR/native-restore-material-attempted")" = "$recovery_binding" &&
+     "$(cat "$KAORI_STATE_DIR/native-restore-material-recovered")" = "$recovery_binding" &&
+     "$(cat "$source_state/native-recovery-fence")" = "$project $cluster $checkpoint_hash" &&
+     ! -e "$qualified" && ! -L "$qualified" ]] || fail 'certificate recovery restore boundary differs'
+  [[ ! -e "$KAORI_STATE_DIR/native-restore-certificates-attempted" &&
+     ! -L "$KAORI_STATE_DIR/native-restore-certificates-attempted" &&
+     ! -e "$KAORI_STATE_DIR/native-restore-certificates-replaced" &&
+     ! -L "$KAORI_STATE_DIR/native-restore-certificates-replaced" ]] || fail 'certificate recovery already attempted'
+  assert_no_writers
+  running=$(docker ps -q --filter "label=com.docker.compose.project=$source_project") ||
+    fail 'recovery source inventory unavailable'
+  [[ -z "$running" ]] || fail 'recovery source is not stopped'
+  previous=$(native_checkpoint_certificate_evidence "$source_state/native-checkpoint-certificates-$checkpoint_hash" \
+    "$source_project" "$cluster" "$checkpoint_hash") || fail 'original certificate custody evidence required'
+  replacement=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
+    fail 'replacement certificate custody not qualified'
+  read -r old_checkpoint old_registration <<< "$previous"
+  read -r new_checkpoint new_registration <<< "$replacement"
+  [[ "$new_checkpoint" != "$old_checkpoint" && "$new_checkpoint" != "$old_registration" &&
+     "$new_registration" != "$old_checkpoint" && "$new_registration" != "$old_registration" ]] ||
+    fail 'previous certificate reuse refused'
+  recovery_operator+=(-f "$SCRIPT_DIR/secret-store/compose.native-recovery-certificates.yml")
+  "${recovery_operator[@]}" config --quiet || fail 'certificate recovery operator model not qualified'
+  local services volumes
+  services=$("${recovery_operator[@]}" config --services) &&
+    volumes=$("${recovery_operator[@]}" config --volumes) ||
+    fail 'certificate recovery operator inventory unavailable'
+  [[ "$services" = native-recovery-operator && -z "$volumes" ]] || fail 'certificate recovery operator model differs'
+  confirm 'Replace both native proxy identities; preserve original checkpoint and independent custody'
+  record "$KAORI_STATE_DIR/native-restore-certificates-attempted" "$recovery_binding $previous $replacement"
+  "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator \
+    recover-certificates "$cluster" "$old_checkpoint" "$old_registration" ||
+    fail 'certificate replacement incomplete; no automatic replay'
+  [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$replacement" ]] ||
+    fail 'replacement certificate custody changed during recovery'
+  record "$KAORI_STATE_DIR/native-restore-certificates-replaced" "$recovery_binding $previous $replacement"
 )
 private_checkpoint_file() {
   [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&
@@ -101,7 +212,8 @@ query_db() {
 }
 assert_no_writers() {
   local running
-  running="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}')"
+  running="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}')" ||
+    fail 'target writer inventory unavailable'
   while IFS= read -r service; do
     case "$service" in ''|postgres|redis|secret-store) ;; *) fail 'unexpected running writer';; esac
   done <<< "$running"
@@ -136,6 +248,9 @@ capture_native_checkpoint() {
   confirm 'Capture paired checkpoint and stop source; external writers fenced, independent custody ready'
   version_refs
   # Verify exact native material, not merely local selector syntax.
+  local certificate_evidence
+  certificate_evidence=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
+    fail 'original certificate custody not qualified'
   compare_startup_material
   if [[ "$action" = --native-report-database-prepare ]]; then report_database_before_checkpoint_drain; fi
   drain
@@ -171,7 +286,15 @@ capture_native_checkpoint() {
   for file in "${checkpoint_manifest[@]}"; do private_checkpoint_file "$checkpoint/$file"; done
   (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" > SHA256SUMS; sha256sum -c --status SHA256SUMS)
   "${compose[@]}" stop postgres redis
-  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'source not fully stopped'
+  local stopped_inventory certificate_checkpoint_hash
+  stopped_inventory=$(docker ps -q --filter "label=com.docker.compose.project=$project") ||
+    fail 'checkpoint source inventory unavailable'
+  [[ -z "$stopped_inventory" ]] || fail 'source not fully stopped'
+  [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$certificate_evidence" ]] ||
+    fail 'source certificate custody changed during checkpoint'
+  certificate_checkpoint_hash=$(sha256sum "$checkpoint/SHA256SUMS" | cut -d ' ' -f1)
+  record "$KAORI_STATE_DIR/native-checkpoint-certificates-$certificate_checkpoint_hash" \
+    "$project $cluster $certificate_checkpoint_hash $certificate_evidence"
   # Publish only the completed private checkpoint; never overwrite an old pointer until complete.
   pointer="$(mktemp "$KAORI_STATE_DIR/.latest-checkpoint.XXXXXX")"
   printf '%s\n' "$checkpoint" > "$pointer"
