@@ -86,38 +86,13 @@ def test_unknown_authority_denied(signing_key):
         identity.candidate_workload_enrollment(authority='arbitrary', cluster_id=CLUSTER)
 
 
-def test_registration_runtime_identity_is_not_an_issuer(signing_key, monkeypatch):
-    from cryptography.hazmat.primitives import serialization
-
-    enrolled = identity.registration_workload_enrollment(cluster_id=CLUSTER, key=signing_key)
-    assert enrolled.mount == 'kaori-runtime-registration-reader-jwt'
-    assert enrolled.role == 'runtime'
-    assert enrolled.role_config['token_policies'] == ['kaori-registration']
-    assert enrolled.role_config['token_type'] == 'batch'
-    assert enrolled.role_config['token_no_default_policy'] is True
-    assert enrolled.mount != identity.candidate_workload_enrollment(
-        authority='registration', cluster_id=CLUSTER,
-    ).mount
-    transport = Mock(endpoint='https://secret-store:8200')
-    transport._request.side_effect = [
-        (200, {'auth': {'policies': ['kaori-registration'], 'renewable': False,
-                        'lease_duration': 300, 'client_token': 'synthetic-first'}}),
-        (200, {'auth': {'policies': ['kaori-registration'], 'renewable': False,
-                        'lease_duration': 300, 'client_token': 'synthetic-second'}}),
-    ]
-    monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/synthetic/ca')
-    monkeypatch.setattr(identity, '_require_current_cluster', Mock())
-    pem = signing_key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
-    ).decode('ascii')
-    assert identity.acquire_registration_token(transport, cluster_id=CLUSTER, signing_key=pem) == 'synthetic-first'
-    assert identity.acquire_registration_token(transport, cluster_id=CLUSTER, signing_key=pem) == 'synthetic-second'
-    first, second = transport._request.call_args_list
-    assert first.kwargs['payload']['jwt'] != second.kwargs['payload']['jwt']
-    assert first.args[0] == '/v1/auth/' + enrolled.mount + '/login'
-    assert 'token' not in first.kwargs and 'token' not in second.kwargs
+def test_retired_registration_reader_cannot_issue_assertion(signing_key):
+    with pytest.raises(SecretProviderError):
+        identity._identity('registration-reader', CLUSTER)
     with pytest.raises(SecretProviderError):
         identity.acquire_operator_token(authority='registration-reader', cluster_id=CLUSTER)
+    assert not hasattr(identity, 'registration_workload_enrollment')
+    assert not hasattr(identity, 'acquire_registration_token')
 
 
 def test_optional_reader_enrollment_is_exact_and_independent(signing_key):

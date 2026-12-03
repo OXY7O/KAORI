@@ -190,3 +190,13 @@ def test_internal_bootstrap_has_no_legacy_issuance_path():
     assert 'generate_private_key' not in apply
     assert '/secret-id' not in apply
     assert 'register_connection(' not in apply
+
+
+def test_internal_registration_reader_has_no_custom_jwt_executor():
+    provider = ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao'
+    identity = (provider / 'runtime_workload_identity.py').read_text()
+    service = (provider / 'service.py').read_text()
+    assert 'def registration_workload_enrollment(' not in identity
+    assert 'def acquire_registration_token(' not in identity
+    assert 'acquire_registration_token' not in service
+    assert 'client_type = ExternalOpenBaoClient' in service

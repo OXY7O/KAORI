@@ -377,8 +377,10 @@ Native certificate replacement and independent break-glass recovery remain
 unqualified under #5959 and #5968. Preserve provider data and custody; do not
 initialize, rotate or delete receipts to bypass a failed registration.
 
-The historical Flask workload executor and SecretID rotation command, their
-application registration, and the dedicated handover implementation are removed.
+The historical Flask workload executor, manual internal AppRole registration,
+SecretID rotation and application-managed JWT registration reader are removed.
+Internal bootstrap, restart verification and initial-root retirement require
+native Proxy authority. Generic connection registration remains external-only.
 The registration-specific retirement executor is removed; shared receipt and
 accessor checks remain in the neutral runtime retirement module for file consumers. No host crontab is modified by this source change. Before retiring a historical
 isolated target, its operator must review the existing user crontab for the

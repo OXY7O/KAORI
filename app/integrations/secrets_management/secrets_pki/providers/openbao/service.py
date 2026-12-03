@@ -103,10 +103,8 @@ def _require_connection(values: OpenBaoConnectionInput) -> None:
             raise SecretProviderError('Internal OpenBao must match the deployment-owned configuration.')
     elif values.endpoint == _INTERNAL:
         raise SecretProviderError('The bundled endpoint cannot be registered as external.')
-    if values.auth_mount == REGISTRATION_JWT_MOUNT and (
-        values.ownership != 'internal' or values.role_id != REGISTRATION_JWT_ROLE
-    ):
-        raise SecretProviderError('Internal registration workload identity is required.')
+    if values.auth_mount == REGISTRATION_JWT_MOUNT:
+        raise SecretProviderError('Legacy internal registration JWT mount is retired.')
     if (
         validate_secret_endpoint(
             values.endpoint, allowed_origins_env=OpenBaoClient.allowed_origins_env, provider_label='OpenBao',
@@ -154,20 +152,10 @@ def authenticate_connection(values: OpenBaoConnectionInput) -> tuple[KV2HTTPTran
     """Dispatch by the committed exact auth mount; never fall back after failure."""
     if values.auth_mount == REGISTRATION_AUTH_MOUNT:
         raise SecretProviderError('Native Proxy registration does not expose a direct authentication token.')
+    if values.ownership == 'internal':
+        raise SecretProviderError('Internal registration requires the private native Proxy; direct authentication is retired.')
     _require_connection(values)
-    if values.auth_mount == REGISTRATION_JWT_MOUNT:
-        from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-            acquire_registration_token,
-        )
-
-        transport = KV2HTTPTransport(
-            endpoint=values.endpoint, provider_label=OpenBaoClient.provider_label,
-            allowed_origins_env=OpenBaoClient.allowed_origins_env, ca_bundle_env=OpenBaoClient.ca_bundle_env,
-        )
-        return transport, acquire_registration_token(
-            transport, cluster_id=values.cluster_id, signing_key=values.secret_id,
-        )
-    client_type = OpenBaoClient if values.ownership == 'internal' else ExternalOpenBaoClient
+    client_type = ExternalOpenBaoClient
     client = client_type(
         endpoint=values.endpoint, auth_mount=values.auth_mount,
         role_id=values.role_id, secret_id=values.secret_id, tls_ca_pem=values.tls_ca_pem,
@@ -234,8 +222,7 @@ def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
         identity.metadata_json = {
             'provider_label': 'OpenBao', 'ownership': values.ownership,
             'auth_type': (
-                'native_proxy' if values.auth_mount == REGISTRATION_AUTH_MOUNT
-                else 'jwt' if values.auth_mount == REGISTRATION_JWT_MOUNT else 'approle'
+                'native_proxy' if values.auth_mount == REGISTRATION_AUTH_MOUNT else 'approle'
             ),
         }
         row = OpenBaoInstance()

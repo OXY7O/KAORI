@@ -1,9 +1,9 @@
 """Independently enrolled operator workload identity candidate (#5605).
 
 Only a trusted isolated operator job may mount an operator signing identity.
-The independent registration reader uses its own encrypted credential and
-read-only role. OpenBao JWT auth remains authoritative; no token files,
-ambient root or fallback to runtime AppRole.
+OpenBao JWT auth remains authoritative for separately scoped reader and
+operator candidates; no token files, ambient root or fallback to runtime
+AppRole. Internal registration uses the native certificate Proxy instead.
 """
 
 from __future__ import annotations
@@ -44,8 +44,6 @@ _POLICIES = {
     'inspection': _INSPECTION_POLICY,
     **{f'{scope}-retirement': f'kaori-runtime-{scope}-retirement-candidate' for scope in _ISSUER_POLICIES},
 }
-_REGISTRATION_AUTHORITY = 'registration-reader'
-_REGISTRATION_POLICY = 'kaori-registration'
 CHECKPOINT_POLICY = 'kaori-startup-checkpoint-read'
 CHECKPOINT_MOUNT = 'kaori-runtime-checkpoint-reader-jwt'
 _CHECKPOINT_AUTHORITY = 'checkpoint-reader'
@@ -76,7 +74,7 @@ def _deny() -> SecretProviderError:
 
 
 def _identity(authority: str, cluster_id: str) -> tuple[str, str, str]:
-    runtime = authority == _REGISTRATION_AUTHORITY or _READER_AUTHORITY.fullmatch(authority) is not None
+    runtime = _READER_AUTHORITY.fullmatch(authority) is not None
     if (authority not in _POLICIES and authority not in (_CHECKPOINT_AUTHORITY, _REPORT_PUBLISHER_AUTHORITY, _ARCHIVE_PUBLISHER_AUTHORITY) and not runtime and _LDAP_PUBLISHER.fullmatch(authority) is None) or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     # Separate verification mount per authority. Multiple role keys under a
@@ -168,12 +166,6 @@ def candidate_workload_enrollment(*, authority: str, cluster_id: str) -> Workloa
                            policy=_POLICIES[authority])
     except Exception:
         raise _deny() from None
-
-
-def registration_workload_enrollment(*, cluster_id: str, key: rsa.RSAPrivateKey) -> WorkloadEnrollment:
-    """Separate runtime reader from all operator/issuer identities."""
-    return _enrollment(authority=_REGISTRATION_AUTHORITY, cluster_id=cluster_id,
-                       key=key.public_key(), role='runtime', policy=_REGISTRATION_POLICY)
 
 
 def checkpoint_workload_enrollment(*, cluster_id: str, key: rsa.RSAPublicKey) -> WorkloadEnrollment:
@@ -342,18 +334,6 @@ def _runtime_login(
         publisher_token(transport, auth['client_token'], policy=policy)
     _require_current_cluster(transport, cluster_id=cluster_id)
     return auth['client_token']
-
-
-def acquire_registration_token(transport: KV2HTTPTransport, *, cluster_id: str, signing_key: str) -> str:
-    """Fresh scoped native authentication using the encrypted registration identity."""
-    try:
-        key = serialization.load_pem_private_key(signing_key.encode('ascii'), password=None)
-        if not isinstance(key, rsa.RSAPrivateKey):
-            raise _deny()
-        return _runtime_login(transport, cluster_id=cluster_id, key=key,
-                              authority=_REGISTRATION_AUTHORITY, role='runtime', policy=_REGISTRATION_POLICY)
-    except Exception:
-        raise SecretProviderError('Internal registration workload authentication is unqualified.') from None
 
 
 def acquire_reader_token(*, endpoint: str, cluster_id: str, scope: str,
