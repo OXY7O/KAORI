@@ -133,6 +133,7 @@ def new_instance() -> ResponseReturnValue:
                 connection_error = str(exc)
                 registration_proof = ''
         elif action == 'save':
+            instance = None
             try:
                 origin = canonical_external_origin(values.endpoint)
                 # Serialize Save with the independent origin decision, without
@@ -148,6 +149,12 @@ def new_instance() -> ResponseReturnValue:
                     connection_error = verification_message
                 else:
                     instance = create_harbor_instance(values)
+            except (CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
+                db.session.rollback()
+                logger.exception('Could not register Harbor connection.')
+                connection_error = str(exc)
+            else:
+                if instance is not None:
                     _queue_feedback(
                         event_type='harbor_provider_registered',
                         status='success',
@@ -157,10 +164,6 @@ def new_instance() -> ResponseReturnValue:
                         action_url=url_for('harbor.instance_detail', instance_id=instance.id),
                     )
                     return redirect(url_for('harbor.instance_detail', instance_id=instance.id))
-            except (CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
-                db.session.rollback()
-                logger.exception('Could not register Harbor connection.')
-                connection_error = str(exc)
 
     return render_template(
         'integrations/registry/providers/harbor/instance_form.html',
