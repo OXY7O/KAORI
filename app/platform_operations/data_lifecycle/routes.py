@@ -179,7 +179,8 @@ def download(archive_id: str) -> ResponseReturnValue:
     return send_file(path, as_attachment=True, download_name=path.name)
 
 
-def _storage_candidate_actor() -> User:
+def _storage_candidate_actor(*, simple_development_storage: bool = False) -> User:
+    """Retain strict proof except the explicitly admitted DEV candidate flow."""
     validate_csrf(request.form.get('csrf_token'))
     presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
     actor = db.session.get(User, int(current_user.id), with_for_update=True, populate_existing=True)
@@ -190,7 +191,8 @@ def _storage_candidate_actor() -> User:
         or not actor.has_permission('platform_operations.manage_data_lifecycle')
     ):
         raise ValueError('Unqualified actor.')
-    require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
+    if not (simple_development_storage and development_report_storage()):
+        require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
     return actor
 
 
@@ -218,18 +220,20 @@ def _enqueue_storage_candidate_verification(revision: str, actor_id: int) -> tup
 def save_storage_candidate() -> ResponseReturnValue:
     stage = 'authorization'
     try:
-        actor = _storage_candidate_actor()
+        explicit_tls = development_report_storage()
+        combined = explicit_tls and request.form.get('configure_and_verify') == 'true'
+        actor = _storage_candidate_actor(simple_development_storage=combined)
         fields = {
-            'csrf_token', 'current_password', 'revision', 'endpoint_url', 'bucket', 'region',
+            'csrf_token', 'revision', 'endpoint_url', 'bucket', 'region',
             'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
         }
         stage = 'input'
-        explicit_tls = development_report_storage()
         if explicit_tls:
             fields.add('trust_mode')
-        combined = explicit_tls and request.form.get('configure_and_verify') == 'true'
         if combined:
             fields.add('configure_and_verify')
+        else:
+            fields.add('current_password')
         adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
         submitted = set(request.form)
         if submitted not in (fields, adoption_fields) or any(
@@ -318,8 +322,10 @@ def save_storage_candidate() -> ResponseReturnValue:
 @limiter.limit('5 per minute', methods=['POST'])
 def verify_storage_candidate() -> ResponseReturnValue:
     try:
-        actor = _storage_candidate_actor()
-        fields = {'csrf_token', 'current_password', 'revision'}
+        simple_retry = development_report_storage() and request.form.get('simple_configuration') == 'true'
+        actor = _storage_candidate_actor(simple_development_storage=simple_retry)
+        fields = {'csrf_token', 'revision'}
+        fields.add('simple_configuration' if simple_retry else 'current_password')
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid verification input.')
         revision = request.form['revision']
