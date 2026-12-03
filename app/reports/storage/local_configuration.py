@@ -12,6 +12,7 @@ from app.artifact_storage.artifact_binding import build_artifact_binding, requir
 from app.artifact_storage.binding_migration import _read_local_digest, _registry_rows
 from app.artifact_storage.local_profile import (
     CommittedLocalStorage, _canonical_root, _roots_overlap, _verify_local, local_profile_digest,
+    validate_managed_local_directory,
 )
 from app.artifact_storage.local_reconciliation import _copy_verified_object
 from app.artifact_storage.retained_readers import _report_inventory
@@ -26,28 +27,7 @@ from app.reports.storage.local import report_local_root
 def validate_local_directory_boundary(value: str) -> Path:
     """Check the built-in storage boundary without creating a directory."""
     try:
-        if not isinstance(value, str) or not value or len(value) > 1024:
-            raise ValueError('Invalid storage directory.')
-        root = Path(value)
-        instance = _canonical_root(Path(current_app.instance_path).resolve(strict=True))
-        managed = instance / 'artifact-storage'
-        if (
-            not root.is_absolute() or root.resolve() != root
-            or managed.resolve() != managed or managed not in root.parents
-            or root.relative_to(managed).parts[0] in {'archive', 'archives'}
-        ):
-            raise ValueError('Storage directory is outside the managed Report boundary.')
-        # Reject existing nested filesystem mounts and non-directory parents
-        # before mkdir. The instance volume itself is the deployment boundary.
-        for parent in (root, *root.parents):
-            if parent == instance:
-                break
-            if parent.exists() and (
-                not parent.is_dir() or parent.is_mount()
-                or parent.stat().st_dev != instance.stat().st_dev
-            ):
-                raise ValueError('Storage directory is not on the managed filesystem.')
-        return root
+        return validate_managed_local_directory(value, domain='report')
     except OSError as exc:
         raise ReportLocalRelocationError('report_local_destination_unavailable') from exc
     except (ValueError, RuntimeError) as exc:

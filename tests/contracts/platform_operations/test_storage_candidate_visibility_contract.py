@@ -960,7 +960,7 @@ def test_archive_local_configuration_is_read_only_without_transition_authority()
     assert 'Storage Location' in html and '/managed/archive' in html
     assert 'Local Transition Required' in html
     assert 'name="local_path"' not in html
-    assert 'Verify &amp; Save Candidate' not in html
+    assert 'Verify &amp; Save' not in html
 
 
 def test_archive_combined_candidate_dispatch_follows_save_commit():
@@ -1049,7 +1049,9 @@ def test_archive_local_dev_cutoff_has_real_form_and_footer_action():
         candidate_local_url='/local', candidate_s3_url='/s3', csrf_token=lambda: 'synthetic',
     )
     assert 'action="/apply"' in html
+    assert 'type="text" name="local_path" value="/managed/archive" required maxlength="1024"' in html
     assert 'name="historical_ack" value="true" required' in html
+    assert 'form="archive-configuration-form" disabled' in html
     assert 'name="epoch" value="0"' in html
     assert 'form="archive-configuration-form"' in html
     assert 'Verify &amp; Save' in html
@@ -1064,3 +1066,17 @@ def test_dev_archive_apply_does_not_expose_native_transition():
     assert '_archive_cutover_epoch()' in local
     assert '_enqueue_archive_cutover(' in local
     assert "activate = combined and request.form.get('activate_storage') == 'true'" in source
+
+
+def test_archive_local_path_is_validated_and_carried_to_worker():
+    source = ROUTE.read_text()
+    local = source.split('def apply_local_storage()', 1)[1].split('def save_storage_candidate()', 1)[0]
+    assert "validate_managed_local_directory(request.form['local_path'].strip(), domain='archive')" in local
+    assert 'backend=\'local\', revision=None, local_path=local_path' in local
+    worker = (ROOT / 'app/platform_operations/data_lifecycle/storage_apply.py').read_text()
+    assert "local_path = payload.get('local_path')" in worker
+    assert "stage_development_archive_local_path(local_path, actor_id=actor.id)" in worker
+    assert 'with storage_runtime_pair_lock():' in worker
+    script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
+    assert "if (form.querySelector('[data-archive-historical-cutoff]'))" in script
+    assert 'control.disabled = !ack.checked' in script

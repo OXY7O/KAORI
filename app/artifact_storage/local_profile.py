@@ -36,6 +36,35 @@ def _canonical_root(value: str | Path) -> Path:
     return path
 
 
+def validate_managed_local_directory(value: str, *, domain: str) -> Path:
+    """Validate the shared managed filesystem boundary without creating a directory."""
+    if domain not in {'report', 'archive'}:
+        raise ValueError('Unsupported storage domain.')
+    peer_names = {'archive', 'archives'} if domain == 'report' else {'report', 'reports'}
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        raise ValueError('Invalid storage directory.')
+    root = Path(value)
+    instance = _canonical_root(Path(current_app.instance_path).resolve(strict=True))
+    managed = instance / 'artifact-storage'
+    if (
+        not root.is_absolute() or root.resolve() != root
+        or managed.resolve() != managed or managed not in root.parents
+        or root.relative_to(managed).parts[0] in peer_names
+    ):
+        raise ValueError('Storage directory is outside the managed storage boundary.')
+    # Reject existing nested filesystem mounts and non-directory parents
+    # before mkdir. The instance volume itself is the deployment boundary.
+    for parent in (root, *root.parents):
+        if parent == instance:
+            break
+        if parent.exists() and (
+            not parent.is_dir() or parent.is_mount()
+            or parent.stat().st_dev != instance.stat().st_dev
+        ):
+            raise ValueError('Storage directory is not on the managed filesystem.')
+    return root
+
+
 def _roots_overlap(first: Path, second: Path) -> bool:
     """Reject equal/nested paths, including existing filesystem aliases."""
     first, second = first.resolve(), second.resolve()
