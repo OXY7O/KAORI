@@ -49,10 +49,24 @@ def secret_store_status() -> None:
 
 
 @click.command('verify-secret-store', short_help='Verify the selected internal secret store active health and version.')
+@click.option('--registration-proxy-cluster-id', help='Observe a private native registration Proxy candidate.')
 @with_appcontext
-def verify_secret_store() -> None:
+def verify_secret_store(registration_proxy_cluster_id: str | None = None) -> None:
     """Read-only pre-bootstrap gate; not credential, storage or recovery admission."""
     endpoint = _internal_endpoint()
+    if registration_proxy_cluster_id is not None:
+        if not internal_provider_enabled():
+            raise click.ClickException('Qualified internal deployment is required.')
+        from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import (
+            verify_native_registration_proxy,
+        )
+
+        try:
+            verify_native_registration_proxy(registration_proxy_cluster_id)
+        except ValueError:
+            raise click.ClickException('Native registration Proxy observation denied.') from None
+        click.echo('NATIVE_REGISTRATION_PROXY_OBSERVATION=PASS; activation and custody admission remain pending.')
+        return
     try:
         OpenBaoClient.verify_internal_active_health(endpoint=endpoint)
     except ValueError as exc:
