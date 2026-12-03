@@ -2,8 +2,8 @@
 
 This is the first consumer slice of the fresh-only replacement selected in
 #5723, #5756 and #5959. The pinned disposable qualification is not deployment
-admission. Existing JWT registration remains unchanged until the installer,
-canonical DB representation, root-retirement and restart paths converge.
+admission. Existing JWT registration remains unchanged in the default installer until
+independent identity custody and both deployment adapters are qualified.
 
 - Use native OpenBao 2.7.3 Proxy with certificate Auto-Auth, forced token
   forwarding, no sink and private loopback. The registration process and Proxy
@@ -29,8 +29,18 @@ canonical DB representation, root-retirement and restart paths converge.
   `flask verify-secret-store --registration-proxy-cluster-id UUID` command
   reports observation only. It does not register a provider or retire root.
 
+The bootstrap service now has a source-only explicit native Proxy branch.
+It compares the pre-enrolled native cert mount, exact policy and role limits,
+observes the Proxy before writes and before persistence, and records the
+canonical internal row with an empty credential (the existing EncryptedText
+no-credential representation). Generic registration and direct-token login
+reject this mount. Restart verification and initial-root retirement dispatch
+to the native observation; existing JWT/AppRole rows are not reinterpreted.
+The default installer CLI does not select this candidate. The role observation
+does not independently establish certificate provenance or exact enrolled leaf.
+
 The HCL and policy are review candidates, not an installed service.
-Remaining: provision and qualify actual identity custody, mount and policy;
-wire both fresh installers, credential-free canonical identity persistence,
-restart verification and exact root retirement; remove custom JWT from the
-fresh path. Do not activate this candidate or promote before admission.
+Remaining: independently qualify certificate provenance, role enrollment and
+renewal/revocation, wire both fresh installers, exercise database invariants,
+root retirement and restart in the real isolated runtime, and remove the
+custom JWT fresh path. Do not activate this candidate or promote before admission.

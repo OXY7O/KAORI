@@ -103,3 +103,62 @@ def test_registration_retirement_requires_native_destroy_or_exact_absence(monkey
     monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
     assert bootstrap._retire_registration_secret(transport, 'root-fixture', '/v1/auth/fixture/role/fixture', 'old-secret', cluster_id='fixture') is retired
     assert transport._request.call_count == (2 if destroy_code == 404 else 1)
+
+
+def test_native_registration_candidate_does_not_generate_or_persist_signer(monkeypatch):
+    transport = Mock()
+    monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
+    monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root']})
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: None)
+    monkeypatch.setattr(bootstrap, '_plan', lambda *args: [])
+    monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
+    monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
+    monkeypatch.setattr(bootstrap, 'verify_native_registration_values', Mock())
+    register = Mock(return_value=Mock(integration_instance_id=12))
+    monkeypatch.setattr(bootstrap, 'register_native_proxy', register)
+    signer = Mock(side_effect=AssertionError('must not generate signer'))
+    monkeypatch.setattr(bootstrap.rsa, 'generate_private_key', signer)
+    assert bootstrap.apply_bootstrap('fixture', 'root-fixture', native_proxy=True) == (12, 0)
+    values = register.call_args.args[0]
+    assert values.auth_mount == bootstrap.REGISTRATION_AUTH_MOUNT
+    assert values.role_id == bootstrap.REGISTRATION_ROLE
+    assert values.secret_id == ''
+    assert values.ownership == 'internal'
+    signer.assert_not_called()
+    transport._request.assert_not_called()
+
+
+def test_native_registration_denies_before_writes_when_proxy_unqualified(monkeypatch):
+    transport = Mock()
+    monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
+    monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root']})
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: None)
+    monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
+    monkeypatch.setattr(bootstrap, 'verify_native_registration_values', Mock(side_effect=SecretProviderError('denied')))
+    plan = Mock()
+    monkeypatch.setattr(bootstrap, '_plan', plan)
+    with pytest.raises(SecretProviderError):
+        bootstrap.apply_bootstrap('fixture', 'root-fixture', native_proxy=True)
+    plan.assert_not_called()
+    transport._request.assert_not_called()
+
+
+def test_native_registration_has_no_direct_authentication_fallback():
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import service
+
+    values = service.OpenBaoConnectionInput(
+        'KAORI Internal Secret Store', 'internal', bootstrap.ENDPOINT, 'fixture',
+        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_ROLE, '',
+    )
+    with pytest.raises(SecretProviderError, match='does not expose'):
+        service.authenticate_connection(values)
+    with pytest.raises(SecretProviderError, match='installer authority'):
+        service.register_connection(values, actor_id=1)
+
+
+def test_native_bootstrap_disallows_dual_authentication(monkeypatch):
+    transport = Mock()
+    monkeypatch.setattr(bootstrap, '_transport', transport)
+    with pytest.raises(SecretProviderError):
+        bootstrap.apply_bootstrap('fixture', 'root-fixture', native_workload=True, native_proxy=True)
+    transport.assert_not_called()

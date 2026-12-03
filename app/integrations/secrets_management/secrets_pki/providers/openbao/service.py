@@ -23,6 +23,11 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     OpenBaoClient,
     _verify_inspection_authority,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import (
+    REGISTRATION_AUTH_MOUNT,
+    REGISTRATION_ROLE,
+    verify_native_registration_proxy,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
@@ -132,6 +137,8 @@ def verify_health(row: OpenBaoInstance) -> None:
 
 def authenticate_connection(values: OpenBaoConnectionInput) -> tuple[KV2HTTPTransport, str]:
     """Dispatch by the committed exact auth mount; never fall back after failure."""
+    if values.auth_mount == REGISTRATION_AUTH_MOUNT:
+        raise SecretProviderError('Native Proxy registration does not expose a direct authentication token.')
     _require_connection(values)
     if values.auth_mount == REGISTRATION_JWT_MOUNT:
         from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
@@ -165,7 +172,36 @@ def verify_connection(values: OpenBaoConnectionInput) -> None:
 
 def register_connection(values: OpenBaoConnectionInput, *, actor_id: int | None) -> OpenBaoInstance:
     """Register exact connection only after fresh native observation; never mark credential-ready."""
+    if values.auth_mount == REGISTRATION_AUTH_MOUNT:
+        raise SecretProviderError('Native Proxy registration requires installer authority.')
     verify_connection(values)
+    return _persist_connection(values, actor_id=actor_id)
+
+
+def verify_native_registration_values(values: OpenBaoConnectionInput) -> None:
+    """Validate the exact installer-owned, credential-free registration identity."""
+    if (
+        not internal_provider_enabled()
+        or os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER') != 'openbao'
+        or os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT') != _INTERNAL
+        or values.ownership != 'internal'
+        or values.endpoint != _INTERNAL
+        or values.auth_mount != REGISTRATION_AUTH_MOUNT
+        or values.role_id != REGISTRATION_ROLE
+        or values.secret_id != ''
+        or values.name != 'KAORI Internal Secret Store'
+    ):
+        raise SecretProviderError('Native Proxy registration identity is not qualified.')
+    verify_native_registration_proxy(values.cluster_id)
+
+
+def register_native_proxy(values: OpenBaoConnectionInput) -> OpenBaoInstance:
+    """Installer-only persistence after the bootstrap role and Proxy checks."""
+    verify_native_registration_values(values)
+    return _persist_connection(values, actor_id=None)
+
+
+def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None) -> OpenBaoInstance:
     try:
         identity = IntegrationInstance()
         identity.integration_type = 'secrets_pki'
@@ -179,7 +215,10 @@ def register_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
         identity.last_checked_at = datetime.now(UTC)
         identity.metadata_json = {
             'provider_label': 'OpenBao', 'ownership': values.ownership,
-            'auth_type': 'jwt' if values.auth_mount == REGISTRATION_JWT_MOUNT else 'approle',
+            'auth_type': (
+                'native_proxy' if values.auth_mount == REGISTRATION_AUTH_MOUNT
+                else 'jwt' if values.auth_mount == REGISTRATION_JWT_MOUNT else 'approle'
+            ),
         }
         row = OpenBaoInstance()
         row.integration_instance = identity
@@ -191,6 +230,7 @@ def register_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
         row.role_id = values.role_id
         # Existing encrypted credential storage: JWT mounts hold the enrolled private signer,
         # never a JWT assertion or a provider token. Legacy AppRole rows retain their SecretID.
+        # Native Proxy uses the existing empty-string no-credential representation.
         row.secret_id = values.secret_id
         row.detected_version = '2.7.3'
         db.session.add(row)

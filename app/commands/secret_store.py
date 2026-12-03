@@ -19,6 +19,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
     verify_registered_internal,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
+from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import REGISTRATION_AUTH_MOUNT
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import (
     OpenBaoQualificationTarget,
@@ -235,7 +236,10 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
         row = _registered(cluster_id)
         if row is None or row.integration_instance_id != identity:
             raise ValueError('Registration identity changed during verification.')
-        method = 'jwt' if row.auth_mount == REGISTRATION_JWT_MOUNT else 'approle'
+        method = (
+            'native_proxy' if row.auth_mount == REGISTRATION_AUTH_MOUNT
+            else 'jwt' if row.auth_mount == REGISTRATION_JWT_MOUNT else 'approle'
+        )
     except Exception:
         raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')
