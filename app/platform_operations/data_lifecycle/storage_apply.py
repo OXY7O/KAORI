@@ -93,7 +93,8 @@ def apply_dev_cutover(job_id: int, task_id: str) -> dict[str, Any]:
                 candidate = latest_candidate(ArchiveStorageCandidate, lock=True)
                 if candidate is None or candidate.revision != revision:
                     raise ValueError('Archive candidate changed.')
-                candidate.verified_target_digest = verify_candidate(revision)
+                digest = verify_candidate(revision)
+                candidate.verified_target_digest = digest
                 db.session.flush()
             else:
                 if db.session.get(StorageLocalProfile, 'archive') is None:
@@ -125,7 +126,9 @@ def apply_dev_cutover(job_id: int, task_id: str) -> dict[str, Any]:
                 message='DEV storage selected; previous archive access disconnected without object deletion.',
                 metadata=result,
             )
-            mark_job_succeeded(task_id, result_summary=result)
+            completed = mark_job_succeeded(task_id, result_summary=result)
+            if completed is None or completed.status != 'succeeded':
+                raise RuntimeError('Archive apply completion is unqualified.')
             return result
         except Exception:
             db.session.rollback()
