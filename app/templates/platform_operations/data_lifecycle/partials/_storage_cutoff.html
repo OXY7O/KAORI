@@ -1,0 +1,14 @@
+<fieldset class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
+    <legend class="sr-only">Historical Artifact Handling</legend>
+    <div class="flex items-start gap-2.5">
+        <i data-lucide="history" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+        <div>
+            <h4 class="text-sm font-semibold text-content-primary">Historical Artifact Handling</h4>
+            <p class="text-xs leading-5 text-content-muted">Development clean cutoff. Previous archive records and objects are retained, but access is disconnected. Existing source data is not changed.</p>
+        </div>
+    </div>
+    <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-outline-default p-3">
+        <input type="checkbox" name="historical_ack" value="true" required class="mt-0.5 accent-kaori-primary">
+        <span class="text-xs leading-5 text-content-primary">I acknowledge that all existing archive references will be disconnected. New archives will use the verified destination.</span>
+    </label>
+</fieldset>
