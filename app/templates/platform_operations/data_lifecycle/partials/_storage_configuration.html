@@ -36,19 +36,6 @@
                     <input type="hidden" name="configure_and_verify" value="true">
                     {% include 'components/storage_s3_destination.html' %}
                     {% include 'components/storage_tls_trust.html' %}
-                    <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
-                        <div class="flex items-start gap-2.5">
-                            <i data-lucide="lock-keyhole" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
-                            <div>
-                                <h4 class="text-sm font-semibold text-content-primary">Authorization</h4>
-                                <p class="text-xs leading-5 text-content-muted">Confirm once to save the encrypted candidate and request verification.</p>
-                            </div>
-                        </div>
-                        <label class="block min-w-0">
-                            {{ form_field.label_row('Current KAORI Password') }}
-                            <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
-                        </label>
-                    </div>
                 </form>
             {% endif %}
             {% if database_candidate.revision %}
@@ -63,13 +50,10 @@
                     {% elif database_candidate.target_approved %}
                         <details class="border-t border-outline-subtle pt-3">
                             <summary class="cursor-pointer text-xs font-medium text-content-primary">Verify saved candidate again</summary>
-                            <form method="post" action="{{ candidate_verify_url }}" autocomplete="off" class="mt-3 grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                            <form method="post" action="{{ candidate_verify_url }}" autocomplete="off" class="mt-3 flex justify-end">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
-                                <label class="block min-w-0">
-                                    {{ form_field.label_row('Current KAORI Password') }}
-                                    <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
-                                </label>
+                                <input type="hidden" name="simple_configuration" value="true">
                                 <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Configuration</button>
                             </form>
                         </details>
