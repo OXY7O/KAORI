@@ -179,7 +179,7 @@ def test_external_preinit_authority_exact_nonsecret_contract(scenario):
 
 
 @pytest.mark.parametrize('scenario', ['success', 'provider-drift', 'storage-drift', 'already-delivered',
-                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift'])
+                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift', 'inherited-lock'])
 def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, scenario):
     import json
     from unittest.mock import Mock
@@ -205,6 +205,7 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     real_fstat = prepare.os.fstat
     monkeypatch.setattr(prepare.os, 'fstat', lambda fd: SimpleNamespace(
         st_mode=real_fstat(fd).st_mode, st_uid=0, st_nlink=real_fstat(fd).st_nlink,
+        st_dev=real_fstat(fd).st_dev, st_ino=real_fstat(fd).st_ino,
     ))
     monkeypatch.setattr(prepare, '_provider_public_file', lambda path, **kwargs: path.read_bytes())
     monkeypatch.setattr(prepare, 'source_file', lambda path, **kwargs: path.read_bytes())
@@ -237,6 +238,22 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
             prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=preinit)
         assert not (state / 'external-postgres-preinit.json').exists()
         binding.assert_not_called()
+        return
+    if scenario == 'inherited-lock':
+        # Verify a borrowed duplicate shares the original lock, rather than
+        # deadlocking on a second independent file description.
+        import fcntl
+        import os
+        lock = state / 'native-lifecycle.lock'
+        with lock.open('w+b') as held:
+            lock.chmod(0o600)
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            old_dup = os.dup
+            monkeypatch.setattr(prepare.os, 'dup', lambda fd: old_dup(held.fileno()) if fd == 8 else old_dup(fd))
+            prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=preinit, lifecycle_lock_fd=8)
+            with lock.open('rb') as other:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         return
     prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=preinit)
     delivery = cfg / 'external-postgres-authority/postgresql.json'

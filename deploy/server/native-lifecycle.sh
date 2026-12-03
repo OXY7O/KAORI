@@ -17,7 +17,9 @@ case "$action" in
   --native-upgrade|--native-resume-install) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
-source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+preflight_identity=("${identity[@]}")
+if [[ "$action" = --native-external-infrastructure ]]; then preflight_identity+=(--external-infrastructure); fi
+source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 and flock required'
 [[ -d "$KAORI_STATE_DIR" && ! -L "$KAORI_STATE_DIR" &&
@@ -39,7 +41,7 @@ if [[ ! -e "$lock" ]]; then (set -o noclobber; : > "$lock") 2>/dev/null || true;
 [[ -f "$lock" && ! -L "$lock" && "$(stat -c %u:%a:%h "$lock")" = 0:600:1 ]] || fail 'unsafe lifecycle lock'
 exec 8<>"$lock"
 flock -n 8 || fail 'another qualification lifecycle action is active'
-source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 [[ "$lock" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] || fail 'locked target changed during preflight'
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 # Never write or supersede the governed active receipt in candidate mode.
@@ -52,6 +54,7 @@ workers=(worker registry-security-worker maintenance-worker runtime-worker valid
   reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker)
 app=(web "${workers[@]}" beat)
 infrastructure=(postgres redis secret-store)
+if [[ "$external_postgres" = true ]]; then infrastructure=(redis secret-store); fi
 confirm() {
   [[ -t 0 && -t 1 ]] || fail 'private interactive terminal required'
   read -r -p "$1 [type $project]: " answer
@@ -163,7 +166,9 @@ unseal() {
 }
 wait_infra() {
   local service cid state
-  for service in postgres redis; do
+  local -a health_services=(postgres redis)
+  if [[ "$external_postgres" = true ]]; then health_services=(redis); fi
+  for service in "${health_services[@]}"; do
     state=
     for _ in {1..60}; do
       cid=$("${compose[@]}" ps -q "$service")
@@ -180,6 +185,64 @@ wait_infra() {
     test "$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null)" != PONG
   ' || fail 'authenticated Redis or anonymous denial failed'
 }
+# Bounded External phase. Keep fd 8 across the database job, provider
+# observation and receipt handoff. Never initialize or publish secrets here.
+qualify_external_infrastructure() {
+  [[ "$external_postgres" = true && "$action" = --native-external-infrastructure ]] ||
+    fail 'explicit external infrastructure phase required'
+  local name observed application_uid authority config_root="/etc/kaori/targets/$project"
+  for name in native-install-pending native-qualified native-upgrade-pending native-recovery-fence \
+    host-recovery-intent external-postgres-infrastructure-pending external-postgres-infrastructure-qualified \
+    external-postgres-preinit.json external-postgres-provider-pre-init.json external-postgres-provider-post-init.json; do
+    [[ ! -e "$KAORI_STATE_DIR/$name" && ! -L "$KAORI_STATE_DIR/$name" ]] ||
+      fail 'existing external or native transaction; no automatic replay'
+  done
+  [[ ! -e "$config_root/external-postgres-authority" && ! -L "$config_root/external-postgres-authority" &&
+     -z "$(find "$KAORI_NATIVE_STARTUP_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+    fail 'existing native material; no fresh infrastructure qualification'
+  observed=$(docker ps -aq --filter "label=com.docker.compose.project=$project") || fail 'target inspection failed'
+  [[ -z "$observed" ]] || fail 'existing target containers'
+  observed=$(docker volume ls --format '{{.Name}}') || fail 'volume inspection failed'
+  for name in "$KAORI_INSTANCE_VOLUME" "$KAORI_REDIS_VOLUME" "$project-postgres-data"; do
+    if grep -Fxq "$name" <<< "$observed"; then fail 'existing target volume'; fi
+  done
+  observed=$(docker network ls --format '{{.Name}}') || fail 'network inspection failed'
+  if grep -Fxq "$KAORI_NETWORK_NAME" <<< "$observed"; then fail 'existing target network'; fi
+  application_uid=$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")
+  [[ "$application_uid" =~ ^[1-9][0-9]*$ ]] || fail 'non-root operator identity required'
+  confirm 'Qualify External infrastructure only; DBA confirms private single-writer routing and independent custody'
+  local stage_pending="$KAORI_STATE_DIR/external-postgres-infrastructure-pending"
+  local stage_qualified="$KAORI_STATE_DIR/external-postgres-infrastructure-qualified"
+  record "$stage_pending" "$binding"
+  trap 'echo "External infrastructure incomplete; preserve target and pending receipt. No automatic replay." >&2' ERR
+  "${compose[@]}" up -d --no-deps --pull never redis
+  wait_infra
+  [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_NETWORK_NAME")" = "$project" &&
+     "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_REDIS_VOLUME")" = "$project" ]] ||
+    fail 'external infrastructure resource ownership mismatch'
+  authority=$("${external_operator[@]}" run --rm --no-deps --pull never -T native-external-preinit) ||
+    fail 'external database pre-init admission failed'
+  [[ -n "$authority" && ${#authority} -le 16384 ]] || fail 'external operator authority unavailable'
+  "${compose[@]}" up -d --no-deps --pull never secret-store
+  wait_provider
+  [[ "$initialized" = false && "$sealed" = true ]] || fail 'external provider is not virgin and sealed'
+  printf '%s\n' "$authority" | python3 "$SCRIPT_DIR/prepare-native-host.py" \
+    --external-authority-phase pre-init --target "$project" --source "$sha" \
+    --provider-image "$KAORI_SECRET_STORE_IMAGE" --provider-user "$KAORI_NATIVE_PROVIDER_USER" \
+    --application-uid "$application_uid" --lifecycle-lock-fd 8
+  unset authority
+  # Record a bounded checkpoint, not a qualified installation. Existing
+  # External infrastructure must not be replayed or initialized by bundled paths.
+  record "$stage_qualified" "$binding"
+  rm -- "$stage_pending"
+  echo 'NATIVE_EXTERNAL_INFRASTRUCTURE=PASS; virgin provider only; installation not admitted'
+}
+
+if [[ "$action" = --native-external-infrastructure ]]; then
+  qualify_external_infrastructure
+  exit 0
+fi
+
 # Keep privileged operator-only Proxy services scoped to the current lifecycle.
 native_proxy_service=''
 cleanup_native_proxy() {

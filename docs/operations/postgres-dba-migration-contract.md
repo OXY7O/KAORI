@@ -204,6 +204,21 @@ only the Redis named volume). The infrastructure model reuses the existing
 provider overlay, resets its bundled dependency, and mirrors the admitted
 native Redis ACL/health/persistence contract with a structural parity test.
 No normal install or runtime selection is enabled.
+
+The explicit internal `deploy.sh --native-external-infrastructure` candidate
+action reuses the existing native lifecycle lock, confirmation, Redis health
+and anonymous-denial checks, provider status and create-only receipt writer.
+It starts only Redis, verifies resource ownership, runs the read-only three
+role admission on the target network, then starts and observes the virgin
+sealed provider. The host pre-init authority phase borrows the inherited
+lifecycle lock descriptor (same inode) rather than acquiring a conflicting
+second lock. A separate pending/qualified infrastructure receipt records the
+bounded phase; it never writes the installation-qualified receipt, performs
+OpenBao initialization, publishes secrets, runs migrations or enables
+application services. A partial attempt is retained; no automatic replay.
+The future continuation must revalidate the committed infrastructure checkpoint
+and provider process identity under the same lock before initialization.
+Normal External start/stop/recovery/install remain fenced.
 This separation avoids interpolation of mandatory bundled inputs when
 rendering the limited external operator job model.
 

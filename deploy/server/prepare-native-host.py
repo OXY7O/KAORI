@@ -432,7 +432,7 @@ def _external_authority_state(target: str) -> tuple[Path, Path]:
 
 def bind_external_deployment_authority(
     *, target: str, source: str, provider_image: str, provider_user: str,
-    application_uid: int, phase: str, preinit: object = None,
+    application_uid: int, phase: str, preinit: object = None, lifecycle_lock_fd: int | None = None,
 ) -> None:
     """Join admitted database identities with actual provider evidence.
 
@@ -447,11 +447,16 @@ def bind_external_deployment_authority(
         'postgres-admin.env', 'postgres-migrate.env', 'postgres-runtime.input', 'postgres-tls',
     )), 'External PostgreSQL refuses bundled host inputs')
     lock = state / 'native-lifecycle.lock'
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    require(lifecycle_lock_fd is None or lifecycle_lock_fd == 8, 'Unqualified inherited lifecycle lock')
+    fd = (os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+          if lifecycle_lock_fd is None else os.dup(lifecycle_lock_fd))
     with os.fdopen(fd, 'rb+') as handle:
         info = os.fstat(handle.fileno())
+        current = lock.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
-                and stat.S_IMODE(info.st_mode) == 0o600, 'Unqualified native lifecycle lock')
+                and stat.S_IMODE(info.st_mode) == 0o600 and stat.S_ISREG(current.st_mode)
+                and (info.st_dev, info.st_ino) == (current.st_dev, current.st_ino),
+                'Unqualified native lifecycle lock')
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -949,12 +954,13 @@ def main() -> None:
             for name in ('target', 'source', 'provider-image', 'provider-user'):
                 parser.add_argument('--' + name, required=True)
             parser.add_argument('--application-uid', type=int, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,))
             args = parser.parse_args()
             preinit = _unique_json(sys.stdin.buffer.read(16385)) if args.external_authority_phase == 'pre-init' else None
             bind_external_deployment_authority(
                 target=args.target, source=args.source, provider_image=args.provider_image,
                 provider_user=args.provider_user, application_uid=args.application_uid,
-                phase=args.external_authority_phase, preinit=preinit,
+                phase=args.external_authority_phase, preinit=preinit, lifecycle_lock_fd=args.lifecycle_lock_fd,
             )
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
             raise SystemExit('ABORT: external PostgreSQL authority incomplete; preserve target.') from None

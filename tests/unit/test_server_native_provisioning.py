@@ -342,6 +342,8 @@ def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
             assert service['command'] == ['--server-external-provision']
             assert mounts['/run/kaori/external-postgres-authority']['read_only'] is True
             assert mounts['/run/kaori/native-startup']['read_only'] is False
+    # Only the preflight chooses file paths; the shared lifecycle consumes
+    # its selected command arrays, not another Compose model.
     for filename in ('deploy.sh', 'native-lifecycle.sh'):
         assert 'compose.external-postgres-operator.yml' not in (ROOT / 'deploy/server' / filename).read_text()
     assert 'compose.external-postgres-operator.yml' in (ROOT / 'deploy/server/native-preflight.sh').read_text()

@@ -127,6 +127,10 @@ private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
    "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" &&
    "$(stat -c %u:%a:%h "$KAORI_APP_ENV_FILE")" = 0:600:1 ]] || fail 'unsafe application config'
 if [[ "$external_postgres" = true ]]; then
+  [[ -f "$KAORI_STATE_DIR/external-postgres-host-prepared.json" &&
+     ! -L "$KAORI_STATE_DIR/external-postgres-host-prepared.json" &&
+     "$(stat -c %u:%a:%h "$KAORI_STATE_DIR/external-postgres-host-prepared.json")" = 0:600:1 ]] ||
+    fail 'external host preparation receipt required'
   python3 "$ROOT_DIR/scripts/verify_environment_contract.py" --fresh-storage-env "$KAORI_APP_ENV_FILE" ||
     fail 'external infrastructure qualification requires virgin Local storage'
 fi
@@ -271,23 +275,12 @@ if [[ "$external_postgres" = true ]]; then
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
   "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet ||
     fail 'external infrastructure or operator Compose render failed'
-  [[ "$("${compose[@]}" config --services | sort)" = 
-  --project-name "$project" --profile operator-bootstrap -f "$ROOT_DIR/compose.production.yml"
-  -f "$SCRIPT_DIR/compose.server.yml" -f "$SCRIPT_DIR/compose.native-startup.yml"
-  -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml"
-  -f "$SCRIPT_DIR/secret-store/compose.native-storage.yml"
-  -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml")
-if [[ "$report_active" = true ]]; then
-  compose+=(-f "$SCRIPT_DIR/secret-store/compose.report-active.yml")
-fi
-if [[ "$archive_active" = true ]]; then
-  compose+=(-f "$SCRIPT_DIR/secret-store/compose.archive-active.yml")
-fi
-"${compose[@]}" config --quiet ||
-  fail 'native candidate Compose render failed'
-printf 'NATIVE_SERVER_PREFLIGHT=PASS; target=%s; source=%s; read-only configuration evidence only\n' "$project" "$sha"
-redis\nsecret-store' &&
-     "$("${compose[@]}" config --volumes)" = kaori_vps_redis_data ]] ||
+  rendered_services=$("${compose[@]}" config --services | sort)
+  rendered_volumes=$("${compose[@]}" config --volumes)
+  operator_services=$("${external_operator[@]}" config --services | sort)
+  [[ "$rendered_services" = "$(printf '%s\n' redis secret-store)" &&
+     "$rendered_volumes" = kaori_vps_redis_data &&
+     "$operator_services" = "$(printf '%s\n' native-external-preinit native-external-startup-provision)" ]] ||
     fail 'external infrastructure model contains unexpected services or volumes'
   printf 'NATIVE_EXTERNAL_INFRA_PREFLIGHT=PASS; target=%s; source=%s; render only\n' "$project" "$sha"
   if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then exit 0; else return 0; fi

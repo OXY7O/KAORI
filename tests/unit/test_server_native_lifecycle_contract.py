@@ -331,3 +331,22 @@ report_database_command_proof verify-database-transition-write TRANSITION_WRITE 
     else:
         assert result.returncode != 0
         assert not result.stdout
+
+
+def test_external_infrastructure_phase_stops_before_initialization_and_uses_one_lock():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    phase = source.split('qualify_external_infrastructure() {', 1)[1].split(
+        '\nif [[ "$action" = --native-external-infrastructure ]]', 1,
+    )[0]
+    assert source.index('flock -n 8') < source.index('qualify_external_infrastructure()')
+    assert phase.index('record "$stage_pending"') < phase.index('up -d --no-deps --pull never redis')
+    assert phase.index('wait_infra') < phase.index('native-external-preinit') < phase.index(
+        'up -d --no-deps --pull never secret-store'
+    )
+    assert phase.index('external provider is not virgin and sealed') < phase.index('--external-authority-phase pre-init')
+    assert '--lifecycle-lock-fd 8' in phase
+    assert phase.index('--external-authority-phase pre-init') < phase.index('record "$stage_qualified"')
+    assert 'initialize_native_provider' not in phase and 'bootstrap_root' not in phase
+    assert 'native-storage prepare' not in phase and 'up -d --no-deps --pull never postgres' not in phase
+    assert 'migration' not in phase and 'record "$qualified"' not in phase
+    assert '--native-external-infrastructure|' in (SERVER / 'deploy.sh').read_text()
