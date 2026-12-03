@@ -13,6 +13,228 @@ Do not add provider demo bootstrap, disposable runner bootstrap, private Host ad
 Scripts that validate KAORI source/runtime contracts remain application-owned when they are part of the product release/admission boundary. Their operator output should follow [`docs/engineering/TERMINAL_OUTPUT.md`](../docs/engineering/TERMINAL_OUTPUT.md).
 
 
+## Product and engineering boundary — approved direction (#5944, #5963)
+
+A supported product installation uses one installation/lifecycle engine, canonical ENV contract, secure defaults and release artifacts. Contributor DevContainer, hosted UAT, KAORI-owned edge and internal deployment automation are separate engineering concerns. The inventory below is an exact tracked-file baseline, not evidence that all scripts are active or that a new layout has been implemented.
+
+### Consolidation rules
+
+- Retain one owner for each script; group by operational responsibility and keep product-only dependencies in the release distribution.
+- Prefer existing `deploy/`, `example/`, `.github/` and DevContainer boundaries. Separate shared installer logic from contributor adapters and internal deployment; do not duplicate engines.
+- Trace direct and transitive invocation from CLI, Compose, Dockerfile, Python imports, package commands, workflows, tests, docs, and release allowlists before each move or deletion.
+- Existing `quality_gate.sh`, `developer_check_plan.py`, and `release_surface_registry.py` are active reference authorities. The planner currently matches `scripts/verify_` paths; relocation must preserve full gate selection and release surface coverage.
+- Preserve schema migration, new-format backup/restore, recovery custody, and native lifecycle. Retire superseded pre-release migration/compatibility paths in coordination with #5961 and #5624, not genuine product recovery.
+- Update path resolution, imports, manifests, tests and docs atomically with each relocation. No permanent compatibility wrappers merely to keep obsolete paths alive.
+- Do not interpret the absence of a reference in a partial scan as evidence that a script is unused. Historical documentation references alone do not establish a supported runtime consumer.
+- Verify existing checks and actual packaging before integration; official admission remains HOLD.
+
+### Observed dependency examples
+
+| Existing consumer | Observed dependency |
+| --- | --- |
+| `kaori` | `scripts/setup/environment.sh`, DevContainer lifecycle, configuration and migration helpers |
+| `scripts/quality_gate.sh` | CI test summaries and numerous root `verify_*` checks |
+| `scripts/developer_check_plan.py` | Exact script paths and the `scripts/verify_` prefix |
+| `scripts/release_surface_registry.py` | Exact verifier paths for release-visible surfaces |
+| `Dockerfile` | Frontend scripts, runtime database/server helpers and selected operator modules |
+| `scripts/build_runtime_archive.sh` | Runtime allowlist including database wait and production ENV validation |
+| `scripts/build_source_archive.sh` | Source hygiene verifier |
+
+## Baseline script inventory
+
+Tracked blob inventory at `b3413f40867e5d1e28f3000d72629e75bf21576a`: **151 files**, including 132 at the root, 18 under `devcontainer/` and one under `setup/`. Functional groupings are preliminary ownership classifications. Exact per-file caller tracing, final destination and retire decisions are pending; no deletion or relocation is represented by this baseline.
+
+### Product runtime and server reconciliation (6)
+
+Retain required runtime operations; reconcile server-specific implementation with the universal product engine before relocation.
+
+- `init_db.sh`
+- `server_database_boundary.py`
+- `server_migrate_db.sh`
+- `server_native_migrate.py`
+- `validate_production_env.py`
+- `wait_for_db.py`
+
+### Setup and contributor lifecycle (19)
+
+Split shared product engine from contributor-only bootstrap, source upgrades and qualification fixtures after caller tracing.
+
+- `devcontainer/auto-bootstrap-db.sh`
+- `devcontainer/bootstrap-db.sh`
+- `devcontainer/cli-presentation.sh`
+- `devcontainer/committed_storage_fixture.py`
+- `devcontainer/configuration.sh`
+- `devcontainer/fresh-common.sh`
+- `devcontainer/fresh-compose.sh`
+- `devcontainer/fresh-install.sh`
+- `devcontainer/grant_postgres_runtime.sql`
+- `devcontainer/lifecycle.sh`
+- `devcontainer/migrate.py`
+- `devcontainer/provision_native_startup.py`
+- `devcontainer/provision_postgres_runtime_role.sql`
+- `devcontainer/qualify_native_proxy.py`
+- `devcontainer/qualify_report_database_storage.py`
+- `devcontainer/qualify_runtime_workload_native.py`
+- `devcontainer/report_database_fixture.py`
+- `devcontainer/report_database_fixture_worker.py`
+- `setup/environment.sh`
+
+### Frontend build and verification (6)
+
+Retain build and verification consumers; group without breaking the locked frontend pipeline.
+
+- `bootstrap_frontend_assets.sh`
+- `build_css.mjs`
+- `test_offline_frontend.sh`
+- `vendor_frontend_assets.mjs`
+- `verify_css_build.mjs`
+- `verify_frontend_assets.mjs`
+
+### CI and release engineering (17)
+
+Keep engineering authority outside the customer bundle; trace direct and transitive calls before moving.
+
+- `audit_branch_rulesets.sh`
+- `build_runtime_archive.sh`
+- `build_source_archive.sh`
+- `ci_admission.py`
+- `ci_admission_policy.py`
+- `ci_delivery_context.py`
+- `ci_delivery_notify.py`
+- `ci_zap_safe_summary.py`
+- `developer_check_plan.py`
+- `environment-credential-preflight.sh`
+- `finalize_changelog.py`
+- `publication_actions_inventory.py`
+- `publication_history_coverage.py`
+- `publication_inventory.py`
+- `publication_release_assets_inventory.py`
+- `publication_release_inventory.py`
+- `publication_workflow_runs_inventory.py`
+
+### Quality and contract verification (98)
+
+Retain active checks; group by existing engineering and domain ownership, not by language; preserve gate coverage and selector semantics.
+
+- `quality_gate.sh`
+- `release_surface_registry.py`
+- `verify_access_final_lock.py`
+- `verify_access_ownership.py`
+- `verify_activity_audit_final_lock.py`
+- `verify_alertmanager_consumer_profiles.py`
+- `verify_analytics_compact_label_standard.py`
+- `verify_analytics_final_lock.py`
+- `verify_analytics_pdf_publication.py`
+- `verify_application_package_architecture.py`
+- `verify_application_shell_standard.py`
+- `verify_architecture_boundaries.py`
+- `verify_authentication_surface_final_lock.py`
+- `verify_automation_control.py`
+- `verify_celery_topology.py`
+- `verify_code_health.py`
+- `verify_code_health_baseline_integrity.py`
+- `verify_configmap_management_standard.py`
+- `verify_configuration_inventory_standard.py`
+- `verify_core_kubernetes_final_lock.py`
+- `verify_core_workspace_code_health.py`
+- `verify_core_workspace_legacy_cleanup.py`
+- `verify_core_workspace_ui_lock.py`
+- `verify_dark_mode_standard.py`
+- `verify_data_lifecycle_final_lock.py`
+- `verify_definition_registry.py`
+- `verify_domain_namespace_architecture.py`
+- `verify_engineering_standard.py`
+- `verify_environment_contract.py`
+- `verify_feature_test_coverage.py`
+- `verify_filter_layout_standard.py`
+- `verify_final_release.py`
+- `verify_governance_final_lock.py`
+- `verify_hero_component_standard.py`
+- `verify_identity_provider_architecture.py`
+- `verify_import_cycles.py`
+- `verify_ingress_inventory_standard.py`
+- `verify_integration_domain_navigation.py`
+- `verify_integration_provider_foundation.py`
+- `verify_integrations_final_lock.py`
+- `verify_integrations_title_case.py`
+- `verify_intelligence_baseline_lock.py`
+- `verify_internal_import_symbols.py`
+- `verify_inventory_final_lock.py`
+- `verify_javascript_syntax.py`
+- `verify_job_progress_final_lock.py`
+- `verify_kubernetes_operations_final_lock.py`
+- `verify_metrics_source_consumer_profiles.py`
+- `verify_migration_graph.py`
+- `verify_minio_object_storage_provider.py`
+- `verify_module_reachability.py`
+- `verify_namespace_inventory_standard.py`
+- `verify_node_inventory_standard.py`
+- `verify_notification_activity_center.py`
+- `verify_notification_center_final_lock.py`
+- `verify_notification_channels.py`
+- `verify_notification_surface_style.py`
+- `verify_object_storage_analytics.py`
+- `verify_object_storage_inventory_final_lock.py`
+- `verify_obsolete_files.py`
+- `verify_operational_dashboard_standard.py`
+- `verify_operational_data_semantics.py`
+- `verify_operational_delivery_policy.py`
+- `verify_operational_feedback_coverage.py`
+- `verify_platform_operations_final_lock.py`
+- `verify_pod_inventory_standard.py`
+- `verify_pre_release_lint_cleanup.py`
+- `verify_pre_release_type_safety.py`
+- `verify_provider_frontpage_consistency.py`
+- `verify_python_lock_reproducibility.py`
+- `verify_python_syntax.py`
+- `verify_release_governance.py`
+- `verify_release_surface_coverage.py`
+- `verify_report_generation_contract.py`
+- `verify_report_job_standard.py`
+- `verify_report_runtime_imports.py`
+- `verify_report_storage_resilience.py`
+- `verify_reports_worker_runtime.py`
+- `verify_secret_management_standard.py`
+- `verify_service_inventory_standard.py`
+- `verify_settings_final_lock.py`
+- `verify_sidebar_navigation_standard.py`
+- `verify_single_pdf_engine.py`
+- `verify_snapshot_context_bar_standard.py`
+- `verify_source_hygiene.sh`
+- `verify_storage_inventory_standard.py`
+- `verify_tabular_export_standard.py`
+- `verify_template_dependencies.py`
+- `verify_test_domain_architecture.py`
+- `verify_test_prerequisites.py`
+- `verify_test_source_paths.py`
+- `verify_test_taxonomy.py`
+- `verify_title_case_standard.py`
+- `verify_tls_certificate_governance_standard.py`
+- `verify_ui_reuse.py`
+- `verify_ui_style.py`
+- `verify_welcome_final_lock.py`
+- `verify_workload_inventory_standard.py`
+
+### Report publication (2)
+
+Trace runtime and migration consumers before deciding retain, move or retire.
+
+- `report_native_publication.py`
+- `report_publication_handoff_writer.py`
+
+### Retirement candidates (2)
+
+One-time historical namespace cleanup candidates; deletion requires exact-head consumer and supported-workflow review.
+
+- `cleanup_retired_application_namespaces.py`
+- `cleanup_retired_test_namespaces.py`
+
+### Index (1)
+
+Retain as the canonical script index.
+
+- `README.md`
+
 ## Existing DevContainer PostgreSQL schema upgrade (operator only)
 
 **Do not run** `flask db upgrade` using the runtime Flask `DATABASE_URL`.
