@@ -129,6 +129,8 @@ def verify_health(row: OpenBaoInstance) -> None:
         or row.endpoint != _INTERNAL
     ):
         raise SecretProviderError('Internal deployment configuration changed.')
+    if row.ownership == 'external' and row.endpoint == _INTERNAL:
+        raise SecretProviderError('The bundled endpoint cannot be registered as external.')
     transport = KV2HTTPTransport(
         endpoint=row.endpoint,
         provider_label=OpenBaoClient.provider_label,
