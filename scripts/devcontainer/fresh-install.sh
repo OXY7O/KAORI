@@ -88,6 +88,25 @@ issue_leaf() {
 }
 issue_leaf db "$state/pg-tls"
 issue_leaf secret-store "$state/config/tls"
+if [[ "$mode" = native || "$mode" = native-recovery ]]; then
+  # Reuse the existing independent host-local DEV PKI.
+  mkdir -m 0700 "$state/proxy-identities"
+  for scope in registration checkpoint; do
+    dir="$state/proxy-identities/$scope"
+    mkdir -m 0700 "$dir"
+    openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$project-$scope" \
+      -keyout "$dir/client.key" -out "$state/ca/$scope.csr" >/dev/null 2>&1
+    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth\n' > "$state/ca/$scope.ext"
+    openssl x509 -req -sha256 -days 14 -in "$state/ca/$scope.csr" \
+      -CA "$state/ca/ca.crt" -CAkey "$state/ca/ca.key" -CAcreateserial \
+      -extfile "$state/ca/$scope.ext" -out "$dir/client.crt" >/dev/null 2>&1
+    openssl verify -purpose sslclient -CAfile "$state/ca/ca.crt" "$dir/client.crt" >/dev/null
+    cp "$state/ca/ca.crt" "$dir/ca.crt"
+    chmod 0600 "$dir/client.key"
+    chmod 0644 "$dir/client.crt" "$dir/ca.crt"
+  done
+fi
+cp "$state/ca/ca.crt" "$state/config/tls/client-ca.crt"
 cp "$state/ca/ca.crt" "$state/config/tls/postgres-ca.pem"
 cp "$state/ca/ca.crt" "$state/public-ca.crt"
 chmod 0644 "$state/public-ca.crt"
@@ -110,6 +129,11 @@ docker_local run --rm --user 0 --entrypoint sh \
   --mount "type=bind,source=$state/audit,target=/audit" "$image" \
   -ec 'chown -R "$(id -u openbao):$(id -g openbao)" /material /audit'
 
+if [[ "$mode" = native || "$mode" = native-recovery ]]; then
+  docker_local run --rm --user 0 --entrypoint sh \
+    --mount "type=bind,source=$state/proxy-identities,target=/material" "$image" \
+    -ec 'chown -R "$(id -u openbao):$(id -g openbao)" /material/registration /material/checkpoint'
+fi
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 "${compose[@]}" config --quiet
 "${compose[@]}" up -d --wait db redis
