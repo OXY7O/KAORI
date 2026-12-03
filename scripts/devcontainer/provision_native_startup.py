@@ -211,7 +211,40 @@ def _enroll_checkpoint(transport: KV2HTTPTransport, root: str, cluster_id: str,
     _require(code == 403)
 
 
-def provision(cluster_id: str, root: str, *, server: bool = False, native_workload: bool = False) -> None:
+def _enroll_checkpoint_proxy(transport: KV2HTTPTransport, root: str, cluster_id: str, *, server: bool) -> None:
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint as checkpoint
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration as native
+
+    certificate = native.read_public_leaf(checkpoint.PUBLIC_LEAF)
+    rules = [('auth/token/lookup-self', ('read',)), ('auth/token/renew-self', ('update',))]
+    for path, _ in _startup_read_scopes(server=server).values():
+        rules.extend([(path.replace('/data/', '/metadata/'), ('read',)), (path, ('read',))])
+    policy = bootstrap._policy(*rules)
+    mounts = bootstrap._data(transport, root, '/v1/sys/auth')
+    _require(mounts is not None and checkpoint.MOUNT + '/' not in mounts and CHECKPOINT_MOUNT + '/' not in mounts)
+    _require(bootstrap._data(transport, root, '/v1/sys/policies/acl/' + checkpoint.POLICY) is None)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    _create_exact_policy(transport, root, checkpoint.POLICY, policy)
+    bootstrap._write(transport, root, '/v1/sys/auth/' + checkpoint.MOUNT, {'type': 'cert'})
+    role_path = f'/v1/auth/{checkpoint.MOUNT}/certs/{checkpoint.ROLE}'
+    payload = bootstrap._native_registration_role_payload(certificate)
+    payload['token_policies'] = [checkpoint.POLICY]
+    bootstrap._write(transport, root, role_path, payload)
+    actual = bootstrap._data(transport, root, role_path)
+    _require(actual is not None and native.same_registration_leaf(actual.get('certificate', ''), certificate)
+             and all(actual.get(key) == value for key, value in payload.items() if key != 'certificate'))
+    code, body = transport._request(f'/v1/auth/{checkpoint.MOUNT}/certs', method='LIST', token=root)
+    _require(code == 200 and body.get('data', {}).get('keys') == [checkpoint.ROLE])
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
+def provision(cluster_id: str, root: str, *, server: bool = False, native_workload: bool = False,
+              native_proxy: bool = False) -> None:
+    _require(not (native_workload and native_proxy))
+    if native_proxy:
+        from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint, native_registration
+
+        native_registration.read_public_leaf(native_checkpoint.PUBLIC_LEAF)
     if server:
         _server_target()
     else:
@@ -288,6 +321,9 @@ def provision(cluster_id: str, root: str, *, server: bool = False, native_worklo
     if native_workload:
         _enroll_checkpoint(transport, root, cluster_id, _checkpoint_key(recovered[CHECKPOINT_SCOPE], cluster_id), server=server)
         print('NATIVE_CHECKPOINT_WORKLOAD_ENROLLED=PASS; operator-only identity')
+    if native_proxy:
+        _enroll_checkpoint_proxy(transport, root, cluster_id, server=server)
+        print('NATIVE_CHECKPOINT_CERT_ENROLLED=PASS; independent operator-only identity')
     _require_current_cluster(transport, cluster_id=cluster_id)
     for scope, material in recovered.items():
         fd = os.open(OUTPUT / f'{scope}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -430,6 +466,24 @@ def compare_native(cluster_id: str, references: list[str], *, server: bool = Fal
     print(f'NATIVE_STARTUP_EQUIVALENCE=PASS {len(scopes)}/{len(scopes)}; native workload; no material displayed')
 
 
+def compare_proxy(cluster_id: str, references: list[str], *, server: bool = False) -> None:
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.native_checkpoint import compare_material
+
+    if server:
+        _server_target()
+    else:
+        _require(os.getenv('APP_ENV') == 'development')
+    versions = _recovery_versions(references, server=server)
+    info = OUTPUT.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+             and stat.S_IMODE(info.st_mode) == 0o700 and bool(os.statvfs(OUTPUT).f_flag & os.ST_RDONLY))
+    scopes = _startup_read_scopes(server=server)
+    expected = {scope: read_protected_material(str(OUTPUT / f'{scope}.json'), version=versions[scope])
+                for scope in scopes}
+    compare_material(cluster_id, scopes, versions, expected)
+    print(f'NATIVE_STARTUP_EQUIVALENCE=PASS {len(scopes)}/{len(scopes)}; native Proxy; no material displayed')
+
+
 def _local_recovery_password(payload: object) -> str:
     from sqlalchemy.engine import make_url
 
@@ -495,6 +549,19 @@ def main() -> None:
     try:
         if len(sys.argv) == 3 and sys.argv[1] == '--reconcile-runtime':
             reconcile_runtime(parse_version(sys.argv[2]))
+            return
+        if len(sys.argv) in (3, 4) and sys.argv[-1] == '--proxy-installer-stdin':
+            _require(not sys.stdin.isatty())
+            server = sys.argv[1] == '--server-provision'
+            _require(len(sys.argv) == (4 if server else 3))
+            root = sys.stdin.readline(4098).removesuffix('\n')
+            _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
+            provision(sys.argv[2] if server else sys.argv[1], root, server=server, native_proxy=True)
+            return
+        if len(sys.argv) >= 2 and sys.argv[1] in ('--proxy-compare', '--server-proxy-compare'):
+            server = sys.argv[1] == '--server-proxy-compare'
+            _require(len(sys.argv) == (8 if server else 7))
+            compare_proxy(sys.argv[2], sys.argv[3:], server=server)
             return
         if len(sys.argv) in (3, 4) and sys.argv[-1] == '--installer-stdin':
             _require(not sys.stdin.isatty())

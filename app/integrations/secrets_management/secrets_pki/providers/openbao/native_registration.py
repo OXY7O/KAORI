@@ -125,9 +125,13 @@ def exact_registration_leaf(pem: str) -> x509.Certificate:
 
 
 def registration_leaf() -> str:
+    return read_public_leaf(PUBLIC_LEAF)
+
+
+def read_public_leaf(path: str) -> str:
     """Read the independently delivered public leaf, not the Proxy private key."""
     try:
-        fd = os.open(PUBLIC_LEAF, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or not 0 < info.st_size <= 16_384:
