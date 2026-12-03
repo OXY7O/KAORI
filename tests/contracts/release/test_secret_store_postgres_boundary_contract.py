@@ -11,7 +11,7 @@ import psycopg2
 import pytest
 from psycopg2 import sql
 
-from scripts.server_database_boundary import external_storage_guard
+from scripts.server_database_boundary import external_cluster_guard, external_storage_guard
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = ROOT / 'deploy/server/secret-store/provision-storage-schema.sql'
@@ -118,7 +118,11 @@ def test_secret_store_schema_real_postgresql_boundary() -> None:
                     with storage.cursor() as db:
                         db.execute("SELECT to_regclass('public.openbao_kv_store_idx') IS NOT NULL")
                         assert db.fetchone() == (True,)
+                        db.execute('SELECT system_identifier::text FROM pg_catalog.pg_control_system()')
+                        system_id = db.fetchone()[0]
+                        db.execute('GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO kaori_secret_store')
                         db.execute('SET ROLE kaori_secret_store')
+                        external_cluster_guard(db, system_id)
                         external_storage_guard(db, 'kaori_runtime', 'kaori_migrator')
                         db.execute(
                             'INSERT INTO public.openbao_kv_store (parent_path, path, key, value) VALUES (%s, %s, %s, %s)',

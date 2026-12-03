@@ -688,6 +688,7 @@ _EXTERNAL_INPUTS = (
     Path('/run/kaori/external-postgres-migrate.input'),
     Path('/run/kaori/external-postgres-storage.input'),
 )
+_EXTERNAL_SYSTEM_ID = Path('/run/kaori/external-postgres-system-id.input')
 
 
 def external_connection(raw: str) -> dict[str, str]:
@@ -815,7 +816,7 @@ def external_storage_guard(cursor, runtime_user: str, migrator_user: str) -> Non
           JOIN pg_namespace n ON n.nspname = 'public' AND n.nspowner = owner.oid
           JOIN pg_class c ON c.relnamespace = n.oid AND c.relowner = owner.oid
           WHERE d.datname = current_database() AND c.relname = 'openbao_kv_store'
-            AND c.relkind = 'r' AND c.relpersistence = 'p'
+            AND c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.relispartition
             AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
             AND NOT owner.rolcanlogin AND NOT (owner.rolsuper OR owner.rolcreatedb
               OR owner.rolcreaterole OR owner.rolreplication OR owner.rolbypassrls)
@@ -863,6 +864,9 @@ def external_storage_guard(cursor, runtime_user: str, migrator_user: str) -> Non
           WHERE conrelid = 'public.openbao_kv_store'::regclass AND contype NOT IN ('p', 'n')
         ) AND NOT EXISTS (
           SELECT 1 FROM pg_attrdef WHERE adrelid = 'public.openbao_kv_store'::regclass
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_inherits WHERE inhrelid = 'public.openbao_kv_store'::regclass
+            OR inhparent = 'public.openbao_kv_store'::regclass
         )
     """) is not True:
         fail('External Secret Store unexpected triggers, rules, constraints or defaults')
@@ -901,8 +905,30 @@ def external_storage_guard(cursor, runtime_user: str, migrator_user: str) -> Non
         fail('External Secret Store is not empty; refusing fresh initialization')
 
 
-def external_fresh_preflight(runtime_url: str, migration_url: str, storage_url: str) -> None:
+def external_system_identifier(value: object) -> str:
+    """Exact positive PostgreSQL uint64 system identifier from independent DBA custody."""
+    if (
+        not isinstance(value, str) or not 1 <= len(value) <= 20
+        or not value.isascii() or not value.isdecimal() or value.startswith('0')
+        or int(value) > 18446744073709551615
+    ):
+        fail('External PostgreSQL system identifier is unqualified')
+    return value
+
+
+def external_cluster_guard(cursor, expected_system_id: str) -> None:
+    # pg_control_system is deliberately granted by the DBA, not via pg_monitor
+    # membership or a superuser connection. No other control fields are read.
+    actual = scalar(cursor, 'SELECT system_identifier::text FROM pg_catalog.pg_control_system()')
+    if external_system_identifier(actual) != expected_system_id:
+        fail('External PostgreSQL cluster identity differs from independent DBA authority')
+
+
+def external_fresh_preflight(
+    runtime_url: str, migration_url: str, storage_url: str, *, expected_system_id: str,
+) -> None:
     """Read-only first-stage preflight; no DDL, provider init or runtime admission."""
+    expected_system_id = external_system_identifier(expected_system_id)
     runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
     # Reject libpq ambient connection and session selectors in this operator job.
     if any(os.environ.get(key) for key in (
@@ -924,6 +950,7 @@ def external_fresh_preflight(runtime_url: str, migration_url: str, storage_url: 
                 conn.set_session(readonly=True)
                 with conn.cursor() as cursor:
                     external_role_guard(cursor, connection, other, migrator=label == 'migrator')
+                    external_cluster_guard(cursor, expected_system_id)
                     if label == 'migrator':
                         if scalar(cursor, """
                             SELECT EXISTS (SELECT 1 FROM pg_namespace
@@ -938,7 +965,7 @@ def external_fresh_preflight(runtime_url: str, migration_url: str, storage_url: 
                         external_storage_guard(cursor, runtime['user'], migrator['user'])
     except psycopg2.Error:
         raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
-    print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; cluster identity and lifecycle qualification still required')
+    print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; lifecycle qualification still required')
 
 
 def external_preflight_inputs() -> None:
@@ -946,9 +973,10 @@ def external_preflight_inputs() -> None:
 
     try:
         runtime_url, migration_url, storage_url = (_private_file(path).removesuffix('\n') for path in _EXTERNAL_INPUTS)
+        expected_system_id = _private_file(_EXTERNAL_SYSTEM_ID).removesuffix('\n')
     except (OSError, UnicodeError, RuntimeError):
         raise RuntimeError('External PostgreSQL protected input unavailable') from None
-    external_fresh_preflight(runtime_url, migration_url, storage_url)
+    external_fresh_preflight(runtime_url, migration_url, storage_url, expected_system_id=expected_system_id)
 
 
 def main() -> None:

@@ -100,6 +100,9 @@ def _external_inputs():
     )
 
 
+_SYSTEM_ID = '7450000000000000001'
+
+
 _STORAGE_ROWS = [
     (True,),
     (['parent_path:text:true:C', 'path:text:true:C', 'key:text:true:C', 'value:bytea:false:-'],),
@@ -118,7 +121,7 @@ def _mock_external_sessions(monkeypatch):
         cursor = conn.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
             (user, user, database, True, False),
-            (False,), (True,), (False,), (True, True, False, True), (True,), *extra,
+            (False,), (True,), (False,), (True, True, False, True), (True,), (_SYSTEM_ID,), *extra,
         ]
         connections.append(conn)
     connect = MagicMock(side_effect=connections)
@@ -128,7 +131,7 @@ def _mock_external_sessions(monkeypatch):
 
 def test_external_preflight_uses_read_only_sessions_and_explicit_tls(monkeypatch, capsys):
     connect, connections = _mock_external_sessions(monkeypatch)
-    boundary.external_fresh_preflight(*_external_inputs())
+    boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     assert connect.call_count == 3
     for call, conn in zip(connect.call_args_list, connections, strict=True):
         assert call.kwargs['sslmode'] == 'verify-full'
@@ -165,7 +168,7 @@ def test_external_preflight_rejects_unqualified_session(monkeypatch, index, resu
     rows[index] = result
     cursor.fetchone.side_effect = rows
     with pytest.raises(RuntimeError):
-        boundary.external_fresh_preflight(*_external_inputs())
+        boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     assert connect.call_count == 1
     connections[0].commit.assert_not_called()
     connections[0].close.assert_called_once()
@@ -175,7 +178,7 @@ def test_external_preflight_redacts_connection_error(monkeypatch, capsys):
     connect = MagicMock(side_effect=psycopg2.OperationalError('private-test-value'))
     monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
     with pytest.raises(RuntimeError, match='connection or SQL admission failed') as exc:
-        boundary.external_fresh_preflight(*_external_inputs())
+        boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     assert 'private-test-value' not in str(exc.value)
     assert 'private-test-value' not in capsys.readouterr().out
 
@@ -185,7 +188,7 @@ def test_external_preflight_rejects_ambient_libpq_override(monkeypatch):
     monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
     monkeypatch.setenv('PGOPTIONS', '-c role=postgres')
     with pytest.raises(RuntimeError, match='ambient libpq overrides'):
-        boundary.external_fresh_preflight(*_external_inputs())
+        boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     connect.assert_not_called()
 
 
@@ -218,3 +221,40 @@ def test_external_storage_guard_version_aware_acl_and_no_value_reads(version, ma
     assert acl_call.args[1][1] == ['app_login', 'ddl_login']
     assert acl_call.args[1][3] == ['app_login', 'ddl_login']
     assert cursor.execute.call_args.args == ('SELECT NOT EXISTS (SELECT 1 FROM public.openbao_kv_store)',)
+
+
+@pytest.mark.parametrize('value', ['', '0', '01', '-1', '1\n', '18446744073709551616', '١', None])
+def test_external_system_identifier_rejects_invalid_authority(value):
+    with pytest.raises(RuntimeError, match='system identifier is unqualified'):
+        boundary.external_system_identifier(value)
+
+
+@pytest.mark.parametrize('connection_index', [0, 1, 2])
+def test_external_preflight_rejects_wrong_actual_cluster(monkeypatch, connection_index):
+    connect, connections = _mock_external_sessions(monkeypatch)
+    conn = connections[connection_index]
+    cursor = conn.cursor.return_value.__enter__.return_value
+    user, database = [('app_login', 'appdb'), ('ddl_login', 'appdb'), ('bao_login', 'baodb')][connection_index]
+    cursor.fetchone.side_effect = [
+        (user, user, database, True, False),
+        (False,), (True,), (False,), (True, True, False, True), (True,), ('7450000000000000002',),
+    ]
+    with pytest.raises(RuntimeError, match='cluster identity differs') as exc:
+        boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
+    assert _SYSTEM_ID not in str(exc.value)
+    assert connect.call_count == connection_index + 1
+    conn.commit.assert_not_called()
+
+
+def test_external_preflight_rejects_missing_cluster_observation_privilege(monkeypatch):
+    connect, connections = _mock_external_sessions(monkeypatch)
+    cursor = connections[0].cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [
+        ('app_login', 'app_login', 'appdb', True, False),
+        (False,), (True,), (False,), (True, True, False, True), (True,),
+        psycopg2.errors.InsufficientPrivilege('sensitive database diagnostic'),
+    ]
+    with pytest.raises(RuntimeError, match='connection or SQL admission failed') as exc:
+        boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
+    assert 'sensitive database diagnostic' not in str(exc.value)
+    assert connect.call_count == 1

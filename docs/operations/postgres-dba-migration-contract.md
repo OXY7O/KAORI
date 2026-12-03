@@ -27,13 +27,14 @@ Never use runtime `DATABASE_URL` to run `flask db upgrade`.
 The existing role-admission module exposes a read-only `external-preflight` mode
 for the reviewed operator job; it is not yet connected to the installer,
 Compose or runtime startup. It accepts three separately mounted, owner-only
-0600 files containing one PostgreSQL URI each (optional final newline):
+0600 DSN files and a separate protected cluster-identity file (optional final newline):
 
 | Protected input path | Authority |
 | --- | --- |
 | `/run/kaori/external-postgres-runtime.input` | Restricted application login |
 | `/run/kaori/external-postgres-migrate.input` | Separate migration owner |
 | `/run/kaori/external-postgres-storage.input` | Restricted OpenBao storage login |
+| `/run/kaori/external-postgres-system-id.input` | Independent DBA system identifier (decimal uint64, not a credential) |
 
 Use DBA-assigned names, three different credentials, one PostgreSQL endpoint,
 two distinct databases, and explicit `sslmode=verify-full` and absolute
@@ -58,9 +59,18 @@ privileges or application-role ACLs; MAINTAIN is checked on PostgreSQL 17+.
 The fresh preflight checks only a boolean of table emptiness, never reads KV
 values, and rejects populated storage rather than authorizing initialization.
 Existing bundled DBA SQL verification remains unchanged; both paths require
-actual disposable regression and provider qualification. This does not prove
-cluster identity behind a load balancer, perform migrations, verify
-post-migration runtime ACL, or authorize deployment.
+actual disposable regression and provider qualification. The DBA must independently obtain and supply the decimal identifier from
+`SELECT system_identifier::text FROM pg_catalog.pg_control_system();`.
+In each dedicated database, grant EXECUTE on that exact function to only
+the applicable service logins (application runtime and migrator in the
+application database, storage login in the storage database). Do not grant
+`pg_monitor`, superuser, or additional control functions. Every preflight
+session must observe the pinned identifier and be a primary; missing
+permission or mismatched identity fails closed. No identifier is logged.
+A physical clone or split-brain can share a system identifier: DBA-approved
+single-writer routing, fencing, and later lifecycle revalidation remain
+required. This does not perform migrations, verify post-migration runtime
+ACL, or authorize deployment.
 
 ## Migration execution policy
 
