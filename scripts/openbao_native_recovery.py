@@ -14,8 +14,8 @@ import re
 import sys
 import warnings
 from collections.abc import Callable
-from typing import TextIO
 from getpass import GetPassWarning, getpass
+from typing import TextIO
 from uuid import UUID
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
@@ -239,7 +239,9 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
     require(not stream.isatty())
     # The trusted installer must provide a bounded pipe and close its writer.
     # Validate all framing before any provider mutation.
-    fields = stream.read(4609).split('\n')
+    frame = stream.read(4609)
+    require(len(frame) < 4609)
+    fields = frame.split('\n')
     require(len(fields) == 5 and fields[-1] == '' and fields[0] == target)
     root, password, confirmation = fields[1:4]
     require(valid_token(root) and re.fullmatch(r'[!-~]{32,64}', password) is not None

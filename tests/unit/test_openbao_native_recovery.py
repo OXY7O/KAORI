@@ -1,5 +1,6 @@
 """Source regression for independent native operator authority; no live provider."""
 import base64
+import os
 from io import StringIO
 from unittest.mock import Mock
 
@@ -179,3 +180,51 @@ def test_installer_handoff_requires_exact_private_frame(scenario):
     else:
         with pytest.raises(ValueError):
             recovery.installer_handoff(stream, target)
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'wrong-target', 'regular-file'])
+def test_installer_entrypoint_enrolls_only_from_valid_pipe(monkeypatch, capsys, tmp_path, scenario):
+    from uuid import UUID
+
+    target, cluster = 'kaori-app-isolated', str(UUID(int=2))
+    root, password = 'R' * 24, 'P' * 40
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
+    monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
+    monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
+    for key in (
+        'BAO_TOKEN', 'VAULT_TOKEN', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(recovery.sys, 'argv', ['operator', 'enroll-installer-stdin', cluster])
+    enroll = Mock()
+    transport = Mock()
+    monkeypatch.setattr(recovery, 'enroll', enroll)
+    monkeypatch.setattr(recovery, 'KV2HTTPTransport', Mock(return_value=transport))
+    monkeypatch.setattr(recovery, 'hidden', Mock(side_effect=AssertionError('unexpected prompt')))
+    frame_target = 'kaori-app-other' if scenario == 'wrong-target' else target
+    frame = f'{frame_target}\n{root}\n{password}\n{password}\n'
+    if scenario == 'regular-file':
+        # Synthetic non-secret fixture; no real credentials written.
+        path = tmp_path / 'replay'
+        path.write_text(frame)
+        stream = path.open()
+    else:
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(write_fd, 'w') as writer:
+            writer.write(frame)
+        stream = os.fdopen(read_fd)
+    with stream:
+        monkeypatch.setattr(recovery.sys, 'stdin', stream)
+        if scenario == 'valid':
+            recovery.main()
+            enroll.assert_called_once_with(transport, cluster, root, password)
+        else:
+            with pytest.raises(SystemExit, match='ABORT: native recovery incomplete'):
+                recovery.main()
+            enroll.assert_not_called()
+    output = capsys.readouterr()
+    assert root not in output.out + output.err
+    assert password not in output.out + output.err
+    assert ('root retirement not admitted' in output.out) is (scenario == 'valid')
