@@ -59,6 +59,14 @@ class OpenBaoClient(KV2HTTPClient):
         return kv2_count, approle_count
 
 
+class ExternalOpenBaoClient(KV2HTTPClient):
+    """External registration transport never inherits bundled CA custody."""
+
+    provider_label = 'OpenBao'
+    allowed_origins_env = OpenBaoClient.allowed_origins_env
+    instance_ca_owned = True
+
+
 def _verify_inspection_authority(
     transport: KV2HTTPTransport, token: str, *, max_ttl: int | None = None
 ) -> None:

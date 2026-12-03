@@ -185,3 +185,19 @@ def test_vault_invalid_committed_ca_denies_before_request(provider_env, monkeypa
             endpoint='https://vault.example.invalid:8200', role_id='fixture-role',
             secret_id='fixture-secret', tls_ca_pem='invalid',
         )
+
+
+def test_external_openbao_client_does_not_inherit_bundled_ca(provider_env, monkeypatch):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.client import ExternalOpenBaoClient
+
+    observed = []
+
+    def request(session, method, url, **kwargs):
+        observed.append(kwargs['verify'])
+        assert session.trust_env is False and kwargs['allow_redirects'] is False
+        return _Response(200, {'initialized': True, 'sealed': False, 'version': '2.7.3'})
+
+    monkeypatch.setattr(requests.Session, 'request', request)
+    client = _client(ExternalOpenBaoClient, 'https://bao.example.invalid:8200')
+    assert client.health()['status'] == 'active'
+    assert observed == [True]
