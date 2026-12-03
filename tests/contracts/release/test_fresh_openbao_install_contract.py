@@ -160,7 +160,7 @@ def test_native_target_identity_guard(tmp_path: Path, scenario: str, expected: s
         receipts['web-port'] = '5000'
     for name, value in receipts.items():
         path = state / name
-        path.write_text(value + '\\n', encoding='utf-8')
+        path.write_text(value + '\n', encoding='utf-8')
         path.chmod(0o600)
     mode = state / 'install-mode'
     if scenario == 'missing-mode':
