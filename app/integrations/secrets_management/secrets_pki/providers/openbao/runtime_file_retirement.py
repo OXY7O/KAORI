@@ -40,7 +40,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_f
     verify_directory_topology,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import plan_development_rotation
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import (
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_retirement import (
     _accessors,
     _native_role,
     _optional,

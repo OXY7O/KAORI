@@ -379,8 +379,8 @@ initialize, rotate or delete receipts to bypass a failed registration.
 
 The historical Flask workload executor and SecretID rotation command, their
 application registration, and the dedicated handover implementation are removed.
-Shared credential retirement helpers still used by file consumers are not
-removed as part of this slice. No host crontab is modified by this source change. Before retiring a historical
+The registration-specific retirement executor is removed; shared receipt and
+accessor checks remain in the neutral runtime retirement module for file consumers. No host crontab is modified by this source change. Before retiring a historical
 isolated target, its operator must review the existing user crontab for the
 exact `KAORI_REGISTRATION_SCHEDULE:<project>` marker and separately approve
 removal of only that entry. Retain private custody and evidence. Native

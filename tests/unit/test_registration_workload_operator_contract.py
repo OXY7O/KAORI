@@ -169,3 +169,10 @@ def test_retired_registration_commands_absent_from_application_registry():
     assert not (
         ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_registration_handover.py'
     ).exists()
+
+    assert not (
+        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_registration_retirement.py'
+    ).exists()
+    assert (
+        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_retirement.py'
+    ).is_file()

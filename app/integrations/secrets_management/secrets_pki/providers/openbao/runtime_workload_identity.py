@@ -444,7 +444,7 @@ def acquire_operator_token(*, authority: str, cluster_id: str) -> str:
         if authority == 'inspection':
             _inspect_token(transport, token)
         elif authority.endswith('-retirement'):
-            from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import (
+            from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_retirement import (
                 verify_retirement_token,
             )
 

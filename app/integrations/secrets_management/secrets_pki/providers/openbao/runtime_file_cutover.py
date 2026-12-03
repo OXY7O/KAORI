@@ -30,7 +30,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
     CurrentDelivery,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_custody import _docker
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_registration_retirement import _read
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_retirement import _read
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_successor_custody import (
     _create,
     _json,
