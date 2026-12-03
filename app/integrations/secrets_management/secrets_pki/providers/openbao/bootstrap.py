@@ -25,7 +25,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
 from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import (
     REGISTRATION_AUTH_MOUNT,
     REGISTRATION_POLICY,
-    REGISTRATION_ROLE,
+    REGISTRATION_ROLE as REGISTRATION_PROXY_ROLE,
     TOKEN_MAX_TTL,
     TOKEN_TTL,
 )
@@ -242,7 +242,7 @@ def _require_native_registration_role(transport: KV2HTTPTransport, token: str) -
     expected = _policy(_LOOKUP, ('auth/token/renew-self', ('update',)))
     if policy is None or not _policy_matches(policy, expected):
         raise _deny()
-    role = _data(transport, token, f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs/{REGISTRATION_ROLE}')
+    role = _data(transport, token, f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs/{REGISTRATION_PROXY_ROLE}')
     if role is None or not _role_matches_native_registration(role):
         raise _deny()
 
@@ -276,7 +276,7 @@ def apply_bootstrap(
         _require_native_registration_role(transport, token)
         values = OpenBaoConnectionInput(
             'KAORI Internal Secret Store', 'internal', ENDPOINT, cluster_id,
-            REGISTRATION_AUTH_MOUNT, REGISTRATION_ROLE, '',
+            REGISTRATION_AUTH_MOUNT, REGISTRATION_PROXY_ROLE, '',
         )
         verify_native_registration_values(values)
     pending = _plan(transport, token)
@@ -301,7 +301,7 @@ def apply_bootstrap(
         # Recheck the native identity immediately before canonical commit.
         row = register_native_proxy(OpenBaoConnectionInput(
             'KAORI Internal Secret Store', 'internal', ENDPOINT, cluster_id,
-            REGISTRATION_AUTH_MOUNT, REGISTRATION_ROLE, '',
+            REGISTRATION_AUTH_MOUNT, REGISTRATION_PROXY_ROLE, '',
         ))
         return row.integration_instance_id, len(pending)
     if native_workload:

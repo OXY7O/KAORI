@@ -121,7 +121,7 @@ def test_native_registration_candidate_does_not_generate_or_persist_signer(monke
     assert bootstrap.apply_bootstrap('fixture', 'root-fixture', native_proxy=True) == (12, 0)
     values = register.call_args.args[0]
     assert values.auth_mount == bootstrap.REGISTRATION_AUTH_MOUNT
-    assert values.role_id == bootstrap.REGISTRATION_ROLE
+    assert values.role_id == bootstrap.REGISTRATION_PROXY_ROLE
     assert values.secret_id == ''
     assert values.ownership == 'internal'
     signer.assert_not_called()
@@ -148,7 +148,7 @@ def test_native_registration_has_no_direct_authentication_fallback():
 
     values = service.OpenBaoConnectionInput(
         'KAORI Internal Secret Store', 'internal', bootstrap.ENDPOINT, 'fixture',
-        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_ROLE, '',
+        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_PROXY_ROLE, '',
     )
     with pytest.raises(SecretProviderError, match='does not expose'):
         service.authenticate_connection(values)
@@ -162,3 +162,24 @@ def test_native_bootstrap_disallows_dual_authentication(monkeypatch):
     with pytest.raises(SecretProviderError):
         bootstrap.apply_bootstrap('fixture', 'root-fixture', native_workload=True, native_proxy=True)
     transport.assert_not_called()
+
+
+def test_native_and_legacy_registration_roles_are_distinct():
+    assert bootstrap.REGISTRATION_ROLE == 'kaori-registration'
+    assert bootstrap.REGISTRATION_PROXY_ROLE == 'registration'
+
+
+@pytest.mark.parametrize('change', [
+    {'token_policies': ['root']}, {'token_no_default_policy': False},
+    {'token_explicit_max_ttl': 0}, {'token_type': 'batch'},
+    {'token_period': 300}, {'token_num_uses': 1}, {'certificate': ''},
+])
+def test_native_registration_role_limits_are_exact(change):
+    role = {
+        'token_policies': [bootstrap.REGISTRATION_POLICY], 'token_no_default_policy': True,
+        'token_type': 'service', 'token_ttl': 300, 'token_max_ttl': 900,
+        'token_explicit_max_ttl': 900, 'token_period': 0, 'token_num_uses': 0,
+        'certificate': 'fixture-public-certificate',
+    }
+    assert bootstrap._role_matches_native_registration(role)
+    assert not bootstrap._role_matches_native_registration({**role, **change})
