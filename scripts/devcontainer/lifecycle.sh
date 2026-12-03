@@ -224,17 +224,17 @@ wait_registration_proxy() {
 }
 
 verify_registration() {
+  local mode
+  mode=$(cat "$state/install-mode")
+  [[ "$mode" = native || ( "$mode" = native-recovery && "$action" = native-admit-recovery ) ]] ||
+    abort 'native registration requires native installation or explicit native recovery admission'
   verify_peer_inactive
   verify_native_ready
-  if [[ "$(cat "$state/install-mode")" = native ]]; then
-    start_native_proxy native-registration-proxy
-    wait_registration_proxy
-    registration_result=$("${compose[@]}" run --rm --no-deps -T native-registration verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
-    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || abort 'native registration required'
-    stop_native_proxy native-registration-proxy
-  else
-    registration_result=$("${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
-  fi
+  start_native_proxy native-registration-proxy
+  wait_registration_proxy
+  registration_result=$("${compose[@]}" run --rm --no-deps -T native-registration verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || abort 'native registration required'
+  stop_native_proxy native-registration-proxy
   printf '%s\n' "$registration_result"
 }
 
@@ -618,24 +618,15 @@ except Exception:
       echo "FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT."
       exit 0
     fi
-    [[ $# -eq 1 && ( "$(cat "$state/install-mode")" = fresh || "$(cat "$state/install-mode")" = native ) && -f "$state/installed-source" ]] ||
-      abort 'bootstrap requires a completed fresh pre-init target and native cluster UUID'
+    [[ $# -eq 1 && "$(cat "$state/install-mode")" = native &&
+       -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
+      abort 'completed native bootstrap requires an existing cluster receipt'
     require_clean
     [[ "$(cat "$state/installed-source")" = "$source_sha" ]] || abort 'source differs from installed target'
     cluster_id="$1"
-    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
-      abort 'invalid native cluster UUID'
-    verify_peer_inactive
-    verify_native_ready
-    if [[ -f "$state/cluster-id" ]]; then
-      [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster identity changed'
-      verify_registration
-    else
-      "${compose[@]}" exec -u vscode workspace flask --app run:app \
-        bootstrap-secret-store --apply --cluster-id "$cluster_id"
-      verify_registration
-      printf '%s\n' "$cluster_id" > "$state/cluster-id"
-    fi
+    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+       "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster identity changed'
+    verify_registration
     ;;
   registration-workload-enroll|registration-workload-cycle|registration-workload-status)
     qualification=false
