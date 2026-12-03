@@ -296,6 +296,76 @@ independent_restore_proxy_admission_candidate() (
   [[ "$(native_restore_certificate_plan)" = "$plan" ]] || fail 'restore certificate plan changed'
   record "$KAORI_STATE_DIR/native-restore-proxy-verified" "$expected"
 )
+# Verify the exact existing provider container, not a replacement or a new
+# image. This helper is restricted to the fenced disposable restore candidate.
+independent_restore_provider_id() {
+  local cid actual expected
+  cid=$("${compose[@]}" ps -a -q secret-store) || fail 'restore provider inventory unavailable'
+  [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || fail 'restore provider container missing or ambiguous'
+  actual=$(docker inspect --format '{{.Image}}' "$cid") &&
+    expected=$(docker image inspect --format '{{.Id}}' "$KAORI_SECRET_STORE_IMAGE") ||
+    fail 'restore provider image inspection unavailable'
+  [[ "$actual" =~ ^sha256:[0-9a-f]{64}$ && "$actual" = "$expected" &&
+     "$(docker inspect --format '{{.Config.Image}}' "$cid")" = "$KAORI_SECRET_STORE_IMAGE" &&
+     "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" = "$project" &&
+     "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$cid")" = secret-store &&
+     "$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$cid")" = "$KAORI_NETWORK_NAME" ]] ||
+    fail 'restore provider identity differs'
+  printf '%s\n' "$cid"
+}
+independent_restore_continuity_candidate() (
+  [[ "${external_postgres:-false}" = false ]] || fail 'External restore authority not qualified'
+  [[ "$(readlink -- "/proc/$$/fd/9")" = "$source_state/native-lifecycle.lock" ]] &&
+    flock -n 9 || fail 'independent recovery source lock unavailable'
+  independent_recovery_model
+  local receipt plan expected before running
+  for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" "$KAORI_STATE_DIR/native-restore-material-recovered"; do
+    private_checkpoint_file "$receipt"
+    printf '%s\n' "$recovery_binding" | cmp -s - "$receipt" ||
+      fail 'restore continuity binding differs'
+  done
+  private_checkpoint_file "$source_state/native-recovery-fence"
+  printf '%s\n' "$project $cluster $checkpoint_hash" | cmp -s - "$source_state/native-recovery-fence" ||
+    fail 'restore source fence differs'
+  [[ ! -e "$qualified" && ! -L "$qualified" ]] || fail 'restore already qualified'
+  for receipt in native-restore-continuity-attempted native-restore-continuity-verified; do
+    [[ ! -e "$KAORI_STATE_DIR/$receipt" && ! -L "$KAORI_STATE_DIR/$receipt" ]] ||
+      fail 'restore continuity already attempted; preserve target'
+  done
+  plan=$(native_restore_certificate_plan) || fail 'restore certificate plan unavailable'
+  expected="$recovery_binding $plan"
+  for receipt in native-restore-certificates-replaced native-restore-proxy-verified; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$receipt"
+    printf '%s\n' "$expected" | cmp -s - "$KAORI_STATE_DIR/$receipt" ||
+      fail 'restore positive identity evidence differs'
+  done
+  assert_no_writers
+  running=$(docker ps -q --filter "label=com.docker.compose.project=$source_project") ||
+    fail 'recovery source inventory unavailable'
+  [[ -z "$running" ]] || fail 'recovery source is not stopped'
+  before=$(independent_restore_provider_id) || fail 'restore provider identity unavailable'
+  confirm 'Stop and start the same restored provider; verify sealed restart and independent custody'
+  record "$KAORI_STATE_DIR/native-restore-continuity-attempted" "$expected $before"
+  "${compose[@]}" stop secret-store || fail 'restore provider stop failed'
+  [[ "$(docker inspect --format '{{.State.Running}}' "$before")" = false ]] ||
+    fail 'restore provider stop not verified'
+  "${compose[@]}" start secret-store || fail 'restore provider start failed'
+  wait_provider
+  [[ "$(independent_restore_provider_id)" = "$before" &&
+     "$initialized" = true && "$sealed" = true ]] ||
+    fail 'restore provider restart not sealed or identity changed'
+  unseal
+  independent_recovery_model
+  [[ "$(independent_restore_provider_id)" = "$before" ]] || fail 'restore provider identity changed'
+  independent_recovery_proof
+  verify_registration
+  compare_startup_material
+  assert_no_writers
+  [[ "$(native_restore_certificate_plan)" = "$plan" &&
+     "$(independent_restore_provider_id)" = "$before" ]] ||
+    fail 'restore continuity identity drift'
+  record "$KAORI_STATE_DIR/native-restore-continuity-verified" "$expected $before"
+)
 private_checkpoint_file() {
   [[ -f "$1" && ! -L "$1" && -s "$1" && "$(stat -c %h "$1")" = 1 && "$(stat -c %u "$1")" = "$(id -u)" &&
      "$(stat -c %a "$1")" = 600 ]] || fail 'checkpoint file is incomplete or not private'
@@ -571,7 +641,8 @@ finish_native_recovery() {
   "${compose[@]}" run --rm --no-deps --pull never -T db-verify
   independent_restore_proxy_admission_candidate
   "${compose[@]}" run --rm --no-deps --pull never -T validate
-  # Positive evidence is not old certificate/token denial or lifetime proof.
+  independent_restore_continuity_candidate
+  # Positive evidence and continuity are not old certificate/token denial.
   fail 'restore runtime admission fenced pending old-credential denial and continuity qualification'
   "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
   verify_before_beat

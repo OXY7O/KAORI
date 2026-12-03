@@ -284,3 +284,23 @@ previous credentials, actual provider restart, scheduled execution, or
 human acceptance. A second explicit runtime fence prevents writers and
 Beat from starting before negative and continuity qualification is
 integrated. No old private keys are mounted into the recovery operator.
+
+
+## Restored provider continuity candidate
+
+After positive Proxy admission, the source-only continuation uses the
+existing isolated Compose project to stop/start the same provider
+container (no recreation or initialization). The exact provider image,
+project/service labels and network are verified, and the existing
+container must be observed stopped then initialized and sealed after
+restart. The same source/target locks, stopped-source and no-writer
+fence remain mandatory. A create-only attempt receipt precedes stop.
+The existing human-custodied unseal is followed by a fresh independent
+authenticated quorum proof and canonical registration and five-scope
+material comparison. Only then may a separate continuity receipt bind
+the restored identity, fingerprint plan and provider container ID.
+
+This is a source candidate for pinned-image disposable qualification,
+not an executed restart or seal test. Old-certificate and old-token
+rejection are distinct outstanding negative tests. Public restore,
+rollback and resume dispatch and runtime admission remain fenced.

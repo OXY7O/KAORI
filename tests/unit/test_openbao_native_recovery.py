@@ -1083,3 +1083,119 @@ def test_restore_dispatch_fenced_before_mutation_and_no_legacy_root_path():
     positions = [finish.index(step) for step in steps]
     assert positions == sorted(positions)
     assert 'native-startup-recover --server-recover' not in finish
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'missing-positive-proof', 'stale-positive-proof', 'attempt-exists',
+    'source-running', 'stop-failure', 'not-stopped', 'start-failure', 'unsealed-restart',
+    'container-drift', 'quorum-failure', 'registration-failure', 'comparison-failure',
+])
+def test_restore_continuity_requires_same_sealed_provider_and_fresh_proofs(tmp_path, scenario):
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
+    result = subprocess.run([
+        'bash', '-c', r'''
+set -Eeuo pipefail
+umask 077
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+project=kaori-app-target
+source_project=kaori-app-source
+cluster=12345678-1234-4234-9234-123456789abc
+checkpoint_hash=fixture-hash
+recovery_binding=fixture-binding
+source_state="$KAORI_STATE_DIR/source"
+mkdir "$source_state"
+pending="$KAORI_STATE_DIR/pending"
+qualified="$KAORI_STATE_DIR/qualified"
+plan='old-checkpoint old-registration new-checkpoint new-registration'
+cid=aaaaaaaaaaaa
+for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" "$KAORI_STATE_DIR/native-restore-material-recovered"; do
+  printf '%s\n' "$recovery_binding" > "$receipt"
+done
+for receipt in native-restore-certificates-replaced native-restore-proxy-verified; do
+  printf '%s\n' "$recovery_binding $plan" > "$KAORI_STATE_DIR/$receipt"
+done
+printf '%s\n' "$project $cluster $checkpoint_hash" > "$source_state/native-recovery-fence"
+exec 9<>"$source_state/native-lifecycle.lock"
+flock -n 9
+case "$scenario" in
+  missing-positive-proof) rm "$KAORI_STATE_DIR/native-restore-proxy-verified";;
+  stale-positive-proof) echo stale > "$KAORI_STATE_DIR/native-restore-proxy-verified";;
+  attempt-exists) touch "$KAORI_STATE_DIR/native-restore-continuity-attempted";;
+esac
+fail() { echo "$*" >&2; exit 1; }
+independent_recovery_model() { :; }
+assert_no_writers() { :; }
+native_restore_certificate_plan() { echo "$plan"; }
+independent_restore_provider_id() {
+  if [[ "$scenario" = container-drift && -e "$KAORI_STATE_DIR/started" ]]; then
+    echo bbbbbbbbbbbb
+  else
+    echo "$cid"
+  fi
+}
+docker() {
+  if [[ "$1" = ps ]]; then
+    if [[ "$scenario" = source-running ]]; then echo running; fi
+  elif [[ "$scenario" = not-stopped ]]; then echo true; else echo false; fi
+  return 0
+}
+fixture_compose() {
+  echo "$1"
+  if [[ "$scenario" = "$1-failure" ]]; then return 1; fi
+  if [[ "$1" = start ]]; then touch "$KAORI_STATE_DIR/started"; fi
+  return 0
+}
+compose=(fixture_compose)
+confirm() { :; }
+wait_provider() { initialized=true; sealed=true; if [[ "$scenario" = unsealed-restart ]]; then sealed=false; fi; }
+unseal() { echo UNSEAL; sealed=false; }
+independent_recovery_proof() { echo QUORUM; [[ "$scenario" != quorum-failure ]] || fail 'quorum failure'; }
+verify_registration() { echo REGISTRATION; [[ "$scenario" != registration-failure ]] || fail 'registration failure'; }
+compare_startup_material() { echo COMPARISON; [[ "$scenario" != comparison-failure ]] || fail 'comparison failure'; }
+record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
+independent_restore_continuity_candidate
+''', 'fixture', str(source), str(tmp_path), scenario,
+    ], capture_output=True, text=True, check=False)
+    receipt = tmp_path / 'native-restore-continuity-verified'
+    expected = {
+        'valid': ['stop', 'start', 'UNSEAL', 'QUORUM', 'REGISTRATION', 'COMPARISON'],
+        'stop-failure': ['stop'], 'not-stopped': ['stop'],
+        'start-failure': ['stop', 'start'], 'unsealed-restart': ['stop', 'start'],
+        'container-drift': ['stop', 'start'],
+        'quorum-failure': ['stop', 'start', 'UNSEAL', 'QUORUM'],
+        'registration-failure': ['stop', 'start', 'UNSEAL', 'QUORUM', 'REGISTRATION'],
+        'comparison-failure': ['stop', 'start', 'UNSEAL', 'QUORUM', 'REGISTRATION', 'COMPARISON'],
+    }
+    assert result.stdout.splitlines() == expected.get(scenario, [])
+    assert (result.returncode == 0) is (scenario == 'valid')
+    assert receipt.exists() is (scenario == 'valid')
+    if scenario == 'valid':
+        assert receipt.read_text().endswith(' aaaaaaaaaaaa\n')
+
+
+def test_restore_continuity_does_not_recreate_provider_or_admit_application():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
+    continuity = source.split('independent_restore_continuity_candidate() (', 1)[1].split(
+        'private_checkpoint_file() {', 1,
+    )[0]
+    steps = (
+        'native-restore-proxy-verified', 'assert_no_writers',
+        'record "$KAORI_STATE_DIR/native-restore-continuity-attempted"',
+        'stop secret-store', 'start secret-store', '"$sealed" = true', '\n  unseal\n',
+        'independent_recovery_proof', 'verify_registration', 'compare_startup_material',
+        'record "$KAORI_STATE_DIR/native-restore-continuity-verified"',
+    )
+    positions = [continuity.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert 'up -d' not in continuity and 'operator init' not in continuity
+    finish = source.split('finish_native_recovery() {', 1)[1]
+    assert finish.index('independent_restore_proxy_admission_candidate') < finish.index(
+        'independent_restore_continuity_candidate'
+    ) < finish.index('restore runtime admission fenced')
