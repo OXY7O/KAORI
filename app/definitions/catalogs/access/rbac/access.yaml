@@ -614,6 +614,7 @@ system_roles:
   - security_posture.view
   - secrets_pki.view
   - secrets_pki.sync
+  - secrets_pki.use_automation_credential
   - platform_operations.export_data_lifecycle
   - platform_operations.manage_data_lifecycle
   - platform_operations.view_data_lifecycle
