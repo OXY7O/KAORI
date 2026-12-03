@@ -136,8 +136,27 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
     user.set_password(password)
     user.must_change_password = True
 
-    db.session.add(user)
-    db.session.commit()
+    # The first PostgreSQL administrator and the two verified Local storage
+    # selectors share one database transaction. Never initialize storage for
+    # an existing user estate or use a legacy ENV destination for fresh setup.
+    if db.engine.dialect.name == 'postgresql' and User.query.first() is None:
+        from app.artifact_storage.configuration import stage_fresh_local_storage
+        from app.artifact_storage.runtime_lock import storage_runtime_pair_lock
+
+        with storage_runtime_pair_lock():
+            try:
+                if User.query.first() is not None:
+                    raise click.ClickException('First administrator bootstrap is no longer virgin.')
+                db.session.add(user)
+                db.session.flush()
+                stage_fresh_local_storage(actor_id=user.id)
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                raise
+    else:
+        db.session.add(user)
+        db.session.commit()
 
     click.echo(f'Super administrator {username} created')
 

@@ -14,7 +14,7 @@ from flask import current_app
 from sqlalchemy import select
 
 from app.artifact_storage.database_cutover import candidate_digest, latest_candidate, require_custodied_generation
-from app.artifact_storage.local_profile import stage_configured_local_profile
+from app.artifact_storage.local_profile import stage_configured_local_profile, validate_managed_local_directory
 from app.artifact_storage.runtime_lock import (
     StorageRuntimeBusy, require_exclusive_runtime_lock, runtime_status_selection, storage_configuration_available,
 )
@@ -24,7 +24,7 @@ from app.extensions.db import db
 from app.models.archive import ACTIVE_ARCHIVE_STATUSES, ArchiveArtifact, ArchiveStorageCandidate
 from app.models.job import JobExecution
 from app.models.report import Report, ReportStorageCandidate
-from app.models.storage_runtime import StorageLocalProfile
+from app.models.storage_runtime import StorageLocalProfile, StorageRuntimeAuthority
 from app.models.user import User
 from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 from app.platform_operations.notifications.service import stage_operational_activity
@@ -220,6 +220,19 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
         target_revision, digest = revision, _verify_s3(domain, revision)
     db.session.flush()
     require_configuration_quiescence(current_job_id=job.id)
+    return _stage_configuration_receipt(
+        authority, domain=domain, backend=backend, revision=revision,
+        target_revision=target_revision, digest=digest, prior=prior, actor_id=actor.id,
+    )
+
+
+def _stage_configuration_receipt(
+    authority: StorageRuntimeAuthority, *, domain: str, backend: str,
+    revision: str | None, target_revision: str, digest: str,
+    prior: dict[str, Any], actor_id: int,
+) -> dict[str, Any]:
+    """Reuse the same exact atomic selection receipt for bootstrap and UI."""
+    epoch = authority.epoch
     token = uuid4().hex
     identity = {'schema_version': 2, 'domain': domain, 'transition_id': token, 'epoch': epoch,
                 'backend': backend, 'revision': target_revision, 'target_digest': digest}
@@ -247,9 +260,64 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
     authority.requested_revision = None
     authority.updated_at = datetime.now(UTC)
     stage_operational_activity(
-        user_id=actor.id, event_type=f'{domain}_storage_transition', status='success',
+        user_id=actor_id, event_type=f'{domain}_storage_transition', status='success',
         title='Storage Configuration Verified',
         message='Verified storage configuration selected. Existing artifact references were not changed.',
         metadata={**receipt, 'feedback_delivery': 'activity_center'},
     )
     return receipt
+
+
+def stage_fresh_local_storage(*, actor_id: int) -> None:
+    """Stage both virgin Local selectors in the first-admin transaction.
+
+    No runtime operation can enter either domain while the caller owns the
+    paired locks. Never adopt existing authority, files, candidates or jobs.
+    Filesystem qualification is synthetic; the caller commits both selectors
+    and the first administrator together or rolls back all database changes.
+    """
+    require_exclusive_runtime_lock('report')
+    require_exclusive_runtime_lock('archive')
+    if not storage_configuration_available():
+        raise ValueError('Fresh storage bootstrap requires PostgreSQL.')
+    actor = db.session.get(User, actor_id)
+    if (
+        actor is None or not actor.is_super_admin or not actor.is_active or actor.is_external
+        or db.session.scalar(select(User.id).where(User.id != actor_id).limit(1)) is not None
+    ):
+        raise ValueError('Fresh storage bootstrap requires the first local administrator.')
+    for model in (Report, ArchiveArtifact, ReportStorageCandidate, ArchiveStorageCandidate, JobExecution, StorageLocalProfile):
+        if db.session.execute(select(model).limit(1)).first() is not None:
+            raise ValueError('Fresh storage bootstrap requires an empty artifact and job registry.')
+
+    authorities: dict[str, StorageRuntimeAuthority] = {}
+    roots: dict[str, Path] = {}
+    instance = Path(current_app.instance_path).resolve(strict=True)
+    for domain in ('archive', 'report'):
+        authority = _locked_state(domain, 0)
+        if (
+            authority.active_source != 'legacy' or authority.phase != 'idle'
+            or any(value is not None for value in (
+                authority.active_backend, authority.active_revision, authority.active_receipt,
+                authority.target_readiness, authority.transition_id,
+                authority.requested_backend, authority.requested_revision,
+            ))
+        ):
+            raise ValueError('Fresh storage bootstrap requires virgin storage authority.')
+        root = validate_managed_local_directory(str(instance / 'artifact-storage' / domain), domain=domain)
+        if root.exists() and any(root.iterdir()):
+            raise ValueError('Fresh Local storage must use an empty managed domain directory.')
+        authorities[domain], roots[domain] = authority, root
+
+    prior = {'source': 'legacy', 'backend': None, 'revision': None, 'target_digest': None}
+    for domain in ('archive', 'report'):
+        profile = stage_configured_local_profile(
+            domain, str(roots[domain]), actor_id=actor_id, fresh_bootstrap=True,
+        )
+        db.session.flush()
+        _stage_configuration_receipt(
+            authorities[domain], domain=domain, backend='local', revision=None,
+            target_revision=profile.revision, digest=profile.verified_digest,
+            prior=prior, actor_id=actor_id,
+        )
+    db.session.flush()

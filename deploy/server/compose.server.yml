@@ -124,6 +124,8 @@ services:
       WAIT_FOR_DB: "true"
     command: ["flask", "--app", "run:app", "bootstrap-admin"]
     restart: "no"
+    volumes:
+      - kaori_production_instance:/app/instance
     networks:
       - kaori_production
     security_opt:

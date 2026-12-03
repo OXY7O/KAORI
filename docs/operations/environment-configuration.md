@@ -63,6 +63,10 @@ Keep PostgreSQL bootstrap/migrator, provider storage DSN, CA private key, recove
 
 Report schedule timezone and publication classification are no longer ENV inputs. The built-in values are `Asia/Jakarta` and `Internal` until an authorized operator saves Report Domain Defaults. Scheduling and PDF/XLSX/CSV rendering use the same committed policy; existing schedules retain their stored timezone. Saving defaults does not activate storage or alter retention. The Environment Contract rejects reintroduction of `REPORT_SCHEDULE_TIMEZONE` and `REPORT_PDF_CLASSIFICATION` in shared templates or normal runtime ENV readers.
 
+## Fresh Local storage bootstrap (#5820)
+
+On a virgin PostgreSQL installation, the existing first-admin command stages independent Report and Archive Local profiles in `instance/artifact-storage/report` and `instance/artifact-storage/archive`. Both roots must be empty, managed and independently verified; existing authority, candidates, artifacts or jobs deny bootstrap. The administrator and both exact selection receipts commit together under paired runtime locks. The server bootstrap container mounts the same persistent instance volume as the application. No ENV destination is used for this fresh selection. Canonical worker readiness and actual generation/download/archive readback remain separate qualification gates. Existing legacy-only selectors have not yet been retired.
+
 ## Archive configuration isolation (#5822)
 
 Archive defaults no longer inherit Report's backend, filesystem root, S3 destination, addressing mode or credential values. An incomplete Archive S3 credential pair fails before SDK construction; ambient SDK credentials are not a substitute. Explicit Archive-only ENV settings remain temporarily supported until committed selection and managed independent Local defaults replace the startup path. This is a bounded source correction for the fresh target, not storage ENV retirement or migration of existing objects. Runtime qualification remains required.
