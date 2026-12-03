@@ -8,6 +8,10 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 [[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
+if [[ "$action" = --native-registration-recover ]]; then
+  printf '%s\n' 'ABORT: legacy registration command retired; native identity recovery requires qualification (#5968)' >&2
+  exit 1
+fi
 shift
 identity=("$1" "$2" "$3")
 requested_checkpoint="${4:-}"
@@ -477,28 +481,6 @@ case "$action" in
     "${compose[@]}" stop secret-store postgres redis
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'target still has running containers'
     echo 'NATIVE_SERVER_STOP=PASS'
-    ;;
-  --native-registration-recover)
-    require_qualified
-    verify_container_identity
-    for service in "${app[@]}"; do
-      running=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service") || fail 'cannot inspect recovery writer state'
-      [[ -z "$running" ]] || fail 'application writers must be stopped before recovery'
-    done
-    confirm 'Recover existing registration; external writers fenced and independent native custody confirmed'
-    invalidate_latest_checkpoint
-    "${compose[@]}" start postgres redis secret-store
-    wait_infra
-    unseal
-    [[ "$observed_cluster" = "$cluster" ]] || fail 'provider identity mismatch'
-    "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
-    "${compose[@]}" run --rm --no-deps --pull never native-registration \
-      flask --app run:app rotate-internal-openbao-registration --server-recovery --cluster-id "$cluster"
-    verify_registration
-    "${compose[@]}" stop secret-store postgres redis
-    running=$(docker ps -q --filter "label=com.docker.compose.project=$project") || fail 'cannot inspect recovered target state'
-    [[ -z "$running" ]] || fail 'unexpected running target service'
-    echo 'NATIVE_REGISTRATION_RECOVERY=PASS; target stopped; explicit start required; lifetime admission separate'
     ;;
   --native-doctor)
     require_qualified

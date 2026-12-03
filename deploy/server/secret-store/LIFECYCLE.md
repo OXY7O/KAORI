@@ -368,30 +368,21 @@ replays a failed operation. A missing or ambiguous preparation receipt
 requires operator inspection. Normal resume refuses pending recovery or
 upgrade before provider interaction.
 
-## Historical registration recovery (pre-release candidate, #5690)
+## Retired registration workload and recovery commands (#5961)
 
-The following records the historical SecretID recovery interface, not a
-supported fresh-native recovery procedure. Native certificate replacement
-and break-glass recovery require qualification under #5959 and #5968.
-Do not invoke the historical command against a fresh native Proxy registration.
+The pre-release JWT/SecretID enrollment, cycle, status, schedule and recovery
+commands are retired from the product CLI and lifecycle adapters. Do not
+invoke historical commands against a fresh native Proxy registration.
+Native certificate replacement and independent break-glass recovery remain
+unqualified under #5959 and #5968. Preserve provider data and custody; do not
+initialize, rotate or delete receipts to bypass a failed registration.
 
-If the existing canonical registration SecretID expires, normal setup must
-not initialize or re-register the provider. For an isolated Development
-target with native provider unsealed, stop foreground web, drain/stop workers,
-fence other writers, and use `./kaori registration-recover --project NAME`.
-This delegates to the existing guarded local lifecycle. It is not a command
-for the primary VS Code DevContainer.
-
-For the exact previously qualified isolated server target, use
-`./kaori registration-recover --environment staging --qualification --target NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION`.
-Application services must be stopped, external writers fenced, and original
-independent recovery custody available. The native lifecycle lock, source
-and container identity, provider UUID, role and policy comparisons and
-verified encrypted DB replacement remain in force. On successful recovery
-the target is stopped; use existing start explicitly. If any step fails,
-preserve state and reconcile before retry. Root is prompted transiently in
-the operator job, never stored or used for unattended rotation. No automatic
-retry, active release promotion, optional S3 activation or re-initialization.
+No host crontab is modified by this source change. Before retiring a historical
+isolated target, its operator must review the existing user crontab for the
+exact `KAORI_REGISTRATION_SCHEDULE:<project>` marker and separately approve
+removal of only that entry. Retain private custody and evidence. Native
+unseal, paired checkpoint/restore and schema upgrade are separate operations.
+External provider AppRole is unaffected.
 
 Doctor must separate registration authentication and core service readiness
 from credential lifetime. NOT_ADMITTED is not a successful lifetime gate.

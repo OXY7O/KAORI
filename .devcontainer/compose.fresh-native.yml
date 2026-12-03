@@ -294,61 +294,6 @@ services:
     security_opt: [no-new-privileges:true]
     restart: "no"
 
-  # Isolated one-shot registration lifecycle only, never a normal runtime service.
-  native-registration-workload:
-    profiles: [operator-bootstrap]
-    image: ${KAORI_FRESH_PROJECT:?Supply fresh project}-workspace
-    user: "1000:1000"
-    working_dir: /workspace/kaori
-    entrypoint: ["flask", "--app", "run:app", "registration-workload-candidate"]
-    env_file:
-      - .env
-    environment:
-      <<: *runtime-env
-      APP_ENV: development
-      WAIT_FOR_DB: "false"
-      KAORI_DEV_SESSION_NAMESPACE: ${KAORI_FRESH_PROJECT:?Supply fresh project}
-      KAORI_REGISTRATION_WORKLOAD_CANDIDATE: "true"
-      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
-      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
-      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
-      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
-      PYTHONDONTWRITEBYTECODE: "1"
-    volumes:
-      - *flask-signing
-      - *integration-keyring
-      - *resolver-signing
-      - *postgresql-runtime
-      - ./app:/workspace/kaori/app:ro
-      - ./run.py:/workspace/kaori/run.py:ro
-      - kaori_instance_data:/workspace/kaori/instance
-      - type: bind
-        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
-        target: /run/kaori/openbao-ca.crt
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../runtime-registration-keys
-        target: /run/kaori/runtime-issuer-identity
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../runtime-registration-state
-        target: /run/kaori/registration-state
-        bind:
-          create_host_path: false
-    read_only: true
-    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    restart: "no"
-
   native-registration:
     profiles: [operator-bootstrap]
     image: ${KAORI_FRESH_PROJECT:?Supply fresh project}-workspace

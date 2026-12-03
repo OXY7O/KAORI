@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_schema_checkpoint_precedes_admin():
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    native = script.split('  bootstrap)\n', 1)[1].split('  rotate-registration)', 1)[0]
+    native = script.split('  bootstrap)\n', 1)[1].split('  stop)\n', 1)[0]
     assert native.index('KAORI_NATIVE_SCHEMA_ONLY=1') < native.index('native-schema-ready.tmp')
     assert native.index('native-schema-ready.tmp') < native.index('bootstrap-admin --prompt-password')
     assert 'require_admin=False' in native

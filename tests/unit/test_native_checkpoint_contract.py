@@ -172,10 +172,10 @@ def test_partial_recovery_shutdown_preserves_receipts_and_data():
 
 def test_native_registration_never_uses_legacy_direct_login():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    verify = source.split('verify_registration() {', 1)[1].split('registration_operator_preflight() {', 1)[0]
+    verify = source.split('verify_registration() {', 1)[1].split('require_native_registration_admission() {', 1)[0]
     assert 'native-recovery && "$action" = native-admit-recovery' in verify
     assert 'native-registration verify-internal-openbao-registration' in verify
     assert 'workspace flask' not in verify
-    bootstrap = source.split('  bootstrap)\n', 1)[1].split('  registration-workload-enroll|', 1)[0]
+    bootstrap = source.split('  bootstrap)\n', 1)[1].split('  stop)\n', 1)[0]
     assert 'completed native bootstrap requires an existing cluster receipt' in bootstrap
     assert 'workspace flask --app run:app \\\n        bootstrap-secret-store' not in bootstrap

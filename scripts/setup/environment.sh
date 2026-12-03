@@ -13,7 +13,7 @@ Usage: ./kaori setup
        ./kaori COMMAND --environment staging|production --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
 Commands: prepare, prepare-recovery, preflight, install, start, stop, restart, doctor,
-          registration-recover, backup, restore, resume, resume-install, upgrade, rollback, stop-failed-upgrade
+          backup, restore, resume, resume-install, upgrade, rollback, stop-failed-upgrade
 Existing native candidate compatibility only (not normal fresh onboarding):
           report-publish, report-verify, report-stage, report-activate,
           archive-publish, archive-verify, archive-activate, ldap-publish, ldap-verify
@@ -90,7 +90,9 @@ environment="$3"
 shift 3
 case "$environment" in staging|production) ;; *) abort 'unsupported server environment' ;; esac
 case "$command_name" in
-  prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|registration-recover|backup|restore|resume|resume-install|upgrade|rollback|stop-failed-upgrade) ;;
+  registration-enroll|registration-cycle|registration-status|registration-schedule|registration-recover)
+    abort 'legacy registration command retired; native identity recovery requires qualification (#5968)' ;;
+  prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|upgrade|rollback|stop-failed-upgrade) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()

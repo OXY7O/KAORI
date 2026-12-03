@@ -1,4 +1,4 @@
-"""Source contracts for isolated registration operator wiring."""
+"""Native registration admission and retired operator command contracts."""
 
 import fcntl
 import subprocess
@@ -7,31 +7,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_operator_keys_only_in_explicit_job():
-    compose = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
-    before, job = compose.split('  native-registration-workload:', 1)
-    assert 'runtime-registration-keys' not in before
-    assert 'runtime-registration-state' not in before
-    assert 'profiles: [operator-bootstrap]' in job
-    assert 'target: /run/kaori/runtime-issuer-identity' in job
-    assert 'read_only: true' in job
-    assert 'cap_drop: [ALL]' in job
-    assert 'docker.sock' not in job
-    assert 'restart: "no"' in job
-
-
-def test_existing_lock_and_no_interactive_cycle():
-    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    action = script.split('  registration-workload-enroll|registration-workload-cycle|registration-workload-status)', 1)[1].split('  rotate-registration)', 1)[0]
-    assert script.index('flock -n 9') < script.index('  registration-workload-enroll|registration-workload-cycle|registration-workload-status)')
-    preflight = script.split('registration_operator_preflight() {', 1)[1].split('registration_operator_custody() {', 1)[0]
-    assert 'registration_operator_preflight' in action
-    assert 'require_same_source' in preflight
-    assert 'verify_peer_inactive' in preflight and 'verify_native_ready' in preflight
-    assert '--no-build --pull never -T native-registration-workload' in action
-    assert 'openss' in action
 
 
 def test_only_doctor_can_share_with_native_web():
@@ -45,18 +20,10 @@ def test_only_doctor_can_share_with_native_web():
     web = script.split('  web)', 1)[1].split('  config-apply|config-rollback)', 1)[0]
     assert 'registration.active.json' not in web
     assert web.index('require_native_registration_admission') < web.index('flock -s 9') < web.index('flock -u 8')
-    action = script.split('  registration-workload-enroll|registration-workload-cycle|registration-workload-status)', 1)[1].split('  rotate-registration)', 1)[0]
-    preflight = script.split('registration_operator_preflight() {', 1)[1].split('registration_operator_custody() {', 1)[0]
-    assert 'registration_operator_preflight' in action
-    assert 'worker-recreate-pending' in preflight
-    assert '"$installed_image" = "$candidate_image"' in preflight
 
 
-def test_existing_cli_exposes_readonly_observation_and_noninteractive_cycle():
+def test_existing_cli_delegates_native_doctor():
     cli = (ROOT / 'kaori').read_text()
-    assert 'life registration-workload-status' in cli
-    assert 'life registration-workload-cycle' in cli
-    assert cli.index('life registration-workload-cycle') < cli.index('installation and lifecycle require a private interactive terminal')
     doctor = cli.split('if [[ "$command_name" = doctor ]]; then', 1)[1].split('installation and lifecycle require a private interactive terminal', 1)[0]
     assert 'life doctor' in doctor
     assert 'registration-workload' not in doctor
@@ -70,27 +37,6 @@ def test_existing_cli_exposes_readonly_observation_and_noninteractive_cycle():
     assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in diagnostic
     assert 'workspace flask' not in diagnostic
     assert 'registration_operator_status' not in diagnostic
-
-
-def test_early_qualification_is_explicit_and_not_scheduler_default():
-    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    cli = (ROOT / 'kaori').read_text()
-    assert 'private qualification terminal required' in script
-    assert '--cluster-id "$cluster_id" --qualification-rotate' in script
-    assert 'life registration-workload-cycle --qualification-rotate' in cli
-    assert 'qualification rotation is registration-cycle-only' in cli
-
-
-def test_schedule_requires_completed_native_evidence_and_never_forces_rotation():
-    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    schedule = script.split('  registration-workload-schedule)', 1)[1].split('  rotate-registration)', 1)[0]
-    assert 'REGISTRATION_ROTATION_EVIDENCE=PASS' in schedule
-    assert 'REGISTRATION_LIFETIME=HEALTHY' in schedule
-    assert 'systemctl is-active --quiet cron.service' in schedule
-    assert 'registration-cycle --project $project' in schedule
-    assert '--qualification-rotate' not in schedule
-    assert 'crontab changed; no schedule write' in schedule
-    assert 'grep -Fvx -- "$entry"' in schedule
 
 
 def test_resume_and_web_require_native_proxy_admission():
@@ -163,3 +109,44 @@ exec 9>"$2"
         assert result.stderr == ''
     else:
         assert 'lifecycle action is active' in result.stderr or 'lifecycle command is active' in result.stderr
+
+
+@pytest.mark.parametrize('command', [
+    'registration-enroll', 'registration-cycle', 'registration-status',
+    'registration-schedule', 'registration-recover',
+])
+@pytest.mark.parametrize('environment', ['development', 'staging', 'production'])
+def test_retired_product_registration_commands_fail_before_target(command, environment):
+    result = subprocess.run([
+        'bash', str(ROOT / 'kaori'), command, '--environment', environment,
+        '--project', 'not-a-valid-target',
+    ], capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert 'legacy registration command retired' in result.stderr
+    assert result.stdout == ''
+
+
+@pytest.mark.parametrize('action', [
+    'rotate-registration', 'registration-workload-enroll', 'registration-workload-cycle',
+    'registration-workload-status', 'registration-workload-schedule',
+])
+def test_retired_local_lifecycle_commands_fail_before_target(action):
+    result = subprocess.run([
+        'bash', str(ROOT / 'scripts/devcontainer/lifecycle.sh'), action, 'not-a-valid-target',
+    ], capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert 'legacy registration command retired' in result.stderr
+    assert result.stdout == ''
+
+
+def test_retired_local_operator_has_no_compose_or_cron_executor():
+    compose = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
+    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert '  native-registration-workload:' not in compose
+    assert 'runtime-registration-keys' not in compose
+    assert 'runtime-registration-state' not in compose
+    assert 'crontab -' not in script
+    assert 'registration_operator_preflight()' not in script
+    assert 'rotate-internal-openbao-registration' not in script
+    assert '  native-registration:' in compose
+    assert '  native-registration-proxy:' in compose

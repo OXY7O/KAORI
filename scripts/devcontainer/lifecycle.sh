@@ -6,10 +6,12 @@ unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|doctor|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule|start|stop|resume|web|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|doctor|bootstrap|start|stop|resume|web|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
 case "$action" in
   fresh|prepare-recovery|backup|restore) abort 'legacy ENV lifecycle retired; use the native product lifecycle' ;;
+  rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule)
+    abort 'legacy registration command retired; native identity recovery requires qualification (#5968)' ;;
 esac
 fresh_context "$2"
 shift 2
@@ -236,55 +238,6 @@ verify_registration() {
   grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || abort 'native registration required'
   stop_native_proxy native-registration-proxy
   printf '%s\n' "$registration_result"
-}
-
-registration_operator_preflight() {
-    local phase="${1:-cycle}"
-    require_same_source
-    verify_peer_inactive
-    verify_native_ready
-    [[ "$(cat "$state/install-mode")" = native && "$(id -u)" = 1000 ]] ||
-      abort 'isolated native target with admitted UID 1000 required'
-    [[ -z "$(git -C "$root" ls-files --others --exclude-standard)" ]] ||
-      abort 'exact clean source required'
-    if [[ "$phase" != status ]]; then
-      [[ ! -e "$state/worker-recreate-pending" && ! -L "$state/worker-recreate-pending" ]] ||
-        abort 'pending runtime replacement; no registration cycle'
-    fi
-    # The explicit job uses the exact local Compose workspace image. Do
-    # not permit a rebuilt tag to silently diverge from the installed runtime.
-    workspace_id=$(docker_local ps -q --no-trunc --filter "label=com.docker.compose.project=$project" \
-      --filter "label=com.docker.compose.service=workspace") || abort 'cannot inspect workspace identity'
-    [[ "$workspace_id" =~ ^[0-9a-f]{64}$ ]] || abort 'single running workspace required'
-    installed_image=$(docker_local inspect --format '{{.Image}}' "$workspace_id") || abort 'cannot inspect workspace image'
-    candidate_image=$(docker_local image inspect --format '{{.Id}}' "$project-workspace") || abort 'operator image unavailable'
-    [[ "$installed_image" =~ ^sha256:[0-9a-f]{64}$ && "$installed_image" = "$candidate_image" ]] ||
-      abort 'operator image differs from installed workspace'
-}
-
-registration_operator_custody() {
-    keys="$state/runtime-registration-keys"
-    receipts="$state/runtime-registration-state"
-    for directory in "$keys" "$receipts"; do
-      [[ -d "$directory" && ! -L "$directory" &&
-        "$(readlink -f -- "$directory")" = "$directory" &&
-        "$(stat -c %u:%a "$directory")" = 1000:700 ]] || abort 'unsafe independent workload custody'
-    done
-    for authority in registration registration-retirement inspection; do
-      path="$keys/$authority.pem"
-      [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:600:1 ]] ||
-        abort 'unsafe independent signing identity'
-    done
-    running=$(docker_local ps -aq --filter "label=com.docker.compose.project=$project" \
-      --filter "label=com.docker.compose.service=native-registration-workload") || abort 'cannot inspect operator job'
-    [[ -z "$running" ]] || abort 'existing registration workload job; reconcile first'
-}
-
-registration_operator_status() {
-  registration_operator_preflight status
-  registration_operator_custody
-  "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
-    --cluster-id "$cluster_id" --status
 }
 
 require_native_registration_admission() {
@@ -636,121 +589,6 @@ except Exception:
     cluster_id="$1"
     [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
        "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster identity changed'
-    verify_registration
-    ;;
-  registration-workload-enroll|registration-workload-cycle|registration-workload-status)
-    qualification=false
-    if [[ "$action" = registration-workload-cycle && $# -eq 1 && "$1" = --qualification-rotate ]]; then
-      [[ -t 0 && -t 1 ]] || abort 'private qualification terminal required'
-      qualification=true
-      shift
-    fi
-    [[ $# -eq 0 ]] || abort 'registration workload action takes no additional arguments'
-    if [[ "$action" = registration-workload-status ]]; then
-      registration_operator_preflight status
-    else
-      registration_operator_preflight
-    fi
-    keys="$state/runtime-registration-keys"
-    receipts="$state/runtime-registration-state"
-    if [[ "$action" = registration-workload-enroll ]]; then
-      [[ -t 0 && -t 1 ]] || abort 'private enrollment terminal required'
-      confirm 'Enroll independent registration identity on the isolated target; no normal scheduler activation'
-      [[ ! -e "$keys" && ! -L "$keys" && ! -e "$receipts" && ! -L "$receipts" ]] ||
-        abort 'existing enrollment custody; preserve for reconciliation'
-      mkdir -m 0700 -- "$keys" "$receipts"
-      for authority in registration registration-retirement inspection; do
-        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$keys/$authority.pem" 2>/dev/null
-        chmod 600 "$keys/$authority.pem"
-      done
-    fi
-    registration_operator_custody
-    if [[ "$action" = registration-workload-enroll ]]; then
-      "${compose[@]}" run --rm --no-deps --no-build --pull never native-registration-workload \
-        --cluster-id "$cluster_id" --enroll
-    elif [[ "$action" = registration-workload-status ]]; then
-      "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
-        --cluster-id "$cluster_id" --status
-    elif [[ "$qualification" = true ]]; then
-      "${compose[@]}" run --rm --no-deps --no-build --pull never native-registration-workload \
-        --cluster-id "$cluster_id" --qualification-rotate
-    else
-      "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
-        --cluster-id "$cluster_id"
-    fi
-    ;;
-  registration-workload-schedule)
-    [[ $# -eq 1 && "$1" =~ ^(enable|disable|status)$ ]] || abort 'select one registration schedule action'
-    # The host's existing cron service is the executor. No app worker owns
-    # signing keys or receives a Docker socket. Only the exact managed line
-    # for this isolated target may be added or removed.
-    command -v crontab >/dev/null && command -v logger >/dev/null ||
-      abort 'host cron and logger required'
-    [[ "$(id -u)" = 1000 && "$root" =~ ^/[a-zA-Z0-9_./-]+$ &&
-       "$HOME" =~ ^/[a-zA-Z0-9_./-]+$ ]] || abort 'canonical Linux host user and paths required'
-    [[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}${DOCKER_CONFIG:-}" &&
-       "$(docker_local context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
-      abort 'scheduled operation requires the default local Docker daemon'
-    marker="# KAORI_REGISTRATION_SCHEDULE:$project"
-    entry="*/5 * * * * /usr/bin/env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin /bin/bash $root/kaori registration-cycle --project $project >/dev/null 2>&1 && /usr/bin/logger -t kaori-registration '$project cycle completed' || /usr/bin/logger -t kaori-registration '$project cycle blocked; inspect registration-status' $marker"
-    read_crontab() {
-      local output
-      if output=$(LC_ALL=C crontab -l 2>&1); then
-        printf '%s' "$output"
-      elif [[ "$output" = "no crontab for $(id -un)" ]]; then
-        return 0
-      else
-        return 1
-      fi
-    }
-    table=$(read_crontab) || abort 'cannot read existing user crontab'
-    managed=$(printf '%s\n' "$table" | grep -F "$marker" || true)
-    if [[ -n "$managed" && "$managed" != "$entry" ]]; then
-      abort 'conflicting schedule entry; preserve and reconcile manually'
-    fi
-    if [[ "$1" = status ]]; then
-      if [[ "$managed" = "$entry" ]]; then echo 'REGISTRATION_SCHEDULE=CONFIGURED'; else echo 'REGISTRATION_SCHEDULE=DISABLED'; fi
-      exit 0
-    fi
-    [[ -t 0 && -t 1 && -t 2 ]] || abort 'private schedule approval terminal required'
-    if [[ "$1" = enable ]]; then
-      require_same_source
-      command -v systemctl >/dev/null &&
-        { systemctl is-active --quiet cron.service || systemctl is-active --quiet crond.service; } ||
-        abort 'host cron daemon is not running; do not claim automatic execution'
-      status=$(registration_operator_status) || abort 'native registration evidence unavailable'
-      printf '%s\n' "$status"
-      grep -Fxq 'REGISTRATION_LIFETIME=HEALTHY' <<< "$status" &&
-        grep -Fxq 'REGISTRATION_ROTATION_EVIDENCE=PASS' <<< "$status" ||
-        abort 'actual completed registration replacement and healthy native lifetime required'
-      confirm 'Confirm accepted isolated registration continuity, retirement and scheduler UAT; enable the host schedule'
-      [[ -z "$managed" ]] || { echo 'REGISTRATION_SCHEDULE=CONFIGURED'; exit 0; }
-      if [[ -n "$table" ]]; then updated=$(printf '%s\n%s\n' "$table" "$entry"); else updated="$entry"; fi
-    else
-      confirm 'Disable only this isolated target registration schedule'
-      [[ -n "$managed" ]] || { echo 'REGISTRATION_SCHEDULE=DISABLED'; exit 0; }
-      updated=$(printf '%s\n' "$table" | grep -Fvx -- "$entry" || true)
-    fi
-    # Compare again before writing; other crontab editors are outside this
-    # lifecycle lock, so external edits must be excluded during this action.
-    [[ "$(read_crontab)" = "$table" ]] || abort 'crontab changed; no schedule write'
-    printf '%s\n' "$updated" | crontab -
-    [[ "$(read_crontab)" = "$updated" ]] || abort 'schedule readback differs; inspect without retry'
-    if [[ "$1" = enable ]]; then echo 'REGISTRATION_SCHEDULE=CONFIGURED; actual tick evidence still required'; else echo 'REGISTRATION_SCHEDULE=DISABLED'; fi
-    ;;
-  rotate-registration)
-    [[ $# -eq 0 ]] || abort 'rotation takes no additional arguments'
-    require_same_source
-    verify_peer_inactive
-    verify_native_ready
-    for worker in "${workers[@]}"; do
-      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
-        --filter "label=com.docker.compose.service=$worker") || abort 'cannot inspect recovery writer state'
-      [[ -z "$running" ]] || abort 'workers must be drained and stopped before registration recovery'
-    done
-    confirm 'Confirm exclusive native recovery authority, stopped foreground web and fenced external writers'
-    "${compose[@]}" exec -u vscode workspace flask --app run:app \
-      rotate-internal-openbao-registration --cluster-id "$cluster_id"
     verify_registration
     ;;
   stop)

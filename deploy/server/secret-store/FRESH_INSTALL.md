@@ -19,7 +19,7 @@ Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin 
 
 ### Legacy manual diagnostic procedure (not zero-token install acceptance)
 
-The following lower-level procedure is retained for explicit operator troubleshooting only. It does not enroll the new native JWT registration reader or retire initial root authority automatically; use the guided CLI above for the zero-token candidate.
+The following lower-level procedure is retained for explicit operator troubleshooting only. It is not a supported fresh installation path; use the guided native Proxy CLI above. Actual native certificate custody and recovery remain unqualified.
 
 Use the same isolated Linux/WSL checkout and distinct project/port described below. Select `fresh-native` rather than `fresh`; do not reuse a populated DB, copied ENV, credentials or provider IDs.
 
@@ -293,13 +293,16 @@ NEW_PROJECT` at the exact prepared source stops that partial target without
 deleting volumes or resetting its receipts. Review the failure separately;
 do not retry restore against an already prepared/mutated target.
 
-### Fresh native workload authentication candidate (#5690)
+### Native registration authority (#5959, #5961)
 
-The new isolated installer path uses the existing encrypted registration credential column for the RSA signing identity, discriminated by the exact committed JWT auth mount and role. It does not store an OpenBao token or SecretID for this registration. OpenBao issues a fresh five-minute nonrenewable batch token for each connection verification. Legacy AppRole registration and explicit recovery paths remain separately supported and are not a fallback after JWT failure. No registration scheduler is installed by the fresh path. Report, Archive and LDAP activation remain separately fenced until independent native identity delivery and functional admission are implemented and qualified. Fresh install still uses Local storage. Actual CLI install, expiration, restart, upgrade and functional UAT are pending.
-
-### Optional reader preparation (#5690)
-
-On a new isolated local target, the guided installer accepts `--prepare-optional-readers` to generate five independent RSA signing identities for the existing Report workspace/worker/maintenance and Archive workspace/maintenance consumer topology. Only public keys enter the existing transient bootstrap operation. The signer files remain owner-only under the target's private `runtime-readers` directory, outside Git and ordinary runtime mounts. Enrollment is performed before initial root retirement. This is not optional backend activation: the fresh target remains Local, and existing provider IDs, KV versions, functional probes, protected delivery, checkpoint/recovery and activation admission must be qualified before exposing optional readers. Do not copy keys to a primary installation or enroll an arbitrary provider ID. No legacy migration, CI or live UAT is implied.
+The fresh candidate uses the private certificate Auto-Auth Proxy, not an
+application-managed JWT registration signer. Historical enrollment, cycle,
+status, schedule and SecretID recovery commands are retired from the product
+CLI and lifecycle adapters. No host schedule or private custody is removed
+automatically. Native identity renewal and break-glass recovery remain
+unqualified (#5959, #5968). The historical optional reader flag is not a
+supported fresh install option; ordinary static Report/Archive credential
+configuration remains UI-owned after qualification.
 
 ### Rootless normal checkpoint and application upgrade candidate
 
