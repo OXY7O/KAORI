@@ -104,11 +104,17 @@ def create_app(
             ):
                 raise ValueError('External migration authority differs from runtime material.')
 
+            first_connection = True
+
             def creator():
-                return external_migrator_connection(
+                nonlocal first_connection
+                connection = external_migrator_connection(
                     _migration_database_url, system_id=system_id, runtime_identity=runtime_identity,
                     migrator_identity=migrator_identity, storage_database=storage_database,
+                    require_virgin=first_connection,
                 )
+                first_connection = False
+                return connection
 
             app.config['SQLALCHEMY_DATABASE_URI'] = _migration_database_url
             app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {

@@ -475,4 +475,30 @@ def test_external_migration_runner_uses_guarded_factory_and_grants_in_order():
     assert 'require_admin=False' in external
     factory = (root / 'app/__init__.py').read_text()
     assert "'creator': creator" in factory
-    assert 'return external_migrator_connection(' in factory
+    assert 'connection = external_migrator_connection(' in factory
+    assert 'require_virgin=first_connection' in factory
+
+
+@pytest.mark.parametrize('virgin', [True, False])
+def test_first_external_ddl_connection_rechecks_virgin_database(monkeypatch, virgin):
+    from app.security.runtime_connection_material import external_database_identity
+
+    runtime, migration, storage = map(external_connection, _external_inputs())
+    connect, connections = _mock_external_sessions(monkeypatch)
+    connect.side_effect = None
+    connect.return_value = connections[1]
+    cursor = connections[1].cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [
+        ('ddl_login', 'ddl_login', 'appdb', True, False),
+        (False,), (True,), (False,), (True, True, False, True), (True,), (_SYSTEM_ID,), (True,), (not virgin,),
+    ]
+    kwargs = dict(system_id=_SYSTEM_ID, runtime_identity=external_database_identity(runtime),
+                  migrator_identity=external_database_identity(migration), storage_database=storage['dbname'],
+                  require_virgin=True)
+    if virgin:
+        assert boundary.external_migrator_connection(_external_inputs()[1], **kwargs) is connections[1]
+    else:
+        with pytest.raises(RuntimeError, match='migration connection is unqualified'):
+            boundary.external_migrator_connection(_external_inputs()[1], **kwargs)
+        connections[1].commit.assert_not_called()
+        connections[1].close.assert_called_once()

@@ -187,19 +187,21 @@ actions in release-state.sh. This is host preparation, not installation.
 
 The existing operator engine has a bounded Compose delivery model,
 `deploy/server/secret-store/compose.external-postgres-operator.yml`. It
-contains only the pre-init admission and native publication jobs, using the
-already-created target network. It introduces no PostgreSQL, Redis, OpenBao
-or application services, no named data volumes, no shared app ENV and no
-bundled placeholder variables. Both jobs mount independent inputs and trust
-read-only; publication alone receives the committed authority mount,
-checkpoint public identity and protected output. The default publication
+contains pre-init admission, native publication and migration jobs, using
+the already-created target network. It introduces no PostgreSQL, Redis,
+OpenBao or normal application services, no named data volumes, no shared
+secrets ENV and no bundled placeholder variables. The pre-init and publication
+jobs mount independent inputs and trust read-only; publication receives the
+committed authority mount, checkpoint public identity and protected output.
+Migration receives only the committed authority, read-only startup material,
+public trust and independent migrator input. The default publication
 command refuses execution without exact cluster/source and transient-root
 stdin. The existing native preflight now selects the limited External infrastructure
 and operator models for a prepared External target. It validates canonical
 non-bundled target paths, approved CA and role input custody, immutable local
 images and virgin Local application storage; normal lifecycle calls remain
 fenced unless explicitly qualifying the infrastructure phase. It renders only
-Redis/OpenBao and the two operator jobs (no PostgreSQL or application service,
+Redis/OpenBao and the three operator jobs (no PostgreSQL or normal application service,
 only the Redis named volume). The infrastructure model reuses the existing
 provider overlay, resets its bundled dependency, and mirrors the admitted
 native Redis ACL/health/persistence contract with a structural parity test.
@@ -234,13 +236,14 @@ public relation/function ownership and denies effective application CREATE/
 TEMPORARY privileges. The existing runtime schema checks (exact Alembic heads,
 immutable evidence ACLs/triggers, durability and first active administrator)
 are extracted as a shared callable without changing the bundled admission
-path. External migration execution, role grants, startup integration and
-post-migration dispatch remain pending; no DDL is enabled by this checkpoint.
+path. External migration execution and role-grant source candidates are
+described below; normal startup integration and post-migration lifecycle
+dispatch remain pending.
 
 ## External migration connection and grants candidate
 
 The existing role boundary now supplies a guarded DBAPI connection for
-future External Alembic execution. It checks actual TLS, cluster identity,
+External Alembic execution. It checks actual TLS, cluster identity,
 role, ownership and database separation before returning a connection.
 Fresh-only admission rejects pre-existing schema and other clients.
 Runtime grants use quoted DBA identifiers and preserve the bundled immutable
@@ -250,7 +253,8 @@ before first-administrator initialization. Normal runtime startup is not
 enabled. The explicit native migration runner now uses the existing Flask-Migrate
 upgrade and application factory, passing the External material authority only
 as an explicit internal migration argument. The SQLAlchemy creator qualifies
-each actual DBAPI connection. Ordinary factory invocation still rejects
+each actual DBAPI connection; the first actual migration connection repeats
+virgin-schema and other-client admission immediately before use. Ordinary factory invocation still rejects
 External material. The operator entrypoint requires committed deployment
 authority, published runtime envelope and independently mounted migrator input;
 it refuses raw runtime/storage inputs and privileged environment variables.

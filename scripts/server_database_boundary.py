@@ -959,7 +959,7 @@ def external_migration_objects_guard(cursor, runtime_user: str) -> None:
 def external_migrator_connection(migration_url: str, *, system_id: str,
                                  runtime_identity: tuple[str, int, str, str, str],
                                  migrator_identity: tuple[str, int, str, str, str],
-                                 storage_database: str):
+                                 storage_database: str, require_virgin: bool = False):
     """Qualify the actual DBAPI connection used for DDL or grants."""
     from app.security.runtime_connection_material import external_database_identity
 
@@ -978,6 +978,8 @@ def external_migrator_connection(migration_url: str, *, system_id: str,
             external_role_guard(cursor, values, storage_database, migrator=True)
             external_cluster_guard(cursor, system_id)
             external_migration_objects_guard(cursor, runtime_identity[3])
+            if require_virgin:
+                external_virgin_application_guard(cursor)
             # Guard queries use pg_catalog; Alembic DDL belongs in public.
             # PostgreSQL implicitly searches pg_catalog before public.
             cursor.execute('SET search_path TO public')
