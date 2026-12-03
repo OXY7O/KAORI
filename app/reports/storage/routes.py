@@ -13,6 +13,7 @@ from app.access.rbac.decorators import permission_required
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.artifact_storage.database_cutover import stage_candidate_target
+from app.artifact_storage.ca_upload import submitted_storage_ca as _submitted_storage_ca
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.artifact_storage.runtime_lock import (
     StorageJobDispatchDeferred, development_report_storage, runtime_status_selection,
@@ -469,22 +470,6 @@ def _configuration_submit_failure(stage: str, error: Exception) -> str:
         'audit': 'The configuration request could not be recorded in PostgreSQL.',
         'dispatch': 'The configuration job could not be queued. Check the maintenance worker and job dispatcher.',
     }.get(stage, 'The configuration request could not be completed.')
-
-
-def _submitted_storage_ca() -> bytes | None:
-    """Read one bounded public CA file; never trust its filename or store it separately."""
-    if set(request.files) - {'ca_file'} or len(request.files.getlist('ca_file')) > 1:
-        raise ValueError('Invalid storage CA file.')
-    upload = request.files.get('ca_file')
-    if upload is None:
-        return None
-    limit = 1024 * 1024
-    content = upload.stream.read(limit + 1)
-    if not upload.filename and not content:
-        return None
-    if not upload.filename or not content or len(content) > limit:
-        raise ValueError('Invalid storage CA file.')
-    return content
 
 
 def _configure_development_s3() -> ResponseReturnValue:
