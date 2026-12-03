@@ -198,7 +198,7 @@ independent_recover_certificates_candidate() (
   confirm 'Replace both native proxy identities; preserve original checkpoint and independent custody'
   record "$KAORI_STATE_DIR/native-restore-certificates-attempted" "$recovery_binding $previous $replacement"
   "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator \
-    recover-certificates "$cluster" "$old_checkpoint" "$old_registration" ||
+    recover-certificates "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration" ||
     fail 'certificate replacement incomplete; no automatic replay'
   [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$replacement" ]] ||
     fail 'replacement certificate custody changed during recovery'

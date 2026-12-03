@@ -226,23 +226,25 @@ def recover_startup_material(transport, cluster_id: str, root: str, references: 
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
-def certificate_recovery_inputs(previous: list[str]) -> tuple[str, str]:
-    """Read independently prepared replacement public leaves only."""
-    from cryptography.hazmat.primitives import serialization
+def certificate_recovery_inputs(fingerprints: list[str]) -> tuple[str, str]:
+    """Require exact original and replacement host-approved leaf fingerprints."""
+    from cryptography.hazmat.primitives import hashes, serialization
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint, native_registration
 
-    require(len(previous) == 2 and len(set(previous)) == 2
-            and all(re.fullmatch(r'[0-9a-f]{64}', value) is not None for value in previous))
+    require(len(fingerprints) == 4 and len(set(fingerprints)) == 4
+            and all(re.fullmatch(r'[0-9a-f]{64}', value) is not None for value in fingerprints))
     leaves = (native_registration.read_public_leaf(native_checkpoint.PUBLIC_LEAF),
               native_registration.registration_leaf())
-    keys = [native_registration.exact_registration_leaf(pem).public_key().public_bytes(
+    certificates = [native_registration.exact_registration_leaf(pem) for pem in leaves]
+    require([cert.fingerprint(hashes.SHA256()).hex() for cert in certificates] == fingerprints[2:])
+    keys = [cert.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
-    ) for pem in leaves]
+    ) for cert in certificates]
     require(keys[0] != keys[1])
     return leaves
 
 
-def replace_native_certificate_roles(transport, cluster_id: str, root: str, previous: list[str]) -> None:
+def replace_native_certificate_roles(transport, cluster_id: str, root: str, fingerprints: list[str]) -> None:
     """Replace only the two existing exact leaf pins; never create a mount or policy."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -252,7 +254,7 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, prev
     )
     from scripts.devcontainer import provision_native_startup as startup
 
-    leaves = certificate_recovery_inputs(previous)
+    leaves = certificate_recovery_inputs(fingerprints)
     _require_current_cluster(transport, cluster_id=cluster_id)
     root_authority(transport, root)
     mounts = _read_metadata(transport, root, '/v1/sys/auth')
@@ -270,7 +272,7 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, prev
     old_keys = []
     new_keys = []
     plan = []
-    for (mount, role, policy, policy_text), leaf, old_fingerprint in zip(specs, leaves, previous, strict=True):
+    for (mount, role, policy, policy_text), leaf, old_fingerprint in zip(specs, leaves, fingerprints[:2], strict=True):
         require(mounts.get(mount + '/', {}).get('type') == 'cert')
         require(bootstrap._policy_matches(data(transport, '/v1/sys/policies/acl/' + policy, token=root), policy_text))
         prefix = f'/v1/auth/{mount}'
@@ -306,6 +308,7 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, prev
             ))
         plan.append((mount, role_path, payload))
     require(len(set(old_keys + new_keys)) == 4)
+    require(certificate_recovery_inputs(fingerprints) == leaves)
     # Validate both roles completely before the first mutation. Existing
     # stopped-source/target writer fence is a mandatory host qualification.
     for mount, role_path, payload in plan:
@@ -326,16 +329,16 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, prev
 def prove_quorum(
     transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
     *, verify_identity: bool = False, startup_references: list[str] | None = None,
-    previous_certificates: list[str] | None = None,
+    certificate_fingerprints: list[str] | None = None,
 ) -> None:
     """Generate, perform the fixed admitted operation, then retire root."""
-    require(startup_references is None or previous_certificates is None)
+    require(startup_references is None or certificate_fingerprints is None)
     if startup_references is not None:
         require(verify_identity)
         startup_recovery_preflight(startup_references)
-    if previous_certificates is not None:
+    if certificate_fingerprints is not None:
         require(verify_identity)
-        certificate_recovery_inputs(previous_certificates)
+        certificate_recovery_inputs(certificate_fingerprints)
     _require_current_cluster(transport, cluster_id=cluster_id)
     idle = verify_operator_boundary(transport, operator_token)
     import secrets
@@ -376,8 +379,8 @@ def prove_quorum(
             verify_enrolled_identity(transport, cluster_id, generated)
         if startup_references is not None:
             recover_startup_material(transport, cluster_id, generated, startup_references)
-        if previous_certificates is not None:
-            replace_native_certificate_roles(transport, cluster_id, generated, previous_certificates)
+        if certificate_fingerprints is not None:
+            replace_native_certificate_roles(transport, cluster_id, generated, certificate_fingerprints)
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -422,13 +425,13 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
 
 def main() -> None:
     try:
-        require(len(sys.argv) in (3, 5, 8))
+        require(len(sys.argv) in (3, 7, 8))
         action, cluster_id = sys.argv[1:3]
         require(action in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery',
                            'recover-startup', 'recover-certificates'))
-        require(len(sys.argv) == (8 if action == 'recover-startup' else 5 if action == 'recover-certificates' else 3))
+        require(len(sys.argv) == (8 if action == 'recover-startup' else 7 if action == 'recover-certificates' else 3))
         references = sys.argv[3:] if action == 'recover-startup' else None
-        previous = sys.argv[3:] if action == 'recover-certificates' else None
+        fingerprints = sys.argv[3:] if action == 'recover-certificates' else None
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
         if installer:
@@ -462,8 +465,8 @@ def main() -> None:
         _require_current_cluster(transport, cluster_id=cluster_id)
         if references is not None:
             startup_recovery_preflight(references)
-        if previous is not None:
-            certificate_recovery_inputs(previous)
+        if fingerprints is not None:
+            certificate_recovery_inputs(fingerprints)
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
             require(password == hidden('Confirm independent operator password: '))
@@ -475,11 +478,11 @@ def main() -> None:
         try:
             verify_operator_boundary(transport, token)
             if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-certificates'):
-                confirmation = 'REPLACE' if previous is not None else 'RECOVER' if references is not None else 'REHEARSE'
+                confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
                 require(input(f'Confirm independent three-share operation [{confirmation}]: ') == confirmation)
                 prove_quorum(transport, cluster_id, token, hidden,
                              verify_identity=action != 'rehearse', startup_references=references,
-                             previous_certificates=previous)
+                             certificate_fingerprints=fingerprints)
         finally:
             revoke(transport, token)
         print({

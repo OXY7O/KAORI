@@ -64,7 +64,7 @@ def test_revoke_requires_authoritative_denial():
 
 
 @pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'early-complete', 'nonce-drift', 'legacy-open',
-     'identity-success', 'identity-failure', 'material-success', 'material-failure'])
+     'identity-success', 'identity-failure', 'material-success', 'material-failure', 'cert-success', 'cert-failure'])
 def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenario):
     from uuid import UUID
 
@@ -80,6 +80,9 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     material = Mock(side_effect=ValueError('material drift') if scenario == 'material-failure' else None)
     monkeypatch.setattr(recovery, 'recover_startup_material', material)
     monkeypatch.setattr(recovery, 'startup_recovery_preflight', Mock())
+    cert = Mock(side_effect=ValueError('certificate drift') if scenario == 'cert-failure' else None)
+    monkeypatch.setattr(recovery, 'replace_native_certificate_roles', cert)
+    monkeypatch.setattr(recovery, 'certificate_recovery_inputs', Mock())
 
     def request(path, *, method='GET', token=None, payload=None):
         if token is None:
@@ -128,20 +131,23 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     transport = Mock()
     transport._request.side_effect = request
     prompt = Mock(side_effect=shares)
-    verify_identity = scenario.startswith(('identity-', 'material-'))
+    verify_identity = scenario.startswith(('identity-', 'material-', 'cert-'))
     references = ['synthetic'] if scenario.startswith('material-') else None
-    if scenario in ('success', 'identity-success', 'material-success'):
+    fingerprints = ['a' * 64, 'b' * 64, 'c' * 64, 'd' * 64] if scenario.startswith('cert-') else None
+    if scenario in ('success', 'identity-success', 'material-success', 'cert-success'):
         assert recovery.prove_quorum(
             transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity, startup_references=references,
+                certificate_fingerprints=fingerprints,
         ) is None
         assert state['revoked'] and len(updates) == 3
     else:
         with pytest.raises(ValueError):
             recovery.prove_quorum(
                 transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity, startup_references=references,
+                certificate_fingerprints=fingerprints,
             )
-        assert state['revoked'] is (scenario in ('identity-failure', 'material-failure'))
-        assert (len(updates) == 3) is (scenario in ('identity-failure', 'material-failure'))
+        assert state['revoked'] is (scenario in ('identity-failure', 'material-failure', 'cert-failure'))
+        assert (len(updates) == 3) is (scenario in ('identity-failure', 'material-failure', 'cert-failure'))
     if verify_identity:
         identity.assert_called_once_with(transport, cluster, generated_root)
     else:
@@ -150,6 +156,10 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
         material.assert_called_once_with(transport, cluster, generated_root, references)
     else:
         material.assert_not_called()
+    if fingerprints is not None:
+        cert.assert_called_once_with(transport, cluster, generated_root, fingerprints)
+    else:
+        cert.assert_not_called()
     assert not state['started']
 
 
@@ -576,10 +586,10 @@ def test_certificate_operation_reuses_native_quorum_without_export(monkeypatch, 
     cluster = '12345678-1234-4234-9234-123456789abc'
     verify = Mock(side_effect=ValueError('stop before native generation'))
     monkeypatch.setattr(recovery, '_require_current_cluster', verify)
-    previous = ['a' * 64, 'b' * 64]
+    previous = ['a' * 64, 'b' * 64, 'c' * 64, 'd' * 64]
     with pytest.raises(ValueError):
         recovery.prove_quorum(transport, cluster, 'operator', Mock(),
-                              verify_identity=True, previous_certificates=previous)
+                              verify_identity=True, certificate_fingerprints=previous)
     preflight.assert_called_once_with(previous)
     if scenario == 'success':
         verify.assert_called_once_with(transport, cluster_id=cluster)
@@ -631,6 +641,8 @@ def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypa
     previous = [fingerprint for _, fingerprint in original]
     if scenario == 'second-fingerprint-drift':
         previous[1] = 'f' * 64
+    previous.extend(native_registration.exact_registration_leaf(pem).fingerprint(hashes.SHA256()).hex()
+                    for pem in replacements)
     monkeypatch.setattr(recovery, 'certificate_recovery_inputs', Mock(return_value=tuple(replacements)))
     monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
     monkeypatch.setattr(recovery, 'root_authority', Mock())
@@ -822,3 +834,58 @@ def test_checkpoint_capture_binds_public_evidence_before_eligibility_pointer():
     assert 'native-server-v2' in capture
     assert 'native-restore-certificates-attempted' in source
     assert 'native-restore-certificates-replaced' in source
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'wrong-leaf', 'swapped-leaves', 'duplicate-plan', 'shared-key'])
+def test_certificate_input_matches_exact_host_fingerprint_plan(monkeypatch, scenario):
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration
+
+    def make_leaf(key, name):
+        now = datetime.now(UTC)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+        cert = (
+            x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+            .sign(key, hashes.SHA256())
+        )
+        return cert.public_bytes(serialization.Encoding.PEM).decode('ascii'), cert.fingerprint(hashes.SHA256()).hex()
+
+    first = ec.generate_private_key(ec.SECP256R1())
+    second = first if scenario == 'shared-key' else ec.generate_private_key(ec.SECP256R1())
+    checkpoint, cp_digest = make_leaf(first, 'checkpoint')
+    registration, reg_digest = make_leaf(second, 'registration')
+    plan = ['a' * 64, 'b' * 64, cp_digest, reg_digest]
+    if scenario == 'wrong-leaf':
+        plan[3] = 'c' * 64
+    elif scenario == 'swapped-leaves':
+        plan[2:] = reversed(plan[2:])
+    elif scenario == 'duplicate-plan':
+        plan[0] = cp_digest
+    monkeypatch.setattr(native_registration, 'read_public_leaf', Mock(return_value=checkpoint))
+    monkeypatch.setattr(native_registration, 'registration_leaf', Mock(return_value=registration))
+    if scenario == 'valid':
+        assert recovery.certificate_recovery_inputs(plan) == (checkpoint, registration)
+    else:
+        with pytest.raises(ValueError):
+            recovery.certificate_recovery_inputs(plan)
+
+
+def test_certificate_host_dispatch_carries_both_original_and_replacement_fingerprints():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
+    helper = source.split('independent_recover_certificates_candidate() (', 1)[1].split(
+        'independent_restore_material_and_certificates_candidate() (', 1,
+    )[0]
+    assert 'recover-certificates "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration"' in helper
+    assert helper.index('plan" = "$restore_certificate_plan') < helper.index('recover-certificates "$cluster"')

@@ -151,9 +151,12 @@ restore or official admission has been executed by this source change.
 A separate public-leaf-only overlay extends the independent operator job
 with the two already prepared target client certificates. It does not
 mount their private keys, database authority, application ENV or startup
-material. The explicit internal `recover-certificates` action accepts two
-independently recorded previous SHA-256 certificate fingerprints (checkpoint
-then registration). No previous private key is required. It verifies the
+material. The explicit internal `recover-certificates` action requires four
+host-approved SHA-256 leaf fingerprints: previous checkpoint, previous
+registration, replacement checkpoint, replacement registration. The
+operator validates the replacement public leaves against this exact ordered
+plan before quorum and immediately before mutation. No previous private
+key is required. It verifies the
 two exact existing certificate mounts, sole roles, existing policy text,
 bounded token parameters, original fingerprints and binding settings before
 mutation. Both replacement public keys must differ from each other and
@@ -206,10 +209,11 @@ Proxy login or old-token denial has been qualified. No failed attempt
 may be automatically replayed. Legacy checkpoints without the bound
 receipt are not eligible for this candidate; do not synthesize evidence.
 
-Host preparation currently accepts only `native-server-v1` while the
-existing checkpoint lifecycle emits `native-server-v2`. That existing
-cross-owner contract gap must be reconciled with #5970 before integrated
-restore dispatch. The candidate helper is intentionally not called by
+The prior host-preparation v1-only parser conflicted with the existing
+v2 checkpoint producer. The shared host owner in #5970 now contains a
+source candidate for both exact version-specific manifests, including the
+v2 archive catalog and checksum ordering. The combined candidate must be
+qualified before integrated restore dispatch. The candidate helper is intentionally not called by
 `finish_native_recovery`; normal installation and restore activation
 remain on HOLD. Actual TLS, role replacement, Proxy login, original-leaf
 denial, canonical registration and runtime verification remain unexecuted.
@@ -224,3 +228,15 @@ replacement. The existing capture emits the receipt on future checkpoint
 creation; it is not retroactively added to old backups. Existing normal
 restore call sites remain unchanged until host preparation and the full
 runtime proof are coordinated.
+
+
+## Cross-workstream retirement and manifest integration
+
+PR #5970 owns the shared host-preparation and lifecycle files. Its fenced
+External bootstrap source candidate now places independent enrollment and
+quorum proof after exact checkpoint comparison and before registration
+can retire the initial root; it repeats independent recovery proof after
+root retirement and registration read-back, before bootstrap qualification.
+The External dispatch fence remains in place. The helpers require the
+combined #5971 source. Bundled installation call sites remain unchanged
+until integrated qualification, and no official admission is authorized.
