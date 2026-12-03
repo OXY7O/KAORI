@@ -61,3 +61,26 @@ prepare_frontend() {
     abort 'frontend preparation changed tracked source; inspect rather than reset'
   echo 'FRONTEND_ASSETS=PASS'
 }
+
+# Observe actual worker replies and scheduler container state without activation.
+verify_workers() {
+  local running_beat
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace python -c '
+import time
+from celery_worker import celery_app
+for attempt in range(12):
+    replies = celery_app.control.ping(timeout=5)
+    if len(replies) == 10 and all(
+        len(reply) == 1 and next(iter(reply.values())).get("ok") == "pong"
+        for reply in replies
+    ) and len({next(iter(reply)) for reply in replies}) == 10:
+        print("WORKER_ADMISSION=PASS 10/10")
+        break
+    time.sleep(3)
+else:
+    raise SystemExit("WORKER_ADMISSION=FAIL; inspect worker health")
+'
+  running_beat=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps --status running --services beat)
+  [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
+  printf 'BEAT_CONTAINER=PASS\n'
+}

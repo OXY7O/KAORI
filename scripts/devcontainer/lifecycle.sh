@@ -6,7 +6,7 @@ unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule|start|stop|resume|web|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|doctor|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule|start|stop|resume|web|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
 case "$action" in
   fresh|prepare-recovery|backup|restore) abort 'legacy ENV lifecycle retired; use the native product lifecycle' ;;
@@ -83,9 +83,9 @@ command -v flock >/dev/null || abort 'flock required for exclusive lifecycle com
 exec 8>"$HOME/.kaori-dev/fresh/lifecycle.lock"
 flock -n 8 || abort 'another local lifecycle action is active'
 exec 9>"$state/lifecycle.lock"
-if [[ "$action" = registration-workload-cycle || "$action" = registration-workload-status ]]; then
-  # The global exclusive lock still serializes every cycle and peer check.
-  # Only bounded registration observation/cycle may coexist with enrolled web.
+if [[ "$action" = doctor ]]; then
+  # Only the native diagnostic may coexist with foreground web. Global
+  # exclusion serializes Proxy ownership and prevents concurrent lifecycle writes.
   flock -sn 9 || abort 'exclusive target lifecycle action is active'
 else
   flock -n 9 || abort 'another lifecycle command is active'
@@ -521,6 +521,32 @@ case "$action" in
     [[ $# -eq 0 ]] || abort 'inspect takes no additional arguments'
     "${compose[@]}" ps -a
     ;;
+  doctor)
+    [[ $# -eq 0 ]] || abort 'doctor takes no additional arguments'
+    require_same_source
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'doctor requires a completed native target'
+    for pending in upgrade-pending native-restore-pending config-pending worker-recreate-pending; do
+      [[ ! -e "$state/$pending" && ! -L "$state/$pending" ]] ||
+        abort 'pending lifecycle transaction; inspect before doctor'
+    done
+    port=$(cat "$state/web-port")
+    check_port "$port"
+    # Never take ownership of a Proxy or operator job that was already running.
+    for service in native-registration-proxy native-registration native-checkpoint-proxy native-startup-proxy-compare native-registration-workload; do
+      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$service") || abort 'cannot inspect operator service ownership'
+      [[ -z "$running" ]] || abort 'existing operator service; reconcile before doctor'
+    done
+    "${compose[@]}" ps -a
+    verify_registration
+    require_native_registration_admission
+    printf 'SECRET_STORE_STATUS=PASS\n'
+    printf 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate\n'
+    verify_workers
+    curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
+    printf 'HTTP_READINESS=PASS\n'
+    printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; registration observation is not integrated lifetime admission\n'
+    ;;
   bootstrap)
     if [[ "$(cat "$state/install-mode")" = native && ! -f "$state/installed-source" ]]; then
       [[ ( $# -eq 1 || ( $# -eq 2 && "$2" = --installer-stdin ) ) &&
@@ -789,8 +815,9 @@ except Exception:
     done
     prepare_frontend
     echo 'WEB_ADMISSION=PASS; local development server only.'
-    # Native Proxy admission excludes historical workload receipts. Keep the
-    # target lock exclusive throughout foreground web execution.
+    # Only doctor can acquire a shared target lock. Convert while still
+    # holding the global lock; all other lifecycle actions remain exclusive.
+    flock -s 9 || abort 'cannot establish shared web lifecycle lock'
     flock -u 8
     exec 8>&-
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000

@@ -62,7 +62,9 @@ web require the exact canonical registration to verify through the private
 native OpenBao Proxy. Historical JWT/AppRole registration results and residual
 registration-workload receipts (including dangling symbolic links) block
 admission; do not delete or rewrite receipts to bypass the check. Foreground
-web retains its exclusive lifecycle lock. Normal resume never uses a root
+web holds a shared target lock after native admission; only doctor may acquire
+a concurrent shared lock, under the global lifecycle exclusion. All other
+lifecycle operations require exclusive target access. Normal resume never uses a root
 token. Native registration recovery and renewable identity qualification remain
 separate work under #5959 and #5968; report consumer credentials and external
 provider AppRole are outside this retirement scope.
@@ -393,7 +395,9 @@ retry, active release promotion, optional S3 activation or re-initialization.
 
 Doctor must separate registration authentication and core service readiness
 from credential lifetime. NOT_ADMITTED is not a successful lifetime gate.
-The remaining direct workspace registration diagnostic must be reconciled
-with the private Proxy boundary before doctor can be qualified for fresh
-native installations. Exact-candidate executable validation and local UAT
+Doctor now delegates to the existing private Proxy registration verifier,
+rejects pending lifecycle transactions and pre-existing operator services,
+and checks worker replies, Beat container and HTTP readiness under guarded
+lifecycle locks. Actual concurrent web/doctor and Proxy cleanup qualification
+remain required. Exact-candidate executable validation and local UAT
 remain required before official admission, which remains HOLD.

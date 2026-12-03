@@ -33,16 +33,17 @@ def test_existing_lock_and_no_interactive_cycle():
     assert 'openss' in action
 
 
-def test_registration_cycle_cannot_share_with_native_web():
+def test_only_doctor_can_share_with_native_web():
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     lock = script.split('exec 9>"$state/lifecycle.lock"', 1)[1].split('compose=(', 1)[0]
-    assert 'if [[ "$action" = registration-workload-cycle || "$action" = registration-workload-status ]]' in lock
+    assert 'if [[ "$action" = doctor ]]' in lock
+    assert 'registration-workload-cycle' not in lock
+    assert 'registration-workload-status' not in lock
     assert 'flock -sn 9' in lock and 'flock -n 9' in lock
     assert script.index('flock -n 8') < script.index('flock -sn 9')
     web = script.split('  web)', 1)[1].split('  config-apply|config-rollback)', 1)[0]
     assert 'registration.active.json' not in web
-    assert 'flock -s 9' not in web
-    assert web.index('require_native_registration_admission') < web.index('flock -u 8')
+    assert web.index('require_native_registration_admission') < web.index('flock -s 9') < web.index('flock -u 8')
     action = script.split('  registration-workload-enroll|registration-workload-cycle|registration-workload-status)', 1)[1].split('  rotate-registration)', 1)[0]
     preflight = script.split('registration_operator_preflight() {', 1)[1].split('registration_operator_custody() {', 1)[0]
     assert 'registration_operator_preflight' in action
@@ -56,9 +57,18 @@ def test_existing_cli_exposes_readonly_observation_and_noninteractive_cycle():
     assert 'life registration-workload-cycle' in cli
     assert cli.index('life registration-workload-cycle') < cli.index('installation and lifecycle require a private interactive terminal')
     doctor = cli.split('if [[ "$command_name" = doctor ]]; then', 1)[1].split('installation and lifecycle require a private interactive terminal', 1)[0]
-    assert 'life registration-workload-status' in doctor
-    assert 'life registration-workload-cycle' not in doctor
-    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in doctor
+    assert 'life doctor' in doctor
+    assert 'registration-workload' not in doctor
+    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    diagnostic = script.split('  doctor)\n', 1)[1].split('  bootstrap)\n', 1)[0]
+    assert 'require_same_source' in diagnostic
+    assert 'existing operator service; reconcile before doctor' in diagnostic
+    assert diagnostic.index('verify_registration') < diagnostic.index('require_native_registration_admission')
+    assert diagnostic.index('require_native_registration_admission') < diagnostic.index('verify_workers')
+    assert diagnostic.index('verify_workers') < diagnostic.index('HTTP_READINESS=PASS')
+    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in diagnostic
+    assert 'workspace flask' not in diagnostic
+    assert 'registration_operator_status' not in diagnostic
 
 
 def test_early_qualification_is_explicit_and_not_scheduler_default():

@@ -79,8 +79,7 @@ fail_stage() {
 step() { stage="$2"; cli_stage "$1" 5 "$stage"; }
 ok() { cli_status PASS "$stage"; }
 life() { bash "$root/scripts/devcontainer/lifecycle.sh" "$1" "$project" "${@:2}"; }
-# Foreground web holds the lifecycle writer lock. Read-only diagnostics must
-# not attempt to acquire that lock or change the running service model.
+# Status is target-scoped inspection. Doctor delegates to the guarded lifecycle.
 inspect_target() { bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps -a; }
 native() {
   bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec secret-store \
@@ -152,28 +151,6 @@ observe_native() {
     abort 'native seal state is unknown'
   fi
   cluster_id=$(sed -nE 's/^[[:space:]]*"cluster_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' <<< "$native_status")
-}
-
-verify_workers() {
-  local running_beat
-  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace python -c '
-import time
-from celery_worker import celery_app
-for attempt in range(12):
-    replies = celery_app.control.ping(timeout=5)
-    if len(replies) == 10 and all(
-        len(reply) == 1 and next(iter(reply.values())).get("ok") == "pong"
-        for reply in replies
-    ) and len({next(iter(reply)) for reply in replies}) == 10:
-        print("WORKER_ADMISSION=PASS 10/10")
-        break
-    time.sleep(3)
-else:
-    raise SystemExit("WORKER_ADMISSION=FAIL; inspect worker health")
-'
-  running_beat=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps --status running --services beat)
-  [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
-  printf 'BEAT_CONTAINER=PASS\n'
 }
 
 # Environment routing precedes the existing local parser. The server adapter
@@ -289,36 +266,7 @@ if [[ "$command_name" = registration-cycle || "$command_name" = registration-sta
   exit 0
 fi
 if [[ "$command_name" = doctor ]]; then
-  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" &&
-     ! -e "$state/upgrade-pending" && ! -e "$state/config-pending" && ! -L "$state/config-pending" &&
-     -f "$state/installed-source" && -f "$state/cluster-id" ]] || abort 'native installation receipt unavailable or configuration transaction pending'
-  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
-    abort 'checkout differs from installed source'
-  port=$(cat "$state/web-port")
-  check_port "$port"
-  inspect_target
-  observe_native
-  [[ "$native_initialized" = true && "$native_sealed" = false &&
-     "$cluster_id" = "$(cat "$state/cluster-id")" ]] || abort 'OpenBao identity or seal state failed'
-  printf 'SECRET_STORE_STATUS=PASS\n'
-  registration_result=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
-    flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
-  printf '%s\n' "$registration_result"
-  printf 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate\n'
-  verify_workers
-  curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
-  printf 'HTTP_READINESS=PASS\n'
-  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "$registration_result"; then
-    [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
-       ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts; review required'
-    printf 'REGISTRATION_LIFETIME=NATIVE_REAUTH\n'
-  elif [[ -e "$state/runtime-registration-state" || -L "$state/runtime-registration-state" ]]; then
-    life registration-workload-status
-  else
-    printf 'REGISTRATION_LIFETIME=NOT_ENROLLED\n'
-  fi
-  printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; registration observation is not integrated lifetime admission\n'
+  life doctor
   exit 0
 fi
 [[ -t 0 && -t 1 && -t 2 ]] || abort 'installation and lifecycle require a private interactive terminal; never redirect or record secret prompts'
