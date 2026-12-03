@@ -119,3 +119,26 @@ def test_archive_defaults_never_inherit_report_target(
     assert config.ARCHIVE_S3_BUCKET == 'archive-bucket'
     assert config.ARCHIVE_S3_ACCESS_KEY_ID == 'archive-access'
     assert config.ARCHIVE_S3_SECRET_ACCESS_KEY == 'archive-secret'
+
+
+@pytest.mark.parametrize('app_env', ['development', 'production'])
+def test_generated_report_retention_ignores_retired_aliases(
+    monkeypatch: pytest.MonkeyPatch, app_env: str
+) -> None:
+    monkeypatch.setenv('APP_ENV', app_env)
+    monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
+    monkeypatch.setenv('REPORT_RETENTION_DAYS', '1')
+    monkeypatch.setenv('REPORT_ARCHIVE_RETENTION_DAYS', '2')
+    monkeypatch.delenv('GENERATED_REPORT_RETENTION_DAYS', raising=False)
+    monkeypatch.delenv('GENERATED_REPORT_ARCHIVE_RETENTION_DAYS', raising=False)
+    source = Path(__file__).resolve().parents[3] / 'app/config/default.py'
+    config = runpy.run_path(str(source))['Config']
+    assert config.GENERATED_REPORT_RETENTION_DAYS == 90
+    assert config.GENERATED_REPORT_ARCHIVE_RETENTION_DAYS == 365
+    assert not hasattr(config, 'REPORT_RETENTION_DAYS')
+    assert not hasattr(config, 'REPORT_ARCHIVE_RETENTION_DAYS')
+    monkeypatch.setenv('GENERATED_REPORT_RETENTION_DAYS', '120')
+    monkeypatch.setenv('GENERATED_REPORT_ARCHIVE_RETENTION_DAYS', '400')
+    config = runpy.run_path(str(source))['Config']
+    assert config.GENERATED_REPORT_RETENTION_DAYS == 120
+    assert config.GENERATED_REPORT_ARCHIVE_RETENTION_DAYS == 400

@@ -209,6 +209,7 @@ COMMON_EXTRA_KEYS = {
 }
 
 RETIRED_REPORT_DOMAIN_KEYS = {'REPORT_SCHEDULE_TIMEZONE', 'REPORT_PDF_CLASSIFICATION'}
+RETIRED_REPORT_RETENTION_KEYS = {'REPORT_RETENTION_DAYS', 'REPORT_ARCHIVE_RETENTION_DAYS'}
 
 FORBIDDEN_ENV_TOKENS = {
     'KAORI_LDAP_CA_BUNDLE',
@@ -423,9 +424,11 @@ def verify() -> None:
 
     runtime_sources = runtime_python_sources()
     runtime_keys = accessed_env_keys(*runtime_sources)
-    retired_report_keys = RETIRED_REPORT_DOMAIN_KEYS & (runtime_keys | development_keys | persistent_union | rc_keys)
+    retired_report_keys = (RETIRED_REPORT_DOMAIN_KEYS | RETIRED_REPORT_RETENTION_KEYS) & (
+        runtime_keys | development_keys | persistent_union | rc_keys
+    )
     if retired_report_keys:
-        raise AssertionError('Retired Report Domain Defaults ENV inputs remain: ' + ', '.join(sorted(retired_report_keys)))
+        raise AssertionError('Retired Report ENV inputs remain: ' + ', '.join(sorted(retired_report_keys)))
     worker_only_secrets = verify_worker_only_secrets(
         runtime_sources=runtime_sources,
         shared_documented_keys=development_keys | persistent_union | rc_keys,
