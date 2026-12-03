@@ -247,6 +247,12 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
     assert {'ADMIN_PASSWORD', 'SECRET_KEY', 'DATABASE_URL', 'DATABASE_MATERIAL_FILE'} <= owned
     assert 'REPORT_S3_BUCKET' in owned
     assert 'ARCHIVE_S3_BUCKET' in owned
+    for key in contract['INSTALLER_SELECTION_KEYS']:
+        assert key in owned
+        assert key not in development
+        assert all(key not in values for values in persistent.values())
+    assert 'KAORI_LDAP_CA_BUNDLE' not in development
+    assert all('KAORI_LDAP_CA_BUNDLE' not in values for values in persistent.values())
     assert 'REPORT_STORAGE_BACKEND' not in owned
     assert 'KAORI_UNKNOWN_UNDOCUMENTED_KEY' not in owned
     qualification_readers = {

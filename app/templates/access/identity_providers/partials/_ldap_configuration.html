@@ -48,6 +48,37 @@
                 {{ form.tls_mode(class_='mt-2 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm font-medium text-content-primary shadow-sm outline-none transition focus:border-outline-focus focus:ring-2 focus:ring-outline-focus/20') }}
                 {% for error in form.tls_mode.errors %}<span class="mt-1 block text-xs font-medium text-status-critical">{{ error }}</span>{% endfor %}
             </label>
+            <fieldset class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4 sm:col-span-2" data-ldap-tls-trust>
+                <legend class="sr-only">TLS Trust</legend>
+                <div class="flex items-start gap-2.5">
+                    <i data-lucide="shield-check" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                    <div>
+                        <h3 class="text-sm font-semibold text-content-primary">TLS Trust</h3>
+                        <p class="text-xs leading-5 text-content-muted" id="ldap-tls-trust-help">Certificate and hostname verification are always required.</p>
+                    </div>
+                </div>
+                <div class="grid gap-2 sm:grid-cols-2">
+                    {% for option in form.ca_trust_mode %}
+                        <label class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-outline-default p-3 has-[:checked]:border-kaori-primary has-[:checked]:bg-kaori-soft">
+                            {{ option(class_='mt-0.5 accent-kaori-primary', aria_describedby='ldap-tls-trust-help') }}
+                            <span class="min-w-0">
+                                <span class="block text-xs font-semibold text-content-primary">{{ option.label.text }}</span>
+                                <span class="block text-xs leading-5 text-content-muted">{{ 'Use system-trusted certificates. No file required.' if option.data == 'system' else 'Upload an approved private CA certificate.' }}</span>
+                            </span>
+                        </label>
+                    {% endfor %}
+                </div>
+                <div data-ldap-custom-ca {% if form.ca_trust_mode.data != 'custom' %}hidden{% endif %}>
+                    <label class="block min-w-0">
+                        <span class="text-sm font-semibold text-content-primary">{{ form.ca_file.label.text }}</span>
+                        {{ form.ca_file(accept='.pem,.crt,.cer,application/x-pem-file', class_='mt-2 block w-full min-w-0 rounded-lg border border-outline-default bg-surface-card p-2 text-xs text-content-primary file:mr-3 file:rounded-md file:border-0 file:bg-kaori-soft file:px-3 file:py-2 file:font-semibold file:text-kaori-primary', aria_describedby='ldap-ca-file-help') }}
+                    </label>
+                    {{ form.ca_pem(hidden=true) }}
+                    <p id="ldap-ca-file-help" class="mt-2 text-xs leading-5 text-content-muted">Public PEM certificates only, up to 128 KiB. Private keys are rejected. Re-enter the service credential when changing trust.</p>
+                    {% if form.ca_pem.data %}<p class="text-xs text-content-secondary">Public CA staged or saved. Upload a new file to replace it.</p>{% endif %}
+                </div>
+                {% for error in form.ca_trust_mode.errors %}<span class="block text-xs font-medium text-status-critical">{{ error }}</span>{% endfor %}
+            </fieldset>
         </div>
     </section>
     <section class="{{ operational_section_card.shell_classes() }}">

@@ -1,12 +1,25 @@
 from __future__ import annotations
 
-from flask import current_app
+from flask import current_app, request
 from flask_wtf import FlaskForm
-from wtforms import BooleanField, HiddenField, PasswordField, SelectField, StringField, SubmitField, TextAreaField
+from flask_wtf.file import FileField
+from werkzeug.datastructures import FileStorage
+from wtforms import (
+    BooleanField,
+    HiddenField,
+    PasswordField,
+    RadioField,
+    SelectField,
+    StringField,
+    SubmitField,
+    TextAreaField,
+)
 from wtforms.validators import DataRequired, Length, Optional, ValidationError
 
 from app.access.authentication.identity_provider.adapters.ldap.client import (
+    LDAP_CA_MAX_BYTES,
     ExternalProviderError,
+    qualified_ldap_ca,
     resolve_ldap_transport,
 )
 from app.access.authentication.identity_provider.catalog import configurable_provider_choices, provider_definition
@@ -40,6 +53,12 @@ class IdentityProviderForm(FlaskForm):
         choices=[('ldaps', 'LDAPS'), ('starttls', 'StartTLS')],
         validate_choice=False,
     )
+    ca_trust_mode = RadioField(
+        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system'
+    )
+    ca_file = FileField('Custom CA Certificate File')
+    # Only validated public certificate bytes are carried across Test Connection.
+    ca_pem = TextAreaField('Public CA material')
     username_attribute = StringField('Username Attribute', validators=[Length(max=100)])
     email_attribute = StringField('Email Attribute', validators=[Length(max=100)])
     display_name_attribute = StringField('Display Name Attribute', validators=[Length(max=100)])
@@ -82,6 +101,27 @@ class IdentityProviderForm(FlaskForm):
             )
         except ExternalProviderError as exc:
             raise ValidationError(str(exc)) from exc
+
+    def validate_ca_trust_mode(self, field) -> None:
+        if self.definition().adapter_key != 'ldap':
+            self.ca_pem.data = None
+            return
+        material = self.ca_pem.data
+        self.ca_pem.data = None
+        upload = self.ca_file.data
+        try:
+            if len(request.files.getlist('ca_file')) > 1:
+                raise ValueError('Only one CA file is accepted.')
+            if upload:
+                if not isinstance(upload, FileStorage) or not upload.filename or field.data != 'custom':
+                    raise ValueError('Invalid CA file submission.')
+                raw = upload.stream.read(LDAP_CA_MAX_BYTES + 1)
+                if len(raw) > LDAP_CA_MAX_BYTES:
+                    raise ValueError('CA bundle exceeds the form limit.')
+                material = raw.decode('ascii')
+            self.ca_pem.data = qualified_ldap_ca(field.data, material)
+        except (OSError, UnicodeError, ValueError, ExternalProviderError):
+            raise ValidationError('Select a valid trust mode and upload public PEM CA certificates (up to 128 KiB).') from None
 
     def validate_username_attribute(self, field) -> None:
         self._require_ldap_attribute(field, 'Username attribute')
@@ -149,6 +189,8 @@ def configuration_from_form(form: IdentityProviderForm) -> IdentityProviderConfi
             'bind_password_env': _optional_text(form.bind_password_env.data),
             'user_filter': _optional_text(form.user_filter.data),
             'tls_mode': str(form.tls_mode.data or 'ldaps'),
+            'tls_trust_mode': str(form.ca_trust_mode.data or 'system'),
+            'tls_ca_pem': form.ca_pem.data or None,
             'connect_timeout_seconds': 5,
             'username_attribute': str(form.username_attribute.data or 'sAMAccountName'),
             'email_attribute': str(form.email_attribute.data or 'mail'),
@@ -192,6 +234,11 @@ def populate_form(form: IdentityProviderForm, provider) -> None:
     form.bind_password_env.data = config.get('bind_password_env')
     form.user_filter.data = config.get('user_filter')
     form.tls_mode.data = config.get('tls_mode') or 'ldaps'
+    form.ca_trust_mode.data = config.get('tls_trust_mode', 'system')
+    try:
+        form.ca_pem.data = qualified_ldap_ca(form.ca_trust_mode.data, config.get('tls_ca_pem'))
+    except ExternalProviderError:
+        form.ca_pem.data = None
     form.username_attribute.data = config.get('username_attribute') or 'sAMAccountName'
     form.email_attribute.data = config.get('email_attribute') or 'mail'
     form.display_name_attribute.data = config.get('display_name_attribute') or 'displayName'

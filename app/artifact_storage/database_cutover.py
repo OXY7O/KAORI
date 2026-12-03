@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import ssl
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +29,7 @@ from app.integrations.secrets_management.secrets_pki.providers.report_s3_credent
 from app.models.archive import ArchiveStorageCandidate
 from app.models.job import JobExecution
 from app.models.report import ReportStorageCandidate
+from app.security.public_ca import MAX_PUBLIC_CA_BYTES, validate_public_ca
 
 _MODELS = {'report': ReportStorageCandidate, 'archive': ArchiveStorageCandidate}
 _REVISION = re.compile(r'[a-f0-9]{32}')
@@ -58,10 +58,7 @@ def _row(domain: str, revision: str, *, secrets: bool = False) -> Any:
     return row
 
 
-_MAX_CA_BYTES = 1024 * 1024
-_CA_CERTIFICATES = re.compile(
-    rb'\s*(?:-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+'
-)
+_MAX_CA_BYTES = MAX_PUBLIC_CA_BYTES
 
 
 def _read_legacy_ca(domain: str) -> bytes | None:
@@ -99,18 +96,7 @@ def storage_trust_identity(domain: str) -> str:
 
 
 def _validate_ca_material(content: bytes) -> None:
-    # Persist only bounded public certificate material, never a key, mixed
-    # PEM object, or arbitrary file contents from the legacy path.
-    if not content or len(content) > _MAX_CA_BYTES or _CA_CERTIFICATES.fullmatch(content) is None:
-        raise ValueError('Storage CA bundle must contain only PEM certificates.')
-    try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cadata=content.decode('ascii'))
-        if not context.get_ca_certs():
-            raise ValueError('No trusted CA certificates.')
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise ValueError('Storage CA bundle is unqualified.') from exc
-
+    validate_public_ca(content, label='Storage CA bundle')
 
 def _require_legacy_destination(domain: str, row: Any) -> None:
     """Preserve the exact legacy destination fence without reading trust."""

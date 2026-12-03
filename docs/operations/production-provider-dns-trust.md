@@ -1,5 +1,7 @@
 # Production internal DNS and provider CA trust — KAORI
 
+> Fresh-only trust design (#5944/#5947): LDAP TLS trust is managed in Access > Identity Providers using System CA Trust or a public PEM upload. Do not provision a host LDAP CA file or LDAP CA environment variable for the new installation. The Vault host trust procedure below remains the current implementation until the UI trust successor (#5948) is qualified. Historical LDAP instructions below are evidence, not the fresh installation procedure.
+
 Status: **implementation guidance and admission contract**, not executed change evidence.
 Authority: deployment configuration in `docs/deployment/ENVIRONMENT_CONFIGURATION.md`,
 `deploy/server/compose.server.yml`, `docs/authentication/IDENTITY_PROVIDER_CONFIGURATION.md`,

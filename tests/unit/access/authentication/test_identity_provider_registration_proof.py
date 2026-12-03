@@ -57,6 +57,8 @@ def test_successful_proof_allows_only_original_actor_and_payload(app) -> None:
         ('key', 'another-provider'),
         ('display_name', 'Changed Name'),
         ('tls_mode', 'starttls'),
+        ('ca_trust_mode', 'custom'),
+        ('ca_pem', 'changed-public-ca'),
         ('user_filter', '(sAMAccountName=other)'),
         ('default_role_id', 1),
         ('jit_enabled', True),
