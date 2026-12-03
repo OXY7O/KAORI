@@ -179,7 +179,9 @@ def test_external_preinit_authority_exact_nonsecret_contract(scenario):
 
 
 @pytest.mark.parametrize('scenario', ['success', 'provider-drift', 'storage-drift', 'already-delivered',
-                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift', 'inherited-lock', 'recheck-success', 'recheck-db-drift', 'recheck-provider-drift'])
+                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift', 'inherited-lock', 'recheck-success', 'recheck-db-drift', 'recheck-provider-drift',
+                                      'recovery-same', 'recovery-restart', 'recovery-new-container',
+                                      'recovery-authority-drift', 'recovery-post-witness-drift', 'recovery-no-lock'])
 def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, scenario):
     import json
     from unittest.mock import Mock
@@ -297,6 +299,47 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     if scenario == 'already-delivered':
         with pytest.raises(RuntimeError):
             prepare.bind_external_deployment_authority(**kwargs, phase='post-init')
+    if scenario.startswith('recovery-'):
+        import fcntl
+        import os
+        from types import SimpleNamespace
+
+        if scenario == 'recovery-restart':
+            witness.return_value = {**proof, 'started_at': '2026-12-03T11:00:00Z'}
+        if scenario == 'recovery-new-container':
+            witness.return_value = {**proof, 'container_id': 'a' * 64}
+        if scenario == 'recovery-authority-drift':
+            delivery.chmod(0o600)
+            delivery.write_text(json.dumps({**actual, 'openbao_cluster_id': 'other'}))
+            delivery.chmod(0o444)
+        if scenario == 'recovery-post-witness-drift':
+            (state / 'external-postgres-provider-post-init.json').write_text('{}')
+        # Synthetic UID override for the exact authority directory/file;
+        # retain mode, type, hard-link and real lock-inode checks.
+        original_lstat = Path.lstat
+
+        def root_lstat(path, *args, **kwargs):
+            info = original_lstat(path, *args, **kwargs)
+            if path in (delivery, delivery.parent):
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink)
+            return info
+
+        monkeypatch.setattr(Path, 'lstat', root_lstat)
+        snapshot = {path: path.read_bytes() for path in (*state.iterdir(), delivery)}
+        with (state / 'native-lifecycle.lock').open('r+b') as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            old_dup = os.dup
+            monkeypatch.setattr(prepare.os, 'dup', lambda fd: old_dup(held.fileno()) if fd == 8 else old_dup(fd))
+            if scenario in ('recovery-same', 'recovery-restart'):
+                prepare.bind_external_deployment_authority(**kwargs, phase='recheck-recovery', lifecycle_lock_fd=8)
+            else:
+                with pytest.raises(RuntimeError):
+                    prepare.bind_external_deployment_authority(
+                        **kwargs, phase='recheck-recovery',
+                        lifecycle_lock_fd=None if scenario == 'recovery-no-lock' else 8,
+                    )
+        assert snapshot == {path: path.read_bytes() for path in (*state.iterdir(), delivery)}
+        assert binding.call_count == 2
 
 
 @pytest.mark.parametrize('scenario', ['valid', 'shared-password', 'unknown-file', 'ca-private-key', 'invalid-system'])

@@ -82,6 +82,9 @@ services:
       - <<: *external-runtime
         source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
         target: /run/kaori/external-postgres-authority
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
+        target: /run/kaori/operator-ca.crt
 
   native-external-startup-provision:
     <<: *external-operator

@@ -425,3 +425,19 @@ endpoint/system identity, password rotation or new provider container
 binding. Those require the separate locked DBA restore authority and
 host witness continuation before any material recovery. No DDL, database
 restore, provider operation, installation or executable QA is claimed.
+
+
+The existing internal host authority adapter also has a read-only
+`recheck-recovery` phase, requiring the inherited lifecycle lock and
+the original committed pre/post-init witnesses plus root-owned
+read-only delivery. It re-observes the actual process-visible provider
+configuration, image, container, CA and unsealed cluster, accepting a
+changed start timestamp only for the same container and immutable
+binding. No receipt is changed, recreated or promoted. The separate
+database admission job checks the pinned native OpenBao health/cluster
+before and after its three sessions with the fixed public operator CA.
+Neither check establishes paired backup lineage or DBA fencing. This
+is a same-target recovery witness, not a cross-target restore admission;
+a new target, new provider container, changed source or new database
+authority requires a separately qualified recovery handoff. The
+read-only candidate remains undispatched.

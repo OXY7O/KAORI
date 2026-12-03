@@ -603,6 +603,7 @@ def test_external_registration_dispatch_uses_existing_commands_and_admitted_runt
     'ambient-pg', 'ambient-secret', 'redis-reuse', 'runtime-cluster-drift',
     'runtime-clients', 'schema-drift', 'migrator-clients', 'ownership-drift',
     'head-drift', 'empty-storage', 'provider-session-drift', 'connection-failure',
+    'provider-unavailable', 'provider-final-drift',
 ])
 def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path, capsys, scenario):
     from app.security.runtime_connection_material import external_database_identity
@@ -640,6 +641,11 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
     monkeypatch.setattr(native, '_server_redis_password',
                         lambda: 'runtime-test' if scenario == 'redis-reuse' else 'independent-redis')
     monkeypatch.setattr(boundary, '_external_input_values', lambda: (*urls, _SYSTEM_ID))
+    health = MagicMock(side_effect=(
+        RuntimeError('provider unavailable') if scenario == 'provider-unavailable'
+        else [None, RuntimeError('provider drift')] if scenario == 'provider-final-drift' else None
+    ))
+    monkeypatch.setattr(boundary, 'external_recovery_provider_health', health)
     connections = [MagicMock() for _ in range(3)]
     cursors = [conn.cursor.return_value.__enter__.return_value for conn in connections]
     connect = MagicMock(side_effect=connections if scenario != 'connection-failure'
@@ -665,6 +671,8 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
     if scenario == 'valid':
         boundary.external_recovery_database_admission(cluster, source)
         assert connect.call_count == 3
+        assert health.call_count == 2
+        assert all(call.args == (cluster,) for call in health.call_args_list)
         boundary.runtime_schema_guard.assert_called_once_with(cursors[0], require_admin=True)
         boundary.external_migration_objects_guard.assert_called_once_with(cursors[1], 'app_login')
         boundary.release_schema_heads_guard.assert_called_once_with(cursors[1])
@@ -679,7 +687,7 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
         assert 'private-connection-value' not in str(exc.value)
         assert capsys.readouterr().out == ''
         if scenario in ('identity-drift', 'system-drift', 'cluster-drift', 'bundled-input',
-                        'ambient-pg', 'ambient-secret', 'redis-reuse'):
+                        'ambient-pg', 'ambient-secret', 'redis-reuse', 'provider-unavailable'):
             connect.assert_not_called()
     for conn in connections:
         conn.commit.assert_not_called()

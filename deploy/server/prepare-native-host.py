@@ -440,7 +440,8 @@ def bind_external_deployment_authority(
     migration or normal runtime activation. The same lifecycle lock fences
     these create-only writes against competing host lifecycle actions.
     """
-    require(phase in ('pre-init', 'recheck-pre-init', 'post-init') and type(application_uid) is int and application_uid > 0,
+    require(phase in ('pre-init', 'recheck-pre-init', 'post-init', 'recheck-recovery')
+            and type(application_uid) is int and application_uid > 0,
             'Unqualified external authority phase')
     cfg, state = _external_authority_state(target)
     require(not any(os.path.lexists(cfg / name) for name in (
@@ -448,6 +449,8 @@ def bind_external_deployment_authority(
     )), 'External PostgreSQL refuses bundled host inputs')
     lock = state / 'native-lifecycle.lock'
     require(lifecycle_lock_fd is None or lifecycle_lock_fd == 8, 'Unqualified inherited lifecycle lock')
+    require(phase != 'recheck-recovery' or (lifecycle_lock_fd == 8 and preinit is None),
+            'Recovery witness requires inherited lifecycle lock and committed authority')
     fd = (os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
           if lifecycle_lock_fd is None else os.dup(lifecycle_lock_fd))
     with os.fdopen(fd, 'rb+') as handle:
@@ -486,7 +489,17 @@ def bind_external_deployment_authority(
                 'Local candidate application image revision differs')
         receipt = state / 'external-postgres-preinit.json'
         delivery = cfg / 'external-postgres-authority'
-        require(not os.path.lexists(delivery), 'External authority already delivered')
+        if phase == 'recheck-recovery':
+            canonical(delivery)
+            info = delivery.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o755
+                    and {path.name for path in delivery.iterdir()} == {'postgresql.json'},
+                    'Unqualified committed recovery authority directory')
+            info = (delivery / 'postgresql.json').lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                    and stat.S_IMODE(info.st_mode) == 0o444, 'Unqualified committed recovery authority file')
+        else:
+            require(not os.path.lexists(delivery), 'External authority already delivered')
         if phase == 'pre-init':
             require(type(preinit) is dict and set(preinit) == {'database', 'source', 'application_image'}
                     and preinit['source'] == source and preinit['application_image'] == app_image,
@@ -519,7 +532,8 @@ def bind_external_deployment_authority(
             target=target, source=source, provider_image=provider_image,
             provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
         )
-        status_phase = 'pre-init' if phase == 'recheck-pre-init' else phase
+        status_phase = ('pre-init' if phase == 'recheck-pre-init'
+                        else 'post-init' if phase == 'recheck-recovery' else phase)
         cluster = _external_provider_status(proof['container_id'], phase=status_phase)
         require(inspect_external_provider_binding(
             target=target, source=source, provider_image=provider_image,
@@ -528,6 +542,25 @@ def bind_external_deployment_authority(
         if phase == 'pre-init':
             record_external_provider_binding(proof, phase='pre-init')
             write(receipt, json.dumps({'database': database, 'provider': proof, 'host': prepared}, sort_keys=True) + '\n')
+            return
+        if phase == 'recheck-recovery':
+            # Re-observe the same immutable provider binding. A restart may
+            # change StartedAt only; no cross-target or new container rebinding.
+            original_proof = saved['provider']
+            require(type(original_proof) is dict and set(original_proof) == set(proof)
+                    and all(proof[key] == value for key, value in original_proof.items() if key != 'started_at'),
+                    'Recovery provider immutable witness differs')
+            for name in ('pre-init', 'post-init'):
+                previous = _unique_json(source_file(
+                    state / f'external-postgres-provider-{name}.json', private=True,
+                ))
+                require(previous == {'phase': name, **original_proof}, 'Committed recovery provider witness differs')
+            original_authority = _unique_json(source_file(delivery / 'postgresql.json'))
+            require(cluster is not None and original_authority == {
+                'schema': EXTERNAL_AUTHORITY_SCHEMA, **database, 'openbao_cluster_id': cluster,
+                'provider_binding': original_proof, 'application_image': app_image,
+            }, 'Committed recovery deployment authority differs')
+            print('EXTERNAL_POSTGRES_RECOVERY_HOST=PASS; same provider binding; no receipt changed')
             return
         require(saved['provider'] == proof, 'Provider changed after pre-init database admission')
         original = _unique_json(source_file(state / 'external-postgres-provider-pre-init.json', private=True))
@@ -972,7 +1005,8 @@ def main() -> None:
         # Internal host phase, not an installation or profile selector.
         try:
             parser = argparse.ArgumentParser(description='Bind admitted external PostgreSQL authority')
-            parser.add_argument('--external-authority-phase', choices=('pre-init', 'recheck-pre-init', 'post-init'), required=True)
+            parser.add_argument('--external-authority-phase', choices=('pre-init', 'recheck-pre-init', 'post-init', 'recheck-recovery'),
+                                required=True)
             for name in ('target', 'source', 'provider-image', 'provider-user'):
                 parser.add_argument('--' + name, required=True)
             parser.add_argument('--application-uid', type=int, required=True)

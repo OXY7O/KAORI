@@ -375,6 +375,7 @@ def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
                 '/run/kaori/external-postgres-runtime.input', '/run/kaori/external-postgres-migrate.input',
                 '/run/kaori/external-postgres-storage.input', '/run/kaori/external-postgres-system-id.input',
                 '/openbao/config/tls', '/run/kaori/redis-auth.input', '/run/kaori/external-postgres-authority',
+                '/run/kaori/operator-ca.crt',
             }
             assert all(mount['read_only'] for mount in mounts.values())
             continue

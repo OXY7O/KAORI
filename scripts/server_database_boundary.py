@@ -1269,6 +1269,22 @@ def external_preflight_inputs(
     )
 
 
+def external_recovery_provider_health(cluster_id: str) -> None:
+    """Fixed private TLS endpoint; no root, app credentials or provider writes."""
+    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+
+    origins = 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS'
+    ca = 'INTEGRATION_OPENBAO_CA_BUNDLE'
+    if os.getenv(origins) != 'https://secret-store:8200' or os.getenv(ca) != '/run/kaori/operator-ca.crt':
+        fail('External recovery provider transport differs')
+    transport = KV2HTTPTransport(
+        endpoint='https://secret-store:8200', provider_label='OpenBao',
+        allowed_origins_env=origins, ca_bundle_env=ca,
+    )
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
 def external_recovery_database_admission(cluster_id: str, source: str) -> None:
     """Read-only admission of an existing, DBA-restored database pair.
 
@@ -1303,6 +1319,7 @@ def external_recovery_database_admission(cluster_id: str, source: str) -> None:
     redis = _server_redis_password()
     if any(value['password'] == redis for value in (runtime, migrator, storage)):
         fail('PostgreSQL and Redis credentials must be independent')
+    external_recovery_provider_health(cluster_id)
     try:
         for label, connection, other in (
             ('runtime', runtime, storage['dbname']),
@@ -1335,6 +1352,7 @@ def external_recovery_database_admission(cluster_id: str, source: str) -> None:
                         external_provider_activity_guard(cursor, authority['target'])
     except psycopg2.Error:
         raise RuntimeError('External recovery database admission failed') from None
+    external_recovery_provider_health(cluster_id)
     # No URI, token, user credentials or KV values appear in the marker.
     print('EXTERNAL_POSTGRES_RECOVERY_DATABASE=PASS; read-only authority and schema checks')
 
