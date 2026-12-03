@@ -79,16 +79,18 @@ def candidate_presentation() -> dict[str, object]:
     jobs = db.session.scalars(
         select(JobExecution).where(
             JobExecution.job_type == 'data_lifecycle',
-            JobExecution.operation == 'verify_storage_candidate',
+            JobExecution.operation.in_(('verify_storage_candidate', 'apply_archive_storage')),
             JobExecution.scope_type == 'archive_storage_candidate',
-            JobExecution.scope_key == 's3',
+            JobExecution.scope_key.in_(('s3', 'apply')),
         ).order_by(JobExecution.created_at.desc()).limit(20)
     ).all()
     job = next((j for j in jobs if (j.payload_json or {}).get('revision') == row.revision), None)
     status = 'Synthetic candidate verified' if generation_verified('archive', row) else 'Verification required'
     if job is not None:
         evidence = (job.payload_json or {}).get('verification_evidence') or {}
-        if (
+        if job.operation == 'apply_archive_storage' and job.status == 'succeeded' and generation_verified('archive', row):
+            status = 'Activated' if selected_database_revision('archive') == row.revision else 'Synthetic candidate verified'
+        elif (
             job.status == 'succeeded' and evidence.get('verified') is True
             and evidence.get('candidate_revision') == row.revision and generation_verified('archive', row)
         ):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 from flask import (
     Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file, session, url_for,
@@ -14,18 +15,19 @@ from app.access.authentication.session import parse_authenticated_user_identifie
 from app.access.rbac.decorators import permission_required
 from app.artifact_storage.ca_upload import submitted_storage_ca
 from app.artifact_storage.database_cutover import stage_candidate_target
-from app.artifact_storage.runtime_lock import development_report_storage
+from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.job import JobExecution
+from app.models.storage_runtime import StorageLocalProfile
 from app.models.user import User
 from app.platform_operations.data_lifecycle.storage_candidate import (
     candidate_presentation,
     require_candidate_target,
     save_candidate,
 )
-from app.platform_operations.data_lifecycle.retention.tasks import verify_archive_storage_candidate_task
+from app.platform_operations.data_lifecycle.retention.tasks import apply_archive_storage_task, verify_archive_storage_candidate_task
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
 from app.platform_operations.notifications.feedback import queue_operational_feedback
 from app.platform_operations.notifications.service import stage_operational_activity, record_operational_activity
@@ -97,6 +99,16 @@ def index() -> ResponseReturnValue:
                 context['database_candidate'] = None
             context['candidate_editable'] = (login_fresh() or development_report_storage()) and not current_user.is_external
             context['candidate_explicit_tls'] = development_report_storage()
+            if context['candidate_explicit_tls']:
+                local_profile = db.session.get(StorageLocalProfile, 'archive')
+                context['archive_managed_local_root'] = (local_profile.root_dir if local_profile else
+                                                         str(Path(current_app.instance_path) / 'artifact-storage' / 'archive'))
+                selection = runtime_status_selection('archive')
+                context['archive_apply_epoch'] = selection.epoch if selection and selection.source != 'fenced' else None
+                context['archive_apply_pending'] = db.session.query(JobExecution.id).filter(
+                    JobExecution.job_type == 'data_lifecycle', JobExecution.operation == 'apply_archive_storage',
+                    JobExecution.status.in_(('queued', 'running', 'retrying', 'cancel_requested')),
+                ).first() is not None
         return make_response(
             render_template('platform_operations/data_lifecycle/index.html', lifecycle=context),
             200,
@@ -214,6 +226,72 @@ def _enqueue_storage_candidate_verification(revision: str, actor_id: int) -> tup
     )
 
 
+def _archive_cutover_epoch() -> int:
+    selection = runtime_status_selection('archive')
+    epoch = int(request.form['epoch'])
+    if selection is None or selection.source == 'fenced' or selection.epoch != epoch:
+        raise ValueError('Archive storage authority changed. Refresh and retry.')
+    if request.form.get('historical_ack') != 'true':
+        raise ValueError('Confirm the DEV historical cutoff before applying.')
+    return epoch
+
+
+def _enqueue_archive_cutover(*, actor_id: int, auth_generation: int, epoch: int,
+                             backend: str, revision: str | None) -> tuple[JobExecution, bool]:
+    payload = {'backend': backend, 'revision': revision, 'epoch': epoch,
+               'auth_generation': auth_generation, 'historical_ack': True}
+    return enqueue_canonical_job(
+        task=apply_archive_storage_task, task_kwargs={},
+        job_type='data_lifecycle', operation='apply_archive_storage',
+        queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
+        workload_class='maintenance', requested_by_user_id=actor_id,
+        resource_group='archive-storage:s3-candidate', scope_type='archive_storage_candidate', scope_key='apply',
+        parameters=payload, payload=payload, max_attempts=1,
+        dispatch_options=JobDispatchOptions(
+            soft_time_limit_seconds=240, hard_time_limit_seconds=300, require_registered_worker=True,
+        ),
+    )
+
+
+@bp.post('/storage/development-local')
+@permission_required('platform_operations.manage_data_lifecycle')
+@limiter.limit('5 per minute', methods=['POST'])
+def apply_local_storage() -> ResponseReturnValue:
+    try:
+        if not development_report_storage():
+            raise ValueError('DEV storage apply is required.')
+        fields = {'csrf_token', 'epoch', 'historical_ack'}
+        if set(request.form) != fields or request.files or any(
+            len(request.form.getlist(key)) != 1 for key in fields
+        ):
+            raise ValueError('Confirm the DEV historical cutoff before applying.')
+        actor = _storage_candidate_actor(simple_development_storage=True)
+        epoch = _archive_cutover_epoch()
+        actor_id, generation = actor.id, actor.auth_session_version
+        db.session.commit()
+        _enqueue_archive_cutover(actor_id=actor_id, auth_generation=generation,
+                                 epoch=epoch, backend='local', revision=None)
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.warning('ARCHIVE_LOCAL_APPLY=FAIL error=%s', type(exc).__name__)
+        record_operational_activity(
+            user_id=int(current_user.id), event_type='archive_storage_transition', status='error',
+            title='Archive Storage Apply Rejected',
+            message='Confirm the cutoff, refresh the storage configuration and retry when jobs are idle.',
+            metadata={'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    else:
+        record_operational_activity(
+            user_id=actor_id, event_type='archive_storage_transition', status='info',
+            title='Archive Local Apply Queued',
+            message='The maintenance worker will verify and select the managed Local destination.',
+            metadata={'feedback_delivery': 'toast'}, queue_feedback=True,
+        )
+    return make_response(redirect(url_for('platform_operations.data_lifecycle.index', tab='storage',
+                                          configure_backend='local', open_configuration='1'), code=303),
+                         303, {'Cache-Control': 'no-store, max-age=0'})
+
+
 @bp.post('/storage/database-candidate')
 @permission_required('platform_operations.manage_data_lifecycle')
 @limiter.limit('5 per minute', methods=['POST'])
@@ -230,8 +308,11 @@ def save_storage_candidate() -> ResponseReturnValue:
         stage = 'input'
         if explicit_tls:
             fields.add('trust_mode')
+        activate = combined and request.form.get('activate_storage') == 'true'
         if combined:
             fields.add('configure_and_verify')
+            if activate:
+                fields.update({'activate_storage', 'epoch', 'historical_ack'})
         else:
             fields.add('current_password')
         adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
@@ -243,6 +324,10 @@ def save_storage_candidate() -> ResponseReturnValue:
         adopting = submitted == adoption_fields
         if combined and adopting:
             raise ValueError('Invalid candidate input.')
+        if activate:
+            epoch = _archive_cutover_epoch()
+        else:
+            epoch = None
         if request.files and (adopting or not explicit_tls):
             raise ValueError('Unexpected storage CA file.')
         if adopting:
@@ -259,7 +344,7 @@ def save_storage_candidate() -> ResponseReturnValue:
                     'archive', revision, trust_mode=request.form['trust_mode'],
                     uploaded_ca=uploaded_ca, require_custom_ca_file=True,
                 )
-        actor_id = actor.id
+        actor_id, generation = actor.id, actor.auth_session_version
         stage = 'audit'
         feedback = stage_operational_activity(
             user_id=actor.id, event_type='archive_storage_database_candidate', status='info',
@@ -281,6 +366,8 @@ def save_storage_candidate() -> ResponseReturnValue:
             'Invalid storage CA file.': 'Choose one bounded public PEM certificate file.',
             'Storage CA bundle must contain only PEM certificates.': 'Upload public PEM certificates only.',
             'Your current password was not accepted.': 'Your current password was not accepted.',
+            'Confirm the DEV historical cutoff before applying.': 'Confirm the DEV historical cutoff before applying.',
+            'Archive storage authority changed. Refresh and retry.': 'Archive storage authority changed. Refresh and retry.',
         }
         message = messages.get(str(exc)) if isinstance(exc, ValueError) else None
         record_operational_activity(
@@ -293,7 +380,11 @@ def save_storage_candidate() -> ResponseReturnValue:
         queue_operational_feedback(feedback)
         if combined:
             try:
-                job, created = _enqueue_storage_candidate_verification(revision, actor_id)
+                if activate and epoch is not None:
+                    job, created = _enqueue_archive_cutover(actor_id=actor_id, auth_generation=generation,
+                                                            epoch=epoch, backend='s3', revision=revision)
+                else:
+                    job, created = _enqueue_storage_candidate_verification(revision, actor_id)
             except Exception as exc:
                 db.session.rollback()
                 current_app.logger.warning('ARCHIVE_STORAGE_VERIFY_DISPATCH=FAIL error=%s', type(exc).__name__)
@@ -307,8 +398,10 @@ def save_storage_candidate() -> ResponseReturnValue:
             else:
                 record_operational_activity(
                     user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
-                    title='Archive Storage Verification Queued' if created else 'Archive Storage Verification Already Active',
-                    message='The worker verifies the saved revision. Active storage is unchanged.',
+                    title=('Archive Storage Apply Queued' if activate else 'Archive Storage Verification Queued')
+                          if created else 'Archive Storage Operation Already Active',
+                    message=('The worker verifies and applies the saved revision with explicit cutoff.' if activate
+                             else 'The worker verifies the saved revision. Active storage is unchanged.'),
                     metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
                               'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
                     queue_feedback=True,

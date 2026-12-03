@@ -44,6 +44,7 @@ _ARCHIVE_STATUS_OPTIONS = (
     'cleanup_partial',
     'failed',
     'purge_failed',
+    'disconnected',
     'expired',
 )
 _ARCHIVE_TRIGGER_OPTIONS = ('manual', 'scheduled', 'cli')
