@@ -1,5 +1,6 @@
 """Source regression for independent native operator authority; no live provider."""
 import base64
+from io import StringIO
 from unittest.mock import Mock
 
 import pytest
@@ -147,3 +148,34 @@ def test_independent_operator_compose_only_mounts_public_ca():
     assert mount['target'] == '/run/kaori/operator-ca.crt' and mount['read_only'] is True
     assert mount['bind']['create_host_path'] is False
     assert model['networks']['kaori_production']['external'] is True
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'wrong-target', 'mismatch', 'same-secret', 'extra-field',
+    'missing-newline', 'oversized-root', 'short-password', 'terminal',
+])
+def test_installer_handoff_requires_exact_private_frame(scenario):
+    target = 'kaori-app-isolated'
+    root, password = 'R' * 24, 'P' * 40
+    fields = [target, root, password, password, '']
+    if scenario == 'wrong-target':
+        fields[0] = 'kaori-app-other'
+    elif scenario == 'mismatch':
+        fields[3] = 'Q' * 40
+    elif scenario == 'same-secret':
+        fields[1] = password
+    elif scenario == 'extra-field':
+        fields.insert(4, 'extra')
+    elif scenario == 'missing-newline':
+        fields.pop()
+    elif scenario == 'oversized-root':
+        fields[1] = 'R' * 5000
+    elif scenario == 'short-password':
+        fields[2:4] = ['short', 'short']
+    stream = StringIO('\n'.join(fields))
+    if scenario == 'terminal':
+        stream.isatty = Mock(return_value=True)
+    if scenario == 'valid':
+        assert recovery.installer_handoff(stream, target) == (root, password)
+    else:
+        with pytest.raises(ValueError):
+            recovery.installer_handoff(stream, target)

@@ -65,3 +65,25 @@ manual initial-root prompt as a replacement for in-memory installer custody.
 The operator rehearsal only proves issuance/revocation; it is not yet a
 root-consuming recovery command. Root loss or ambiguous issuance is a
 blocker requiring native audit/custody reconciliation.
+
+## Transient installer handoff candidate
+
+The isolated recovery operator supports an explicit internal
+`enroll-installer-stdin <cluster-id>` mode, using the existing installer
+stdin custody pattern. It accepts only an OS pipe (not a terminal or
+regular file). The trusted lifecycle adapter must hold the target lock,
+confirm the target and prompt for the independent password twice without
+echo, then deliver one bounded newline-delimited frame: exact target,
+transient initial root, password, confirmation, followed by EOF. Never
+place these fields in command arguments, ENV, a file, shell tracing,
+logs or an evidence receipt. The operator validates the entire frame
+before enrollment and uses the existing exact virgin enrollment and
+independent login/revocation checks. It does not revoke initial root.
+The host adapter must retain initial root in memory until the separate
+pre-retirement quorum and recovery gates are qualified. No normal
+installer dispatch is wired yet; do not invoke this candidate on a
+shared or production target.
+
+A revocation attempt with uncertain response is not automatically
+replayed. Preserve target and audit/custody evidence; do not treat an
+idle generation attempt as evidence of successful token revocation.

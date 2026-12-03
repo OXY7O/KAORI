@@ -9,10 +9,12 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+import stat
 import re
 import sys
 import warnings
 from collections.abc import Callable
+from typing import TextIO
 from getpass import GetPassWarning, getpass
 from uuid import UUID
 
@@ -99,7 +101,7 @@ def operator_login(transport, password: str) -> str:
             and observed.get('creation_ttl') == TTL
             and observed.get('explicit_max_ttl') == MAX_TTL
         )
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         revoke(transport, token)
         raise
     return token
@@ -205,14 +207,17 @@ def prove_quorum(transport, cluster_id: str, operator_token: str, prompt: Callab
                 generated = decode_native_token(result['encoded_token'], otp)
         require(generated is not None)
         root_authority(transport, generated)
-        revoke(transport, generated)
+        retiring = generated
         generated = None
+        revoke(transport, retiring)
+        del retiring
         require_idle(transport, operator_token)
         _require_current_cluster(transport, cluster_id=cluster_id)
     finally:
         seen.clear()
         # Never cancel an attempt whose nonce was not observed as ours.
         # Uncertain generation/revocation must be treated as failed custody.
+        # A revocation already attempted above is never replayed automatically.
         if generated is not None:
             root_authority(transport, generated)
             revoke(transport, generated)
@@ -229,11 +234,29 @@ def hidden(prompt: str) -> str:
         return getpass(prompt)
 
 
+def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
+    """Consume one private installer pipe; do not accept a terminal or a replay file."""
+    require(not stream.isatty())
+    # The trusted installer must provide a bounded pipe and close its writer.
+    # Validate all framing before any provider mutation.
+    fields = stream.read(4609).split('\n')
+    require(len(fields) == 5 and fields[-1] == '' and fields[0] == target)
+    root, password, confirmation = fields[1:4]
+    require(valid_token(root) and re.fullmatch(r'[!-~]{32,64}', password) is not None
+            and password == confirmation and root != password)
+    return root, password
+
+
 def main() -> None:
     try:
-        require(len(sys.argv) == 3 and sys.argv[1] in ('enroll', 'verify', 'rehearse'))
+        require(len(sys.argv) == 3 and sys.argv[1] in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse'))
         action, cluster_id = sys.argv[1:]
-        require(str(UUID(cluster_id)) == cluster_id and sys.stdin.isatty() and sys.stdout.isatty())
+        require(str(UUID(cluster_id)) == cluster_id)
+        installer = action == 'enroll-installer-stdin'
+        if installer:
+            require(stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode))
+        else:
+            require(sys.stdin.isatty() and sys.stdout.isatty())
         require(os.getenv('APP_ENV') == 'production'
                 and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
                                  os.getenv('KAORI_SERVER_NATIVE_TARGET', '')) is not None
@@ -244,11 +267,20 @@ def main() -> None:
                     'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD',
                 )))
         target = os.environ['KAORI_SERVER_NATIVE_TARGET']
-        require(input(f'Confirm isolated target {target}: ') == target)
+        if not installer:
+            require(input(f'Confirm isolated target {target}: ') == target)
         transport = KV2HTTPTransport(endpoint='https://secret-store:8200',
                                     provider_label=OpenBaoClient.provider_label,
                                     allowed_origins_env=OpenBaoClient.allowed_origins_env,
                                     ca_bundle_env=OpenBaoClient.ca_bundle_env)
+        if installer:
+            initial_root, password = installer_handoff(sys.stdin, target)
+            try:
+                enroll(transport, cluster_id, initial_root, password)
+            finally:
+                del initial_root, password
+            print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
+            return
         _require_current_cluster(transport, cluster_id=cluster_id)
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
