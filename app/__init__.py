@@ -41,6 +41,7 @@ def create_app(
     config_name: str | None = None, *, _migration_database_url: str | None = None,
     _external_migration: tuple[str, tuple[str, int, str, str, str], tuple[str, int, str, str, str], str] | None = None,
     _external_first_admin: tuple[str, tuple[str, int, str, str, str], str] | None = None,
+    _external_registration: tuple[str, tuple[str, int, str, str, str], str] | None = None,
 ) -> Flask:
     """Create one fully initialized KAORI Flask application."""
     app = Flask(__name__)
@@ -55,9 +56,15 @@ def create_app(
         environment != 'production' or _migration_database_url is not None or _external_migration is not None
     ):
         raise ValueError('External first administrator requires separate production runtime authority.')
+    if _external_registration is not None and (
+        environment != 'production' or _migration_database_url is not None
+        or _external_migration is not None or _external_first_admin is not None
+    ):
+        raise ValueError('External registration requires separate production runtime authority.')
+    external_runtime = _external_first_admin or _external_registration
     external_material = (
         _external_migration[:2] if _external_migration is not None else
-        _external_first_admin[:2] if _external_first_admin is not None else None
+        external_runtime[:2] if external_runtime is not None else None
     )
     app.config.from_object(CONFIG_MAP[environment])
     if environment == 'production':
@@ -129,18 +136,22 @@ def create_app(
             app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
                 **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}), 'creator': creator,
             }
-    if _external_first_admin is not None:
+    if external_runtime is not None:
         if app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
-            raise ValueError('External first administrator requires protected runtime material.')
+            raise ValueError('External runtime operator requires protected material.')
         from scripts.server_database_boundary import external_runtime_connection
 
-        system_id, runtime_identity, storage_database = _external_first_admin
+        system_id, runtime_identity, storage_database = external_runtime
+        if _external_registration is not None:
+            # Only an explicitly authorized registration operator sets this
+            # in-process context; not an environment or public runtime selector.
+            app.extensions['kaori_external_registration_material'] = external_material
         runtime_url = str(app.config['SQLALCHEMY_DATABASE_URI'])
 
         def runtime_creator():
             return external_runtime_connection(
                 runtime_url, system_id=system_id, runtime_identity=runtime_identity,
-                storage_database=storage_database, require_admin=False,
+                storage_database=storage_database, require_admin=_external_registration is not None,
             )
 
         app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {

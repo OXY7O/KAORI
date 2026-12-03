@@ -66,7 +66,11 @@ def internal_provider_enabled() -> bool:
     try:
         from app.security.native_server_startup import read_native_startup_material
 
-        read_native_startup_material(os.environ)
+        context = current_app.extensions.get('kaori_external_registration_material')
+        if context is None:
+            read_native_startup_material(os.environ)
+        else:
+            read_native_startup_material(os.environ, external_migration=context)
     except ValueError:
         return False
     return True

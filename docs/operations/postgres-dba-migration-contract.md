@@ -355,3 +355,18 @@ command is incomplete; ordinary startup remains fenced. The explicit
 `external-runtime-verify CLUSTER_UUID SOURCE_SHA` operator mode is read-only
 and requires an active administrator. Lifecycle dispatch, registration,
 root retirement and exact-head qualification remain pending.
+
+
+### External native checkpoint and registration operators
+
+The checkpoint comparison uses the existing certificate-authenticated
+native Proxy, exact canonical KV paths, scoped token checks and version
+metadata checks. Its External qualifier reads the independent root-owned
+authority; the existing bundled qualifier is unchanged. The registration
+operator requires admitted runtime material and an active administrator,
+then invokes existing native registration commands for enrollment,
+observation, registration and verification. The existing register command
+commits the canonical identity and verifies initial-root revocation.
+The explicit in-process registration authority is not a normal runtime
+selector. Compose and lifecycle dispatch remain to be connected; no
+provider initialization or root token operation executed in this checkpoint.

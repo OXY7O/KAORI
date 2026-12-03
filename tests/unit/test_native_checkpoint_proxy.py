@@ -16,3 +16,23 @@ def test_checkpoint_cannot_accept_arbitrary_scope(monkeypatch):
         checkpoint.compare_material('12345678-1234-4234-9234-123456789abc', scopes,
                                     dict.fromkeys(scopes, 1), dict.fromkeys(scopes, None))
     session.assert_not_called()
+
+
+def test_external_checkpoint_scope_requires_independent_database_authority():
+    from scripts.devcontainer.provision_native_startup import _startup_read_scopes
+    from app.security.runtime_connection_material import (
+        external_database_identity, external_database_payload, parse_external_database_url,
+    )
+
+    url = 'postgresql://runtime_login:synthetic@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
+    system_id = '7450000000000000001'
+    identity = external_database_identity(parse_external_database_url(url))
+    payload = external_database_payload(url, expected_system_id=system_id)
+    authority = {'system_identifier': system_id, 'identities': (identity, identity, identity)}
+    scopes = _startup_read_scopes(server=True, external_authority=authority)
+    bundled = _startup_read_scopes(server=True)
+    assert {key: value[0] for key, value in scopes.items()} == {key: value[0] for key, value in bundled.items()}
+    qualify = scopes['postgresql-runtime'][1]
+    assert qualify(payload) == payload['DATABASE_URL']
+    with pytest.raises(ValueError):
+        qualify({**payload, 'system_identifier': '7450000000000000002'})

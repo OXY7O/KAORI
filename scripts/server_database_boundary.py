@@ -1269,8 +1269,9 @@ def external_preflight_inputs(
     )
 
 
-def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = False) -> None:
-    """Run the existing first-admin command under explicit runtime-only custody."""
+def _external_runtime_operator(cluster_id: str, source: str):
+    """Common explicit operator authority; no raw DBA credentials."""
+
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.runtime_connection_material import qualify_external_database_payload
     from scripts.devcontainer.provision_native_startup import _read_external_authority
@@ -1286,11 +1287,6 @@ def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = Fa
         or any(path.exists() or path.is_symlink() for path in (*_EXTERNAL_INPUTS, _EXTERNAL_SYSTEM_ID))
     ):
         fail('External first administrator custody is unqualified')
-    if not verify_only and (
-        not sys.stdin.isatty() or not os.path.ismount('/app/instance')
-        or bool(os.statvfs('/app/instance').f_flag & os.ST_RDONLY)
-    ):
-        fail('External first administrator requires private interactive input and mounted writable instance storage')
     authority = _read_external_authority(cluster_id, source)
     system_id = authority['system_identifier']
     runtime_identity, _, storage_identity = authority['identities']
@@ -1301,6 +1297,17 @@ def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = Fa
         payload, expected_system_id=system_id, expected_identity=runtime_identity,
     )
     options = dict(system_id=system_id, runtime_identity=runtime_identity, storage_database=storage_identity[2])
+    return runtime, options
+
+
+def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = False) -> None:
+    """Run the existing first-admin command under explicit runtime-only custody."""
+    runtime, options = _external_runtime_operator(cluster_id, source)
+    if not verify_only and (
+        not sys.stdin.isatty() or not os.path.ismount('/app/instance')
+        or bool(os.statvfs('/app/instance').f_flag & os.ST_RDONLY)
+    ):
+        fail('External first administrator requires private interactive input and mounted writable instance storage')
     external_runtime_admission(runtime, **options, require_admin=verify_only)
     if verify_only:
         print('EXTERNAL_POSTGRES_RUNTIME_ADMISSION=PASS; normal startup remains fenced')
@@ -1308,7 +1315,9 @@ def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = Fa
     from app import create_app
     from app.commands.admin import bootstrap_admin
 
-    app = create_app('production', _external_first_admin=(system_id, runtime_identity, storage_identity[2]))
+    app = create_app('production', _external_first_admin=(
+        options['system_id'], options['runtime_identity'], options['storage_database'],
+    ))
     with app.app_context():
         from app.extensions import db
 
@@ -1323,6 +1332,42 @@ def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = Fa
     print('EXTERNAL_POSTGRES_FIRST_ADMIN=PASS; full runtime schema admission verified')
 
 
+def external_registration(cluster_id: str, source: str, *, phase: str) -> None:
+    """Reuse existing native registration commands and verified root retirement."""
+    if phase not in ('enroll', 'observe', 'register', 'verify'):
+        fail('External registration phase is unqualified')
+    runtime, options = _external_runtime_operator(cluster_id, source)
+    external_runtime_admission(runtime, **options, require_admin=True)
+    from app import create_app
+    from app.commands.secret_store import (
+        bootstrap_secret_store, verify_secret_store, verify_internal_openbao_registration,
+    )
+
+    app = create_app('production', _external_registration=(
+        options['system_id'], options['runtime_identity'], options['storage_database'],
+    ))
+    with app.app_context():
+        from app.extensions import db
+
+        try:
+            if phase in ('enroll', 'register'):
+                # The existing command accepts transient root on bounded stdin,
+                # verifies native registration and revokes/denies root on register.
+                bootstrap_secret_store.main(args=[
+                    '--apply', '--cluster-id', cluster_id, '--installer-stdin',
+                    '--enroll-native-proxy' if phase == 'enroll' else '--native-proxy',
+                ], standalone_mode=False)
+            elif phase == 'observe':
+                verify_secret_store.main(args=['--registration-proxy-cluster-id', cluster_id],
+                                         standalone_mode=False)
+            else:
+                verify_internal_openbao_registration.main(args=['--cluster-id', cluster_id],
+                                                          standalone_mode=False)
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+
+
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
@@ -1331,6 +1376,12 @@ def main() -> None:
             external_first_admin(sys.argv[2], sys.argv[3], verify_only=sys.argv[1] == 'external-runtime-verify')
         except Exception:
             raise RuntimeError('External first administrator or runtime verification failed; preserve target') from None
+        return
+    if len(sys.argv) == 5 and sys.argv[1] == 'external-registration':
+        try:
+            external_registration(sys.argv[2], sys.argv[3], phase=sys.argv[4])
+        except Exception:
+            raise RuntimeError('External native registration failed; preserve target and independent custody') from None
         return
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
     if mode == 'external-preinit-authority':

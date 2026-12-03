@@ -193,7 +193,10 @@ def _checkpoint_key(payload: object, cluster_id: str) -> rsa.RSAPrivateKey:
     return key
 
 
-def _startup_read_scopes(*, server: bool) -> dict[str, tuple[str, Callable[[object], object]]]:
+def _startup_read_scopes(
+    *, server: bool, external_authority: dict[str, object] | None = None,
+) -> dict[str, tuple[str, Callable[[object], object]]]:
+    _require(external_authority is None or server)
     scopes = {
         'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload),
         'integration-keyring': (integration_keyring_material.DATA_PATH, integration_keyring_material.qualify_keyring_payload),
@@ -203,6 +206,17 @@ def _startup_read_scopes(*, server: bool) -> dict[str, tuple[str, Callable[[obje
     if server:
         scopes['postgresql-runtime'] = (DATABASE_DATA_PATH, _server_database)
         scopes['redis-clients'] = (REDIS_DATA_PATH, _server_redis)
+    if external_authority is not None:
+        system_id = external_authority['system_identifier']
+        identities = external_authority['identities']
+        _require(isinstance(system_id, str) and isinstance(identities, tuple) and len(identities) == 3)
+
+        def qualify(value: object) -> str:
+            return qualify_external_database_payload(
+                value, expected_system_id=system_id, expected_identity=identities[0],
+            )
+
+        scopes['postgresql-runtime'] = (DATABASE_DATA_PATH, qualify)
     return scopes
 
 
@@ -589,7 +603,8 @@ def compare_native(cluster_id: str, references: list[str], *, server: bool = Fal
     print(f'NATIVE_STARTUP_EQUIVALENCE=PASS {len(scopes)}/{len(scopes)}; native workload; no material displayed')
 
 
-def compare_proxy(cluster_id: str, references: list[str], *, server: bool = False) -> None:
+def compare_proxy(cluster_id: str, references: list[str], *, server: bool = False,
+                  external_source: str | None = None) -> None:
     from app.integrations.secrets_management.secrets_pki.providers.openbao.native_checkpoint import compare_material
 
     if server:
@@ -600,10 +615,17 @@ def compare_proxy(cluster_id: str, references: list[str], *, server: bool = Fals
     info = OUTPUT.lstat()
     _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
              and stat.S_IMODE(info.st_mode) == 0o700 and bool(os.statvfs(OUTPUT).f_flag & os.ST_RDONLY))
-    scopes = _startup_read_scopes(server=server)
+    authority = None
+    if external_source is not None:
+        _require(server and not DB_ROOT.exists() and not DB_ROOT.is_symlink())
+        authority = _read_external_authority(cluster_id, external_source)
+    scopes = _startup_read_scopes(server=server, external_authority=authority)
     expected = {scope: read_protected_material(str(OUTPUT / f'{scope}.json'), version=versions[scope])
                 for scope in scopes}
-    compare_material(cluster_id, scopes, versions, expected)
+    if authority is None:
+        compare_material(cluster_id, scopes, versions, expected)
+    else:
+        compare_material(cluster_id, scopes, versions, expected, external_source=external_source)
     print(f'NATIVE_STARTUP_EQUIVALENCE=PASS {len(scopes)}/{len(scopes)}; native Proxy; no material displayed')
 
 
@@ -688,6 +710,10 @@ def main() -> None:
             root = sys.stdin.readline(4098).removesuffix('\n')
             _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
             provision(sys.argv[2] if server else sys.argv[1], root, server=server, native_proxy=True)
+            return
+        if len(sys.argv) >= 2 and sys.argv[1] == '--server-external-proxy-compare':
+            _require(len(sys.argv) == 9)
+            compare_proxy(sys.argv[2], sys.argv[4:], server=True, external_source=sys.argv[3])
             return
         if len(sys.argv) >= 2 and sys.argv[1] in ('--proxy-compare', '--server-proxy-compare'):
             server = sys.argv[1] == '--server-proxy-compare'
