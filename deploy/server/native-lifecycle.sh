@@ -346,7 +346,7 @@ stop_native_proxy() {
 # Source candidate for the complete privileged bootstrap phase. This does
 # not admit normal services or replace the independent recovery workflow.
 bootstrap_external_candidate() {
-  local application_uid registration_result attempt matched=false
+  local application_uid registration_result retirement_result attempt matched=false
   revalidate_external_infrastructure
   confirm 'External bootstrap qualification only; confirm independent recovery custody and DBA single-writer fencing'
   printf 'Independent recovery-share custody required. Never record this terminal.\n'
@@ -394,18 +394,18 @@ bootstrap_external_candidate() {
     sleep 2
   done
   [[ "$matched" = true ]] || fail 'External registration Proxy unavailable'
-  registration_result=$(printf '%s\n' "$bootstrap_root" | "${external_registration[@]}" run --rm --no-deps --pull never -T \
+  retirement_result=$(printf '%s\n' "$bootstrap_root" | "${external_registration[@]}" run --rm --no-deps --pull never -T \
     native-external-registration-proxy-job external-registration "$cluster" "$sha" register)
   unset bootstrap_root
-  grep -Fxq 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$registration_result" &&
-    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" ||
+  grep -Fxq 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$retirement_result" &&
+    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$retirement_result" ||
     fail 'External registration or root retirement evidence missing'
   registration_result=$("${external_registration[@]}" run --rm --no-deps --pull never -T \
     native-external-registration-proxy-job external-registration "$cluster" "$sha" verify)
   grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" ||
     fail 'External registration read-back failed'
   stop_native_proxy native-registration-proxy
-  independent_recovery_proof
+  independent_recovery_after_retirement "$retirement_result"
   "${external_admin[@]}" run --rm --no-deps --pull never -T native-external-first-admin external-runtime-verify "$cluster" "$sha"
   record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified" "$binding $cluster"
   rm -- "$pending"
@@ -608,6 +608,10 @@ case "$action" in
   --native-rollback) restore_native_checkpoint ;;
   --native-stop-failed-upgrade) stop_failed_native_upgrade ;;
   --native-install)
+    # The shared recovery implementation is in #5971. Keep this explicit
+    # candidate fence before any target mutation until integrated QA and
+    # human admission authorize the exact combined source.
+    fail 'Bundled install activation fenced pending independent recovery and integrated qualification'
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
@@ -638,16 +642,21 @@ case "$action" in
     # Verify native checkpoint access before retiring the initial root.
     version_refs
     compare_startup_material native_proxy
+    independent_recovery_before_retirement
     start_native_proxy native-registration-proxy
     printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job \
       flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin --enroll-native-proxy
     wait_registration_proxy
-    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job \
-      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin --native-proxy
+    retirement_result=$(printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job \
+      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin --native-proxy)
     unset bootstrap_root
+    grep -Fxq 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$retirement_result" &&
+      grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$retirement_result" ||
+      fail 'Bundled registration or root retirement evidence missing'
     stop_native_proxy native-registration-proxy
     echo 'OPTIONAL_STATIC_CREDENTIAL_ENROLLMENT=NOT_REQUIRED; UI configuration remains separately qualified'
     verify_registration
+    independent_recovery_after_retirement "$retirement_result"
     "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
     verify_before_beat
     "${compose[@]}" up -d --no-deps --pull never beat

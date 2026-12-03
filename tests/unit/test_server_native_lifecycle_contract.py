@@ -385,9 +385,44 @@ def test_external_bootstrap_source_orders_root_retirement_and_remains_fenced():
         'external-registration "$cluster" "$sha" observe',
         'external-registration "$cluster" "$sha" register', 'unset bootstrap_root',
         'ROOT_TOKEN_RETIREMENT=PASS', 'external-registration "$cluster" "$sha" verify',
-        'independent_recovery_proof', 'record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"',
+        'independent_recovery_after_retirement "$retirement_result"', 'record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"',
     ]
     assert [phase.index(step) for step in steps] == sorted(phase.index(step) for step in steps)
     assert 'record "$qualified"' not in phase and 'up -d' not in phase
     assert 'External bootstrap activation fenced pending independent recovery' in source
     assert '\n  bootstrap_external_candidate\n' not in source
+
+
+def test_bundled_install_orders_independent_recovery_and_retirement_before_writers():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    steps = (
+        'Bundled install activation fenced pending independent recovery',
+        'record "$pending"', 'initialize_native_provider', 'compare_startup_material native_proxy',
+        'independent_recovery_before_retirement', '--enroll-native-proxy',
+        'wait_registration_proxy', 'retirement_result=$(printf',
+        '--installer-stdin --native-proxy', 'unset bootstrap_root',
+        'ROOT_TOKEN_RETIREMENT=PASS', 'stop_native_proxy native-registration-proxy',
+        'verify_registration', 'independent_recovery_after_retirement "$retirement_result"',
+        'up -d --no-deps --pull never --wait web', 'verify_before_beat',
+        'up -d --no-deps --pull never beat', 'record "$qualified"',
+    )
+    positions = [install.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert '<<< "$retirement_result"' in install
+    assert source.index('flock -n 8') < source.index('source "$SCRIPT_DIR/native-recovery.sh"')
+
+
+def test_external_bootstrap_preserves_retirement_evidence_across_registration_readback():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    phase = source.split('bootstrap_external_candidate() {', 1)[1].split(
+        '\n# Do not expose a mutating continuation', 1,
+    )[0]
+    assert phase.index('retirement_result=$(printf') < phase.index('unset bootstrap_root')
+    assert phase.index('ROOT_TOKEN_RETIREMENT=PASS') < phase.index('registration_result=$(')
+    assert phase.index('registration_result=$(') < phase.index(
+        'independent_recovery_after_retirement "$retirement_result"'
+    )
+    assert phase.count('retirement_result=$(') == 1
+    assert '<<< "$retirement_result"' in phase
+    assert 'External bootstrap activation fenced pending independent recovery' in source
