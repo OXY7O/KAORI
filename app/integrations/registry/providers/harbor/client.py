@@ -314,6 +314,7 @@ class HarborClient:
         request_headers.update(headers or {})
         last_transport_error: requests.RequestException | None = None
         for attempt in range(self.transport_retries + 1):
+            validate_harbor_endpoint(self.endpoint, verify_ssl=self.verify_ssl)
             try:
                 with _request_ca(self.tls_ca_pem) as verify:
                     response = _direct_get(

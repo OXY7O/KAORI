@@ -65,6 +65,7 @@ class ExternalOpenBaoClient(KV2HTTPClient):
     provider_label = 'OpenBao'
     allowed_origins_env = OpenBaoClient.allowed_origins_env
     instance_ca_owned = True
+    committed_provider = 'openbao'
 
 
 def _verify_inspection_authority(

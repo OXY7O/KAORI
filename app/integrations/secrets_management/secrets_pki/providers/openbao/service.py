@@ -104,7 +104,8 @@ def _require_connection(values: OpenBaoConnectionInput) -> None:
         raise SecretProviderError('Internal registration workload identity is required.')
     if (
         validate_secret_endpoint(
-            values.endpoint, allowed_origins_env=OpenBaoClient.allowed_origins_env, provider_label='OpenBao'
+            values.endpoint, allowed_origins_env=OpenBaoClient.allowed_origins_env, provider_label='OpenBao',
+            committed_provider='openbao' if values.ownership == 'external' else None,
         ) != values.endpoint
         or str(UUID(values.cluster_id)) != values.cluster_id
         or validate_auth_mount(values.auth_mount) != values.auth_mount
@@ -136,6 +137,7 @@ def verify_health(row: OpenBaoInstance) -> None:
         provider_label=OpenBaoClient.provider_label,
         allowed_origins_env=OpenBaoClient.allowed_origins_env,
         ca_bundle_env=OpenBaoClient.ca_bundle_env if row.ownership == 'internal' else None,
+        committed_provider='openbao' if row.ownership == 'external' else None,
         tls_ca_pem=row.tls_ca_pem,
     )
     if transport.endpoint != row.endpoint:

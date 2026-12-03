@@ -12,3 +12,4 @@ class VaultClient(KV2HTTPClient):
     # Normal provider clients never read this legacy ENV authority.
     ca_bundle_env = 'INTEGRATION_VAULT_CA_BUNDLE'
     instance_ca_owned = True
+    committed_provider = 'vault'

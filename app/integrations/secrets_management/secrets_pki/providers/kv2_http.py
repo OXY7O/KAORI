@@ -41,6 +41,7 @@ class KV2HTTPTransport:
         provider_label: str,
         allowed_origins_env: str,
         ca_bundle_env: str | None,
+        committed_provider: str | None = None,
         tls_ca_pem: str | None = None,
         namespace: str | None = None,
         timeout: int = 5,
@@ -53,10 +54,13 @@ class KV2HTTPTransport:
             except (ValueError, UnicodeError, OSError) as exc:
                 raise SecretProviderError('Provider public CA is invalid.') from exc
         self.provider_label = provider_label
+        self.allowed_origins_env = allowed_origins_env
+        self.committed_provider = committed_provider
         self.ca_bundle_env = ca_bundle_env
         self.tls_ca_pem = tls_ca_pem
         self.endpoint = validate_secret_endpoint(
-            endpoint, allowed_origins_env=allowed_origins_env, provider_label=provider_label
+            endpoint, allowed_origins_env=allowed_origins_env, provider_label=provider_label,
+            committed_provider=committed_provider,
         )
         self.namespace = (namespace or '').strip('/')
         if any(ord(c) < 32 or ord(c) == 127 for c in self.namespace):
@@ -69,6 +73,10 @@ class KV2HTTPTransport:
     ) -> tuple[int, dict[str, Any]]:
         if not path.startswith('/v1/') or '//' in path or '?' in path:
             raise SecretProviderError(f'Unsupported {self.provider_label} API request.')
+        validate_secret_endpoint(
+            self.endpoint, allowed_origins_env=self.allowed_origins_env, provider_label=self.provider_label,
+            committed_provider=self.committed_provider,
+        )
         options: dict[str, Any] = {}
         if kv2_version is not None:
             if (
@@ -162,6 +170,7 @@ class KV2HTTPClient(KV2HTTPTransport):
     allowed_origins_env = ''
     ca_bundle_env = ''
     instance_ca_owned = False
+    committed_provider: str | None = None
 
     def __init__(
         self,
@@ -179,6 +188,7 @@ class KV2HTTPClient(KV2HTTPTransport):
             provider_label=self.provider_label,
             allowed_origins_env=self.allowed_origins_env,
             ca_bundle_env=None if self.instance_ca_owned else self.ca_bundle_env,
+            committed_provider=self.committed_provider,
             tls_ca_pem=tls_ca_pem,
             namespace=namespace,
             timeout=timeout,
@@ -199,6 +209,7 @@ class KV2HTTPClient(KV2HTTPTransport):
             provider_label=cls.provider_label,
             allowed_origins_env=cls.allowed_origins_env,
             ca_bundle_env=None if cls.instance_ca_owned else cls.ca_bundle_env,
+            committed_provider=cls.committed_provider,
             tls_ca_pem=tls_ca_pem,
             timeout=timeout,
         ).health()

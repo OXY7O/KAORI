@@ -18,6 +18,9 @@
         {% set title = "Overview" %}
         {% set description = "Connect providers through governed runtime and binding contracts." %}
         {% include 'integrations/partials/_hero.html' %}
+        {% if current_user.has_permission('system.manage') %}
+            <a class="inline-flex rounded-lg border border-outline-default bg-surface-card px-4 py-2 text-sm font-semibold text-content-primary" href="{{ url_for('integrations.origin_approvals') }}">Manage Origin Approvals</a>
+        {% endif %}
         <section class="{{ integration_ui.section_shell_classes() }}"
                  aria-labelledby="integration-portfolio-title">
             <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
