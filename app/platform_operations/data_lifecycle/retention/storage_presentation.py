@@ -80,6 +80,7 @@ def build_storage_context(
 
     return {
         'backend': profile.backend,
+        'local_root': str(profile.local_root) if profile.runtime_source == 'legacy' or profile.backend == 'local' else None,
         'provider_label': provider,
         'status': status,
         'status_label': status_label,
