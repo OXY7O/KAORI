@@ -5,7 +5,9 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 fail() { printf 'ABORT: native server preflight: %s\n' "$*" >&2; exit 1; }
-[[ $# -eq 3 ]] || fail 'usage: deploy.sh --native-preflight IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION'
+[[ $# -eq 3 || ( $# -eq 4 && "$4" = --external-infrastructure ) ]] || fail 'usage: deploy.sh --native-preflight IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION'
+external_infrastructure_mode=false
+if [[ "${4:-}" = --external-infrastructure ]]; then external_infrastructure_mode=true; fi
 image="$1"
 sha="$2"
 version="$3"
@@ -40,7 +42,16 @@ source "$deploy_env"
 set +a
 [[ "${KAORI_DEPLOY_ENV_FILE:-}" == "$deploy_env" ]] || fail 'config redirected its own authority'
 source "$SCRIPT_DIR/release-state.sh"
-kaori_validate_target_config native-candidate || fail 'target or secret mode not qualified'
+external_postgres=false
+if [[ "${KAORI_POSTGRES_DEPLOYMENT_PROFILE:-bundled}" = external ]]; then
+  [[ "$external_infrastructure_mode" = true || "${BASH_SOURCE[0]}" = "$0" ]] ||
+    fail 'External PostgreSQL lifecycle is not yet admitted; only infrastructure qualification is supported'
+  kaori_validate_external_target_config || fail 'external target or custody profile not qualified'
+  external_postgres=true
+else
+  [[ "$external_infrastructure_mode" = false ]] || fail 'explicit External PostgreSQL profile required'
+  kaori_validate_target_config native-candidate || fail 'target or secret mode not qualified'
+fi
 project="$KAORI_COMPOSE_PROJECT"
 [[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}" &&
    "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
@@ -70,22 +81,42 @@ private_dir() {
      "$(readlink -f -- "$path")" == "$path" &&
      "$(stat -c %a "$path")" = 700 ]] || fail "invalid protected directory: $name"
 }
-private_file KAORI_POSTGRES_ADMIN_ENV_FILE "$config_root/postgres-admin.env"
-private_file KAORI_POSTGRES_MIGRATION_ENV_FILE "$config_root/postgres-migrate.env"
+if [[ "$external_postgres" = false ]]; then
+  private_file KAORI_POSTGRES_ADMIN_ENV_FILE "$config_root/postgres-admin.env"
+  private_file KAORI_POSTGRES_MIGRATION_ENV_FILE "$config_root/postgres-migrate.env"
+fi
 private_file KAORI_NATIVE_STARTUP_ENV_FILE "$config_root/native-startup.env"
 private_file KAORI_REDIS_ENV_FILE "$config_root/redis.env"
 private_file KAORI_REDIS_ACL_FILE "$config_root/redis/users.acl"
 private_file KAORI_SECRET_STORE_ENV_FILE "$config_root/secret-store.env"
-private_file KAORI_NATIVE_DB_INPUT_FILE "$config_root/postgres-runtime.input"
+if [[ "$external_postgres" = false ]]; then
+  private_file KAORI_NATIVE_DB_INPUT_FILE "$config_root/postgres-runtime.input"
+else
+  for input in runtime migrate storage system-id; do
+    path="$config_root/external-postgres-$input.input"
+    [[ -f "$path" && ! -L "$path" && -s "$path" &&
+       "$(stat -c %a:%h "$path")" = 600:1 &&
+       "$(stat -c %u "$path")" = "$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")" &&
+       "$(readlink -f -- "$path")" = "$path" ]] || fail 'invalid protected external PostgreSQL input'
+  done
+  for name in postgres-admin.env postgres-migrate.env postgres-runtime.input postgres-tls; do
+    [[ ! -e "$config_root/$name" && ! -L "$config_root/$name" ]] || fail 'bundled host inputs refused'
+  done
+  path="$KAORI_TRUST_DIR/postgres-ca.pem"
+  [[ -f "$path" && ! -L "$path" && -s "$path" && "$(stat -c %u:%a:%h "$path")" = 0:644:1 &&
+     "$(readlink -f -- "$path")" = "$path" ]] || fail 'invalid independent PostgreSQL CA'
+fi
 private_dir KAORI_NATIVE_STARTUP_DIR "$state_root/native-startup"
 private_dir KAORI_SECRET_STORE_CONFIG_DIR "$config_root/secret-store"
-private_dir KAORI_NATIVE_POSTGRES_TLS_DIR "$config_root/postgres-tls"
-for tls_file in server.key server.crt ca.crt; do
-  path="$KAORI_NATIVE_POSTGRES_TLS_DIR/$tls_file"
-  [[ -f "$path" && ! -L "$path" && -s "$path" && "$(readlink -f -- "$path")" = "$path" ]] ||
-    fail "missing canonical PostgreSQL TLS file: $tls_file"
-done
-[[ "$(stat -c %a "$KAORI_NATIVE_POSTGRES_TLS_DIR/server.key")" = 600 ]] || fail "unsafe PostgreSQL TLS key mode"
+if [[ "$external_postgres" = false ]]; then
+  private_dir KAORI_NATIVE_POSTGRES_TLS_DIR "$config_root/postgres-tls"
+  for tls_file in server.key server.crt ca.crt; do
+    path="$KAORI_NATIVE_POSTGRES_TLS_DIR/$tls_file"
+    [[ -f "$path" && ! -L "$path" && -s "$path" && "$(readlink -f -- "$path")" = "$path" ]] ||
+      fail "missing canonical PostgreSQL TLS file: $tls_file"
+  done
+  [[ "$(stat -c %a "$KAORI_NATIVE_POSTGRES_TLS_DIR/server.key")" = 600 ]] || fail "unsafe PostgreSQL TLS key mode"
+fi
 private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
 [[ "${KAORI_NATIVE_OPERATOR_CA_FILE:-}" == "$config_root/trust/openbao-ca.crt" &&
    -s "$KAORI_NATIVE_OPERATOR_CA_FILE" && -f "$KAORI_NATIVE_OPERATOR_CA_FILE" &&
@@ -95,6 +126,10 @@ private_dir KAORI_SECRET_STORE_AUDIT_DIR "$state_root/secret-store-audit"
 [[ -f "$KAORI_APP_ENV_FILE" && ! -L "$KAORI_APP_ENV_FILE" && -r "$KAORI_APP_ENV_FILE" &&
    "$(readlink -f -- "$KAORI_APP_ENV_FILE")" == "$KAORI_APP_ENV_FILE" &&
    "$(stat -c %u:%a:%h "$KAORI_APP_ENV_FILE")" = 0:600:1 ]] || fail 'unsafe application config'
+if [[ "$external_postgres" = true ]]; then
+  python3 "$ROOT_DIR/scripts/verify_environment_contract.py" --fresh-storage-env "$KAORI_APP_ENV_FILE" ||
+    fail 'external infrastructure qualification requires virgin Local storage'
+fi
 # Default database selector fence. Only a protected, exact-profile native
 # candidate transaction can enter the explicit Report qualification path.
 report_database_profile=false
@@ -198,10 +233,12 @@ if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(SECRET_KEY|INTEGRATION_CREDENTIA
 fi
 [[ ! -e "$KAORI_SECRETS_ENV_FILE" && ! -L "$KAORI_SECRETS_ENV_FILE" ]] ||
   fail 'native candidate must not retain legacy shared secrets.env'
-for var in KAORI_POSTGRES_IMAGE KAORI_REDIS_IMAGE KAORI_SECRET_STORE_IMAGE; do
+infrastructure_images=(KAORI_REDIS_IMAGE KAORI_SECRET_STORE_IMAGE)
+if [[ "$external_postgres" = false ]]; then infrastructure_images+=(KAORI_POSTGRES_IMAGE); fi
+for var in "${infrastructure_images[@]}"; do
   [[ "${!var:-}" =~ @sha256:[0-9a-f]{64}$ ]] || fail "unqualified infrastructure image: $var"
 done
-for var in KAORI_POSTGRES_IMAGE KAORI_REDIS_IMAGE KAORI_SECRET_STORE_IMAGE; do
+for var in "${infrastructure_images[@]}"; do
   docker image inspect --format '{{.Id}}' "${!var}" >/dev/null || fail "infrastructure image absent: $var"
 done
 # Verify identity from the already present candidate, never pull during preflight.
@@ -220,6 +257,41 @@ export KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
 load_release_env_file "$KAORI_RELEASE_ENV_FILE" || fail 'invalid candidate release identity'
 [[ "$KAORI_IMAGE" == "$image" && "$APP_BUILD_SHA" == "$sha" && "$APP_VERSION" == "${version#v}" &&
    "$APP_BUILD_DATE" == "$created" ]] || fail 'release receipt and candidate mismatch'
+if [[ "$external_postgres" = true ]]; then
+  [[ "$report_active" = false && "$archive_active" = false && "$report_database_profile" = false ]] ||
+    fail 'external infrastructure qualification requires virgin Local storage'
+  # Render only the dedicated infrastructure and operator models. Do not
+  # interpolate bundled PostgreSQL or normal application services.
+  compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+    --project-name "$project" --profile operator-bootstrap
+    -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml"
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-infra.yml")
+  external_operator=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+    --project-name "$project" --profile external-operator-bootstrap
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
+  "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet ||
+    fail 'external infrastructure or operator Compose render failed'
+  [[ "$("${compose[@]}" config --services | sort)" = 
+  --project-name "$project" --profile operator-bootstrap -f "$ROOT_DIR/compose.production.yml"
+  -f "$SCRIPT_DIR/compose.server.yml" -f "$SCRIPT_DIR/compose.native-startup.yml"
+  -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml"
+  -f "$SCRIPT_DIR/secret-store/compose.native-storage.yml"
+  -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml")
+if [[ "$report_active" = true ]]; then
+  compose+=(-f "$SCRIPT_DIR/secret-store/compose.report-active.yml")
+fi
+if [[ "$archive_active" = true ]]; then
+  compose+=(-f "$SCRIPT_DIR/secret-store/compose.archive-active.yml")
+fi
+"${compose[@]}" config --quiet ||
+  fail 'native candidate Compose render failed'
+printf 'NATIVE_SERVER_PREFLIGHT=PASS; target=%s; source=%s; read-only configuration evidence only\n' "$project" "$sha"
+redis\nsecret-store' &&
+     "$("${compose[@]}" config --volumes)" = kaori_vps_redis_data ]] ||
+    fail 'external infrastructure model contains unexpected services or volumes'
+  printf 'NATIVE_EXTERNAL_INFRA_PREFLIGHT=PASS; target=%s; source=%s; render only\n' "$project" "$sha"
+  if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then exit 0; else return 0; fi
+fi
 compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
   --project-name "$project" --profile operator-bootstrap -f "$ROOT_DIR/compose.production.yml"
   -f "$SCRIPT_DIR/compose.server.yml" -f "$SCRIPT_DIR/compose.native-startup.yml"

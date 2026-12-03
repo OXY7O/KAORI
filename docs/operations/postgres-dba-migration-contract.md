@@ -194,8 +194,16 @@ bundled placeholder variables. Both jobs mount independent inputs and trust
 read-only; publication alone receives the committed authority mount,
 checkpoint public identity and protected output. The default publication
 command refuses execution without exact cluster/source and transient-root
-stdin. No normal CLI or lifecycle auto-selects this file until external
-provider/Redis service selection and migration/runtime/recovery are wired.
+stdin. The existing native preflight now selects the limited External infrastructure
+and operator models for a prepared External target. It validates canonical
+non-bundled target paths, approved CA and role input custody, immutable local
+images and virgin Local application storage; normal lifecycle calls remain
+fenced unless explicitly qualifying the infrastructure phase. It renders only
+Redis/OpenBao and the two operator jobs (no PostgreSQL or application service,
+only the Redis named volume). The infrastructure model reuses the existing
+provider overlay, resets its bundled dependency, and mirrors the admitted
+native Redis ACL/health/persistence contract with a structural parity test.
+No normal install or runtime selection is enabled.
 This separation avoids interpolation of mandatory bundled inputs when
 rendering the limited external operator job model.
 

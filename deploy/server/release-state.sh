@@ -84,6 +84,33 @@ kaori_validate_target_config() {
   export COMPOSE_PROJECT_NAME
 }
 
+# Explicit, pre-initialization-only authority. Never called by the normal
+# bundled release/recovery validator, which continues to refuse External.
+kaori_validate_external_target_config() {
+  local project="${KAORI_COMPOSE_PROJECT:-}"
+  [[ "${KAORI_POSTGRES_DEPLOYMENT_PROFILE:-}" = external &&
+     "${KAORI_SERVER_SECRET_MODE:-}" = native-candidate &&
+     "$project" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     ${#project} -le 48 ]] || return 1
+  local cfg="/etc/kaori/targets/$project" state="/var/lib/kaori/targets/$project"
+  [[ "${KAORI_DEPLOY_ENV_FILE:-}" = "$cfg/deploy.env" &&
+     "${KAORI_APP_ENV_FILE:-}" = "$cfg/app.env" &&
+     "${KAORI_SECRETS_ENV_FILE:-}" = "$cfg/secrets.env" &&
+     "${KAORI_NETWORK_NAME:-}" = "$project" &&
+     "${KAORI_INSTANCE_VOLUME:-}" = "$project-instance" &&
+     "${KAORI_REDIS_VOLUME:-}" = "$project-redis-data" &&
+     "${KAORI_STATE_DIR:-}" = "$state/deploy-state" &&
+     "${KAORI_BACKUP_DIR:-}" = "$state/backups" &&
+     "${KAORI_ACTIVE_RELEASE_ENV_FILE:-}" = "$state/deploy-state/release.env" &&
+     "${KAORI_TRUST_DIR:-}" = "$cfg/trust" &&
+     "${KAORI_DEPLOY_ROOT:-}" = "/opt/kaori/targets/$project" &&
+     "${KAORI_BUNDLED_FRESH_BOOTSTRAP:-}" = false &&
+     "${KAORI_BUNDLED_SCHEMA_CUTOVER:-}" = false &&
+     -z "${KAORI_POSTGRES_VOLUME:-}${KAORI_POSTGRES_IMAGE:-}${POSTGRES_USER:-}${POSTGRES_DB:-}${KAORI_POSTGRES_ADMIN_ENV_FILE:-}${KAORI_POSTGRES_MIGRATION_ENV_FILE:-}${KAORI_NATIVE_DB_INPUT_FILE:-}${KAORI_NATIVE_POSTGRES_TLS_DIR:-}" &&
+     ( -z "${COMPOSE_PROJECT_NAME:-}" || "$COMPOSE_PROJECT_NAME" = "$project" ) ]] || return 1
+  export COMPOSE_PROJECT_NAME="$project"
+}
+
 validate_release_identity() {
   [[ "${KAORI_IMAGE:-}" =~ @sha256:[0-9a-f]{64}$ ]] || return 1
   [[ "${APP_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || return 1

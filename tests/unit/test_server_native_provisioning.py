@@ -342,7 +342,44 @@ def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
             assert service['command'] == ['--server-external-provision']
             assert mounts['/run/kaori/external-postgres-authority']['read_only'] is True
             assert mounts['/run/kaori/native-startup']['read_only'] is False
-    for filename in ('deploy.sh', 'native-preflight.sh', 'native-lifecycle.sh'):
+    for filename in ('deploy.sh', 'native-lifecycle.sh'):
         assert 'compose.external-postgres-operator.yml' not in (ROOT / 'deploy/server' / filename).read_text()
+    assert 'compose.external-postgres-operator.yml' in (ROOT / 'deploy/server/native-preflight.sh').read_text()
     state = (ROOT / 'deploy/server/release-state.sh').read_text()
     assert 'External PostgreSQL lifecycle is not yet admitted' in state
+
+
+def test_external_infrastructure_preserves_bundled_native_redis_contract():
+    # Parse existing Compose tags without executing a Compose engine.
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tagged(loader, node):
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node)
+        return loader.construct_sequence(node)
+
+    Loader.add_constructor('!reset', tagged)
+    Loader.add_constructor('!override', tagged)
+    server = yaml.load((ROOT / 'deploy/server/compose.server.yml').read_text(), Loader=Loader)
+    native = yaml.load((ROOT / 'deploy/server/compose.native-startup.yml').read_text(), Loader=Loader)
+    external = yaml.load((ROOT / 'deploy/server/secret-store/compose.external-postgres-infra.yml').read_text(), Loader=Loader)
+    assert set(external['services']) == {'redis', 'secret-store'}
+    assert set(external['volumes']) == {'kaori_vps_redis_data'}
+    assert external['services']['secret-store']['depends_on'] == {}
+    assert set(external['services']['secret-store']) == {'depends_on', 'user'}
+    base_redis = server['services']['redis']
+    native_redis = native['services']['redis']
+    actual = external['services']['redis']
+    for key in ('image', 'restart', 'networks', 'healthcheck', 'security_opt'):
+        assert actual[key] == base_redis[key] or key == 'image' and actual[key].startswith('${KAORI_REDIS_IMAGE:')
+    assert actual['env_file'] == native_redis['env_file'] or (
+        len(actual['env_file']) == 1 and actual['env_file'][0].startswith('${KAORI_REDIS_ENV_FILE:')
+    )
+    assert actual['command'] == native_redis['command']
+    assert actual['volumes'][0] == base_redis['volumes'][0]
+    assert actual['volumes'][1]['source'].startswith('${KAORI_REDIS_ACL_FILE:')
+    assert {k: v for k, v in actual['volumes'][1].items() if k != 'source'} == {
+        k: v for k, v in native_redis['volumes'][0].items() if k != 'source'
+    }
+    assert 'ports' not in actual

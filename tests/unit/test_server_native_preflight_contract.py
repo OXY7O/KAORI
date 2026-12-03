@@ -84,3 +84,58 @@ def test_database_fence_denies_inspection_failure(tmp_path):
     result = _run_database_fence(tmp_path / 'missing.env')
     assert result.returncode == 1
     assert 'fence could not inspect application config' in result.stderr
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'bundled-image', 'bundled-volume', 'wrong-network',
+                                      'wrong-mode', 'wrong-profile', 'wrong-config', 'bootstrap-enabled'])
+def test_external_infrastructure_target_contract(scenario):
+    result = subprocess.run([
+        'bash', '-c', '''
+set -Eeuo pipefail
+source "$1"
+target=kaori-app-fixture
+cfg=/etc/kaori/targets/$target
+state=/var/lib/kaori/targets/$target
+KAORI_POSTGRES_DEPLOYMENT_PROFILE=external
+KAORI_SERVER_SECRET_MODE=native-candidate
+KAORI_COMPOSE_PROJECT=$target
+KAORI_NETWORK_NAME=$target
+KAORI_INSTANCE_VOLUME=$target-instance
+KAORI_REDIS_VOLUME=$target-redis-data
+KAORI_STATE_DIR=$state/deploy-state
+KAORI_BACKUP_DIR=$state/backups
+KAORI_ACTIVE_RELEASE_ENV_FILE=$state/deploy-state/release.env
+KAORI_DEPLOY_ENV_FILE=$cfg/deploy.env
+KAORI_APP_ENV_FILE=$cfg/app.env
+KAORI_SECRETS_ENV_FILE=$cfg/secrets.env
+KAORI_TRUST_DIR=$cfg/trust
+KAORI_DEPLOY_ROOT=/opt/kaori/targets/$target
+KAORI_BUNDLED_FRESH_BOOTSTRAP=false
+KAORI_BUNDLED_SCHEMA_CUTOVER=false
+case "$2" in
+  bundled-image) KAORI_POSTGRES_IMAGE=unexpected ;;
+  bundled-volume) KAORI_POSTGRES_VOLUME=unexpected ;;
+  wrong-network) KAORI_NETWORK_NAME=other ;;
+  wrong-mode) KAORI_SERVER_SECRET_MODE=env ;;
+  wrong-profile) KAORI_POSTGRES_DEPLOYMENT_PROFILE=bundled ;;
+  wrong-config) KAORI_DEPLOY_ENV_FILE=/etc/kaori/deploy.env ;;
+  bootstrap-enabled) KAORI_BUNDLED_FRESH_BOOTSTRAP=true ;;
+esac
+kaori_validate_external_target_config
+if kaori_validate_target_config native-candidate; then exit 9; fi
+''', 'fixture', str(ROOT / 'deploy/server/release-state.sh'), scenario,
+    ], capture_output=True, text=True, check=False, env={'PATH': '/usr/bin:/bin'},
+    )
+    assert (result.returncode == 0) == (scenario == 'valid')
+
+
+def test_external_preflight_selects_only_infrastructure_and_operator_models():
+    source = (ROOT / 'deploy/server/native-preflight.sh').read_text()
+    section = source.split('# Render only the dedicated infrastructure', 1)[1].split(
+        '\ncompose=(docker compose', 1,
+    )[0]
+    assert 'compose.external-postgres-infra.yml' in section
+    assert 'compose.external-postgres-operator.yml' in section
+    assert 'compose.server.yml' not in section and 'compose.production.yml' not in section
+    assert 'config --quiet' in section and 'config --services' in section and 'config --volumes' in section
+    assert 'up -d' not in section and 'docker pull' not in section

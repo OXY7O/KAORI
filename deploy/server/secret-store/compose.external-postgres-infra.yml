@@ -1,0 +1,44 @@
+# External PostgreSQL native infrastructure (#5966).
+# Load AFTER compose.secret-store.yml, never with the bundled server model.
+# The provider service is inherited unchanged except its measured UID and
+# removal of the bundled postgres dependency. Redis uses the same admitted
+# native ACL/health/persistence contract; source parity is regression-tested.
+services:
+  secret-store:
+    user: ${KAORI_NATIVE_PROVIDER_USER:?Supply measured non-root provider UID/GID}
+    depends_on: !reset {}
+
+  redis:
+    image: ${KAORI_REDIS_IMAGE:?Supply immutable Redis image}
+    restart: unless-stopped
+    env_file:
+      - ${KAORI_REDIS_ENV_FILE:?Supply independent Redis service credentials}
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--aclfile", "/run/kaori/redis/users.acl"]
+    volumes:
+      - kaori_vps_redis_data:/data
+      - type: bind
+        source: ${KAORI_REDIS_ACL_FILE:?Supply private Redis ACL file}
+        target: /run/kaori/redis/users.acl
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - kaori_production
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  kaori_production:
+    name: ${KAORI_NETWORK_NAME:?Supply exact target network}
+
+volumes:
+  kaori_vps_redis_data:
+    name: ${KAORI_REDIS_VOLUME:?Supply exact target Redis volume}
