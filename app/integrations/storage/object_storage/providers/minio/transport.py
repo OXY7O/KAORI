@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from urllib.parse import urlsplit
 
 from app.integrations.storage.object_storage.providers.minio.contracts import MinioConnectionError
@@ -18,8 +18,10 @@ def minio_tls_verify(endpoint: str, verify_ssl: bool, tls_ca_pem: str | None = N
         return
     if not verify_ssl or urlsplit(endpoint).scheme != 'https':
         raise MinioConnectionError('Custom CA requires verified HTTPS.')
-    try:
-        with scoped_public_ca(tls_ca_pem) as verify:
-            yield verify
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise MinioConnectionError('Configured MinIO public CA is invalid or unavailable.') from exc
+    with ExitStack() as stack:
+        try:
+            verify = stack.enter_context(scoped_public_ca(tls_ca_pem))
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise MinioConnectionError('Configured MinIO public CA is invalid or unavailable.') from exc
+        # Provider I/O errors retain their original transport classification.
+        yield verify
