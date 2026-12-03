@@ -1111,7 +1111,16 @@ def main() -> None:
     if mode == 'external-preinit-authority':
         import json
 
-        print(json.dumps(external_preinit_authority(), sort_keys=True))
+        import re
+
+        source = os.environ.get('APP_BUILD_SHA', '')
+        image = os.environ.get('KAORI_IMAGE', '')
+        if not re.fullmatch(r'[0-9a-f]{40}', source) or not re.fullmatch(
+            r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}', image,
+        ):
+            fail('Exact external operator candidate identity required')
+        print(json.dumps({'database': external_preinit_authority(), 'source': source,
+                          'application_image': image}, sort_keys=True))
         return
     if mode == 'external-preflight':
         external_preflight_inputs()

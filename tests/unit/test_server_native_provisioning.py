@@ -221,6 +221,7 @@ def external_authority_fixture():
     ca = b'approved-dba-ca'
     return {
         'schema': startup.EXTERNAL_AUTHORITY_SCHEMA, 'target': target, 'openbao_cluster_id': cluster,
+        'application_image': 'registry.invalid/kaori@sha256:' + 'f' * 64,
         'system_identifier': '7450000000000000001',
         'identities': [
             ['db.invalid', 5432, 'appdb', 'app_login', '/openbao/config/tls/postgres-ca.pem'],
@@ -239,6 +240,7 @@ def external_authority_fixture():
 @pytest.mark.parametrize('scenario', [
     'valid', 'missing-receipt', 'missing-ca', 'ca-drift', 'source-drift', 'target-drift',
     'cluster-drift', 'system-drift', 'schema-drift', 'extra-secret', 'duplicate-json', 'wrong-ca-path',
+    'application-image-drift', 'operator-source-drift',
 ])
 def test_external_authority_readonly_delivery(external_authority_fixture, monkeypatch, scenario):
     import json
@@ -248,7 +250,13 @@ def test_external_authority_readonly_delivery(external_authority_fixture, monkey
     source = receipt['provider_binding']['source']
     monkeypatch.setenv('APP_ENV', 'production')
     monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
-    if scenario == 'ca-drift':
+    monkeypatch.setenv('APP_BUILD_SHA', source)
+    monkeypatch.setenv('KAORI_IMAGE', receipt['application_image'])
+    if scenario == 'application-image-drift':
+        monkeypatch.setenv('KAORI_IMAGE', 'registry.invalid/other@sha256:' + 'f' * 64)
+    elif scenario == 'operator-source-drift':
+        monkeypatch.setenv('APP_BUILD_SHA', '0' * 40)
+    elif scenario == 'ca-drift':
         ca = b'other-ca'
     elif scenario == 'source-drift':
         receipt['provider_binding']['source'] = 'f' * 40

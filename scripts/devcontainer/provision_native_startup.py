@@ -270,11 +270,16 @@ def _read_external_authority(cluster_id: str, source: str) -> dict[str, object]:
         value = json.loads(raw, object_pairs_hook=_unique_object)
         _require(type(value) is dict and set(value) == {
             'schema', 'target', 'openbao_cluster_id', 'system_identifier', 'identities', 'provider_binding',
+            'application_image',
         })
         _require(value['schema'] == EXTERNAL_AUTHORITY_SCHEMA
                  and value['target'] == os.environ['KAORI_SERVER_NATIVE_TARGET']
                  and len(value['target']) <= 63 and str(UUID(cluster_id)) == cluster_id
-                 and value['openbao_cluster_id'] == cluster_id)
+                 and value['openbao_cluster_id'] == cluster_id
+                 and os.getenv('APP_BUILD_SHA') == source
+                 and isinstance(value['application_image'], str)
+                 and bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}', value['application_image']))
+                 and value['application_image'] == os.getenv('KAORI_IMAGE'))
         system_id = qualify_postgres_system_identifier(value['system_identifier'])
         binding = value['provider_binding']
         _require(type(binding) is dict and set(binding) == {

@@ -98,7 +98,9 @@ read-only authority mount and exact source SHA:
 `--server-external-provision CLUSTER_UUID SOURCE_SHA --proxy-installer-stdin`.
 The authority reader reuses `app/security/authority_files.py` and compares
 its independently mounted PostgreSQL CA bytes to the committed CA hash
-before accepting transient root on stdin. No ENV or raw-DSN fallback.
+before accepting transient root on stdin. The receipt must also match the
+candidate's existing deployment-owned KAORI_IMAGE and APP_BUILD_SHA values.
+No ENV or raw-DSN fallback.
 The existing normal install command and Compose profile selection are not
 changed; operator mount and lifecycle orchestration remain pending.
 The publication preflight rechecks all three sessions and the prepared
@@ -145,7 +147,12 @@ This is configuration evidence, not attribution of a live PostgreSQL
 session. The operator job now exposes an internal read-only
 `external-preinit-authority` mode: after fresh admission and independent
 Redis credential checks it returns only target, system identifier and the
-three non-secret connection identities. The host preparation module now provides an internal
+three non-secret connection identities, with the declared immutable
+application image and exact source SHA. The host cross-checks these against
+its create-only external host-prepared receipt, existing candidate-release
+receipt and local application image revision label. The measured application
+UID, provider image/user and approved CA hash must also match the host
+preparation receipt. The host preparation module now provides an internal
 `--external-authority-phase pre-init|post-init` adapter, fenced by the
 existing lifecycle lock. The pre-init phase consumes the bounded names-only
 operator handoff on stdin, compares the independently mounted storage input

@@ -7,6 +7,8 @@ x-external-operator: &external-operator
   image: ${KAORI_IMAGE:?Supply exact governed candidate image}
   environment:
     APP_ENV: production
+    APP_BUILD_SHA: ${APP_BUILD_SHA:?Supply exact candidate source}
+    KAORI_IMAGE: ${KAORI_IMAGE:?Supply exact governed candidate image}
     WAIT_FOR_DB: "false"
     KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
     INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200

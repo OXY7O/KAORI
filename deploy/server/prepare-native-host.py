@@ -461,17 +461,38 @@ def bind_external_deployment_authority(
             'native-qualified', 'native-recovery-fence', 'native-upgrade-pending',
             'host-prepare-pending', 'current-image', 'previous-image',
         )), 'Existing or unqualified lifecycle state')
+        prepared = _unique_json(source_file(state / 'external-postgres-host-prepared.json', private=True))
+        require(type(prepared) is dict and set(prepared) == {
+            'target', 'source', 'application_image', 'application_uid', 'provider_image', 'provider_user', 'ca_sha256',
+        }, 'Unqualified external host preparation receipt')
+        app_image = prepared['application_image']
+        require(prepared['target'] == target and prepared['source'] == source
+                and type(prepared['application_uid']) is int and prepared['application_uid'] == application_uid
+                and prepared['provider_image'] == provider_image and prepared['provider_user'] == provider_user
+                and isinstance(app_image, str) and DIGEST.fullmatch(app_image) is not None,
+                'External host preparation identity differs')
+        require(source_file(state / 'host-prepared', private=True) == f'{target} {source} {app_image}\n'.encode(),
+                'Host preparation receipt differs')
+        release = _provider_env(source_file(state / 'candidate-release.env', private=True).decode().splitlines())
+        require(release.get('KAORI_IMAGE') == app_image and release.get('APP_BUILD_SHA') == source,
+                'Candidate application image or source differs')
+        require(run('docker', 'image', 'inspect', '--format',
+                    '{{index .Config.Labels "org.opencontainers.image.revision"}}', app_image) == source,
+                'Local candidate application image revision differs')
         receipt = state / 'external-postgres-preinit.json'
         delivery = cfg / 'external-postgres-authority'
         require(not os.path.lexists(delivery), 'External authority already delivered')
         if phase == 'pre-init':
-            database = qualify_external_preinit_authority(preinit, target)
+            require(type(preinit) is dict and set(preinit) == {'database', 'source', 'application_image'}
+                    and preinit['source'] == source and preinit['application_image'] == app_image,
+                    'External operator pre-init provenance differs')
+            database = qualify_external_preinit_authority(preinit['database'], target)
             require(not os.path.lexists(receipt), 'External pre-init authority already exists')
         else:
             require(preinit is None, 'Post-init must reuse committed pre-init authority')
             saved = _unique_json(source_file(receipt, private=True))
-            require(type(saved) is dict and set(saved) == {'database', 'provider'},
-                    'Unqualified committed pre-init authority')
+            require(type(saved) is dict and set(saved) == {'database', 'provider', 'host'}
+                    and saved['host'] == prepared, 'Unqualified committed pre-init authority')
             database = qualify_external_preinit_authority(saved['database'], target)
         # The operator input is app-owned 0600; root observes the same bytes
         # without exposing the URI to argv/stdout. DBA CA is independent.
@@ -481,7 +502,8 @@ def bind_external_deployment_authority(
         require(_storage_input_identity(storage_url) == database['identities'][2],
                 'Provider storage identity differs from pre-init database authority')
         approved_ca = source_file(cfg / 'trust/postgres-ca.pem')
-        require(len(approved_ca) <= 16384, 'External PostgreSQL CA exceeds authority reader bound')
+        require(len(approved_ca) <= 16384 and hashlib.sha256(approved_ca).hexdigest() == prepared['ca_sha256'],
+                'External PostgreSQL CA differs from prepared authority')
         proof = inspect_external_provider_binding(
             target=target, source=source, provider_image=provider_image,
             provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
@@ -493,7 +515,7 @@ def bind_external_deployment_authority(
         ) == proof, 'Provider changed while observing status')
         if phase == 'pre-init':
             record_external_provider_binding(proof, phase='pre-init')
-            write(receipt, json.dumps({'database': database, 'provider': proof}, sort_keys=True) + '\n')
+            write(receipt, json.dumps({'database': database, 'provider': proof, 'host': prepared}, sort_keys=True) + '\n')
             return
         require(saved['provider'] == proof, 'Provider changed after pre-init database admission')
         require(cluster is not None, 'Missing post-init provider identity')
@@ -501,7 +523,7 @@ def bind_external_deployment_authority(
         # Root-owned read-only directory is the existing authority_files
         # delivery pattern. Only public identity evidence enters this mount.
         authority = {'schema': EXTERNAL_AUTHORITY_SCHEMA, **database,
-                     'openbao_cluster_id': cluster, 'provider_binding': proof}
+                     'openbao_cluster_id': cluster, 'provider_binding': proof, 'application_image': app_image}
         directory(delivery, mode=0o755)
         write(delivery / 'postgresql.json', json.dumps(authority, sort_keys=True) + '\n', mode=0o444)
         print('EXTERNAL_POSTGRES_AUTHORITY=PASS; configuration and identity only')
@@ -772,7 +794,8 @@ def prepare(args: argparse.Namespace) -> None:
         storage_materials = storage_recovery_custody(Path(args.custody_dir), Path(args.checkpoint), application)
     else:
         application = app_config(args.hostname, args.admin_email)
-        runtime, redis = (secrets.token_hex(32) for _ in range(2))
+        runtime = '' if external else secrets.token_hex(32)
+        redis = secrets.token_hex(32)
     if external_materials is not None:
         require(all(unquote(urlsplit(external_materials[0][name]).password or '') != redis
                     for name in EXTERNAL_DB_FILES), 'PostgreSQL and Redis credentials must be independent')
@@ -900,6 +923,13 @@ def prepare(args: argparse.Namespace) -> None:
         'APP_BUILD_SHA': args.source, 'APP_BUILD_DATE': created}))
     # No activation, no active release receipt. The canonical preflight will
     # independently check the generated paths and Compose model.
+    if external_materials is not None:
+        write(state / 'deploy-state/external-postgres-host-prepared.json', json.dumps({
+            'target': args.target, 'source': args.source, 'application_image': args.image,
+            'application_uid': app_owner[0], 'provider_image': args.provider_image,
+            'provider_user': f'{bao_owner[0]}:{bao_owner[1]}',
+            'ca_sha256': hashlib.sha256(external_materials[1]).hexdigest(),
+        }, sort_keys=True) + '\n')
     write(state / 'deploy-state/host-prepared', f'{args.target} {args.source} {args.image}\n')
     if recovering:
         write(state / 'deploy-state/host-recovery-intent', recovery_hash + '\n')

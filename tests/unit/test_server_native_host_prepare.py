@@ -178,7 +178,8 @@ def test_external_preinit_authority_exact_nonsecret_contract(scenario):
         assert 'synthetic-secret' not in str(exc.value)
 
 
-@pytest.mark.parametrize('scenario', ['success', 'provider-drift', 'storage-drift', 'already-delivered'])
+@pytest.mark.parametrize('scenario', ['success', 'provider-drift', 'storage-drift', 'already-delivered',
+                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift'])
 def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, scenario):
     import json
     from unittest.mock import Mock
@@ -188,6 +189,16 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     state.mkdir()
     (cfg / 'trust').mkdir()
     (cfg / 'trust/postgres-ca.pem').write_bytes(b'approved-ca')
+    import hashlib
+    app_image = 'registry.invalid/kaori@sha256:' + 'a' * 64
+    prepared = {'target': _TARGET, 'source': 'd' * 40, 'application_image': app_image,
+                'application_uid': 1000, 'provider_image': _PROVIDER_IMAGE, 'provider_user': '100:100',
+                'ca_sha256': hashlib.sha256(b'approved-ca').hexdigest()}
+    (state / 'external-postgres-host-prepared.json').write_text(json.dumps(prepared))
+    (state / 'host-prepared').write_text(f'{_TARGET} {prepared["source"]} {app_image}\n')
+    (state / 'candidate-release.env').write_text(f'KAORI_IMAGE={app_image}\nAPP_BUILD_SHA={prepared["source"]}\n')
+    monkeypatch.setattr(prepare, 'run', lambda *args: prepared['source'])
+    preinit = {'database': _preinit_fixture(), 'source': prepared['source'], 'application_image': app_image}
     (cfg / 'external-postgres-storage.input').write_text(_STORAGE_URL + '\n')
     monkeypatch.setattr(prepare, '_external_authority_state', lambda target: (cfg, state))
     from types import SimpleNamespace
@@ -215,11 +226,23 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     monkeypatch.setattr(prepare, 'directory', lambda path, mode=0o700: path.mkdir(mode=mode))
     kwargs = dict(target=_TARGET, source='d' * 40, provider_image=_PROVIDER_IMAGE,
                   provider_user='100:100', application_uid=1000)
-    prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=_preinit_fixture())
+    if scenario == 'operator-image-drift':
+        preinit['application_image'] = 'registry.invalid/other@sha256:' + 'a' * 64
+    if scenario == 'prepared-uid-drift':
+        kwargs['application_uid'] = 1001
+    if scenario == 'prepared-ca-drift':
+        (cfg / 'trust/postgres-ca.pem').write_bytes(b'other-ca')
+    if scenario in ('operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift'):
+        with pytest.raises(RuntimeError):
+            prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=preinit)
+        assert not (state / 'external-postgres-preinit.json').exists()
+        binding.assert_not_called()
+        return
+    prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=preinit)
     delivery = cfg / 'external-postgres-authority/postgresql.json'
     assert not delivery.exists()
     with pytest.raises(RuntimeError):
-        prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=_preinit_fixture())
+        prepare.bind_external_deployment_authority(**kwargs, phase='pre-init', preinit=preinit)
     if scenario == 'provider-drift':
         witness.return_value = {**proof, 'container_id': 'a' * 64}
     elif scenario == 'storage-drift':
@@ -233,6 +256,7 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     actual = json.loads(delivery.read_text())
     assert actual['schema'] == prepare.EXTERNAL_AUTHORITY_SCHEMA and actual['openbao_cluster_id'] == cluster
     assert actual['provider_binding'] == proof and actual['identities'] == _preinit_fixture()['identities']
+    assert actual['application_image'] == app_image
     assert 'synthetic-storage' not in delivery.read_text()
     assert delivery.stat().st_mode & 0o777 == 0o444
     if scenario == 'already-delivered':
