@@ -1172,8 +1172,8 @@ classification, not evidence that these variables have been removed.
 | `REPORT_S3_FORCE_PATH_STYLE` | Storage UI / committed generation | Same |
 | `REPORT_S3_ACCESS_KEY_ID`, `REPORT_S3_SECRET_ACCESS_KEY` | Independent encrypted generation | Adopt or explicitly enter both keys; never display them |
 | `REPORT_S3_CREDENTIAL_SOURCE`, `REPORT_S3_DATABASE_REVISION`, `REPORT_S3_CA_BUNDLE`, `REPORT_OPENBAO_*` | Committed authority and protected bootstrap/recovery custody | Retire legacy selectors only after admitted recovery; do not discard bootstrap material |
-| `REPORT_SCHEDULE_TIMEZONE` | Persisted schedule timezone; domain default policy | Individual schedules already store timezone; default migration remains open |
-| `REPORT_PDF_CLASSIFICATION` | Reports publication policy | Policy persistence and consumer migration remain open |
+| `REPORT_SCHEDULE_TIMEZONE` | Persisted schedule timezone; domain default policy | Retired from normal ENV; built-in default until saved |
+| `REPORT_PDF_CLASSIFICATION` | Reports publication policy | Retired from normal ENV; built-in default until saved |
 | `REPORT_RETENTION_DAYS` | Data Lifecycle generated-report hot retention | Persisted policy takes precedence; legacy fallback retirement pending |
 | `REPORT_ARCHIVE_RETENTION_DAYS` | Data Lifecycle generated-report archive retention | Persisted policy takes precedence; legacy fallback retirement pending |
 | `REPORT_ORPHAN_DETECTION_ENABLED` | Governed lifecycle/integrity policy | Audit actual consumers before moving or retiring |
@@ -1202,6 +1202,8 @@ local ENV or claim ENV-independent operation.
 
 Reports Storage uses a distinct evidence posture per workspace: active storage registry/readiness, worker verification and current completed integrity scan, or effective lifecycle policy. The Overview groups candidate configuration, incidents, retained reference coverage, target, access and ownership in one divided panel. Committed Report presentation resolves exact custodied S3 metadata or the qualified Local root against the active receipt digest; fenced authority exposes no target details and never falls back to legacy. Legacy deployment and credential source remain explicitly labelled until adoption is admitted. Candidate active revision follows the selected runtime authority. These presentation changes neither activate storage nor retire ENV values.
 
+
+For the fresh-install contract (#5822), Report Domain Defaults use built-in `Asia/Jakarta` and `Internal` values until explicitly saved; both former ENV inputs are retired. PDF, XLSX, CSV and scheduling share the existing policy reader. Earlier adoption notes below describe the superseded ENV-backed path.
 
 Report domain defaults now have a dedicated singleton persisted policy
 (`report_domain_policy`). The authorized Reports Storage operator saves the

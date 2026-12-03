@@ -728,19 +728,6 @@ class Config:
         'GENERATED_REPORT_RETENTION_SCHEDULE_MINUTE', 0, 0, 59
     )
 
-    REPORT_SCHEDULE_TIMEZONE = _env_str(
-        'REPORT_SCHEDULE_TIMEZONE',
-        'Asia/Jakarta',
-    )
-
-    REPORT_PDF_CLASSIFICATION = (
-        _env_str(
-            'REPORT_PDF_CLASSIFICATION',
-            'Internal',
-        ).strip()
-        or 'Internal'
-    )
-
     # Reports storage supports local filesystem and S3-compatible backends (AWS S3/MinIO).
     REPORT_STORAGE_BACKEND = _normalize_storage_backend(
         _env_str(

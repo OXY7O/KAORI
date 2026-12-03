@@ -1,4 +1,4 @@
-"""Explicit report-domain adoption; committed defaults never consult legacy ENV."""
+"""Report domain defaults are code-owned until an authorized policy is saved."""
 
 from __future__ import annotations
 
@@ -29,9 +29,9 @@ def get_report_domain_policy() -> ReportPolicyView:
             'schedule_timezone': row.schedule_timezone, 'pdf_classification': row.pdf_classification,
         }
     return {
-        'source': 'legacy', 'revision': 0,
-        'schedule_timezone': str(current_app.config.get('REPORT_SCHEDULE_TIMEZONE') or 'Asia/Jakarta'),
-        'pdf_classification': str(current_app.config.get('REPORT_PDF_CLASSIFICATION') or 'Internal'),
+        'source': 'default', 'revision': 0,
+        'schedule_timezone': 'Asia/Jakarta',
+        'pdf_classification': 'Internal',
     }
 
 

@@ -1,4 +1,4 @@
-"""Report defaults adoption, exact revision, and no committed ENV fallback."""
+"""Built-in Report defaults, exact committed revision, and no ENV authority."""
 
 import pytest
 from flask import Flask
@@ -25,20 +25,23 @@ def policy_app():
         ReportDomainPolicy.__table__.drop(db.engine)
 
 
-def test_explicit_adoption_and_env_independence(policy_app):
+def test_default_and_committed_policy_ignore_environment(policy_app, monkeypatch):
+    monkeypatch.setenv('REPORT_SCHEDULE_TIMEZONE', 'UTC')
+    monkeypatch.setenv('REPORT_PDF_CLASSIFICATION', 'Changed')
+    policy_app.config.update(REPORT_SCHEDULE_TIMEZONE='UTC', REPORT_PDF_CLASSIFICATION='Changed')
     assert get_report_domain_policy() == {
-        'source': 'legacy', 'revision': 0, 'schedule_timezone': 'Asia/Jakarta',
+        'source': 'default', 'revision': 0, 'schedule_timezone': 'Asia/Jakarta',
         'pdf_classification': 'Internal',
     }
     row = stage_report_domain_policy(
-        expected_revision=0, schedule_timezone='Asia/Jakarta', pdf_classification='Internal',
+        expected_revision=0, schedule_timezone='Europe/London', pdf_classification='Restricted',
     )
     assert row.revision == 1
     db.session.commit()
     db.session.remove()
     policy_app.config.update(REPORT_SCHEDULE_TIMEZONE='UTC', REPORT_PDF_CLASSIFICATION='Changed')
-    assert get_default_timezone() == 'Asia/Jakarta'
-    assert get_report_domain_policy()['pdf_classification'] == 'Internal'
+    assert get_default_timezone() == 'Europe/London'
+    assert get_report_domain_policy()['pdf_classification'] == 'Restricted'
     assert get_report_domain_policy()['source'] == 'committed'
 
 
@@ -58,7 +61,7 @@ def test_invalid_policy_does_not_persist(policy_app, timezone, classification):
     assert get_report_domain_policy()['revision'] == 0
 
 
-def test_rollback_keeps_legacy_values(policy_app):
+def test_rollback_keeps_builtin_defaults(policy_app):
     stage_report_domain_policy(expected_revision=0, schedule_timezone='UTC', pdf_classification='Restricted')
     db.session.rollback()
-    assert get_report_domain_policy()['source'] == 'legacy'
+    assert get_report_domain_policy()['source'] == 'default'
