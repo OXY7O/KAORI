@@ -123,16 +123,13 @@ def app_config(hostname: str, admin_email: str) -> str:
     replacements = {
         'KAORI_PUBLIC_BASE_URL': f'https://{hostname}',
         'TRUSTED_HOSTS': f'{hostname},localhost',
-        'REPORT_STORAGE_BACKEND': 'local',
-        'REPORT_S3_BUCKET': '',
         'ADMIN_EMAIL': admin_email,
     }
     source = (ROOT / 'deploy/env/app.env.example').read_text()
     for key, value in replacements.items():
         source, count = re.subn(rf'^{key}=.*$', lambda _: f'{key}={value}', source, flags=re.M)
         require(count == 1, 'Existing app template changed; review before preparation')
-    # Pin Archive independently instead of relying on legacy Report fallback.
-    source += '\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
+    # Fresh Report and Archive configuration is owned by persisted UI defaults.
     return source
 
 

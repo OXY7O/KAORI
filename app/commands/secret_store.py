@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 
 import click
@@ -13,7 +12,6 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
     REGISTRATION_JWT_MOUNT,
     _registered,
     apply_bootstrap,
-    enroll_runtime_readers,
     enroll_native_registration_proxy,
     retire_initial_root,
     rotate_registration,
@@ -107,15 +105,14 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
         raise click.ClickException('Native Proxy requires explicit fresh installer authority.')
     if enroll_native_proxy and native_proxy:
         raise click.ClickException('Enrollment and registration must be separate phases.')
-    if installer_stdin and not apply_changes:
-        raise click.ClickException('Installer authority requires explicit apply.')
+    if installer_stdin and not (native_proxy or enroll_native_proxy):
+        raise click.ClickException('Fresh installer requires native Proxy; custom JWT is retired.')
     if plan == apply_changes:
         raise click.ClickException('Only --plan or explicit --apply is permitted; select one.')
     if apply_changes:
         _internal_endpoint()
         if not internal_provider_enabled() or not cluster_id:
             raise click.ClickException('Apply requires a qualified internal target and independently observed cluster UUID.')
-        readers = None
         if installer_stdin:
             stream = click.get_text_stream('stdin')
             if stream.isatty() or (
@@ -126,16 +123,8 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
             token = stream.readline(4098).removesuffix('\n')
             if not 1 <= len(token) <= 4096 or not all(33 <= ord(c) <= 126 for c in token):
                 raise click.ClickException('Installer authority transport invalid.')
-            manifest = stream.read(65_537)
-            if manifest:
-                try:
-                    if len(manifest) > 65_536:
-                        raise ValueError()
-                    readers = json.loads(manifest)
-                    if not isinstance(readers, list) or not readers:
-                        raise ValueError()
-                except (ValueError, TypeError):
-                    raise click.ClickException('Installer reader enrollment manifest invalid.') from None
+            if stream.read(1):
+                raise click.ClickException('Unexpected installer authority payload.')
         else:
             if os.getenv('APP_ENV') == 'production':
                 target = os.environ['KAORI_SERVER_NATIVE_TARGET']
@@ -145,21 +134,11 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
             token = click.prompt('Transient native bootstrap root token', hide_input=True)
         try:
             if enroll_native_proxy:
-                if readers is not None:
-                    raise ValueError('Optional reader enrollment is not permitted in native Proxy enrollment.')
                 enroll_native_registration_proxy(cluster_id, token)
                 click.echo('NATIVE_REGISTRATION_CERT_ENROLLMENT=PASS; root retained for governed registration.')
                 return
             if installer_stdin:
-                if native_proxy:
-                    if readers is not None:
-                        raise ValueError('Custom JWT reader enrollment is not permitted in the native Proxy path.')
-                    identity, created = apply_bootstrap(cluster_id, token, native_proxy=True)
-                else:
-                    identity, created = apply_bootstrap(cluster_id, token, native_workload=True)
-                if readers is not None:
-                    enrolled = enroll_runtime_readers(cluster_id, token, readers)
-                    click.echo(f'OPTIONAL_READER_ENROLLMENT={enrolled}; delivery and functional admission remain separate.')
+                identity, created = apply_bootstrap(cluster_id, token, native_proxy=True)
                 retire_initial_root(cluster_id, token)
             else:
                 identity, created = apply_bootstrap(cluster_id, token)
@@ -169,10 +148,8 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
             del token
         click.echo(f'Internal bootstrap: PASS; canonical integration ID {identity}; created resources={created}.')
         if installer_stdin:
-            if native_proxy:
-                click.echo('REGISTRATION_AUTH_METHOD=native_proxy; ROOT_TOKEN_RETIREMENT=PASS')
-            else:
-                click.echo('REGISTRATION_NATIVE_WORKLOAD=PASS; ROOT_TOKEN_RETIREMENT=PASS')
+            click.echo('REGISTRATION_AUTH_METHOD=native_proxy')
+            click.echo('ROOT_TOKEN_RETIREMENT=PASS')
             click.echo('Optional consumer readiness remains separate.')
         else:
             click.echo('Recovery custody, root retirement, credential rotation and consumer readiness remain separate.')

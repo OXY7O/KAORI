@@ -563,14 +563,8 @@ def main() -> None:
             _require(len(sys.argv) == (8 if server else 7))
             compare_proxy(sys.argv[2], sys.argv[3:], server=server)
             return
-        if len(sys.argv) in (3, 4) and sys.argv[-1] == '--installer-stdin':
-            _require(not sys.stdin.isatty())
-            server = sys.argv[1] == '--server-provision'
-            _require(len(sys.argv) == (4 if server else 3))
-            root = sys.stdin.readline(4098).removesuffix('\n')
-            _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
-            provision(sys.argv[2] if server else sys.argv[1], root, server=server, native_workload=True)
-            return
+        if sys.argv[-1] == '--installer-stdin':
+            raise ValueError('Fresh custom JWT checkpoint enrollment is retired.')
         if len(sys.argv) >= 2 and sys.argv[1] in ('--compare', '--server-compare'):
             server = sys.argv[1] == '--server-compare'
             _require(len(sys.argv) == (8 if server else 7))
