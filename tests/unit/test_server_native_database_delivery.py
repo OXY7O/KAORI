@@ -117,7 +117,7 @@ def _mock_external_sessions(monkeypatch):
     connections = []
     for user, database, extra in (
         ('app_login', 'appdb', []),
-        ('ddl_login', 'appdb', [(False,)]),
+        ('ddl_login', 'appdb', [(True,), (False,)]),
         ('bao_login', 'baodb', _STORAGE_ROWS),
     ):
         conn = MagicMock()
@@ -268,3 +268,48 @@ def test_external_preflight_rejects_missing_cluster_observation_privilege(monkey
         boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     assert 'sensitive database diagnostic' not in str(exc.value)
     assert connect.call_count == 1
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'other-db', 'other-host', 'runtime-login', 'shared-password', 'wrong-ca'])
+def test_external_migration_profile_keeps_independent_target_and_role(scenario):
+    from app.security.runtime_connection_material import external_database_identity, external_database_payload
+
+    runtime, migration, _ = _external_inputs()
+    expected_runtime = external_database_identity(external_connection(runtime))
+    expected_migrator = external_database_identity(external_connection(migration))
+    payload = external_database_payload(runtime, expected_system_id=_SYSTEM_ID)
+    if scenario == 'other-db':
+        migration = migration.replace('/appdb?', '/otherdb?')
+    elif scenario == 'other-host':
+        migration = migration.replace('db.example.invalid', 'other.example.invalid')
+    elif scenario == 'runtime-login':
+        migration = migration.replace('ddl_login:', 'app_login:')
+    elif scenario == 'shared-password':
+        migration = migration.replace('migrate-test', 'runtime-test')
+    elif scenario == 'wrong-ca':
+        migration = migration.replace('db-ca.pem', 'other-ca.pem')
+    if scenario == 'valid':
+        result = boundary.external_migration_profile(
+            payload, migration, expected_system_id=_SYSTEM_ID,
+            expected_runtime_identity=expected_runtime, expected_migrator_identity=expected_migrator,
+        )
+        assert result['user'] == 'ddl_login'
+        return
+    with pytest.raises(RuntimeError, match='migration authority is unqualified'):
+        boundary.external_migration_profile(
+            payload, migration, expected_system_id=_SYSTEM_ID,
+            expected_runtime_identity=expected_runtime, expected_migrator_identity=expected_migrator,
+        )
+
+
+def test_external_preflight_denies_migrator_object_ownership_drift(monkeypatch):
+    connect, connections = _mock_external_sessions(monkeypatch)
+    cursor = connections[1].cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [
+        ('ddl_login', 'ddl_login', 'appdb', True, False),
+        (False,), (True,), (False,), (True, True, False, True), (True,), (_SYSTEM_ID,), (False,),
+    ]
+    with pytest.raises(RuntimeError, match='migration object ownership'):
+        boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
+    assert connect.call_count == 2
+    connections[1].commit.assert_not_called()

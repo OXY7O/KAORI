@@ -96,6 +96,18 @@ migrator and storage inputs through their own custody paths before normal
 runtime consumers may accept external material. Existing bundled envelope
 and normal startup behavior are unchanged.
 
+## Migration authority source checkpoint
+
+The external preflight now binds the independent migration DSN to the same
+admitted application database, exact independently declared migrator identity
+and distinct runtime login/password. A read-only migrator session also checks
+public relation/function ownership and denies effective application CREATE/
+TEMPORARY privileges. The existing runtime schema checks (exact Alembic heads,
+immutable evidence ACLs/triggers, durability and first active administrator)
+are extracted as a shared callable without changing the bundled admission
+path. External migration execution, role grants, startup integration and
+post-migration dispatch remain pending; no DDL is enabled by this checkpoint.
+
 ## Migration execution policy
 
 **Mode A — controlled migrator:** a separate, protected migration process

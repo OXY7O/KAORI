@@ -208,6 +208,11 @@ def runtime_guard(cursor) -> None:
         """,
     ):
         fail('Runtime retains database CREATE or TEMPORARY privilege')
+    runtime_schema_guard(cursor)
+
+
+def runtime_schema_guard(cursor) -> None:
+    """Shared release schema, immutable evidence and first-admin admission."""
     for table in (
         'alembic_version',
         'audit_events',
@@ -895,6 +900,51 @@ def external_cluster_guard(cursor, expected_system_id: str) -> None:
         fail('External PostgreSQL cluster identity differs from independent DBA authority')
 
 
+def external_migration_profile(
+    runtime_payload: object, migration_url: str, *, expected_system_id: str,
+    expected_runtime_identity: tuple[str, int, str, str, str],
+    expected_migrator_identity: tuple[str, int, str, str, str],
+) -> dict[str, str]:
+    """Bind independent migrator credentials to the already admitted runtime profile."""
+    from app.security.runtime_connection_material import (
+        external_database_identity, parse_external_database_url, qualify_external_database_payload,
+    )
+
+    raw = qualify_external_database_payload(
+        runtime_payload, expected_system_id=expected_system_id, expected_identity=expected_runtime_identity,
+    )
+    runtime = parse_external_database_url(raw, runtime=True)
+    migrator = external_connection(migration_url)
+    if (
+        external_database_identity(migrator) != expected_migrator_identity
+        or expected_runtime_identity[:3] != expected_migrator_identity[:3]
+        or migrator['user'] == runtime['user'] or migrator['password'] == runtime['password']
+    ):
+        fail('External PostgreSQL migration authority is unqualified')
+    return migrator
+
+
+def external_migration_objects_guard(cursor, runtime_user: str) -> None:
+    """Read-only DDL ownership and effective runtime privilege check for External."""
+    cursor.execute(
+        """
+        SELECT NOT EXISTS (
+          SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
+            AND relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+            AND pg_get_userbyid(relowner) <> current_user
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+            AND pg_get_userbyid(proowner) <> current_user
+        ) AND NOT has_schema_privilege(%s, 'public', 'CREATE')
+          AND NOT has_database_privilege(%s, current_database(), 'CREATE')
+          AND NOT has_database_privilege(%s, current_database(), 'TEMPORARY')
+        """,
+        (runtime_user, runtime_user, runtime_user),
+    )
+    if cursor.fetchone() != (True,):
+        fail('External PostgreSQL migration object ownership or runtime DDL privileges are unqualified')
+
+
 def external_fresh_preflight(
     runtime_url: str, migration_url: str, storage_url: str, *, expected_system_id: str,
 ) -> dict[str, str]:
@@ -920,6 +970,7 @@ def external_fresh_preflight(
                     external_role_guard(cursor, connection, other, migrator=label == 'migrator')
                     external_cluster_guard(cursor, expected_system_id)
                     if label == 'migrator':
+                        external_migration_objects_guard(cursor, runtime['user'])
                         if scalar(cursor, """
                             SELECT EXISTS (SELECT 1 FROM pg_namespace
                               WHERE nspname NOT IN ('public', 'information_schema') AND left(nspname, 3) <> 'pg_')
@@ -940,6 +991,11 @@ def external_fresh_preflight(
     payload = external_database_payload(runtime_url, expected_system_id=expected_system_id)
     qualify_external_database_payload(
         payload, expected_system_id=expected_system_id, expected_identity=external_database_identity(runtime),
+    )
+    external_migration_profile(
+        payload, migration_url, expected_system_id=expected_system_id,
+        expected_runtime_identity=external_database_identity(runtime),
+        expected_migrator_identity=external_database_identity(migrator),
     )
     return payload
 
