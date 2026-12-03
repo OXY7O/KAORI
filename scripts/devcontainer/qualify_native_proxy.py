@@ -167,12 +167,21 @@ def retired_credential_denied(returncode: int, stderr: bytes, *, kind: str) -> b
         return False
     statuses = set(re.findall(rb'Code:\s*([45][0-9][0-9])\b', stderr))
     if kind == 'certificate':
-        return len(statuses) == 1 and statuses <= {b'400', b'403'}
+        # Exact OpenBao 2.7.3 certificate-auth rejection classes.
+        return statuses == {b'400'} and any(message in stderr.lower() for message in (
+            b'invalid certificate or no client certificate supplied',
+            b'no chain matching all constraints could be found for this login certificate',
+        ))
     if kind == 'token':
         return statuses == {b'403'}
     if kind == 'accessor':
         return statuses == {b'400'} and b'invalid accessor' in stderr.lower()
     return False
+
+
+def within_previous_token_lifetime(ttl: object, elapsed: float) -> bool:
+    """Leave a conservative five-second margin before natural expiry."""
+    return type(ttl) is int and 15 < ttl <= 300 and 0 <= elapsed < ttl - 5
 
 
 def diagnostic_codes(raw: bytes) -> tuple[str, ...]:
@@ -472,24 +481,34 @@ def main() -> int:
             previous_token, previous_accessor = old[index]
             # Establish positive control immediately before mutation; a
             # previously expired token cannot count as a revocation proof.
-            command(['read', '-format=json', 'auth/token/lookup-self'], previous_token, expect_json=True)
+            observed_at = time.monotonic()
+            previous = command(['read', '-format=json', 'auth/token/lookup-self'], previous_token,
+                               expect_json=True)['data']
+            require(previous.get('accessor') == previous_accessor and
+                    previous.get('path') == f'auth/{mount}/login' and
+                    within_previous_token_lifetime(previous.get('ttl'), 0), stage)
+            previous_ttl = previous['ttl']
+            del previous
             proof_enroll(mount, role, replacement)
             proof_denied(bao(['write', '-format=json', f'auth/{mount}/login', '-'],
                              payload=json.dumps({'name': role}).encode('ascii'), certificate=original),
                          kind='certificate')
             write(f'sys/leases/revoke-prefix/auth/{mount}/', {'sync': True}, root)
             proof_denied(bao(['read', '-format=json', 'auth/token/lookup-self'], previous_token), kind='token')
+            require(within_previous_token_lifetime(previous_ttl, time.monotonic() - observed_at), stage)
             proof_denied(bao(['write', '-format=json', 'auth/token/lookup-accessor', '-'], root,
                              json.dumps({'accessor': previous_accessor}).encode('ascii')), kind='accessor')
             require(previous_accessor not in operator_accessors(), stage)
             # A token from the other exact mount must survive this scoped
             # operation (old registration on the first pass; new checkpoint on the second).
             other_token, other_accessor = old[1] if index == 0 else fresh[0]
+            other_mount = roles[1 - index][0]
             control = command(['read', '-format=json', 'auth/token/lookup-self'], other_token,
                               expect_json=True)['data']
-            require(control.get('accessor') == other_accessor, stage)
+            require(control.get('accessor') == other_accessor and
+                    control.get('path') == f'auth/{other_mount}/login', stage)
             fresh.append(proof_login(mount, role, replacement))
-            require(fresh[-1][1] not in {accessor for _, accessor in old}, stage)
+            require(len({accessor for _, accessor in old + fresh}) == len(old + fresh), stage)
             proof_denied(bao(['write', '-format=json', f'auth/{mount}/login', '-'],
                              payload=json.dumps({'name': role}).encode('ascii'), certificate=original),
                          kind='certificate')
@@ -503,10 +522,10 @@ def main() -> int:
             write(f'sys/leases/revoke-prefix/auth/{mount}/', {'sync': True}, root)
             proof_denied(bao(['read', '-format=json', 'auth/token/lookup-self'], fresh[index][0]), kind='token')
         del old, fresh, previous_token, previous_accessor, other_token, other_accessor
-        print('DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2', flush=True)
         stage = 'CLEANUP'
         checked(['docker', 'rm', '-f', cid], stage)
         cid = None
+        print('DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2', flush=True)
         print('DISPOSABLE_PROXY_QUALIFICATION=PASS', flush=True)
         return 0
     except Exception as exc:

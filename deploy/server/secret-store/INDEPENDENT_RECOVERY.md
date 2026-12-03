@@ -237,8 +237,9 @@ quorum proof after exact checkpoint comparison and before registration
 can retire the initial root; it repeats independent recovery proof after
 root retirement and registration read-back, before bootstrap qualification.
 The External dispatch fence remains in place. The helpers require the
-combined #5971 source. Bundled installation call sites remain unchanged
-until integrated qualification, and no official admission is authorized.
+combined #5971 source. #5970 also contains fenced Bundled installation
+call sites using the common pre/post-retirement gates. No official
+admission is authorized.
 
 
 ## Initial root retirement receipts
@@ -324,11 +325,15 @@ tokens. No token/accessor is emitted in evidence.
 
 The fixture stays network-none, with no bind mounts or published ports;
 all synthetic private keys are delivered only to its disposable tmpfs
-and removed with the fixture. A certificate or token denial must be
-a specific provider response, not a TLS failure, outage or generic
-command failure. The final marker is
-`DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2`, after both cases; the
-existing overall fixture marker additionally requires cleanup. This
+and removed with the fixture. A certificate denial must be HTTP 400 with an exact known OpenBao
+2.7.3 certificate-auth rejection class, not an arbitrary 400/403.
+Bearer denial must be HTTP 403 inside the measured previous-token
+lifetime, with a five-second expiry margin; the other mount's valid
+token is a positive control. Accessor denial must be HTTP 400 with
+`invalid accessor`, as defined by the pinned token store. TLS failure,
+outage and generic command failure do not count. The final marker
+`DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2` and existing overall
+fixture marker are emitted only after both cases and successful cleanup. This
 is a test of the pinned provider primitives and scoped prefix behavior,
 not direct proof against a restored production identity or a runtime
 admission receipt. Actual old-leaf denial on a restored target needs

@@ -175,8 +175,10 @@ def test_interrupted_replacement_requires_http_failure(returncode, stderr, expec
 
 
 @pytest.mark.parametrize(('kind', 'code', 'stderr', 'expected'), [
-    ('certificate', 2, b'Code: 400. Errors:', True),
-    ('certificate', 2, b'Code: 403. Errors:', True),
+    ('certificate', 2, b'Code: 400. invalid certificate or no client certificate supplied', True),
+    ('certificate', 2, b'Code: 400. no chain matching all constraints could be found for this login certificate', True),
+    ('certificate', 2, b'Code: 400. Errors:', False),
+    ('certificate', 2, b'Code: 403. Errors:', False),
     ('certificate', 2, b'Code: 503. Errors:', False),
     ('certificate', 2, b'x509: unknown issuer', False),
     ('certificate', 0, b'Code: 400. Errors:', False),
@@ -208,3 +210,25 @@ def test_disposable_negative_proof_uses_two_native_prefixes_and_positive_control
     assert "kind='accessor'" in proof
     assert 'other_token, other_accessor = old[1] if index == 0 else fresh[0]' in proof
     assert proof.index("proof_login(mount, role, replacement)") < proof.index("DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2")
+
+
+@pytest.mark.parametrize(('ttl', 'elapsed', 'accepted'), [
+    (300, 1, True), (16, 10, True), (16, 11, False), (15, 0, False),
+    (0, 0, False), (301, 0, False), (True, 0, False), ('300', 0, False),
+    (300, -1, False), (300, float('nan'), False),
+])
+def test_previous_token_denial_must_precede_natural_expiry(ttl, elapsed, accepted):
+    assert fixture.within_previous_token_lifetime(ttl, elapsed) is accepted
+
+
+def test_negative_proof_marker_requires_disposable_cleanup():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'scripts/devcontainer/qualify_native_proxy.py').read_text()
+    proof = source.split("stage = 'RECOVERY_NEGATIVE_CREDENTIAL_PROOF'", 1)[1]
+    assert proof.index("within_previous_token_lifetime(previous_ttl") < proof.index(
+        "kind='accessor'"
+    )
+    assert proof.index("checked(['docker', 'rm', '-f', cid], stage)") < proof.index(
+        "DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2"
+    )
