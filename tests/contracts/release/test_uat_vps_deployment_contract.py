@@ -159,7 +159,7 @@ def test_server_provider_ca_trust_is_scoped_read_only_and_host_managed() -> None
     assert 'install -d -m 0755 /etc/kaori/trust' in bootstrap
     assert 'INTEGRATION_VAULT_ALLOWED_ORIGINS=' in app_env
     assert 'INTEGRATION_VAULT_CA_BUNDLE=' in app_env
-    assert 'KAORI_LDAP_CA_BUNDLE=' in app_env
+    assert 'KAORI_LDAP_CA_BUNDLE=' not in app_env
     assert 'KAORI_LDAP_BIND_PASSWORD=' not in app_env
     assert 'KAORI_LDAP_BIND_PASSWORD=' not in secrets_env
 
