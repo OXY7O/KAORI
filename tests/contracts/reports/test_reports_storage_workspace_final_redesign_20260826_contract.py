@@ -170,3 +170,25 @@ def test_storage_posture_follows_each_workspace_and_overview_has_one_shell() -> 
     assert 'rounded-lg border' not in ownership
     assert 'payload.configuration_authority' in ownership
     assert 'payload.s3.endpoint_url' not in ownership
+
+
+def test_unified_storage_overview_refines_sections_without_standalone_cards() -> None:
+    source = read('app/templates/reports/storage/index.html')
+    overview = source.split("{% if payload.workspace == 'overview' %}", 1)[1].split(
+        "{% elif payload.workspace == 'integrity' %}", 1
+    )[0]
+    ownership = read('app/templates/reports/storage/_configuration_ownership.html')
+
+    assert overview.count('data-storage-unified-panel="true"') == 1
+    assert overview.count('xl:divide-x xl:divide-outline-subtle') == 2
+    assert 'table_ui.block_classes()' not in overview
+    assert 'rounded-xl border' not in overview
+    assert 'rounded-lg border' not in ownership
+    assert 'data-storage-object-key-contract="readable"' in overview
+    assert 'data-report-domain-policy' in ownership
+    assert 'sm:grid-cols-[14rem_minmax(0,1fr)]' in ownership
+    assert 'sm:grid-cols-[minmax(0,1fr)_auto]' in ownership
+    assert "url_for('reports.save_report_domain_policy')" in ownership
+    assert 'name="revision" value="{{ report_domain_policy.revision }}"' in ownership
+    assert 'name="current_password" required' in ownership
+    assert "current_user.has_permission('reports.manage_schedules')" in ownership
