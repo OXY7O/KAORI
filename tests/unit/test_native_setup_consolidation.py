@@ -107,6 +107,30 @@ def test_fresh_native_checkpoint_does_not_fallback_to_legacy_authority():
     assert 'compare_startup_material' in (SERVER / 'native-recovery.sh').read_text()
 
 
+@pytest.mark.parametrize('method', ['', 'jwt', 'approle', 'native_proxy'])
+def test_checkpoint_rejects_legacy_before_reading_material(method):
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    helper = 'qualify_native_checkpoint_material() {' + source.split(
+        'qualify_native_checkpoint_material() {', 1,
+    )[1].split('\n}', 1)[0] + '\n}'
+    result = subprocess.run([
+        'bash', '-c', '''
+set -euo pipefail
+abort() { printf '%s\\n' "$*" >&2; exit 19; }
+root=/nonexistent-kaori-test-target
+registration_result="REGISTRATION_AUTH_METHOD=$1"
+''' + helper + '''
+qualify_native_checkpoint_material
+''', 'fixture', method,
+    ], capture_output=True, text=True, check=False)
+    assert result.returncode == 19
+    expected = (
+        'native application configuration unavailable' if method == 'native_proxy'
+        else 'native Proxy registration required for checkpoint qualification'
+    )
+    assert result.stderr.strip() == expected
+
+
 @pytest.mark.parametrize('path', ['scripts/devcontainer/lifecycle.sh', 'deploy/server/native-lifecycle.sh'])
 @pytest.mark.parametrize(('scenario', 'status', 'stop_count'), [
     ('success', 0, 1),
