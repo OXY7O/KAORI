@@ -105,6 +105,7 @@ def candidate_presentation() -> dict[str, object]:
         'revision': row.revision, 'status': status if approved else 'Independent target approval required',
         'target_approved': approved, 'endpoint_url': row.endpoint_url, 'bucket': row.bucket,
         'region': row.region, 'prefix': row.prefix, 'force_path_style': row.force_path_style,
+        'trust_mode': ('custom' if row.approved_ca_bundle is not None else 'system') if approved else '',
     }
 
 
