@@ -705,18 +705,22 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
 @limiter.limit('5 per minute', methods=['POST'])
 def save_report_domain_policy() -> ResponseReturnValue:
     """Save defaults independently of any storage backend transition."""
+    stage = 'authorization'
     try:
-        actor = _candidate_actor()
+        actor = _candidate_actor(allow_development_reauthentication=True)
         if not actor.has_permission('reports.manage_schedules'):
             raise ValueError('Schedule policy authorization is required.')
+        stage = 'input'
         expected = {'csrf_token', 'current_password', 'revision', 'schedule_timezone', 'pdf_classification'}
         if set(request.form) != expected or any(len(request.form.getlist(key)) != 1 for key in expected):
             raise ValueError('Invalid report policy input.')
+        stage = 'policy'
         policy = stage_report_domain_policy(
             expected_revision=int(request.form['revision']),
             schedule_timezone=request.form['schedule_timezone'],
             pdf_classification=request.form['pdf_classification'],
         )
+        stage = 'audit'
         feedback = stage_operational_activity(
             user_id=actor.id, event_type='report_domain_policy', status='success',
             title='Report Domain Policy Saved',
@@ -727,13 +731,25 @@ def save_report_domain_policy() -> ResponseReturnValue:
             },
         )
         db.session.commit()
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
+        logger.warning('REPORT_DOMAIN_POLICY_SAVE=FAIL stage=%s error=%s', stage, type(exc).__name__)
+        messages = {
+            'Your current password was not accepted.': 'Your current password was not accepted. Re-enter your KAORI password.',
+            'Unqualified actor': 'Sign in again with an authorized local account.',
+            'Schedule policy authorization is required.': 'Report schedule management permission is required.',
+            'Invalid report policy input.': 'Refresh the page and submit the report defaults again.',
+            'Invalid report domain policy.': 'Review the timezone and PDF classification values.',
+            'Use a valid IANA timezone.': 'Use a valid IANA timezone, such as Asia/Jakarta.',
+            'Report domain policy revision changed.': 'The policy changed. Refresh the page before saving again.',
+        }
+        message = messages.get(str(exc)) if isinstance(exc, ValueError) else None
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_domain_policy', status='error',
             title='Report Domain Policy Rejected',
-            message='Review authorization, current policy revision and submitted values. No policy change was saved.',
-            metadata={'outcome': 'save_rejected', 'feedback_delivery': 'toast'}, queue_feedback=True,
+            message=(message or 'Policy save failed. Review authorization or consult the server diagnostics.')
+                    + ' No policy change was saved.',
+            metadata={'outcome': 'save_rejected', 'stage': stage, 'feedback_delivery': 'toast'}, queue_feedback=True,
         )
     else:
         queue_operational_feedback(feedback)
