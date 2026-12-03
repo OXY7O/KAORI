@@ -141,7 +141,7 @@ would select the original fixed `kaori-dev` project/volume.
 
 On failure the target stays intact for diagnosis; no reset or auto-cleanup.
 Use the target-scoped wrapper for ps/logs/exec and named service restart.
-The CLI, lifecycle adapter and Compose wrapper share a read-only native target
+The CLI, lifecycle adapter, configuration inspector and Compose wrapper share a read-only native target
 identity guard: the target state directory must be operator-owned mode 0700;
 checkout, install-mode and web-port receipts must be regular, single-link,
 operator-owned mode 0600 files. The checkout must match exactly, the mode

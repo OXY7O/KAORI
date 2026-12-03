@@ -238,7 +238,9 @@ def config_profile(tmp_path, monkeypatch):
         'checkout': str(root), 'install-mode': 'native', 'installed-source': sha,
         'cluster-id': '00000000-0000-0000-0000-000000000001', 'web-port': '5500',
     }.items():
-        (state / name).write_text(value + '\n')
+        receipt = state / name
+        receipt.write_text(value + '\n')
+        receipt.chmod(0o600)
     env = root / '.env'
     env.write_text(
         'APP_ENV=development\nKAORI_DEV_RUNTIME_MODE=openbao\n'
@@ -287,6 +289,15 @@ def test_config_profile_refuses_unsupported_changes(config_profile, old, new):
     assert result.returncode != 0
     assert 'ABORT' in result.stderr
     assert 'private-test-value' not in result.stdout + result.stderr
+
+
+def test_config_profile_refuses_untrusted_target_receipt(config_profile):
+    _, _, state, validate = config_profile
+    (state / 'checkout').chmod(0o644)
+    result = validate()
+    assert result.returncode != 0
+    assert 'invalid native target receipt: checkout' in result.stderr
+    assert 'CONFIG_PROFILE_VALIDATION=PASS' not in result.stdout
 
 
 def test_config_profile_refuses_custom_override(config_profile):

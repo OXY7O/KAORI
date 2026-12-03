@@ -120,6 +120,8 @@ def test_fresh_compose_has_no_legacy_overlay_fallback() -> None:
     assert 'legacy ENV Compose target retired' in common
     assert wrapper.index('require_native_target') < wrapper.index('mkdir -p -m 0700')
     assert wrapper.index('require_native_target') < wrapper.index('docker_local compose')
+    configuration = (ROOT / 'scripts/devcontainer/configuration.sh').read_text(encoding='utf-8')
+    assert configuration.index('require_native_target') < configuration.index('flock -n 7')
     assert 'native_overlay=' not in wrapper
     assert '-f "$root/.devcontainer/compose.fresh-native.yml"' in wrapper
     assert 'init_options=' not in installer
