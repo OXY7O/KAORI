@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.artifact_storage.binding_migration import _registry_rows
 from app.artifact_storage.database_cutover import latest_candidate
 from app.artifact_storage.local_profile import (
-    _canonical_root, _roots_overlap, _verify_local, local_profile_digest, require_local_profile,
+    _canonical_root, _roots_overlap, _verify_local, local_profile_digest,
     validate_managed_local_directory,
 )
 from app.artifact_storage.runtime_lock import development_report_storage, storage_runtime_pair_lock
@@ -105,8 +105,8 @@ def stage_development_archive_local_path(value: str, *, actor_id: int) -> Storag
     _verify_local(root)
     row = db.session.get(StorageLocalProfile, 'archive', with_for_update=True, populate_existing=True)
     previous_revision = row.revision if row is not None else None
-    if row is not None:
-        require_local_profile('archive')
+    if row is not None and row.verified_digest != local_profile_digest('archive', row.revision, Path(row.root_dir)):
+        raise ValueError('Previous Local profile identity is unqualified.')
     revision = row.revision if row is not None and row.root_dir == str(root) else uuid4().hex
     digest = local_profile_digest('archive', revision, root)
     if row is None:
@@ -161,6 +161,8 @@ def apply_dev_cutover(job_id: int, task_id: str) -> dict[str, Any]:
                 candidate.verified_target_digest = digest
                 db.session.flush()
             else:
+                if not isinstance(local_path, str):
+                    raise ValueError('Local storage path is required.')
                 stage_development_archive_local_path(local_path, actor_id=actor.id)
                 db.session.flush()
             token, _ = stage_transition_intent(
