@@ -746,3 +746,19 @@ def test_external_instance_archive_digest_rejects_unsafe_payload(tmp_path, monke
     else:
         with pytest.raises(RuntimeError):
             prepare.external_instance_archive_digest(archive)
+
+
+def test_external_recovery_preparation_uses_existing_writer_without_public_dispatch():
+    source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
+    wrapper = source.split('def prepare_external_recovery_candidate(', 1)[1].split('def prepare(', 1)[0]
+    assert wrapper.index('_borrow_recovery_lock') < wrapper.index('prepare(args, external_recovery=')
+    assert 'source_lock_fd == 9' in wrapper
+    preparation = source.split('def prepare(args:', 1)[1].split('def main()', 1)[0]
+    steps = ('external_recovery_preparation_inputs(', 'len(set(replacement_fingerprints',
+             "input(f'Confirm virgin isolated target", 'directory(cfg)',
+             'write_external_postgres_inputs', "write(state / 'deploy-state/host-recovery-intent'",
+             "write(state / 'deploy-state/external-postgres-dba-restore.json'",
+             "(state / 'deploy-state/host-prepare-pending').unlink()")
+    positions = [preparation.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert 'prepare_external_recovery_candidate' not in source.split('def main()', 1)[1]

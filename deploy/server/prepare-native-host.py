@@ -1278,7 +1278,105 @@ def write_external_postgres_inputs(
     }))
 
 
-def prepare(args: argparse.Namespace) -> None:
+def external_recovery_preparation_inputs(
+    args: argparse.Namespace, source_project: str, checkpoint_sha256: str,
+    external_materials: tuple[dict[str, str], bytes],
+) -> tuple[str, str, dict, bytes]:
+    """Consume exact independently supplied custody under the source lock."""
+    values, ca = external_materials
+    original_cfg, original_state = _external_authority_state(source_project)
+    original_prepared = _recovery_host_prepared(
+        original_cfg, original_state, source_project, args.source, args.image, args.provider_image,
+    )
+    profile = _external_recovery_profile(original_cfg, original_state, source_project,
+                                         args.provider_image, args.redis_image)
+    original_path = original_cfg / 'external-postgres-authority/postgresql.json'
+    original_raw = _provider_public_file(original_path, owner=0, mode=0o444)
+    checkpoint_raw = source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True)
+    custody = Path(args.custody_dir)
+    canonical(custody)
+    info = custody.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700
+            and {path.name for path in custody.iterdir()} == {
+                'app.env', 'redis.env', 'external-postgres-dba-restore.json',
+            }, 'Unqualified independent External recovery custody')
+    restore_raw = source_file(custody / 'external-postgres-dba-restore.json', private=True)
+    database = {
+        'target': args.target, 'system_identifier': values[EXTERNAL_SYSTEM_FILE],
+        'identities': [_storage_input_identity(values[name]) for name in EXTERNAL_DB_FILES],
+    }
+    lineage = qualify_external_recovery_lineage(
+        checkpoint_raw, restore_raw, original_raw, source_project=source_project, target=args.target,
+        source=args.source, application_image=args.image, provider_image=args.provider_image,
+        redis_image=args.redis_image, target_database=database,
+        target_ca_sha256=hashlib.sha256(ca).hexdigest(), checkpoint_sha256=checkpoint_sha256,
+    )
+    cluster = lineage['openbao_cluster_id']
+    binding = f'{source_project} {args.source} {args.image} {profile} {cluster}'
+    attempt = f'{binding} {args.target} {" ".join(lineage["certificate_fingerprints"])}\n'.encode()
+    require(source_file(original_state / 'external-postgres-bootstrap-qualified', private=True) ==
+            (binding + '\n').encode()
+            and source_file(original_state / 'external-postgres-checkpoint-pending', private=True) == attempt
+            and source_file(original_state / 'native-recovery-fence', private=True) ==
+            f'{args.target} {cluster} {checkpoint_sha256}\n'.encode(),
+            'Original External recovery fence or capture evidence differs')
+    require(external_instance_archive_digest(original_state / 'external-postgres-instance.tar') ==
+            lineage['instance_sha256'], 'Original External instance archive differs')
+    original = _unique_json(original_raw)
+    witness = original['provider_binding']
+    for phase in ('pre-init', 'post-init'):
+        require(_unique_json(source_file(
+            original_state / f'external-postgres-provider-{phase}.json', private=True,
+        )) == {'phase': phase, **witness}, 'Original provider witness differs')
+    for name in ('native-install-pending', 'native-upgrade-pending', 'host-prepare-pending',
+                 'report-activation-pending', 'archive-activation-pending'):
+        require(not os.path.lexists(original_state / name), 'Source lifecycle transition incomplete')
+    require(not run('docker', 'ps', '-q', '--filter', f'label=com.docker.compose.project={source_project}')
+            and witness['container_id'] in run(
+                'docker', 'ps', '-aq', '--no-trunc', '--filter', f'label=com.docker.compose.project={source_project}',
+            ).splitlines()
+            and run('docker', 'inspect', '--format', '{{.State.Running}}', witness['container_id']) == 'false',
+            'Original External source is not stopped')
+    for name in (*EXTERNAL_DB_FILES, EXTERNAL_SYSTEM_FILE):
+        require(_provider_public_file(original_cfg / name, owner=original_prepared['application_uid'], mode=0o600)
+                == (values[name] + '\n').encode(), 'Original External independent input differs')
+    app = source_file(custody / 'app.env', private=True)
+    require(app == source_file(original_cfg / 'app.env', private=True)
+            and hashlib.sha256(app).hexdigest() == lineage['app_config_sha256']
+            and source_file(original_cfg / 'native-startup.env', private=True) == selectors().encode(),
+            'Original External application configuration differs')
+    application = app.decode('utf-8')
+    require(application.splitlines().count(f'KAORI_PUBLIC_BASE_URL=https://{args.hostname}') == 1
+            and application.splitlines().count(f'ADMIN_EMAIL={args.admin_email}') == 1
+            and not any(line in application.splitlines() for line in (
+                'KAORI_REPORT_NATIVE_ACTIVE=true', 'KAORI_ARCHIVE_NATIVE_ACTIVE=true',
+                'REPORT_STORAGE_BACKEND=s3', 'ARCHIVE_STORAGE_BACKEND=s3',
+            )), 'Recovery requires original hostname/admin and Local storage')
+    redis_raw = source_file(custody / 'redis.env', private=True)
+    match = re.fullmatch(rb'REDIS_PASSWORD=([A-Za-z0-9_-]{32,256})\n', redis_raw)
+    require(match is not None and redis_raw == _provider_public_file(
+        original_cfg / 'redis.env', owner=original_prepared['application_uid'], mode=0o600,
+    ), 'Original independent Redis custody differs')
+    assert match is not None
+    return application, match.group(1).decode('ascii'), lineage, restore_raw
+
+
+def prepare_external_recovery_candidate(
+    args: argparse.Namespace, *, source_project: str, checkpoint_sha256: str, source_lock_fd: int,
+) -> None:
+    """Internal continuation; no CLI dispatch or authority publication."""
+    require(source_lock_fd == 9 and PROJECT.fullmatch(source_project) is not None
+            and source_project != args.target and re.fullmatch(r'[0-9a-f]{64}', checkpoint_sha256)
+            and bool(args.external_postgres_input_dir and args.custody_dir)
+            and not args.checkpoint and not args.postgres_image, 'Explicit External recovery custody required')
+    local_docker()
+    _, original_state = _external_authority_state(source_project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        prepare(args, external_recovery=(source_project, checkpoint_sha256))
+
+
+def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | None = None) -> None:
     require(PROJECT.fullmatch(args.target) is not None and len(args.target) <= 48,
             'Distinct target namespace required')
     require(HOSTNAME.fullmatch(args.hostname) is not None and '.' in args.hostname and
@@ -1296,8 +1394,10 @@ def prepare(args: argparse.Namespace) -> None:
             'Exact clean checkout required')
     external_dir = getattr(args, 'external_postgres_input_dir', None)
     external = external_dir is not None
-    require(not external or not (args.checkpoint or args.custody_dir or args.postgres_image),
+    require(not external or not (args.checkpoint or args.postgres_image)
+            and bool(args.custody_dir) == (external_recovery is not None),
             'External fresh preparation refuses bundled image and recovery inputs')
+    require(external_recovery is None or external, 'External recovery requires External profile')
     require(external or bool(args.postgres_image), 'Bundled PostgreSQL image required')
     images = (args.image, args.redis_image, args.provider_image)
     if not external:
@@ -1337,11 +1437,28 @@ def prepare(args: argparse.Namespace) -> None:
             ('-instance', '-postgres-data', '-redis-data')}) and args.target not in networks,
             'Target volume or network already exists')
     recovering = bool(args.checkpoint or args.custody_dir)
-    require(not recovering or bool(args.checkpoint and args.custody_dir),
+    require(not recovering or bool(args.custody_dir and (args.checkpoint or external_recovery)),
             'Recovery requires both checkpoint and independent custody')
     recovery_hash = ''
+    restore_raw: bytes | None = None
     storage_materials: dict[str, dict[str, bytes]] = {}
-    if recovering:
+    if external_recovery is not None:
+        assert external_materials is not None
+        source_project, recovery_hash = external_recovery
+        application, redis, lineage, restore_raw = external_recovery_preparation_inputs(
+            args, source_project, recovery_hash, external_materials,
+        )
+        runtime = ''
+        replacement_fingerprints = []
+        for scope in ('checkpoint', 'registration'):
+            fingerprint = run('openssl', 'x509', '-in', str(tls / scope / 'client.crt'),
+                              '-noout', '-fingerprint', '-sha256').partition('=')[2].replace(':', '').lower()
+            require(re.fullmatch(r'[0-9a-f]{64}', fingerprint) is not None,
+                    'Unqualified replacement certificate fingerprint')
+            replacement_fingerprints.append(fingerprint)
+        require(len(set(replacement_fingerprints + lineage['certificate_fingerprints'])) == 4,
+                'External recovery requires distinct replacement leaves')
+    elif recovering:
         application, runtime, redis, recovery_hash = recovery_inputs(args)
         storage_materials = storage_recovery_custody(Path(args.custody_dir), Path(args.checkpoint), application)
     else:
@@ -1485,6 +1602,10 @@ def prepare(args: argparse.Namespace) -> None:
     write(state / 'deploy-state/host-prepared', f'{args.target} {args.source} {args.image}\n')
     if recovering:
         write(state / 'deploy-state/host-recovery-intent', recovery_hash + '\n')
+    if restore_raw is not None:
+        # Preserve the independent DBA bytes exactly. The consumer verifies
+        # their digest and the still-fenced source before any authority bind.
+        write(state / 'deploy-state/external-postgres-dba-restore.json', restore_raw)
     (state / 'deploy-state/host-prepare-pending').unlink()
     print('NATIVE_HOST_PREPARED=PASS; private material created; no services started')
     if external:

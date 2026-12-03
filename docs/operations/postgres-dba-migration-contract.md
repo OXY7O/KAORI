@@ -549,3 +549,24 @@ The same backup-pair validator is shared by source publication and the
 restore consumer. Both the source commit and target host witness recheck
 the original private instance archive digest and source capture attempt.
 This checks source archive identity, not target volume restore success.
+
+
+### External target preparation continuation
+
+The internal recovery wrapper borrows the original source lifecycle lock
+(FD 9) throughout existing exclusive host preparation. It consumes the
+original committed paired checkpoint and independently supplied DBA restore
+metadata, original application configuration and Redis input, plus the
+existing independent External PostgreSQL custody directory. It checks
+byte-identical database/Redis inputs, original source bootstrap/profile,
+capture attempt, source fence, stopped provider and instance archive
+digest before any target write. Original hostname, administrator metadata,
+Local storage and five selectors are preserved. New checkpoint and
+registration leaves must be distinct from each other and both original
+fingerprints. It reuses the existing External host preparation writer
+rather than duplicating generation or inventing a bundled database.
+Target recovery intent and the original DBA restore metadata bytes are
+published before host-prepare-pending is removed. No service or database
+is started, no authority is published, and the wrapper is not dispatched
+by the public CLI. Target archive restoration and later live admission
+remain separate gates.
