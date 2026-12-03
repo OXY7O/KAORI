@@ -98,8 +98,26 @@ def require_recovery_job(job_id: int | None, task_id: str, *, lock: bool = False
 
 def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
     """Commit the verified S3 revision and retained bindings in one transaction."""
+    # Normal operator configuration is shared with Archive and is not a
+    # recovery operation. Old queued payloads cannot enter this path.
+    from app.artifact_storage.configuration import stage_storage_configuration
+    from app.artifact_storage.runtime_lock import storage_configuration_available, storage_runtime_pair_lock
+
+    job = require_recovery_job(job_id, task_id)
+    if (job.payload_json or {}).get('configuration_only') is True:
+        if not storage_configuration_available():
+            raise ValueError('PostgreSQL storage configuration is required.')
+        with storage_runtime_pair_lock():
+            try:
+                job = require_recovery_job(job_id, task_id, lock=True)
+                receipt = stage_storage_configuration('report', job)
+                db.session.commit()
+                return receipt
+            except Exception:
+                db.session.rollback()
+                raise
     if not development_report_storage():
-        raise ValueError('Development PostgreSQL storage apply is required.')
+        raise ValueError('Legacy Report operation is unavailable.')
     with storage_runtime_lock('report', exclusive=True):
         try:
             job = require_recovery_job(job_id, task_id, lock=True)

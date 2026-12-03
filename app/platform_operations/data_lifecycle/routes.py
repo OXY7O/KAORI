@@ -16,7 +16,7 @@ from app.access.rbac.decorators import permission_required
 from app.artifact_storage.ca_upload import submitted_storage_ca
 from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.local_profile import validate_managed_local_directory
-from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
+from app.artifact_storage.runtime_lock import storage_configuration_available, runtime_status_selection
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -98,8 +98,8 @@ def index() -> ResponseReturnValue:
                 db.session.rollback()
                 current_app.logger.warning('Archive S3 candidate metadata is unavailable.')
                 context['database_candidate'] = None
-            context['candidate_editable'] = (login_fresh() or development_report_storage()) and not current_user.is_external
-            context['candidate_explicit_tls'] = development_report_storage()
+            context['candidate_editable'] = (login_fresh() or storage_configuration_available()) and not current_user.is_external
+            context['candidate_explicit_tls'] = storage_configuration_available()
             if context['candidate_explicit_tls']:
                 local_profile = db.session.get(StorageLocalProfile, 'archive')
                 context['archive_managed_local_root'] = (local_profile.root_dir if local_profile else
@@ -192,19 +192,19 @@ def download(archive_id: str) -> ResponseReturnValue:
     return send_file(path, as_attachment=True, download_name=path.name)
 
 
-def _storage_candidate_actor(*, simple_development_storage: bool = False) -> User:
-    """Retain strict proof except the explicitly admitted DEV candidate flow."""
+def _storage_candidate_actor(*, simple_storage_configuration: bool = False) -> User:
+    """Use the admitted local session for normal storage configuration."""
     validate_csrf(request.form.get('csrf_token'))
     presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
     actor = db.session.get(User, int(current_user.id), with_for_update=True, populate_existing=True)
     if (
-        (not login_fresh() and not development_report_storage())
+        (not login_fresh() and not storage_configuration_available())
         or actor is None or not actor.is_active or actor.is_external
         or actor.id != presented_id or actor.auth_session_version != generation
         or not actor.has_permission('platform_operations.manage_data_lifecycle')
     ):
         raise ValueError('Unqualified actor.')
-    if not (simple_development_storage and development_report_storage()):
+    if not (simple_storage_configuration and storage_configuration_available()):
         require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
     return actor
 
@@ -227,20 +227,18 @@ def _enqueue_storage_candidate_verification(revision: str, actor_id: int) -> tup
     )
 
 
-def _archive_cutover_epoch() -> int:
+def _archive_configuration_epoch() -> int:
     selection = runtime_status_selection('archive')
     epoch = int(request.form['epoch'])
     if selection is None or selection.source == 'fenced' or selection.epoch != epoch:
         raise ValueError('Archive storage authority changed. Refresh and retry.')
-    if request.form.get('historical_ack') != 'true':
-        raise ValueError('Confirm the DEV historical cutoff before applying.')
     return epoch
 
 
-def _enqueue_archive_cutover(*, actor_id: int, auth_generation: int, epoch: int,
+def _enqueue_archive_configuration(*, actor_id: int, auth_generation: int, epoch: int,
                              backend: str, revision: str | None, local_path: str | None = None) -> tuple[JobExecution, bool]:
     payload = {'backend': backend, 'revision': revision, 'epoch': epoch,
-               'auth_generation': auth_generation, 'historical_ack': True, 'local_path': local_path}
+               'auth_generation': auth_generation, 'configuration_only': True, 'local_path': local_path}
     return enqueue_canonical_job(
         task=apply_archive_storage_task, task_kwargs={},
         job_type='data_lifecycle', operation='apply_archive_storage',
@@ -254,24 +252,24 @@ def _enqueue_archive_cutover(*, actor_id: int, auth_generation: int, epoch: int,
     )
 
 
-@bp.post('/storage/development-local')
+@bp.post('/storage/local')
 @permission_required('platform_operations.manage_data_lifecycle')
 @limiter.limit('5 per minute', methods=['POST'])
 def apply_local_storage() -> ResponseReturnValue:
     try:
-        if not development_report_storage():
-            raise ValueError('DEV storage apply is required.')
-        fields = {'csrf_token', 'epoch', 'historical_ack', 'local_path'}
+        if not storage_configuration_available():
+            raise ValueError('PostgreSQL storage configuration is required.')
+        fields = {'csrf_token', 'epoch', 'local_path'}
         if set(request.form) != fields or request.files or any(
             len(request.form.getlist(key)) != 1 for key in fields
         ):
-            raise ValueError('Confirm the DEV historical cutoff before applying.')
-        actor = _storage_candidate_actor(simple_development_storage=True)
-        epoch = _archive_cutover_epoch()
+            raise ValueError('Invalid storage configuration.')
+        actor = _storage_candidate_actor(simple_storage_configuration=True)
+        epoch = _archive_configuration_epoch()
         local_path = str(validate_managed_local_directory(request.form['local_path'].strip(), domain='archive'))
         actor_id, generation = actor.id, actor.auth_session_version
         db.session.commit()
-        _enqueue_archive_cutover(actor_id=actor_id, auth_generation=generation,
+        _enqueue_archive_configuration(actor_id=actor_id, auth_generation=generation,
                                  epoch=epoch, backend='local', revision=None, local_path=local_path)
     except Exception as exc:
         db.session.rollback()
@@ -279,7 +277,7 @@ def apply_local_storage() -> ResponseReturnValue:
         record_operational_activity(
             user_id=int(current_user.id), event_type='archive_storage_transition', status='error',
             title='Archive Storage Apply Rejected',
-            message='Use a dedicated directory inside KAORI artifact-storage, confirm the cutoff and retry when jobs are idle.',
+            message='Use a dedicated directory inside KAORI artifact-storage and retry when storage jobs are idle.',
             metadata={'feedback_delivery': 'toast'}, queue_feedback=True,
         )
     else:
@@ -300,9 +298,9 @@ def apply_local_storage() -> ResponseReturnValue:
 def save_storage_candidate() -> ResponseReturnValue:
     stage = 'authorization'
     try:
-        explicit_tls = development_report_storage()
+        explicit_tls = storage_configuration_available()
         combined = explicit_tls and request.form.get('configure_and_verify') == 'true'
-        actor = _storage_candidate_actor(simple_development_storage=combined)
+        actor = _storage_candidate_actor(simple_storage_configuration=combined)
         fields = {
             'csrf_token', 'revision', 'endpoint_url', 'bucket', 'region',
             'prefix', 'force_path_style', 'access_key_id', 'secret_access_key',
@@ -314,7 +312,7 @@ def save_storage_candidate() -> ResponseReturnValue:
         if combined:
             fields.add('configure_and_verify')
             if activate:
-                fields.update({'activate_storage', 'epoch', 'historical_ack'})
+                fields.update({'activate_storage', 'epoch'})
         else:
             fields.add('current_password')
         adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
@@ -324,10 +322,10 @@ def save_storage_candidate() -> ResponseReturnValue:
         ):
             raise ValueError('Invalid candidate input.')
         adopting = submitted == adoption_fields
-        if combined and adopting:
+        if storage_configuration_available() and adopting:
             raise ValueError('Invalid candidate input.')
         if activate:
-            epoch = _archive_cutover_epoch()
+            epoch = _archive_configuration_epoch()
         else:
             epoch = None
         if request.files and (adopting or not explicit_tls):
@@ -368,7 +366,7 @@ def save_storage_candidate() -> ResponseReturnValue:
             'Invalid storage CA file.': 'Choose one bounded public PEM certificate file.',
             'Storage CA bundle must contain only PEM certificates.': 'Upload public PEM certificates only.',
             'Your current password was not accepted.': 'Your current password was not accepted.',
-            'Confirm the DEV historical cutoff before applying.': 'Confirm the DEV historical cutoff before applying.',
+            'Invalid storage configuration.': 'Invalid storage configuration.',
             'Archive storage authority changed. Refresh and retry.': 'Archive storage authority changed. Refresh and retry.',
         }
         message = messages.get(str(exc)) if isinstance(exc, ValueError) else None
@@ -383,7 +381,7 @@ def save_storage_candidate() -> ResponseReturnValue:
         if combined:
             try:
                 if activate and epoch is not None:
-                    job, created = _enqueue_archive_cutover(actor_id=actor_id, auth_generation=generation,
+                    job, created = _enqueue_archive_configuration(actor_id=actor_id, auth_generation=generation,
                                                             epoch=epoch, backend='s3', revision=revision)
                 else:
                     job, created = _enqueue_storage_candidate_verification(revision, actor_id)
@@ -402,7 +400,7 @@ def save_storage_candidate() -> ResponseReturnValue:
                     user_id=actor_id, event_type='archive_storage_database_candidate', status='info',
                     title=('Archive Storage Apply Queued' if activate else 'Archive Storage Verification Queued')
                           if created else 'Archive Storage Operation Already Active',
-                    message=('The worker verifies and applies the saved revision with explicit cutoff.' if activate
+                    message=('The worker verifies and applies the saved configuration.' if activate
                              else 'The worker verifies the saved revision. Active storage is unchanged.'),
                     metadata={'revision': revision, 'outcome': 'queued' if created else 'reused',
                               'job_execution_id': job.id if job else None, 'feedback_delivery': 'toast'},
@@ -417,8 +415,8 @@ def save_storage_candidate() -> ResponseReturnValue:
 @limiter.limit('5 per minute', methods=['POST'])
 def verify_storage_candidate() -> ResponseReturnValue:
     try:
-        simple_retry = development_report_storage() and request.form.get('simple_configuration') == 'true'
-        actor = _storage_candidate_actor(simple_development_storage=simple_retry)
+        simple_retry = storage_configuration_available() and request.form.get('simple_configuration') == 'true'
+        actor = _storage_candidate_actor(simple_storage_configuration=simple_retry)
         fields = {'csrf_token', 'revision'}
         fields.add('simple_configuration' if simple_retry else 'current_password')
         if set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):

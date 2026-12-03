@@ -32,7 +32,7 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
         'db': SimpleNamespace(session=SimpleNamespace(rollback=rollback)),
         'current_app': SimpleNamespace(logger=Mock()),
         'login_fresh': lambda: True,
-        'development_report_storage': lambda: False,
+        'storage_configuration_available': lambda: False,
         'render_template': render,
         'make_response': lambda *args: args,
     }
@@ -732,7 +732,7 @@ def test_s3_precommit_rejection_swaps_feedback_without_echoing_form():
     assert "form.querySelectorAll('input[type=\"password\"]')" in script
 
 
-def test_simple_s3_form_shows_separate_original_reader_only_when_needed():
+def test_simple_s3_form_does_not_require_original_reader():
     env = _storage_form_environment()
     env.loader.mapping['reports/storage/_simple_configuration.html'] = (
         ROOT / 'app/templates/reports/storage/_simple_configuration.html'
@@ -747,15 +747,15 @@ def test_simple_s3_form_shows_separate_original_reader_only_when_needed():
         candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
         candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
     )
-    assert 'Original S3 Reports' in html
-    assert 'name="legacy_access_key_id"' in html
-    assert 'name="legacy_secret_access_key"' in html
-    assert 'old-bucket' in html
+    assert 'Original S3 Reports' not in html
+    assert 'name="legacy_access_key_id"' not in html
+    assert 'name="legacy_secret_access_key"' not in html
+    assert 'old-bucket' not in html
     assert 'name="secret_access_key"' in html
 
 
 @pytest.mark.parametrize('backend', ['local', 's3'])
-def test_historical_disposition_shows_reviewed_scope_and_explicit_ack(backend):
+def test_configuration_does_not_present_historical_disposition(backend):
     env = _storage_form_environment()
     env.loader.mapping['reports/storage/_simple_configuration.html'] = (
         ROOT / 'app/templates/reports/storage/_simple_configuration.html'
@@ -770,19 +770,13 @@ def test_historical_disposition_shows_reviewed_scope_and_explicit_ack(backend):
         candidate_recovery_url='/apply', candidate_local_apply={'epoch': 1, 'historical_handling': historical},
         candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
     )
-    assert 'Historical Artifact Handling' in html
-    assert 'value="retain" checked' in html
-    assert 'value="disconnect"' in html
-    assert 'name="historical_ack"' in html
-    assert 'data-report-historical-acknowledgement hidden' in html
-    assert 'name="historical_ack" value="true" disabled' in html
-    assert 'Acknowledgement is required before Verify &amp; Save.' in html
-    assert 'previous-bucket' in html
-    assert '2 report(s)' in html
-    assert 'New reports may contain different data.' in html
+    assert 'Historical Artifact Handling' not in html
+    assert 'name="historical_ack"' not in html
+    assert 'previous-bucket' not in html
+    assert 'Verify &amp; Save' in html
 
 
-def test_s3_acknowledgement_precedes_candidate_save_and_target_admission():
+def test_s3_configuration_verifies_target_without_historical_acknowledgement():
     source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
     configure = next(
         node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_configure_development_s3'
@@ -792,12 +786,13 @@ def test_s3_acknowledgement_precedes_candidate_save_and_target_admission():
         for node in ast.walk(configure)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
-    assert calls['validate_historical_acknowledgement'] < calls['save_candidate']
-    assert calls['parse_historical_choice'] < calls['stage_candidate_target']
+    assert 'validate_historical_acknowledgement' not in calls
+    assert 'parse_historical_choice' not in calls
+    assert calls['save_candidate'] < calls['stage_candidate_target']
     assert calls['stage_candidate_target'] < calls['enqueue_report_storage_recovery']
 
 
-def test_local_acknowledgement_precedes_destination_validation():
+def test_local_configuration_validates_path_without_historical_acknowledgement():
     source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
     configure = next(
         node for node in source.body
@@ -808,8 +803,9 @@ def test_local_acknowledgement_precedes_destination_validation():
         for node in ast.walk(configure)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
-    assert calls['validate_historical_acknowledgement'] < calls['validate_local_directory_boundary']
-    assert calls['parse_historical_choice'] < calls['enqueue_report_storage_recovery']
+    assert 'validate_historical_acknowledgement' not in calls
+    assert 'parse_historical_choice' not in calls
+    assert calls['validate_local_directory_boundary'] < calls['enqueue_report_storage_recovery']
 
 
 def test_acknowledgement_failure_uses_specific_redacted_feedback():
@@ -931,7 +927,7 @@ def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
     assert ('hidden' in panel) == (mode != 'custom')
     assert 'Verify &amp; Save' in html
     assert 'name="activate_storage" value="true"' in html
-    assert 'name="historical_ack" value="true" required' in html
+    assert 'name="historical_ack"' not in html
     assert 'name="configure_and_verify" value="true"' in html
     assert 'name="current_password"' not in html
     assert 'form="archive-configuration-form"' in html
@@ -958,7 +954,7 @@ def test_archive_local_configuration_is_read_only_without_transition_authority()
         candidate_s3_url='/s3', csrf_token=lambda: 'synthetic',
     )
     assert 'Storage Location' in html and '/managed/archive' in html
-    assert 'Local Transition Required' in html
+    assert 'Storage Configuration Unavailable' in html
     assert 'name="local_path"' not in html
     assert 'Verify &amp; Save' not in html
 
@@ -966,7 +962,7 @@ def test_archive_local_configuration_is_read_only_without_transition_authority()
 def test_archive_combined_candidate_dispatch_follows_save_commit():
     source = ROUTE.read_text()
     handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
-    assert 'actor = _storage_candidate_actor(simple_development_storage=combined)' in handler
+    assert 'actor = _storage_candidate_actor(simple_storage_configuration=combined)' in handler
     assert "combined = explicit_tls and request.form.get('configure_and_verify') == 'true'" in handler
     assert handler.index('db.session.commit()') < handler.index('_enqueue_storage_candidate_verification(revision, actor_id)')
     assert 'Archive Candidate Saved; Verification Not Queued' in handler
@@ -987,7 +983,7 @@ def test_archive_combined_candidate_dispatch_follows_save_commit():
         (True, False, False, True, False, 2, True, True, True),
     ],
 )
-def test_archive_dev_session_parity_preserves_actor_and_native_proof(
+def test_archive_configuration_session_preserves_actor_and_native_proof(
     development, simple, fresh, active, external, generation, allowed, accepted, proof,
 ):
     from datetime import UTC, datetime
@@ -1009,17 +1005,17 @@ def test_archive_dev_session_parity_preserves_actor_and_native_proof(
         'db': SimpleNamespace(session=SimpleNamespace(get=lambda *_a, **_kw: actor)),
         'User': object,
         'login_fresh': lambda: fresh,
-        'development_report_storage': lambda: development,
+        'storage_configuration_available': lambda: development,
         'require_personal_factor_assurance': assure,
         'datetime': datetime, 'UTC': UTC,
     }
     exec(compile(ast.Module(body=[actor_function], type_ignores=[]), str(ROUTE), 'exec'), namespace)
     invoke = namespace['_storage_candidate_actor']
     if accepted:
-        assert invoke(simple_development_storage=simple) is actor
+        assert invoke(simple_storage_configuration=simple) is actor
     else:
         with pytest.raises(ValueError):
-            invoke(simple_development_storage=simple)
+            invoke(simple_storage_configuration=simple)
     csrf.assert_called_once_with('synthetic')
     assert assure.call_count == int(proof)
     if proof:
@@ -1027,19 +1023,19 @@ def test_archive_dev_session_parity_preserves_actor_and_native_proof(
     assert namespace['session'] == {'_user_id': '1:2'}
 
 
-def test_archive_password_exception_is_explicit_and_development_only():
+def test_archive_password_exception_is_explicit_and_capability_scoped():
     source = ROUTE.read_text()
     save = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
     verify = source.split('def verify_storage_candidate()', 1)[1]
     assert "combined = explicit_tls and request.form.get('configure_and_verify') == 'true'" in save
-    assert "explicit_tls = development_report_storage()" in save
+    assert "explicit_tls = storage_configuration_available()" in save
     assert "fields.add('current_password')" in save
-    assert 'if combined and adopting:' in save
-    assert "simple_retry = development_report_storage() and request.form.get('simple_configuration') == 'true'" in verify
+    assert 'if storage_configuration_available() and adopting:' in save
+    assert "simple_retry = storage_configuration_available() and request.form.get('simple_configuration') == 'true'" in verify
     assert "fields.add('simple_configuration' if simple_retry else 'current_password')" in verify
 
 
-def test_archive_local_dev_cutoff_has_real_form_and_footer_action():
+def test_archive_local_configuration_has_real_form_and_footer_action():
     html = _storage_form_environment().get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured'},
         candidate_editable=True, candidate_archive_flow=True, archive_apply_epoch=0,
@@ -1050,21 +1046,21 @@ def test_archive_local_dev_cutoff_has_real_form_and_footer_action():
     )
     assert 'action="/apply"' in html
     assert 'type="text" name="local_path" value="/managed/archive" required maxlength="1024"' in html
-    assert 'name="historical_ack" value="true" required' in html
-    assert 'form="archive-configuration-form" disabled' in html
+    assert 'name="historical_ack"' not in html
+    assert 'form="archive-configuration-form" disabled' not in html
     assert 'name="epoch" value="0"' in html
     assert 'form="archive-configuration-form"' in html
     assert 'Verify &amp; Save' in html
     assert 'name="current_password"' not in html
 
 
-def test_dev_archive_apply_does_not_expose_native_transition():
+def test_archive_apply_uses_global_configuration_capability():
     source = ROUTE.read_text()
     local = source.split('def apply_local_storage()', 1)[1].split('def save_storage_candidate()', 1)[0]
-    assert 'if not development_report_storage():' in local
-    assert "actor = _storage_candidate_actor(simple_development_storage=True)" in local
-    assert '_archive_cutover_epoch()' in local
-    assert '_enqueue_archive_cutover(' in local
+    assert 'if not storage_configuration_available():' in local
+    assert "actor = _storage_candidate_actor(simple_storage_configuration=True)" in local
+    assert '_archive_configuration_epoch()' in local
+    assert '_enqueue_archive_configuration(' in local
     assert "activate = combined and request.form.get('activate_storage') == 'true'" in source
 
 
@@ -1074,9 +1070,10 @@ def test_archive_local_path_is_validated_and_carried_to_worker():
     assert "validate_managed_local_directory(request.form['local_path'].strip(), domain='archive')" in local
     assert 'backend=\'local\', revision=None, local_path=local_path' in local
     worker = (ROOT / 'app/platform_operations/data_lifecycle/storage_apply.py').read_text()
-    assert "local_path = payload.get('local_path')" in worker
-    assert "stage_development_archive_local_path(local_path, actor_id=actor.id)" in worker
+    shared = (ROOT / 'app/artifact_storage/configuration.py').read_text()
+    assert "local_path = payload['local_path']" in shared
+    assert "stage_configured_local_profile(domain, local_path, actor_id=actor.id)" in shared
+    assert "stage_storage_configuration('archive', job)" in worker
     assert 'with storage_runtime_pair_lock():' in worker
     script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
-    assert "if (form.querySelector('[data-archive-historical-cutoff]'))" in script
-    assert 'control.disabled = !ack.checked' in script
+    assert 'data-archive-historical-cutoff' not in script

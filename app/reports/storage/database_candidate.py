@@ -76,29 +76,20 @@ def require_candidate_target(revision: str) -> None:
 
 def candidate_presentation() -> dict[str, object]:
     """Metadata only; deferred credential columns are never loaded for presentation."""
-    from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection
+    from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection, storage_configuration_available
 
     selection = runtime_status_selection('report')
     selected_revision = ''
     if selection is not None and selection.source != 'legacy':
         if selection.source == 'committed' and selection.backend == 's3':
             selected_revision = selection.revision or ''
-    elif not development_report_storage() and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
+    elif not storage_configuration_available() and not development_report_storage() and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE') == 'database':
         selected_revision = str(current_app.config.get('REPORT_S3_DATABASE_REVISION') or '')
-    from app.reports.storage.legacy_reader import reader_presentation
-
-    from app.reports.storage.historical_handling import historical_presentation
-
-    historical_handling = historical_presentation(selection)
-    historical_reader = reader_presentation()
     row = latest_candidate(ReportStorageCandidate)
     if row is None:
-        defaults = legacy_adoption_presentation('report')
-        if development_report_storage():
-            defaults['legacy_adoption_available'] = False
-            defaults.pop('legacy_source', None)
-        return {'revision': '', 'selected_revision': selected_revision, 'status': 'Not configured', 'region': 'us-east-1',
-                'historical_reader': historical_reader, 'historical_handling': historical_handling, **defaults}
+        defaults = {} if storage_configuration_available() else legacy_adoption_presentation('report')
+        return {'revision': '', 'selected_revision': selected_revision, 'status': 'Not configured',
+                'region': 'us-east-1', **defaults}
     jobs = db.session.scalars(
         select(JobExecution).where(
             JobExecution.job_type == 'report_storage', JobExecution.operation == 'verify_backend',
@@ -126,8 +117,7 @@ def candidate_presentation() -> dict[str, object]:
     if not target_approved:
         status = 'Target approval required'
     return {
-        'selected_revision': selected_revision, 'historical_reader': historical_reader,
-        'historical_handling': historical_handling,
+        'selected_revision': selected_revision,
         'revision': row.revision, 'status': status, 'target_approved': target_approved,
         'endpoint_url': row.endpoint_url,
         'bucket': row.bucket, 'region': row.region, 'prefix': row.prefix,

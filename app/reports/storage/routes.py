@@ -13,10 +13,11 @@ from app.access.rbac.decorators import permission_required
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.artifact_storage.database_cutover import stage_candidate_target
+from app.artifact_storage.configuration import configuration_presentation
 from app.artifact_storage.ca_upload import submitted_storage_ca as _submitted_storage_ca
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.artifact_storage.runtime_lock import (
-    StorageJobDispatchDeferred, development_report_storage, runtime_status_selection,
+    StorageJobDispatchDeferred, development_report_storage, runtime_status_selection, storage_configuration_available,
 )
 from app.extensions.db import db
 from app.extensions.limiter import limiter
@@ -59,7 +60,7 @@ def storage() -> ResponseReturnValue:
     workspace = normalize_storage_workspace(request.args.get('workspace'))
     configuration_job = None
     configuration_result = None
-    if workspace == 'overview' and development_report_storage() and request.args.get('configuration_job'):
+    if workspace == 'overview' and storage_configuration_available() and request.args.get('configuration_job'):
         configuration_job = _get_configuration_job(request.args.get('configuration_job', type=int))
         if configuration_job is None:
             return redirect(url_for('reports.storage', workspace='overview'), code=303)
@@ -99,9 +100,6 @@ def storage() -> ResponseReturnValue:
     if workspace == 'overview':
         try:
             candidate = candidate_presentation()
-            from app.reports.storage.recovery import recovery_presentation
-
-            candidate['same_target_recovery'] = recovery_presentation(str(candidate['revision']))
             candidate['initial_activation'] = initial_activation_posture(
                 payload.get('active_backend'), payload.get('artifact_summary')
             )
@@ -109,22 +107,20 @@ def storage() -> ResponseReturnValue:
             db.session.rollback()
             logger.warning('Report S3 candidate metadata is unavailable.')
         try:
-            from app.reports.storage.recovery import recovery_presentation
-
-            local_apply = recovery_presentation('', backend='local')
+            local_apply = configuration_presentation('report')
         except Exception:
             db.session.rollback()
             logger.warning('Report Local apply metadata is unavailable.')
     response = make_response(render_template(
         'reports/storage/index.html', payload=payload, publication_ready=publication_ready,
         database_candidate=candidate,
-        candidate_editable=not current_user.is_external and (login_fresh() or development_report_storage()),
+        candidate_editable=not current_user.is_external and (login_fresh() or storage_configuration_available()),
         report_domain_policy=report_domain_policy, local_apply=local_apply,
-        simple_storage_configuration=development_report_storage(), configuration_job=configuration_job,
+        simple_storage_configuration=storage_configuration_available(), configuration_job=configuration_job,
         configuration_result=configuration_result,
         configuration_failed=request.args.get('configuration_failed') == '1',
         configuration_failure_message=(session.pop('report_storage_configuration_failure', None)
-                                       if development_report_storage() and request.args.get('configuration_failed') == '1'
+                                       if storage_configuration_available() and request.args.get('configuration_failed') == '1'
                                        else None),
         managed_local_root=str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
     ))
@@ -137,18 +133,16 @@ def _development_storage_recovery_context(
     configuration_job: JobExecution | None, configuration_result: dict[str, str] | None,
 ) -> dict[str, Any] | None:
     """Expose both existing configuration choices without active storage health I/O."""
-    if not development_report_storage() or current_user.is_external:
+    if not storage_configuration_available() or current_user.is_external:
         return None
     try:
-        from app.reports.storage.recovery import recovery_presentation
-
         selection = runtime_status_selection('report')
         if selection is None or selection.source not in {'legacy', 'committed'}:
             return None
         active_backend = 'local' if selection.source == 'legacy' else selection.backend
         if active_backend not in {'local', 's3'}:
             return None
-        local_apply = recovery_presentation('', backend='local')
+        local_apply = configuration_presentation('report')
         try:
             candidate = candidate_presentation()
         except Exception:
@@ -380,7 +374,7 @@ def _configuration_result(job: JobExecution) -> dict[str, str]:
 
 @permission_required('reports.manage_storage')
 def storage_configuration_status() -> ResponseReturnValue:
-    job = _get_configuration_job(request.args.get('job_id', type=int)) if development_report_storage() else None
+    job = _get_configuration_job(request.args.get('job_id', type=int)) if storage_configuration_available() else None
     if job is None:
         response = make_response('', 200)
         response.headers['HX-Redirect'] = url_for('reports.storage', workspace='overview')
@@ -476,7 +470,6 @@ def _configure_development_s3() -> ResponseReturnValue:
     """Save an encrypted candidate and queue its verification and activation in one action."""
     session.pop('report_storage_configuration_failure', None)
     job_id = None
-    retained_reader_revision = None
     stage = 'authorization'
     partial_feedback = (request.headers.get('HX-Request') == 'true'
                         and request.headers.get('HX-Target') == 'report-database-candidate-title-feedback')
@@ -485,54 +478,38 @@ def _configure_development_s3() -> ResponseReturnValue:
         stage = 'input'
         fields = {'csrf_token', 'configure_and_verify', 'revision', 'endpoint_url', 'bucket',
                   'region', 'prefix', 'force_path_style', 'access_key_id', 'secret_access_key', 'trust_mode'}
-        from app.reports.storage.historical_handling import (
-            FORM_FIELDS, parse_historical_choice, validate_historical_acknowledgement,
-        )
-
-        reader_fields = {'legacy_access_key_id', 'legacy_secret_access_key'}
         submitted = set(request.form)
-        if (not fields <= submitted or not submitted <= fields | reader_fields | FORM_FIELDS
-                or (submitted & reader_fields not in (set(), reader_fields))
-                or any(len(request.form.getlist(key)) != 1 for key in submitted)):
+        fields.add('epoch')
+        if submitted != fields or any(len(request.form.getlist(key)) != 1 for key in submitted):
             raise ValueError('Invalid S3 configuration.')
-        stage = 'historical_acknowledgement'
-        validate_historical_acknowledgement(request.form)
         stage = 'candidate_target'
         uploaded_ca = _submitted_storage_ca()
         stage = 'selection'
         selection = runtime_status_selection('report')
-        if selection is None or selection.source not in {'legacy', 'committed'}:
-            raise ValueError('Storage configuration is busy.')
+        if selection is None or selection.source not in {'legacy', 'committed'} or str(selection.epoch) != request.form['epoch']:
+            raise ValueError('Storage configuration changed or is busy.')
         stage = 'candidate_save'
         revision = save_candidate(request.form)
         db.session.flush()
         stage = 'candidate_target'
-        decision = parse_historical_choice(request.form, selection, target_backend='s3', target_revision=revision)
         stage_candidate_target(
             'report', revision, trust_mode=request.form['trust_mode'],
             uploaded_ca=uploaded_ca, require_custom_ca_file=True,
         )
-        from app.reports.storage.legacy_reader import stage_original_reader
-        if decision['mode'] == 'retain':
-            retained_reader_revision = stage_original_reader(
-                access_key=request.form.get('legacy_access_key_id', ''),
-                secret_key=request.form.get('legacy_secret_access_key', ''), target_revision=revision,
-            )
         actor_id, generation = actor.id, actor.auth_session_version
         stage = 'audit'
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_database_candidate', status='info',
             title='Report Storage Configuration Requested',
             message='Encrypted S3 configuration saved for worker verification and activation.',
-            metadata={'revision': revision, 'backend': 's3', 'retained_reader_revision': retained_reader_revision,
-                      'historical_handling': decision, 'trust_mode': request.form['trust_mode']},
+            metadata={'revision': revision, 'backend': 's3', 'trust_mode': request.form['trust_mode']},
         )
         db.session.commit()
         stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
             revision=revision, epoch=selection.epoch, backend='s3',
             requested_by_user_id=actor_id, auth_generation=generation, verify_candidate=True,
-            retained_reader_revision=retained_reader_revision, historical_handling=decision,
+            configuration_only=True,
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
@@ -582,13 +559,14 @@ def _candidate_actor(*, allow_development_reauthentication: bool = False,
     presented_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
     actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
     if (
-        (not login_fresh() and not (allow_development_reauthentication and development_report_storage()))
+        (not login_fresh() and not (simple_development_storage and storage_configuration_available())
+         and not (allow_development_reauthentication and development_report_storage()))
         or actor is None or not actor.is_active or actor.is_external
         or actor.id != presented_id or actor.auth_session_version != generation
         or not actor.has_permission('reports.manage_storage')
     ):
         raise ValueError('Unqualified actor')
-    if not (simple_development_storage and development_report_storage()):
+    if not (simple_development_storage and storage_configuration_available()):
         require_personal_factor_assurance(actor, request.form['current_password'], now=datetime.now(UTC), strict_primary=True)
     return actor
 
@@ -597,7 +575,7 @@ def _candidate_actor(*, allow_development_reauthentication: bool = False,
 @limiter.limit('5 per minute', methods=['POST'])
 def save_database_storage_candidate() -> ResponseReturnValue:
     """Persist an encrypted, inactive candidate and audit in one transaction."""
-    if development_report_storage() and request.form.get('configure_and_verify') == 'true':
+    if storage_configuration_available() and request.form.get('configure_and_verify') == 'true':
         return _configure_development_s3()
     try:
         actor = _candidate_actor(allow_development_reauthentication=True)
@@ -613,8 +591,8 @@ def save_database_storage_candidate() -> ResponseReturnValue:
             raise ValueError('Invalid candidate input.')
         adopting = submitted == adoption_fields
         if adopting:
-            if development_report_storage():
-                raise ValueError('Enter the S3 credential pair directly in development.')
+            if storage_configuration_available():
+                raise ValueError('Enter the S3 credential pair directly.')
             if request.form['adopt_existing'] != 'true' or request.form['revision'] != '':
                 raise ValueError('Legacy adoption requires an empty candidate.')
             revision = save_candidate(legacy_adoption_values('report'))
@@ -744,71 +722,44 @@ def save_report_domain_policy() -> ResponseReturnValue:
 @permission_required('reports.manage_storage')
 @limiter.limit('5 per minute', methods=['POST'])
 def apply_database_storage_recovery() -> ResponseReturnValue:
-    """Queue explicit first same-target recovery; never publish credentials."""
-    from app.reports.storage.recovery import recovery_presentation
-
+    """Verify and save a managed Local destination using the existing worker."""
     job_id = None
-    simple = False
     stage = 'authorization'
     try:
-        simple = development_report_storage() and request.form.get('simple_configuration') == 'true'
-        if simple:
-            session.pop('report_storage_configuration_failure', None)
-        actor = _candidate_actor(allow_development_reauthentication=True, simple_development_storage=simple)
+        if not storage_configuration_available():
+            raise ValueError('PostgreSQL storage configuration is required.')
+        session.pop('report_storage_configuration_failure', None)
+        actor = _candidate_actor(simple_development_storage=True)
         stage = 'input'
-        revision = request.form['revision']
-        backend = request.form.get('backend', 's3')
-        fields = {'csrf_token', 'revision', 'epoch', 'backend'}
-        fields.add('simple_configuration' if simple else 'current_password')
-        if simple:
-            fields.add('local_path')
-        if simple and backend != 'local':
-            raise ValueError('Use the S3 configuration form.')
-        from app.reports.storage.historical_handling import (
-            FORM_FIELDS, parse_historical_choice, validate_historical_acknowledgement,
-        )
+        fields = {'csrf_token', 'revision', 'epoch', 'backend', 'simple_configuration', 'local_path'}
+        if (set(request.form) != fields or request.files
+                or any(len(request.form.getlist(key)) != 1 for key in fields)
+                or request.form['simple_configuration'] != 'true'
+                or request.form['backend'] != 'local' or request.form['revision'] != ''):
+            raise ValueError('Invalid storage configuration.')
+        local_path = request.form['local_path'].strip()
+        from app.reports.storage.local_configuration import validate_local_directory_boundary
 
-        submitted = set(request.form)
-        allowed = fields | FORM_FIELDS if simple else fields
-        if not fields <= submitted or not submitted <= allowed or any(
-            len(request.form.getlist(key)) != 1 for key in submitted
-        ):
-            raise ValueError('Invalid recovery input.')
-        local_path = request.form['local_path'].strip() if simple else None
-        if simple:
-            stage = 'historical_acknowledgement'
-            validate_historical_acknowledgement(request.form)
-            from app.reports.storage.local_configuration import validate_local_directory_boundary
-
-            stage = 'local_destination'
-            validate_local_directory_boundary(local_path or '')
+        stage = 'local_destination'
+        validate_local_directory_boundary(local_path)
         stage = 'selection'
-        posture = recovery_presentation(revision, backend=backend)
+        posture = configuration_presentation('report')
         if not posture or posture.get('job_active') or request.form['epoch'] != str(posture['epoch']):
             raise ValueError('Storage configuration changed or is busy.')
-        decision = {'mode': 'retain'}
-        if simple:
-            selection = runtime_status_selection('report')
-            if selection is None or selection.epoch != int(posture['epoch']):
-                raise ValueError('Storage configuration changed or is busy.')
-            stage = 'candidate_target'
-            decision = parse_historical_choice(request.form, selection, target_backend='local', target_revision=None)
         actor_id, generation = actor.id, actor.auth_session_version
         epoch = int(posture['epoch'])
         stage = 'audit'
         stage_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
-            title='Report Storage Apply Requested',
-            message='Report storage configuration selected for activation.',
-            metadata={'backend': backend, 'revision': revision, 'epoch': epoch,
-                      'reference_count': len(posture['references']), 'historical_handling': decision},
+            title='Report Storage Configuration Requested',
+            message='The managed Local destination will be verified before activation.',
+            metadata={'backend': 'local', 'epoch': epoch},
         )
         db.session.commit()
         stage = 'dispatch'
         outcome = enqueue_report_storage_recovery(
-            revision=revision, epoch=epoch, backend=backend,
-            requested_by_user_id=actor_id, auth_generation=generation, local_path=local_path,
-            historical_handling=decision,
+            revision='', epoch=epoch, backend='local', requested_by_user_id=actor_id,
+            auth_generation=generation, local_path=local_path, configuration_only=True,
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
@@ -816,27 +767,25 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
     except Exception as exc:
         db.session.rollback()
         message = _configuration_submit_failure(stage, exc)
-        if simple:
-            session['report_storage_configuration_failure'] = message
+        session['report_storage_configuration_failure'] = message
         record_operational_activity(
             user_id=int(current_user.id), event_type='report_storage_transition', status='error',
             title='Report Storage Configuration Not Queued', message=message,
-            metadata={'outcome': 'recovery_rejected',
-                      'feedback_delivery': 'activity_center' if simple else 'toast'}, queue_feedback=not simple,
+            metadata={'outcome': 'configuration_rejected', 'feedback_delivery': 'activity_center'},
+            queue_feedback=False,
         )
     else:
         record_operational_activity(
             user_id=actor_id, event_type='report_storage_transition', status='info',
             title='Report Storage Apply Queued',
-            message='The worker will apply the verified configuration and retain existing artifact references.',
-            metadata={'job_execution_id': outcome.job.id if outcome.job else None,
-                      'feedback_delivery': 'activity_center' if simple else 'toast'}, queue_feedback=not simple,
+            message='The worker will verify and select the managed Local destination.',
+            metadata={'job_execution_id': job_id, 'feedback_delivery': 'activity_center'},
+            queue_feedback=False,
         )
-    return make_response(redirect(url_for('reports.storage', workspace='overview',
-                                          configure_backend='local' if request.form.get('backend') == 'local' else 's3',
-                                          open_configuration='1', configuration_job=job_id if simple else None,
-                                          configuration_failed='1' if simple and job_id is None else None), code=303),
-                         303, {'Cache-Control': 'no-store, max-age=0'})
+    return make_response(redirect(url_for(
+        'reports.storage', workspace='overview', configure_backend='local', open_configuration='1',
+        configuration_job=job_id, configuration_failed='1' if job_id is None else None,
+    ), code=303), 303, {'Cache-Control': 'no-store, max-age=0'})
 
 
 @permission_required('reports.manage_storage')

@@ -310,7 +310,13 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
 
 
 def _candidate_ca_material(domain: str, row: Any) -> bytes | None:
+    from app.artifact_storage.runtime_lock import storage_configuration_available
+
     stored = row.approved_ca_bundle
+    if storage_configuration_available() and row.approved_target_digest is not None:
+        if stored is not None:
+            _validate_ca_material(stored)
+        return stored
     if _has_committed_runtime_authority(domain) or (
         (_development_report_target_admission(domain) or _development_archive_target_admission(domain))
         and row.approved_target_digest is not None
@@ -342,7 +348,11 @@ def _qualify_candidate_with_trust(domain: str, row: Any, material: bytes | None)
     approved = row.approved_target_digest
     if approved is None and _has_committed_runtime_authority(domain):
         raise ValueError('Committed runtime requires an admitted candidate.')
-    if approved is None or (_legacy_destination_declared(domain) and not _development_report_target_admission(domain)):
+    from app.artifact_storage.runtime_lock import storage_configuration_available
+
+    if not (storage_configuration_available() and approved is not None) and (
+        approved is None or (_legacy_destination_declared(domain) and not _development_report_target_admission(domain))
+    ):
         # Outside the DEV Report candidate path, legacy declarations remain
         # fenced until an exact active receipt proves committed migration.
         _require_legacy_destination(domain, row)
@@ -459,8 +469,18 @@ def stage_candidate_target(
             row.approved_ca_bundle = material
             return True
         return False
+    from app.artifact_storage.runtime_lock import storage_configuration_available
+
     reused_prior = False
-    if _legacy_destination_declared(domain):
+    if storage_configuration_available() and trust_mode is not None:
+        # Explicit UI configuration uses independent origin admission in every
+        # deployment. Never borrow the old domain's ENV destination or CA.
+        try:
+            material = _prior_custodied_target(domain, row)
+            reused_prior = True
+        except NoPriorStorageTarget:
+            material = require_new_target_trust(row.endpoint_url)
+    elif _legacy_destination_declared(domain):
         if _development_report_target_admission(domain):
             material = _development_report_target_trust(row)
         elif _development_archive_target_admission(domain) and trust_mode is not None:
@@ -653,9 +673,9 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
         raise ValueError('Historical read-only generation cannot grant writer authority.')
     if domain not in _MODELS or not _REVISION.fullmatch(row.revision):
         raise ValueError('Unqualified storage generation.')
-    if os.getenv('AWS_CA_BUNDLE') and not (
-        _development_report_target_admission(domain) or _development_archive_target_admission(domain)
-    ):
+    from app.artifact_storage.runtime_lock import storage_configuration_available
+
+    if os.getenv('AWS_CA_BUNDLE') and not storage_configuration_available():
         raise ValueError('Unexpected ambient AWS trust configuration.')
     profile = {
         'endpoint_url': row.endpoint_url, 'bucket': row.bucket, 'region': row.region,

@@ -36,7 +36,6 @@
                     </label>
                     <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
                 </div>
-                {% include 'platform_operations/data_lifecycle/partials/_storage_cutoff.html' %}
             </form>
         {% else %}
             <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
@@ -53,7 +52,7 @@
                     <p class="mt-1 text-xs leading-5 text-content-muted">Dedicated managed Archive destination. No external credentials required.</p>
                 </div>
             </div>
-            {{ operational_callout.render('Local Transition Required', 'DEV transition authority is unavailable. Existing storage remains unchanged.', icon='shield-check', tone='info', compact_message=true) }}
+            {{ operational_callout.render('Storage Configuration Unavailable', 'Storage configuration is unavailable. Existing storage remains unchanged.', icon='shield-check', tone='info', compact_message=true) }}
         {% endif %}
     </section>
 {% elif selected_backend == 's3' %}
@@ -73,8 +72,7 @@
                     <input type="hidden" name="epoch" value="{{ archive_apply_epoch }}">
                     {% include 'components/storage_s3_destination.html' %}
                     {% include 'components/storage_tls_trust.html' %}
-                    {% include 'platform_operations/data_lifecycle/partials/_storage_cutoff.html' %}
-                </form>
+                    </form>
             {% endif %}
             {% if database_candidate.revision %}
                 <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4" aria-label="S3 Configuration Verification">
@@ -101,7 +99,7 @@
             {% if verification_running %}
                 <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Storage Status</a>
             {% endif %}
-            <p class="px-1 text-xs leading-5 text-content-muted">Verify &amp; Save activates the destination only after successful worker verification. Historical access is disconnected only on successful DEV apply.</p>
+            <p class="px-1 text-xs leading-5 text-content-muted">Verify &amp; Save activates the destination only after successful worker verification.</p>
         {% endif %}
     </section>
 {% else %}

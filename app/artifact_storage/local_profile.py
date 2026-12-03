@@ -215,3 +215,47 @@ def stage_managed_local_profile(
         metadata={'domain': domain, 'revision': revision, 'outcome': 'local_qualified'},
     )
     return row, feedback
+
+
+def stage_configured_local_profile(domain: str, value: str, *, actor_id: int) -> StorageLocalProfile:
+    """Verify and stage the managed destination without moving existing artifacts."""
+    require_exclusive_runtime_lock('report')
+    require_exclusive_runtime_lock('archive')
+    root = validate_managed_local_directory(value, domain=domain)
+    peer = 'archive' if domain == 'report' else 'report'
+    instance = Path(current_app.instance_path).resolve(strict=True)
+    peer_profile = db.session.get(StorageLocalProfile, peer, populate_existing=True)
+    peer_roots = [instance / 'artifact-storage' / peer]
+    if peer_profile is not None:
+        peer_roots.append(_canonical_root(peer_profile.root_dir))
+    # Until deployment ENV retirement is admitted, never overlap a peer's
+    # previously declared filesystem, even if it is no longer selected.
+    previous_peer_root = current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR')
+    if previous_peer_root:
+        peer_roots.append(resolve_app_path(previous_peer_root, instance))
+    if any(_roots_overlap(root, other) for other in peer_roots):
+        raise ValueError('Report and Archive storage directories overlap.')
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root = _canonical_root(validate_managed_local_directory(str(root), domain=domain))
+    if any(_roots_overlap(root, other) for other in peer_roots):
+        raise ValueError('Report and Archive storage directories overlap.')
+    _verify_local(root)
+    row = db.session.get(StorageLocalProfile, domain, with_for_update=True, populate_existing=True)
+    if row is not None and row.verified_digest != local_profile_digest(domain, row.revision, Path(row.root_dir)):
+        raise ValueError('Previous Local profile identity is unqualified.')
+    revision = row.revision if row is not None and row.root_dir == str(root) else uuid4().hex
+    digest = local_profile_digest(domain, revision, root)
+    if row is None:
+        row = StorageLocalProfile(domain=domain, revision=revision, root_dir=str(root),
+                                  verified_digest=digest, verified_at=datetime.now(UTC))
+        db.session.add(row)
+    else:
+        row.revision, row.root_dir, row.verified_digest = revision, str(root), digest
+        row.verified_at = datetime.now(UTC)
+    stage_operational_activity(
+        user_id=actor_id, event_type=f'{domain}_storage_local_qualification', status='success',
+        title='Local Storage Verified',
+        message='Managed directory passed write, readback and cleanup verification.',
+        metadata={'domain': domain, 'revision': revision, 'outcome': 'local_qualified'},
+    )
+    return row

@@ -448,15 +448,15 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
     reject_on_worker_lost=True,
 )
 def apply_archive_storage_task(self, *, job_execution_id: int) -> dict[str, Any]:
-    """DEV-only clean cutoff via the existing canonical maintenance queue."""
-    from app.platform_operations.data_lifecycle.storage_apply import apply_dev_cutover, require_apply_job
+    """Verify and save Archive storage through the canonical maintenance queue."""
+    from app.platform_operations.data_lifecycle.storage_apply import apply_storage_configuration, require_apply_job
 
     task_id = str(self.request.id)
     require_apply_job(job_execution_id, task_id)
     execution = JobExecutionContext(task_id, job_execution_id)
-    execution.start(message='Verifying Archive target and applying DEV cutoff.', total=1, percent=10)
+    execution.start(message='Verifying and saving Archive storage.', total=1, percent=10)
     try:
-        return apply_dev_cutover(job_execution_id, task_id)
+        return apply_storage_configuration(job_execution_id, task_id)
     except Exception as exc:
         db.session.rollback()
         logger.warning('ARCHIVE_STORAGE_APPLY=FAIL error=%s', type(exc).__name__)
