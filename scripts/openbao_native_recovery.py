@@ -226,14 +226,116 @@ def recover_startup_material(transport, cluster_id: str, root: str, references: 
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
+def certificate_recovery_inputs(previous: list[str]) -> tuple[str, str]:
+    """Read independently prepared replacement public leaves only."""
+    from cryptography.hazmat.primitives import serialization
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint, native_registration
+
+    require(len(previous) == 2 and len(set(previous)) == 2
+            and all(re.fullmatch(r'[0-9a-f]{64}', value) is not None for value in previous))
+    leaves = (native_registration.read_public_leaf(native_checkpoint.PUBLIC_LEAF),
+              native_registration.registration_leaf())
+    keys = [native_registration.exact_registration_leaf(pem).public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
+    ) for pem in leaves]
+    require(keys[0] != keys[1])
+    return leaves
+
+
+def replace_native_certificate_roles(transport, cluster_id: str, root: str, previous: list[str]) -> None:
+    """Replace only the two existing exact leaf pins; never create a mount or policy."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import (
+        bootstrap, native_checkpoint, native_registration,
+    )
+    from scripts.devcontainer import provision_native_startup as startup
+
+    leaves = certificate_recovery_inputs(previous)
+    _require_current_cluster(transport, cluster_id=cluster_id)
+    root_authority(transport, root)
+    mounts = _read_metadata(transport, root, '/v1/sys/auth')
+    require(startup.CHECKPOINT_MOUNT + '/' not in mounts
+            and bootstrap.REGISTRATION_JWT_MOUNT + '/' not in mounts)
+    rules = [('auth/token/lookup-self', ('read',)), ('auth/token/renew-self', ('update',))]
+    checkpoint_rules = list(rules)
+    for path, _ in startup._startup_read_scopes(server=True).values():
+        checkpoint_rules.extend([(path.replace('/data/', '/metadata/'), ('read',)), (path, ('read',))])
+    specs = (
+        (native_checkpoint.MOUNT, native_checkpoint.ROLE, native_checkpoint.POLICY, bootstrap._policy(*checkpoint_rules)),
+        (native_registration.REGISTRATION_AUTH_MOUNT, native_registration.REGISTRATION_ROLE,
+         native_registration.REGISTRATION_POLICY, bootstrap._policy(*rules)),
+    )
+    old_keys = []
+    new_keys = []
+    plan = []
+    for (mount, role, policy, policy_text), leaf, old_fingerprint in zip(specs, leaves, previous, strict=True):
+        require(mounts.get(mount + '/', {}).get('type') == 'cert')
+        require(bootstrap._policy_matches(data(transport, '/v1/sys/policies/acl/' + policy, token=root), policy_text))
+        prefix = f'/v1/auth/{mount}'
+        code, body = transport._request(prefix + '/certs', method='LIST', token=root)
+        require(code == 200 and body.get('data', {}).get('keys') == [role])
+        config = data(transport, prefix + '/config', token=root)
+        require(config.get('disable_binding') is False)
+        role_path = prefix + '/certs/' + role
+        observed = data(transport, role_path, token=root)
+        payload = bootstrap._native_registration_role_payload(leaf)
+        payload['token_policies'] = [policy]
+        require(all(observed.get(key) == value for key, value in payload.items() if key != 'certificate'))
+        # Do not silently remove additional constraints or accept a CA/bundle.
+        require(all(observed.get(key) in (None, [], '') for key in (
+            'allowed_names', 'allowed_common_names', 'allowed_dns_sans', 'allowed_email_sans',
+            'allowed_uri_sans', 'allowed_organizational_units', 'required_extensions',
+            'allowed_metadata_extensions', 'token_bound_cidrs', 'ocsp_ca_certificates',
+            'ocsp_servers_override',
+        )) and all(observed.get(key) in (None, False) for key in (
+            'ocsp_enabled', 'ocsp_fail_open', 'ocsp_query_all_servers',
+        )))
+        pem = observed.get('certificate')
+        require(isinstance(pem, str) and 0 < len(pem) <= 16_384)
+        old = x509.load_pem_x509_certificate(pem.encode('ascii'))
+        require(old.public_bytes(serialization.Encoding.PEM).strip() == pem.strip().encode('ascii').replace(b'\r\n', b'\n')
+                and not old.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+                and list(old.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.CLIENT_AUTH]
+                and old.fingerprint(hashes.SHA256()).hex() == old_fingerprint)
+        new = native_registration.exact_registration_leaf(leaf)
+        for certificate, keys in ((old, old_keys), (new, new_keys)):
+            keys.append(certificate.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
+            ))
+        plan.append((mount, role_path, payload))
+    require(len(set(old_keys + new_keys)) == 4)
+    # Validate both roles completely before the first mutation. Existing
+    # stopped-source/target writer fence is a mandatory host qualification.
+    for mount, role_path, payload in plan:
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        write(transport, role_path, token=root, payload=payload)
+        current = data(transport, role_path, token=root)
+        require(native_registration.same_registration_leaf(current.get('certificate', ''), payload['certificate'])
+                and all(current.get(key) == value for key, value in payload.items() if key != 'certificate'))
+        # Native service tokens issued by the previous leaf survive a role
+        # update unless the exact auth-mount leases are retired.
+        lease_prefix = f'auth/{mount}/'
+        write(transport, '/v1/sys/leases/revoke-prefix/' + lease_prefix, token=root, payload={'sync': True})
+        code, body = transport._request('/v1/sys/leases/lookup/' + lease_prefix, method='LIST', token=root)
+        require(code == 404 or (code == 200 and body.get('data', {}).get('keys') == []))
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
 def prove_quorum(
     transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
     *, verify_identity: bool = False, startup_references: list[str] | None = None,
+    previous_certificates: list[str] | None = None,
 ) -> None:
     """Generate, perform the fixed admitted operation, then retire root."""
+    require(startup_references is None or previous_certificates is None)
     if startup_references is not None:
         require(verify_identity)
         startup_recovery_preflight(startup_references)
+    if previous_certificates is not None:
+        require(verify_identity)
+        certificate_recovery_inputs(previous_certificates)
     _require_current_cluster(transport, cluster_id=cluster_id)
     idle = verify_operator_boundary(transport, operator_token)
     import secrets
@@ -274,6 +376,8 @@ def prove_quorum(
             verify_enrolled_identity(transport, cluster_id, generated)
         if startup_references is not None:
             recover_startup_material(transport, cluster_id, generated, startup_references)
+        if previous_certificates is not None:
+            replace_native_certificate_roles(transport, cluster_id, generated, previous_certificates)
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -318,12 +422,13 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
 
 def main() -> None:
     try:
-        require(len(sys.argv) in (3, 8))
+        require(len(sys.argv) in (3, 5, 8))
         action, cluster_id = sys.argv[1:3]
         require(action in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery',
-                           'recover-startup'))
-        require(len(sys.argv) == (8 if action == 'recover-startup' else 3))
+                           'recover-startup', 'recover-certificates'))
+        require(len(sys.argv) == (8 if action == 'recover-startup' else 5 if action == 'recover-certificates' else 3))
         references = sys.argv[3:] if action == 'recover-startup' else None
+        previous = sys.argv[3:] if action == 'recover-certificates' else None
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
         if installer:
@@ -357,6 +462,8 @@ def main() -> None:
         _require_current_cluster(transport, cluster_id=cluster_id)
         if references is not None:
             startup_recovery_preflight(references)
+        if previous is not None:
+            certificate_recovery_inputs(previous)
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
             require(password == hidden('Confirm independent operator password: '))
@@ -367,11 +474,12 @@ def main() -> None:
         del password
         try:
             verify_operator_boundary(transport, token)
-            if action in ('rehearse', 'verify-recovery', 'recover-startup'):
-                confirmation = 'RECOVER' if references is not None else 'REHEARSE'
+            if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-certificates'):
+                confirmation = 'REPLACE' if previous is not None else 'RECOVER' if references is not None else 'REHEARSE'
                 require(input(f'Confirm independent three-share operation [{confirmation}]: ') == confirmation)
                 prove_quorum(transport, cluster_id, token, hidden,
-                             verify_identity=action != 'rehearse', startup_references=references)
+                             verify_identity=action != 'rehearse', startup_references=references,
+                             previous_certificates=previous)
         finally:
             revoke(transport, token)
         print({
@@ -379,6 +487,7 @@ def main() -> None:
             'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
             'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
             'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
+            'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
         }[action])
     except (Exception, KeyboardInterrupt):
         raise SystemExit('ABORT: native recovery incomplete; preserve target and independent custody. No automatic retry.') from None

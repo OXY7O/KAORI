@@ -538,3 +538,48 @@ independent_recover_startup_candidate
     else:
         assert result.returncode != 0
         assert 'RECOVERY_DISPATCH' not in result.stdout
+
+
+@pytest.mark.parametrize('previous', [[], ['a' * 64], ['a' * 64] * 2, ['a' * 64, 'invalid']])
+def test_certificate_recovery_denies_unbound_previous_leaves(previous):
+    with pytest.raises(ValueError):
+        recovery.certificate_recovery_inputs(previous)
+
+
+def test_certificate_recovery_overlay_delivers_only_public_leaves():
+    from pathlib import Path
+
+    import yaml
+
+    server = Path(__file__).resolve().parents[2] / 'deploy/server/secret-store'
+    model = yaml.safe_load((server / 'compose.native-recovery-certificates.yml').read_text())
+    assert set(model) == {'services'}
+    assert set(model['services']) == {'native-recovery-operator'}
+    service = model['services']['native-recovery-operator']
+    assert set(service) == {'volumes'}
+    assert {entry['target'] for entry in service['volumes']} == {
+        '/run/kaori/checkpoint-public/client.crt', '/run/kaori/registration-public/client.crt',
+    }
+    assert all(entry['read_only'] and entry['bind']['create_host_path'] is False
+               and entry['source'].endswith('/client.crt') for entry in service['volumes'])
+
+
+@pytest.mark.parametrize('scenario', ['success', 'failure'])
+def test_certificate_operation_reuses_native_quorum_without_export(monkeypatch, scenario):
+    # Test the fixed operation boundary before any native request.
+    transport = Mock()
+    preflight = Mock(side_effect=ValueError('invalid previous leaves') if scenario == 'failure' else None)
+    monkeypatch.setattr(recovery, 'certificate_recovery_inputs', preflight)
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    verify = Mock(side_effect=ValueError('stop before native generation'))
+    monkeypatch.setattr(recovery, '_require_current_cluster', verify)
+    previous = ['a' * 64, 'b' * 64]
+    with pytest.raises(ValueError):
+        recovery.prove_quorum(transport, cluster, 'operator', Mock(),
+                              verify_identity=True, previous_certificates=previous)
+    preflight.assert_called_once_with(previous)
+    if scenario == 'success':
+        verify.assert_called_once_with(transport, cluster_id=cluster)
+    else:
+        verify.assert_not_called()
+    transport._request.assert_not_called()

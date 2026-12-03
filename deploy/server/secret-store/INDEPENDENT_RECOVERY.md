@@ -144,3 +144,38 @@ PostgreSQL material recovery needs the separate pinned DBA authority and
 is explicitly refused. Certificate re-enrollment and real restored
 application verification remain pending. No live provider, installation,
 restore or official admission has been executed by this source change.
+
+
+## Native certificate identity replacement candidate
+
+A separate public-leaf-only overlay extends the independent operator job
+with the two already prepared target client certificates. It does not
+mount their private keys, database authority, application ENV or startup
+material. The explicit internal `recover-certificates` action accepts two
+independently recorded previous SHA-256 certificate fingerprints (checkpoint
+then registration). No previous private key is required. It verifies the
+two exact existing certificate mounts, sole roles, existing policy text,
+bounded token parameters, original fingerprints and binding settings before
+mutation. Both replacement public keys must differ from each other and
+both previous keys. Expired original public certificates may be inspected
+for identity only. The new leaves must be current.
+
+The operation changes only the certificate role payload using the existing
+native role builder. It verifies the new pin, synchronously revokes service
+token leases under each exact auth-mount prefix and requires empty lease
+inventory. Generated root and operator token are retired by the existing
+quorum engine. No mount or policy creation, broad lease revocation,
+database registration update or private key transfer is admitted. Partial
+replacement or ambiguous revocation is a custody failure, not a retry
+instruction. The marker reports replacement only; it does not imply
+successful replacement login or old-leaf denial.
+
+Provider API authority: [certificate roles](https://openbao.org/docs/api/auth/cert/)
+and [lease revocation](https://openbao.org/docs/api/system/leases/).
+The candidate is not dispatched by any normal lifecycle. A coordinated
+host adapter must bind original fingerprints to reviewed checkpoint
+evidence, enforce source/target lock and writer fencing, verify the
+replacement TLS key pairs and provider listener trust, then verify both
+Proxy logins, exact startup equivalence, canonical registration read-back
+and old-leaf/token denial on a disposable pinned-image target. No actual
+certificate enrollment, token revocation or application recovery executed.
