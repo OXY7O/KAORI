@@ -124,6 +124,8 @@ def test_secret_store_schema_real_postgresql_boundary() -> None:
                         db.execute('SET ROLE kaori_secret_store')
                         external_cluster_guard(db, system_id)
                         external_storage_guard(db, 'kaori_runtime', 'kaori_migrator')
+                        with pytest.raises(RuntimeError, match='empty after provider initialization'):
+                            external_storage_guard(db, 'kaori_runtime', 'kaori_migrator', initialized=True)
                         db.execute(
                             'INSERT INTO public.openbao_kv_store (parent_path, path, key, value) VALUES (%s, %s, %s, %s)',
                             ('fixture/', 'fixture/', 'one', b'initial'),
@@ -138,19 +140,24 @@ def test_secret_store_schema_real_postgresql_boundary() -> None:
                             db.execute('TRUNCATE TABLE public.openbao_kv_store')
                         with pytest.raises(RuntimeError, match='not empty'):
                             external_storage_guard(db, 'kaori_runtime', 'kaori_migrator')
+                        external_storage_guard(db, 'kaori_runtime', 'kaori_migrator', initialized=True)
                         db.execute('RESET ROLE')
                         verified = _run_schema('kaori_secret_store', VERIFY)
                         assert verified.returncode == 0, verified.stderr
                         db.execute('GRANT TRUNCATE ON public.openbao_kv_store TO kaori_secret_store')
                         db.execute('SET ROLE kaori_secret_store')
                         with pytest.raises(RuntimeError, match='effective ACL'):
-                            external_storage_guard(db, 'kaori_runtime', 'kaori_migrator')
+                            external_storage_guard(db, 'kaori_runtime', 'kaori_migrator', initialized=True)
                         db.execute('RESET ROLE')
                         _assert_refused('kaori_secret_store', 'Storage effective ACL contract mismatch', VERIFY)
                         db.execute('REVOKE TRUNCATE ON public.openbao_kv_store FROM kaori_secret_store')
                         if storage.server_version >= 170000:
                             db.execute('GRANT MAINTAIN ON public.openbao_kv_store TO kaori_secret_store')
                             _assert_refused('kaori_secret_store', 'Storage effective ACL contract mismatch', VERIFY)
+                            db.execute('SET ROLE kaori_secret_store')
+                            with pytest.raises(RuntimeError, match='effective ACL'):
+                                external_storage_guard(db, 'kaori_runtime', 'kaori_migrator', initialized=True)
+                            db.execute('RESET ROLE')
                             db.execute('REVOKE MAINTAIN ON public.openbao_kv_store FROM kaori_secret_store')
                         verified = _run_schema('kaori_secret_store', VERIFY)
                         assert verified.returncode == 0, verified.stderr
