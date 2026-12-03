@@ -279,8 +279,10 @@ if [[ "$external_postgres" = true ]]; then
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
   external_admin=("${external_operator[@]}" --profile external-first-admin
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-first-admin.yml")
+  external_registration=("${external_admin[@]}" --profile external-registration
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-registration.yml")
   "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet &&
-    "${external_admin[@]}" config --quiet ||
+    "${external_admin[@]}" config --quiet && "${external_registration[@]}" config --quiet ||
     fail 'external infrastructure or operator Compose render failed'
   rendered_services=$("${compose[@]}" config --services | sort)
   rendered_volumes=$("${compose[@]}" config --volumes)
@@ -288,7 +290,11 @@ if [[ "$external_postgres" = true ]]; then
   operator_volumes=$("${external_operator[@]}" config --volumes)
   admin_volumes=$("${external_admin[@]}" config --volumes)
   admin_services=$("${external_admin[@]}" config --services | sort)
-  [[ -z "$operator_volumes" && "$admin_volumes" = kaori_production_instance &&
+  registration_services=$("${external_registration[@]}" config --services | sort)
+  registration_volumes=$("${external_registration[@]}" config --volumes)
+  [[ "$registration_volumes" = kaori_production_instance &&
+     "$registration_services" = "$(printf '%s\n' native-checkpoint-proxy native-external-first-admin native-external-migrate native-external-preinit native-external-registration-enroll native-external-registration-proxy-job native-external-startup-provision native-external-startup-proxy-compare native-registration-proxy)" &&
+     -z "$operator_volumes" && "$admin_volumes" = kaori_production_instance &&
      "$admin_services" = "$(printf '%s\n' native-external-first-admin native-external-migrate native-external-preinit native-external-startup-provision)" &&
      "$rendered_services" = "$(printf '%s\n' redis secret-store)" &&
      "$rendered_volumes" = kaori_vps_redis_data &&

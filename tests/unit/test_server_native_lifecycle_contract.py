@@ -369,3 +369,24 @@ def test_external_revalidation_is_read_only_and_under_existing_lock():
     assert '--lifecycle-lock-fd 8' in phase
     for forbidden in ('up -d', 'initialize_native_provider', 'bootstrap_root', 'record "', 'rm --'):
         assert forbidden not in phase
+
+
+def test_external_bootstrap_source_orders_root_retirement_and_remains_fenced():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    phase = source.split('bootstrap_external_candidate() {', 1)[1].split(
+        '\n# Do not expose a mutating continuation', 1,
+    )[0]
+    steps = [
+        'revalidate_external_infrastructure', 'record "$pending"', 'initialize_native_provider',
+        '--external-authority-phase post-init', '--server-external-provision "$cluster"',
+        'native-external-migrate --external', 'native-external-first-admin external-first-admin',
+        '--server-external-proxy-compare', 'external-registration "$cluster" "$sha" enroll',
+        'external-registration "$cluster" "$sha" observe',
+        'external-registration "$cluster" "$sha" register', 'unset bootstrap_root',
+        'ROOT_TOKEN_RETIREMENT=PASS', 'external-registration "$cluster" "$sha" verify',
+        'record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"',
+    ]
+    assert [phase.index(step) for step in steps] == sorted(phase.index(step) for step in steps)
+    assert 'record "$qualified"' not in phase and 'up -d' not in phase
+    assert 'External bootstrap activation fenced pending independent recovery' in source
+    assert '\n  bootstrap_external_candidate\n' not in source

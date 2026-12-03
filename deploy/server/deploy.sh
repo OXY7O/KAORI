@@ -27,7 +27,7 @@ status() {
 }
 
 case "${1:-}" in
-  --native-external-infrastructure|--native-external-revalidate|--native-resume-install|--native-archive-publish|--native-archive-verify|--native-archive-activate|--native-ldap-publish|--native-ldap-verify|--native-report-publish|--native-report-activate|--native-report-stage|--native-report-database-prepare|--native-report-database-check-prepared|--native-report-database-activate|--native-report-database-rollback|--native-report-verify|--native-registration-recover|--native-install|--native-start|--native-stop|--native-doctor|--native-backup|--native-restore|--native-resume|--native-upgrade|--native-rollback|--native-stop-failed-upgrade)
+  --native-external-infrastructure|--native-external-revalidate|--native-external-bootstrap|--native-resume-install|--native-archive-publish|--native-archive-verify|--native-archive-activate|--native-ldap-publish|--native-ldap-verify|--native-report-publish|--native-report-activate|--native-report-stage|--native-report-database-prepare|--native-report-database-check-prepared|--native-report-database-activate|--native-report-database-rollback|--native-report-verify|--native-registration-recover|--native-install|--native-start|--native-stop|--native-doctor|--native-backup|--native-restore|--native-resume|--native-upgrade|--native-rollback|--native-stop-failed-upgrade)
     exec bash "$SCRIPT_DIR/native-lifecycle.sh" "$@" ;;
 esac
 

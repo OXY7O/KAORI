@@ -1,0 +1,134 @@
+# External native registration/compare candidate. Load after the
+# external operator and first-admin overlays; only after migration.
+x-external-registration: &registration
+  profiles: [external-registration]
+  image: ${KAORI_IMAGE:?Supply exact governed candidate image}
+  env_file:
+    - ${KAORI_APP_ENV_FILE:?Supply target application configuration}
+    - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply protected native selectors}
+  environment:
+    APP_ENV: production
+    APP_BUILD_SHA: ${APP_BUILD_SHA:?Supply exact candidate source}
+    KAORI_IMAGE: ${KAORI_IMAGE:?Supply exact governed candidate image}
+    WAIT_FOR_DB: "false"
+    KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+    KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+    KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+    INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+    INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+
+x-authority: &authority
+  type: bind
+  source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
+  target: /run/kaori/external-postgres-authority
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-trust: &trust
+  <<: *authority
+  source: ${KAORI_TRUST_DIR:?Supply target-owned public trust}
+  target: /openbao/config/tls
+
+x-provider-ca: &provider-ca
+  <<: *authority
+  source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
+  target: /run/kaori/operator-ca.crt
+
+services:
+  native-external-registration-enroll:
+    <<: *registration
+    networks: [kaori_production]
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    command: ["external-registration"]
+    volumes: &registration-volumes
+      - *authority
+      - *trust
+      - *provider-ca
+      - <<: *authority
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/startup
+      - <<: *authority
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/registration/client.crt
+        target: /run/kaori/registration-public/client.crt
+      - kaori_production_instance:/app/instance
+
+  native-external-registration-proxy-job:
+    <<: *registration
+    network_mode: service:native-registration-proxy
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    command: ["external-registration"]
+    volumes: *registration-volumes
+
+  native-external-startup-proxy-compare:
+    <<: *registration
+    # Comparison uses only the checkpoint proxy and protected material.
+    env_file: []
+    network_mode: service:native-checkpoint-proxy
+    entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]
+    command: ["--server-external-proxy-compare"]
+    volumes:
+      - *authority
+      - *trust
+      - *provider-ca
+      - <<: *authority
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/native-startup
+      - <<: *authority
+        source: ${KAORI_REDIS_ENV_FILE:?Supply independent Redis authentication}
+        target: /run/kaori/redis-auth.input
+
+  native-registration-proxy:
+    profiles: [external-registration]
+    image: ${KAORI_SECRET_STORE_IMAGE:?Supply the pinned provider image}
+    user: "openbao"
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/proxy.hcl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/registration
+        target: /run/kaori/registration-proxy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./deploy/server/secret-store/registration-proxy.hcl
+        target: /run/kaori/proxy.hcl
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  native-checkpoint-proxy:
+    profiles: [external-registration]
+    image: ${KAORI_SECRET_STORE_IMAGE:?Supply the pinned provider image}
+    user: "openbao"
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/proxy.hcl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/checkpoint
+        target: /run/kaori/checkpoint-proxy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./deploy/server/secret-store/checkpoint-proxy.hcl
+        target: /run/kaori/proxy.hcl
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

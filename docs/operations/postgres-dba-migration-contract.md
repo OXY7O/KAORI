@@ -370,3 +370,27 @@ commits the canonical identity and verifies initial-root revocation.
 The explicit in-process registration authority is not a normal runtime
 selector. Compose and lifecycle dispatch remain to be connected; no
 provider initialization or root token operation executed in this checkpoint.
+
+
+### Ordered privileged bootstrap continuation (source candidate)
+
+The post-migration External registration overlay reuses the existing
+registration/checkpoint Proxy service definitions, scoped to the External
+operator profile. Structural parity is covered. Registration jobs mount
+only protected runtime scopes, public trust, authority, the registration
+public leaf and existing instance volume; the checkpoint job mounts
+read-only exact startup material and independent Redis input. No raw DBA
+inputs are delivered. Preflight includes this overlay in render checks.
+
+The existing lifecycle now contains the ordered locked bootstrap candidate:
+revalidate, confirm independent custody, record pending, initialize/unseal,
+bind post-init authority, publish, migrate, first-admin, verify runtime,
+compare through checkpoint Proxy, enroll registration, verify Proxy,
+register and verify initial-root retirement, independently read back the
+registration, then record a separate bootstrap-qualified receipt.
+Transient root remains in shell memory and bounded stdin only. No normal
+application startup or installation-qualified receipt is emitted.
+The internal action explicitly refuses activation pending independent
+native recovery (#5968) and integrated qualification. The function is
+not dispatched yet. This is deliberate: failed initialization requires
+an independently admitted recovery path; no automatic replay or reset.

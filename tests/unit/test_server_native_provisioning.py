@@ -417,3 +417,32 @@ def test_external_infrastructure_preserves_bundled_native_redis_contract():
         k: v for k, v in native_redis['volumes'][0].items() if k != 'source'
     }
     assert 'ports' not in actual
+
+
+def test_external_registration_model_reuses_proxy_contract_and_isolates_credentials():
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tagged(loader, node):
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node)
+        return loader.construct_sequence(node)
+
+    Loader.add_constructor('!override', tagged)
+    Loader.add_constructor('!reset', tagged)
+    native = yaml.load((ROOT / 'deploy/server/compose.native-startup.yml').read_text(), Loader=Loader)
+    external = yaml.safe_load(
+        (ROOT / 'deploy/server/secret-store/compose.external-postgres-registration.yml').read_text()
+    )['services']
+    for name in ('native-registration-proxy', 'native-checkpoint-proxy'):
+        assert external[name] == {**native['services'][name], 'profiles': ['external-registration']}
+    for name in ('native-external-registration-enroll', 'native-external-registration-proxy-job',
+                 'native-external-startup-proxy-compare'):
+        service = external[name]
+        targets = {mount['target'] for mount in service['volumes'] if isinstance(mount, dict)}
+        assert not any(target.startswith('/run/kaori/external-postgres-') and
+                       target != '/run/kaori/external-postgres-authority' for target in targets)
+        assert all(mount['read_only'] for mount in service['volumes'] if isinstance(mount, dict))
+        assert 'ports' not in service
+    assert external['native-external-registration-proxy-job']['network_mode'] == 'service:native-registration-proxy'
+    assert external['native-external-startup-proxy-compare']['network_mode'] == 'service:native-checkpoint-proxy'

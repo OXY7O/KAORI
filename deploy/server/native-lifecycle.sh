@@ -18,7 +18,8 @@ case "$action" in
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
 preflight_identity=("${identity[@]}")
-if [[ "$action" = --native-external-infrastructure || "$action" = --native-external-revalidate ]]; then
+if [[ "$action" = --native-external-infrastructure || "$action" = --native-external-revalidate ||
+      "$action" = --native-external-bootstrap ]]; then
   preflight_identity+=(--external-infrastructure)
 fi
 source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
@@ -268,7 +269,8 @@ revalidate_external_infrastructure() {
   [[ "$external_postgres" = true ]] || fail 'External profile required'
   local name receipt observed authority application_uid config_root="/etc/kaori/targets/$project"
   for name in native-install-pending native-qualified native-upgrade-pending native-recovery-fence \
-    host-recovery-intent external-postgres-infrastructure-pending external-postgres-provider-post-init.json; do
+    host-recovery-intent external-postgres-infrastructure-pending external-postgres-provider-post-init.json \
+    external-postgres-bootstrap-qualified; do
     [[ ! -e "$KAORI_STATE_DIR/$name" && ! -L "$KAORI_STATE_DIR/$name" ]] ||
       fail 'existing or pending transaction; no automatic continuation'
   done
@@ -316,10 +318,12 @@ fi
 
 # Keep privileged operator-only Proxy services scoped to the current lifecycle.
 native_proxy_service=''
+proxy_compose=("${compose[@]}")
+if [[ "$external_postgres" = true ]]; then proxy_compose=("${external_registration[@]}"); fi
 cleanup_native_proxy() {
   local status=$?
   trap - EXIT
-  if [[ -n "$native_proxy_service" ]] && ! "${compose[@]}" stop "$native_proxy_service"; then
+  if [[ -n "$native_proxy_service" ]] && ! "${proxy_compose[@]}" stop "$native_proxy_service"; then
     printf 'Native Proxy cleanup failed; inspect the isolated target before retrying.\n' >&2
     if (( status == 0 )); then status=1; fi
   fi
@@ -330,14 +334,86 @@ start_native_proxy() {
   case "$1" in native-registration-proxy|native-checkpoint-proxy) ;; *) return 1 ;; esac
   native_proxy_service="$1"
   trap cleanup_native_proxy EXIT
-  "${compose[@]}" up -d --no-deps --pull never "$native_proxy_service"
+  "${proxy_compose[@]}" up -d --no-deps --pull never "$native_proxy_service"
 }
 stop_native_proxy() {
   [[ "$native_proxy_service" = "$1" ]] || return 1
-  "${compose[@]}" stop "$native_proxy_service"
+  "${proxy_compose[@]}" stop "$native_proxy_service"
   native_proxy_service=''
   trap - EXIT
 }
+
+# Source candidate for the complete privileged bootstrap phase. This does
+# not admit normal services or replace the independent recovery workflow.
+bootstrap_external_candidate() {
+  local application_uid registration_result attempt matched=false
+  revalidate_external_infrastructure
+  confirm 'External bootstrap qualification only; confirm independent recovery custody and DBA single-writer fencing'
+  printf 'Independent recovery-share custody required. Never record this terminal.\n'
+  read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
+  [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+  record "$pending" "$binding"
+  trap 'echo "External bootstrap incomplete; preserve target and pending receipt. Independent recovery required; no automatic replay." >&2' ERR
+  initialize_native_provider || fail 'native initial bootstrap interrupted; use independent recovery custody'
+  observe && [[ "$initialized" = true && "$sealed" = false &&
+    "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'native initialization or unseal not verified'
+  cluster="$observed_cluster"
+  application_uid=$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")
+  python3 "$SCRIPT_DIR/prepare-native-host.py" \
+    --external-authority-phase post-init --target "$project" --source "$sha" \
+    --provider-image "$KAORI_SECRET_STORE_IMAGE" --provider-user "$KAORI_NATIVE_PROVIDER_USER" \
+    --application-uid "$application_uid" --lifecycle-lock-fd 8
+  printf '%s\n' "$bootstrap_root" | "${external_operator[@]}" run --rm --no-deps --pull never -T \
+    native-external-startup-provision --server-external-provision "$cluster" "$sha" --proxy-installer-stdin
+  "${external_operator[@]}" run --rm --no-deps --pull never -T native-external-migrate --external "$cluster" "$sha"
+  "${external_admin[@]}" run --rm --no-deps --pull never native-external-first-admin external-first-admin "$cluster" "$sha"
+  "${external_admin[@]}" run --rm --no-deps --pull never -T native-external-first-admin external-runtime-verify "$cluster" "$sha"
+  # All five startup scopes must match the independently enrolled checkpoint
+  # certificate Proxy, before registration can retire the installer root.
+  local -a refs=(FLASK_OPENBAO_VERSION=1 INTEGRATION_OPENBAO_VERSION=1 RESOLVER_OPENBAO_VERSION=1
+    DATABASE_OPENBAO_VERSION=1 REDIS_OPENBAO_VERSION=1)
+  start_native_proxy native-checkpoint-proxy
+  for attempt in {1..30}; do
+    if "${external_registration[@]}" run --rm --no-deps --pull never -T native-external-startup-proxy-compare \
+      --server-external-proxy-compare "$cluster" "$sha" "${refs[@]}"; then matched=true; break; fi
+    sleep 2
+  done
+  [[ "$matched" = true ]] || fail 'External checkpoint equivalence not verified'
+  stop_native_proxy native-checkpoint-proxy
+  printf '%s\n' "$bootstrap_root" | "${external_registration[@]}" run --rm --no-deps --pull never -T \
+    native-external-registration-enroll external-registration "$cluster" "$sha" enroll
+  start_native_proxy native-registration-proxy
+  matched=false
+  for attempt in {1..30}; do
+    if "${external_registration[@]}" run --rm --no-deps --pull never -T native-external-registration-proxy-job \
+      external-registration "$cluster" "$sha" observe >/dev/null 2>&1; then matched=true; break; fi
+    sleep 2
+  done
+  [[ "$matched" = true ]] || fail 'External registration Proxy unavailable'
+  registration_result=$(printf '%s\n' "$bootstrap_root" | "${external_registration[@]}" run --rm --no-deps --pull never -T \
+    native-external-registration-proxy-job external-registration "$cluster" "$sha" register)
+  unset bootstrap_root
+  grep -Fxq 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$registration_result" &&
+    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" ||
+    fail 'External registration or root retirement evidence missing'
+  registration_result=$("${external_registration[@]}" run --rm --no-deps --pull never -T \
+    native-external-registration-proxy-job external-registration "$cluster" "$sha" verify)
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" ||
+    fail 'External registration read-back failed'
+  stop_native_proxy native-registration-proxy
+  "${external_admin[@]}" run --rm --no-deps --pull never -T native-external-first-admin external-runtime-verify "$cluster" "$sha"
+  record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified" "$binding $cluster"
+  rm -- "$pending"
+  echo 'NATIVE_EXTERNAL_BOOTSTRAP=PASS; normal installation and runtime activation not admitted'
+}
+
+# Do not expose a mutating continuation while independent native recovery
+# (#5968) is not yet integrated. The complete ordered source candidate is
+# retained for integrated review, not callable by normal lifecycle dispatch.
+if [[ "$action" = --native-external-bootstrap ]]; then
+  fail 'External bootstrap activation fenced pending independent recovery and integrated qualification'
+fi
 
 wait_registration_proxy() {
   local attempt
