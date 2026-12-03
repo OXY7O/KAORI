@@ -247,8 +247,17 @@ Runtime grants use quoted DBA identifiers and preserve the bundled immutable
 evidence and Alembic ACL contract; excessive effective ACLs fail before the
 caller commits. A separate read-only runtime check can verify release schema
 before first-administrator initialization. Normal runtime startup is not
-enabled. The explicit migration runner and its protected delivery remain
-pending. No DDL or grants executed for this source checkpoint.
+enabled. The explicit native migration runner now uses the existing Flask-Migrate
+upgrade and application factory, passing the External material authority only
+as an explicit internal migration argument. The SQLAlchemy creator qualifies
+each actual DBAPI connection. Ordinary factory invocation still rejects
+External material. The operator entrypoint requires committed deployment
+authority, published runtime envelope and independently mounted migrator input;
+it refuses raw runtime/storage inputs and privileged environment variables.
+After Alembic, it refreshes grants and checks runtime schema without first
+administrator. The fresh-only runner cannot automatically replay partial DDL.
+Operator Compose delivery, lifecycle continuation, first administrator and
+normal runtime activation remain pending. No DDL or grants executed.
 
 ## Migration execution policy
 

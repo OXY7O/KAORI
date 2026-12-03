@@ -224,3 +224,23 @@ def test_native_connection_valid_alternate_envelope_denied(native_env, monkeypat
     with pytest.raises(runtime_connection_material.RuntimeConnectionMaterialError, match='unqualified'):
         runtime_connection_material.init_runtime_connections(app)
     assert dict(app.config) == before
+
+
+def test_external_material_only_admitted_by_explicit_migration_context(native_env):
+    from pathlib import Path
+
+    from app.security.runtime_connection_material import (
+        external_database_identity, external_database_payload, parse_external_database_url,
+    )
+
+    url = 'postgresql://app_login:synthetic@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
+    system_id = '7450000000000000001'
+    identity = external_database_identity(parse_external_database_url(url))
+    material = external_database_payload(url, expected_system_id=system_id)
+    Path(native_env['DATABASE_MATERIAL_FILE']).write_text(json.dumps({'version': 1, 'material': material}))
+    with pytest.raises(ValueError):
+        read_native_startup_material(native_env)
+    result = read_native_startup_material(native_env, external_migration=(system_id, identity))
+    assert result.values['DATABASE_URL'] == material['DATABASE_URL']
+    with pytest.raises(ValueError):
+        read_native_startup_material(native_env, external_migration=('7450000000000000002', identity))

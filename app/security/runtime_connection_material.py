@@ -220,7 +220,9 @@ def _read(config: Mapping[str, object], prefix: str) -> object:
     return read_protected_material(path, version=version)
 
 
-def init_runtime_connections(app: Flask) -> None:
+def init_runtime_connections(
+    app: Flask, *, external_migration: tuple[str, tuple[str, int, str, str, str]] | None = None,
+) -> None:
     """Validate both selected scopes before publishing any configuration."""
     config = app.config
     db_source = config.get('DATABASE_URL_SOURCE', 'env')
@@ -244,7 +246,10 @@ def init_runtime_connections(app: Flask) -> None:
             ):
                 if config.get(name) != os.environ.get(name):
                     raise _deny()
-            native_values = read_native_startup_material(os.environ).values
+            native_values = (
+                read_native_startup_material(os.environ).values if external_migration is None
+                else read_native_startup_material(os.environ, external_migration=external_migration).values
+            )
         if db_source not in ('env', 'protected-file') or redis_source not in ('env', 'protected-file'):
             raise _deny()
         updates: dict[str, object] = {}

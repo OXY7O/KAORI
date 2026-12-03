@@ -37,13 +37,18 @@ class NativeStartupMaterial:
     values: dict[str, str] = field(repr=False)
 
 
-def read_native_startup_material(env: Mapping[str, str]) -> NativeStartupMaterial:
+def read_native_startup_material(
+    env: Mapping[str, str], *,
+    external_migration: tuple[str, tuple[str, int, str, str, str]] | None = None,
+) -> NativeStartupMaterial:
     """Read the five exact protected scopes; never mutate process ENV or log values."""
     from app.security.flask_signing_key import select_startup_signing_key as select_flask
     from app.security.integration_keyring_material import select_protected_keyring
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.resolver_signing_key import select_startup_signing_key as select_resolver
-    from app.security.runtime_connection_material import REDIS_KEYS, qualify_database_payload, qualify_redis_payload
+    from app.security.runtime_connection_material import (
+        REDIS_KEYS, qualify_database_payload, qualify_external_database_payload, qualify_redis_payload,
+    )
 
     def require(condition: bool) -> None:
         if not condition:
@@ -77,7 +82,13 @@ def read_native_startup_material(env: Mapping[str, str]) -> NativeStartupMateria
         keys = (flask, keyring.current, *keyring.previous, resolver)
         require(all(len(key) >= 32 and not _contains_placeholder(key) for key in keys))
         require(len(set(keys)) == len(keys))
-        database = qualify_database_payload(read('DATABASE'))
+        if external_migration is None:
+            database = qualify_database_payload(read('DATABASE'))
+        else:
+            system_id, identity = external_migration
+            database = qualify_external_database_payload(
+                read('DATABASE'), expected_system_id=system_id, expected_identity=identity,
+            )
         require(not _contains_placeholder(database))
         redis = qualify_redis_payload(read('REDIS'))
         values = {
