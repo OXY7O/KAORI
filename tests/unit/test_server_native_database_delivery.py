@@ -543,3 +543,56 @@ def test_external_first_admin_rejects_privileged_env_before_authority(monkeypatc
     monkeypatch.setenv('KAORI_DB_MIGRATION_URL', 'synthetic')
     with pytest.raises(RuntimeError, match='custody is unqualified'):
         boundary.external_first_admin('cluster', 'source', verify_only=True)
+
+
+@pytest.mark.parametrize('phase', ['enroll', 'observe', 'register', 'verify', 'invalid'])
+def test_external_registration_dispatch_uses_existing_commands_and_admitted_runtime(monkeypatch, phase):
+    import app as app_module
+    from app.commands import secret_store
+    import app.extensions as extensions
+
+    cluster, source = '11111111-1111-4111-8111-111111111111', 'a' * 40
+    runtime_identity = ('db.invalid', 5432, 'appdb', 'app_login', '/ca.pem')
+    options = dict(system_id=_SYSTEM_ID, runtime_identity=runtime_identity, storage_database='baodb')
+    operator = MagicMock(return_value=('protected-runtime', options))
+    admission = MagicMock()
+    factory = MagicMock()
+    monkeypatch.setattr(boundary, '_external_runtime_operator', operator)
+    monkeypatch.setattr(boundary, 'external_runtime_admission', admission)
+    monkeypatch.setattr(app_module, 'create_app', factory)
+    commands = {
+        'bootstrap': MagicMock(), 'observe': MagicMock(), 'verify': MagicMock(),
+    }
+    monkeypatch.setattr(secret_store, 'bootstrap_secret_store', commands['bootstrap'])
+    monkeypatch.setattr(secret_store, 'verify_secret_store', commands['observe'])
+    monkeypatch.setattr(secret_store, 'verify_internal_openbao_registration', commands['verify'])
+    # Real Flask context, no DB connection; replace extension cleanup only.
+    from flask import Flask
+    fixture = Flask(__name__)
+    factory.return_value = fixture
+    monkeypatch.setattr(extensions, 'db', MagicMock())
+    if phase == 'invalid':
+        with pytest.raises(RuntimeError):
+            boundary.external_registration(cluster, source, phase=phase)
+        operator.assert_not_called()
+        factory.assert_not_called()
+        return
+    boundary.external_registration(cluster, source, phase=phase)
+    operator.assert_called_once_with(cluster, source)
+    admission.assert_called_once_with('protected-runtime', **options, require_admin=True)
+    factory.assert_called_once_with('production', _external_registration=(
+        _SYSTEM_ID, runtime_identity, 'baodb',
+    ))
+    if phase in ('enroll', 'register'):
+        commands['bootstrap'].main.assert_called_once_with(args=[
+            '--apply', '--cluster-id', cluster, '--installer-stdin',
+            '--enroll-native-proxy' if phase == 'enroll' else '--native-proxy',
+        ], standalone_mode=False)
+    elif phase == 'observe':
+        commands['observe'].main.assert_called_once_with(args=[
+            '--registration-proxy-cluster-id', cluster,
+        ], standalone_mode=False)
+    else:
+        commands['verify'].main.assert_called_once_with(args=[
+            '--cluster-id', cluster,
+        ], standalone_mode=False)

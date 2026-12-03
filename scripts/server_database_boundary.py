@@ -1271,7 +1271,6 @@ def external_preflight_inputs(
 
 def _external_runtime_operator(cluster_id: str, source: str):
     """Common explicit operator authority; no raw DBA credentials."""
-
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.runtime_connection_material import qualify_external_database_payload
     from scripts.devcontainer.provision_native_startup import _read_external_authority
@@ -1286,7 +1285,7 @@ def _external_runtime_operator(cluster_id: str, source: str):
         ))
         or any(path.exists() or path.is_symlink() for path in (*_EXTERNAL_INPUTS, _EXTERNAL_SYSTEM_ID))
     ):
-        fail('External first administrator custody is unqualified')
+        fail('External runtime operator custody is unqualified')
     authority = _read_external_authority(cluster_id, source)
     system_id = authority['system_identifier']
     runtime_identity, _, storage_identity = authority['identities']

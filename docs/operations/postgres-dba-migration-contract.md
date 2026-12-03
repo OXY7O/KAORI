@@ -368,8 +368,8 @@ then invokes existing native registration commands for enrollment,
 observation, registration and verification. The existing register command
 commits the canonical identity and verifies initial-root revocation.
 The explicit in-process registration authority is not a normal runtime
-selector. Compose and lifecycle dispatch remain to be connected; no
-provider initialization or root token operation executed in this checkpoint.
+selector. The post-migration overlay and ordered lifecycle candidate are described
+below; no provider initialization or root token operation has been executed.
 
 
 ### Ordered privileged bootstrap continuation (source candidate)

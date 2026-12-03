@@ -619,7 +619,10 @@ def compare_proxy(cluster_id: str, references: list[str], *, server: bool = Fals
     if external_source is not None:
         _require(server and not DB_ROOT.exists() and not DB_ROOT.is_symlink())
         authority = _read_external_authority(cluster_id, external_source)
-    scopes = _startup_read_scopes(server=server, external_authority=authority)
+    scopes = (
+        _startup_read_scopes(server=server) if authority is None
+        else _startup_read_scopes(server=True, external_authority=authority)
+    )
     expected = {scope: read_protected_material(str(OUTPUT / f'{scope}.json'), version=versions[scope])
                 for scope in scopes}
     if authority is None:
