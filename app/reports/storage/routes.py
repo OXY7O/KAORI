@@ -358,6 +358,11 @@ def _configuration_result(job: JobExecution) -> dict[str, str]:
                 'message': 'Configuration was saved but active verification failed. Review readiness before retrying.'
                            + disconnected_note,
                 'icon': 'triangle-alert', 'tone': 'warning'}
+    if isinstance(job.error_code, str) and job.error_code.startswith('storage_configuration_'):
+        from app.artifact_storage.configuration import configuration_failure_message
+
+        return {'state': 'failed', 'title': 'Report Storage Configuration Failed',
+                'message': configuration_failure_message(job.error_code), 'icon': 'circle-x', 'tone': 'critical'}
     message = {
         'report_retained_s3_qualification_required': 'Existing S3 reports need their original reader qualified before activating this destination.',
         'report_historical_scope_changed': 'Historical scope or active jobs changed. Reopen the dialog and review the affected reports.',

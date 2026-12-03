@@ -228,11 +228,13 @@ def stage_configured_local_profile(domain: str, value: str, *, actor_id: int) ->
     peer_roots = [instance / 'artifact-storage' / peer]
     if peer_profile is not None:
         peer_roots.append(_canonical_root(peer_profile.root_dir))
-    # Until deployment ENV retirement is admitted, never overlap a peer's
-    # previously declared filesystem, even if it is no longer selected.
-    previous_peer_root = current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR')
-    if previous_peer_root:
-        peer_roots.append(resolve_app_path(previous_peer_root, instance))
+    # Committed profile authority supersedes the peer's retired ENV path.
+    # An unconfigured legacy peer still owns its declared directory.
+    peer_authority = db.session.get(StorageRuntimeAuthority, peer, populate_existing=True)
+    if peer_authority is None or peer_authority.active_source != 'committed':
+        previous_peer_root = current_app.config.get(f'{peer.upper()}_LOCAL_STORAGE_DIR')
+        if previous_peer_root:
+            peer_roots.append(resolve_app_path(previous_peer_root, instance))
     if any(_roots_overlap(root, other) for other in peer_roots):
         raise ValueError('Report and Archive storage directories overlap.')
     root.mkdir(parents=True, exist_ok=True, mode=0o700)

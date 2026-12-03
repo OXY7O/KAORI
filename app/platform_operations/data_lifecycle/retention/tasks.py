@@ -449,6 +449,7 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
 )
 def apply_archive_storage_task(self, *, job_execution_id: int) -> dict[str, Any]:
     """Verify and save Archive storage through the canonical maintenance queue."""
+    from app.artifact_storage.configuration import configuration_failure_code, configuration_failure_message
     from app.platform_operations.data_lifecycle.storage_apply import apply_storage_configuration, require_apply_job
 
     task_id = str(self.request.id)
@@ -459,7 +460,11 @@ def apply_archive_storage_task(self, *, job_execution_id: int) -> dict[str, Any]
         return apply_storage_configuration(job_execution_id, task_id)
     except Exception as exc:
         db.session.rollback()
-        logger.warning('ARCHIVE_STORAGE_APPLY=FAIL error=%s', type(exc).__name__)
-        execution.fail('Archive storage apply failed. Active selection was not changed.',
-                       error_code='archive_storage_apply_failed')
+        from traceback import extract_tb
+
+        code = configuration_failure_code(exc)
+        frames = extract_tb(exc.__traceback__)
+        location = f'{frames[-1].name}:{frames[-1].lineno}' if frames else 'unknown'
+        logger.warning('ARCHIVE_STORAGE_APPLY=FAIL reason=%s error=%s location=%s', code, type(exc).__name__, location)
+        execution.fail(configuration_failure_message(code) + ' Active selection was not changed.', error_code=code)
         raise RuntimeError('Archive storage apply failed.') from None

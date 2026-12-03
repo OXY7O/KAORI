@@ -11,21 +11,98 @@ from typing import Any
 from uuid import uuid4
 
 from flask import current_app
+from sqlalchemy import select
 
 from app.artifact_storage.database_cutover import candidate_digest, latest_candidate, require_custodied_generation
 from app.artifact_storage.local_profile import stage_configured_local_profile
 from app.artifact_storage.runtime_lock import (
-    require_exclusive_runtime_lock, runtime_status_selection, storage_configuration_available,
+    StorageRuntimeBusy, require_exclusive_runtime_lock, runtime_status_selection, storage_configuration_available,
 )
-from app.artifact_storage.runtime_state import require_committed_selection
-from app.artifact_storage.transition_intent import _locked_state, require_transition_quiescence
+from app.artifact_storage.runtime_state import StorageRuntimeFenced, require_committed_selection
+from app.artifact_storage.transition_intent import _locked_state
 from app.extensions.db import db
-from app.models.archive import ArchiveStorageCandidate
+from app.models.archive import ACTIVE_ARCHIVE_STATUSES, ArchiveArtifact, ArchiveStorageCandidate
 from app.models.job import JobExecution
-from app.models.report import ReportStorageCandidate
+from app.models.report import Report, ReportStorageCandidate
 from app.models.storage_runtime import StorageLocalProfile
 from app.models.user import User
+from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 from app.platform_operations.notifications.service import stage_operational_activity
+
+
+# Only fixed, non-secret reasons are projected to the canonical JobExecution.
+_CONFIGURATION_FAILURES = {
+    'storage_configuration_busy': 'Storage operations are active. Retry after the current storage jobs finish.',
+    'storage_configuration_authority': 'The storage configuration changed. Refresh the settings and retry.',
+    'storage_configuration_payload': 'The configuration request is invalid or no longer authorized. Reopen the dialog and retry.',
+    'storage_configuration_local_boundary': 'Choose a dedicated folder inside KAORI artifact-storage.',
+    'storage_configuration_local_overlap': 'Report and Archive must use separate storage folders.',
+    'storage_configuration_local_profile': 'The saved Local storage profile could not be qualified.',
+    'storage_configuration_target': 'The selected S3 destination or approved TLS trust could not be verified.',
+    'storage_configuration_io': 'The selected storage destination is unavailable or not writable.',
+    'storage_configuration_failed': 'Storage verification failed. Review the committed job evidence before retrying.',
+}
+
+
+def configuration_failure_message(code: str | None) -> str:
+    return _CONFIGURATION_FAILURES.get(code or '', _CONFIGURATION_FAILURES['storage_configuration_failed'])
+
+
+def configuration_failure_code(error: Exception) -> str:
+    """Classify known fixed reasons without reflecting credentials or raw provider errors."""
+    if isinstance(error, StorageRuntimeBusy):
+        return 'storage_configuration_busy'
+    if isinstance(error, StorageRuntimeFenced):
+        return 'storage_configuration_authority'
+    if isinstance(error, OSError):
+        return 'storage_configuration_io'
+    if type(error) is ValueError and len(error.args) == 1 and isinstance(error.args[0], str):
+        return {
+            'Storage operation estate is not quiescent.': 'storage_configuration_busy',
+            'Storage configuration payload is unqualified.': 'storage_configuration_payload',
+            'Storage configuration actor or input is unqualified.': 'storage_configuration_payload',
+            'Storage transition authority changed or is unavailable.': 'storage_configuration_authority',
+            'Storage authority changed.': 'storage_configuration_authority',
+            'Storage authority is unqualified.': 'storage_configuration_authority',
+            'Storage directory is outside the managed storage boundary.': 'storage_configuration_local_boundary',
+            'Storage directory is not on the managed filesystem.': 'storage_configuration_local_boundary',
+            'Invalid storage directory.': 'storage_configuration_local_boundary',
+            'Report and Archive storage directories overlap.': 'storage_configuration_local_overlap',
+            'Managed Local root is unqualified.': 'storage_configuration_local_profile',
+            'Previous Local profile identity is unqualified.': 'storage_configuration_local_profile',
+            'Local storage content qualification failed.': 'storage_configuration_io',
+            'Local storage cleanup qualification failed.': 'storage_configuration_io',
+            'Storage candidate changed.': 'storage_configuration_target',
+            'Independent storage target approval is required.': 'storage_configuration_target',
+            'Archive target changed during verification.': 'storage_configuration_target',
+            'Report storage verification failed.': 'storage_configuration_target',
+            'Storage target changed during verification.': 'storage_configuration_target',
+        }.get(error.args[0], 'storage_configuration_failed')
+    return 'storage_configuration_failed'
+
+
+def require_configuration_quiescence(*, current_job_id: int) -> None:
+    """Check only storage writers/readers while paired exclusive runtime locks are held.
+
+    Normal destination selection is not a deployment-wide drain. Runtime integration,
+    notification, inventory and unrelated background jobs must not block it.
+    Queued storage jobs are still fenced before provider I/O.
+    """
+    require_exclusive_runtime_lock('report')
+    require_exclusive_runtime_lock('archive')
+    active_storage_jobs = select(JobExecution.id).where(
+        JobExecution.status.in_(ACTIVE_JOB_STATUSES),
+        JobExecution.job_type.in_(('report_generation', 'report_schedule', 'report_storage', 'data_lifecycle')),
+        JobExecution.id != current_job_id,
+    )
+    if (
+        db.session.scalar(active_storage_jobs.limit(1)) is not None
+        or db.session.scalar(select(Report.id).where(Report.status == 'generating').limit(1)) is not None
+        or db.session.scalar(select(ArchiveArtifact.id).where(
+            ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES),
+        ).limit(1)) is not None
+    ):
+        raise ValueError('Storage operation estate is not quiescent.')
 
 
 def configuration_presentation(domain: str) -> dict[str, Any]:
@@ -118,7 +195,7 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
         or (backend == 's3' and (not isinstance(revision, str) or local_path is not None))
     ):
         raise ValueError('Storage configuration actor or input is unqualified.')
-    require_transition_quiescence(current_job_id=job.id)
+    require_configuration_quiescence(current_job_id=job.id)
     authority = _locked_state(domain, epoch)
     if authority.phase != 'idle':
         raise ValueError('Storage authority changed.')
@@ -142,7 +219,7 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
             raise ValueError('S3 storage revision is required.')
         target_revision, digest = revision, _verify_s3(domain, revision)
     db.session.flush()
-    require_transition_quiescence(current_job_id=job.id)
+    require_configuration_quiescence(current_job_id=job.id)
     token = uuid4().hex
     identity = {'schema_version': 2, 'domain': domain, 'transition_id': token, 'epoch': epoch,
                 'backend': backend, 'revision': target_revision, 'target_digest': digest}

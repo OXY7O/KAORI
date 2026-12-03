@@ -276,12 +276,14 @@ def _get_archive_configuration_job(job_id: int | None) -> JobExecution | None:
 
 
 def _archive_configuration_result(job: JobExecution) -> dict[str, str]:
+    from app.artifact_storage.configuration import configuration_failure_message
+
     if job.status == 'succeeded' and (job.result_summary_json or {}).get('outcome') == 'committed':
         return {'state': 'success', 'title': 'Archive Storage Saved',
                 'message': 'The storage configuration was saved and verified.',
                 'icon': 'circle-check', 'tone': 'normal'}
     return {'state': 'failed', 'title': 'Archive Storage Configuration Failed',
-            'message': 'Review the current storage configuration and job evidence before retrying.',
+            'message': configuration_failure_message(job.error_code),
             'icon': 'circle-x', 'tone': 'critical'}
 
 
