@@ -1,5 +1,6 @@
 """Source contracts for isolated registration operator wiring."""
 
+import fcntl
 import subprocess
 from pathlib import Path
 
@@ -134,3 +135,30 @@ require_native_registration_admission
             else 'native Proxy registration required for lifecycle admission'
         )
         assert result.stderr.strip() == expected
+
+@pytest.mark.parametrize('held_mode', ['unlocked', 'shared', 'exclusive'])
+@pytest.mark.parametrize('action', [
+    'doctor', 'registration-workload-cycle', 'registration-workload-status',
+    'start', 'stop', 'web', 'upgrade', 'config-apply',
+])
+def test_doctor_lock_compatibility(held_mode, action, tmp_path):
+    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    lock = script.split('exec 9>"$state/lifecycle.lock"', 1)[1].split('compose=(', 1)[0]
+    path = tmp_path / 'lifecycle.lock'
+    with path.open('w') as held:
+        if held_mode != 'unlocked':
+            fcntl.flock(held, fcntl.LOCK_SH if held_mode == 'shared' else fcntl.LOCK_EX)
+        result = subprocess.run([
+            'bash', '-c', '''
+set -euo pipefail
+abort() { printf '%s\\n' "$*" >&2; exit 19; }
+action="$1"
+exec 9>"$2"
+''' + lock, 'fixture', action, str(path),
+        ], capture_output=True, text=True, check=False)
+    allowed = held_mode == 'unlocked' or (held_mode == 'shared' and action == 'doctor')
+    assert result.returncode == (0 if allowed else 19)
+    if allowed:
+        assert result.stderr == ''
+    else:
+        assert 'lifecycle action is active' in result.stderr or 'lifecycle command is active' in result.stderr
