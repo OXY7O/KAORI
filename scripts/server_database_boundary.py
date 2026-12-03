@@ -951,11 +951,42 @@ def external_migration_objects_guard(cursor, runtime_user: str) -> None:
         fail('External PostgreSQL migration object ownership or runtime DDL privileges are unqualified')
 
 
+def external_provider_activity_guard(cursor, target: str) -> None:
+    """Correlate independently configured provider marker and live TLS sessions.
+
+    Only the dedicated storage role's other client backends are considered.
+    The marker is not authentication or proof of process ownership; the locked
+    host configuration witness and DBA exclusion of other writers are required.
+    """
+    cursor.execute(
+        """
+        SELECT count(*) > 0 AND COALESCE(bool_and(
+          a.datname = current_database() AND a.application_name = %s
+          AND COALESCE(s.ssl AND s.version IN ('TLSv1.2', 'TLSv1.3') AND s.bits >= 128, false)
+        ), false)
+        FROM pg_stat_activity a LEFT JOIN pg_stat_ssl s ON s.pid = a.pid
+        WHERE a.usename = current_user AND a.pid <> pg_backend_pid()
+          AND a.backend_type = 'client backend'
+        """,
+        (target,),
+    )
+    if cursor.fetchone() != (True,):
+        fail('External OpenBao storage session correlation is unqualified')
+
+
 def external_fresh_preflight(
     runtime_url: str, migration_url: str, storage_url: str, *, expected_system_id: str,
     publication_identities: tuple[tuple[str, int, str, str, str], ...] | None = None,
+    publication_target: str | None = None,
 ) -> dict[str, str]:
     """Qualify three read-only sessions; return only a candidate runtime payload in memory."""
+    import re
+
+    if (publication_identities is None) != (publication_target is None) or (
+        publication_target is not None and (len(publication_target) > 63
+            or re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', publication_target) is None)
+    ):
+        fail('External PostgreSQL publication authority is incomplete')
     expected_system_id = external_system_identifier(expected_system_id)
     runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
     from app.security.runtime_connection_material import external_database_identity
@@ -997,6 +1028,8 @@ def external_fresh_preflight(
                         external_storage_guard(
                             cursor, runtime['user'], migrator['user'], initialized=publication_identities is not None,
                         )
+                        if publication_target is not None:
+                            external_provider_activity_guard(cursor, publication_target)
     except psycopg2.Error:
         raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
     from app.security.runtime_connection_material import (
@@ -1015,11 +1048,7 @@ def external_fresh_preflight(
     return payload
 
 
-def external_preflight_inputs(
-    *, publication_system_id: str | None = None,
-    publication_identities: tuple[tuple[str, int, str, str, str], ...] | None = None,
-    redis_password: str | None = None,
-) -> dict[str, str]:
+def _external_input_values() -> tuple[str, str, str, str]:
     from scripts.devcontainer.provision_native_startup import _private_file
 
     try:
@@ -1027,17 +1056,51 @@ def external_preflight_inputs(
         expected_system_id = _private_file(_EXTERNAL_SYSTEM_ID).removesuffix('\n')
     except (OSError, UnicodeError, RuntimeError):
         raise RuntimeError('External PostgreSQL protected input unavailable') from None
+    return runtime_url, migration_url, storage_url, expected_system_id
+
+
+def external_preinit_authority() -> dict[str, object]:
+    """Non-secret authority handoff after fresh DB admission; no provider mutation."""
+    import re
+
+    from app.security.runtime_connection_material import external_database_identity
+    from scripts.devcontainer.provision_native_startup import DB_ROOT, _server_redis_password, _server_target
+
+    _server_target()
+    target = os.environ['KAORI_SERVER_NATIVE_TARGET']
+    if len(target) > 63 or re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', target) is None:
+        fail('External PostgreSQL target is unqualified')
+    if DB_ROOT.exists() or DB_ROOT.is_symlink():
+        fail('External PostgreSQL refuses bundled bootstrap input')
+    runtime_url, migration_url, storage_url, system_id = _external_input_values()
+    connections = external_profile(runtime_url, migration_url, storage_url)
+    redis = _server_redis_password()
+    if any(connection['password'] == redis for connection in connections):
+        fail('PostgreSQL and Redis credentials must be independent')
+    external_fresh_preflight(runtime_url, migration_url, storage_url, expected_system_id=system_id)
+    return {
+        'target': target, 'system_identifier': system_id,
+        'identities': tuple(external_database_identity(connection) for connection in connections),
+    }
+
+
+def external_preflight_inputs(
+    *, publication_system_id: str | None = None,
+    publication_identities: tuple[tuple[str, int, str, str, str], ...] | None = None,
+    publication_target: str | None = None, redis_password: str | None = None,
+) -> dict[str, str]:
+    runtime_url, migration_url, storage_url, expected_system_id = _external_input_values()
     if publication_identities is not None:
-        if publication_system_id != expected_system_id or not redis_password:
+        if publication_system_id != expected_system_id or not redis_password or not publication_target:
             fail('External PostgreSQL publication authority is incomplete')
         connections = external_profile(runtime_url, migration_url, storage_url)
         if any(connection['password'] == redis_password for connection in connections):
             fail('PostgreSQL and Redis credentials must be independent')
-    elif publication_system_id is not None or redis_password is not None:
+    elif publication_system_id is not None or redis_password is not None or publication_target is not None:
         fail('External PostgreSQL publication authority is incomplete')
     return external_fresh_preflight(
         runtime_url, migration_url, storage_url, expected_system_id=expected_system_id,
-        publication_identities=publication_identities,
+        publication_identities=publication_identities, publication_target=publication_target,
     )
 
 
@@ -1045,6 +1108,11 @@ def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
+    if mode == 'external-preinit-authority':
+        import json
+
+        print(json.dumps(external_preinit_authority(), sort_keys=True))
+        return
     if mode == 'external-preflight':
         external_preflight_inputs()
         print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; lifecycle qualification still required')
@@ -1053,7 +1121,7 @@ def main() -> None:
         native_fresh_role_bootstrap()
         return
     if mode not in {'bootstrap', 'cutover', 'migrator', 'grant', 'runtime'}:
-        fail('Usage: server_database_boundary.py bootstrap|native-bootstrap|external-preflight|cutover|migrator|grant|runtime')
+        fail('Usage: server_database_boundary.py bootstrap|native-bootstrap|external-preflight|external-preinit-authority|cutover|migrator|grant|runtime')
     runtime_url = runtime_database_url()
     if mode == 'runtime':
         with closing(psycopg2.connect(runtime_url, connect_timeout=5)) as conn:

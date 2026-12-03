@@ -118,7 +118,7 @@ def _mock_external_sessions(monkeypatch, *, initialized=False):
     for user, database, extra in (
         ('app_login', 'appdb', []),
         ('ddl_login', 'appdb', [(True,), (False,)]),
-        ('bao_login', 'baodb', [*_STORAGE_ROWS[:-1], (not initialized,)]),
+        ('bao_login', 'baodb', [*_STORAGE_ROWS[:-1], (not initialized,), *([(True,)] if initialized else [])]),
     ):
         conn = MagicMock()
         cursor = conn.cursor.return_value.__enter__.return_value
@@ -322,7 +322,7 @@ def test_external_publication_requires_initialized_storage_and_pinned_identities
     identities = tuple(external_database_identity(external_connection(url)) for url in inputs)
     connect, _ = _mock_external_sessions(monkeypatch, initialized=True)
     payload = boundary.external_fresh_preflight(
-        *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities,
+        *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities, publication_target='kaori-app-external-test',
     )
     assert payload['system_identifier'] == _SYSTEM_ID
     assert connect.call_count == 3
@@ -330,7 +330,7 @@ def test_external_publication_requires_initialized_storage_and_pinned_identities
     connect, _ = _mock_external_sessions(monkeypatch)
     with pytest.raises(RuntimeError, match='empty after provider initialization'):
         boundary.external_fresh_preflight(
-            *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities,
+            *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities, publication_target='kaori-app-external-test',
         )
     assert connect.call_count == 3
 
@@ -338,6 +338,7 @@ def test_external_publication_requires_initialized_storage_and_pinned_identities
     with pytest.raises(RuntimeError, match='publication target differs'):
         boundary.external_fresh_preflight(
             *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities[::-1],
+            publication_target='kaori-app-external-test',
         )
     connect.assert_not_called()
 
@@ -363,6 +364,37 @@ def test_external_publication_refuses_shared_redis_credential(tmp_path, monkeypa
     with pytest.raises(RuntimeError, match='PostgreSQL and Redis credentials must be independent'):
         boundary.external_preflight_inputs(
             publication_system_id=_SYSTEM_ID, publication_identities=identities,
-            redis_password=connections[role_index]['password'],
+            publication_target='kaori-app-external-test', redis_password=connections[role_index]['password'],
         )
     connect.assert_not_called()
+
+
+@pytest.mark.parametrize('observed', [(True,), (False,), None])
+def test_external_provider_activity_requires_other_qualified_tls_backend(observed):
+    cursor = MagicMock()
+    cursor.fetchone.return_value = observed
+    if observed == (True,):
+        boundary.external_provider_activity_guard(cursor, 'kaori-app-external-test')
+        assert cursor.execute.call_args.args[1] == ('kaori-app-external-test',)
+        assert 'pg_stat_ssl' in cursor.execute.call_args.args[0]
+        assert 'a.pid <> pg_backend_pid()' in cursor.execute.call_args.args[0]
+    else:
+        with pytest.raises(RuntimeError, match='session correlation is unqualified'):
+            boundary.external_provider_activity_guard(cursor, 'kaori-app-external-test')
+
+
+def test_external_preinit_authority_returns_only_nonsecret_identity(monkeypatch, tmp_path):
+    from scripts.devcontainer import provision_native_startup as native
+
+    urls = _external_inputs()
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', 'kaori-app-external-test')
+    monkeypatch.setattr(native, 'DB_ROOT', tmp_path / 'absent')
+    monkeypatch.setattr(native, '_server_redis_password', lambda: 'independent-redis')
+    monkeypatch.setattr(boundary, '_external_input_values', lambda: (*urls, _SYSTEM_ID))
+    connect, _ = _mock_external_sessions(monkeypatch)
+    authority = boundary.external_preinit_authority()
+    assert connect.call_count == 3
+    assert set(authority) == {'target', 'system_identifier', 'identities'}
+    assert authority['system_identifier'] == _SYSTEM_ID
+    assert all(secret not in str(authority) for secret in ('runtime-test', 'migrate-test', 'storage-test', 'independent-redis'))

@@ -214,7 +214,8 @@ def test_external_publication_scope_reuses_native_payloads_and_rejects_drift(tmp
     monkeypatch.setattr(boundary, 'external_preflight_inputs', preflight)
     scope = native._external_publication_scope(cluster, authority)
     preflight.assert_called_once_with(
-        publication_system_id=system_id, publication_identities=identities, redis_password='r' * 36,
+        publication_system_id=system_id, publication_identities=identities,
+        publication_target=target, redis_password='r' * 36,
     )
     payloads = native._fresh_payloads(server=True, external_database=scope)
     assert len(payloads) == 5

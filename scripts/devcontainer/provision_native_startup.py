@@ -280,7 +280,7 @@ def _external_publication_scope(
     redis_password = _server_redis_password()
     payload = external_preflight_inputs(
         publication_system_id=system_id, publication_identities=identities,
-        redis_password=redis_password,
+        publication_target=os.environ['KAORI_SERVER_NATIVE_TARGET'], redis_password=redis_password,
     )
     expected_payload = payload.copy()
 

@@ -129,9 +129,17 @@ target state directory. They carry container/image/source identity and
 public configuration/CA hashes and container start time, never the DSN, credentials or secret-derived
 hashes. The post-init proof must match the pre-init configuration exactly.
 This is configuration evidence, not attribution of a live PostgreSQL
-session. The adapter must also qualify provider health and cluster UUID,
-actual SQL storage activity and provider-supported transport, independent
-DBA single-writer fencing, and pre-init database admission. Neither the
+session. The operator job now exposes an internal read-only
+`external-preinit-authority` mode: after fresh admission and independent
+Redis credential checks it returns only target, system identifier and the
+three non-secret connection identities. The locked adapter must retain and
+bind this authority to the pre-init host witness and later observed OpenBao
+cluster UUID. Publication also requires at least one other storage-role
+client backend marked with the exact target, in the correct database with
+TLS 1.2+; any other unqualified storage-role client backend fails closed.
+This is correlation, not authenticated process attribution. Provider health,
+provider-supported transport, independent DBA single-writer fencing and
+receipt transfer into the adapter still require qualification. Neither the
 host preparation CLI nor the existing bundled lifecycle invokes this
 candidate yet.
 
