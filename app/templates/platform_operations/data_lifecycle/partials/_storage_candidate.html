@@ -3,13 +3,16 @@
 {% set candidate_active_backend = 'unknown' if lifecycle.storage.status_label == 'Transition Fenced' else lifecycle.storage.backend %}
 {% set candidate_explicit_tls = lifecycle.candidate_explicit_tls|default(false) %}
 {% set candidate_archive_flow = candidate_explicit_tls %}
+{% set archive_apply_epoch = lifecycle.get('archive_apply_epoch') %}
+{% set archive_apply_pending = lifecycle.get('archive_apply_pending', false) %}
+{% set candidate_local_apply_url = url_for('platform_operations.data_lifecycle.apply_local_storage') if candidate_archive_flow else none %}
 {% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
 {% set candidate_local_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='local', open_configuration='1') %}
 {% set candidate_s3_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1') %}
 {% set candidate_domain_label = 'Archive Storage' %}
 {% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
 {% set candidate_title_id = 'archive-database-candidate-title' %}
-{% set candidate_local_location = lifecycle.storage.location if candidate_active_backend == 'local' else lifecycle.storage.local_root %}
+{% set candidate_local_location = lifecycle.get('archive_managed_local_root') if candidate_archive_flow else (lifecycle.storage.location if candidate_active_backend == 'local' else lifecycle.storage.local_root) %}
 {% set candidate_local_readiness = lifecycle.storage.status_label if candidate_active_backend == 'local' else 'Local is not active; verification requires a separate transition.' %}
 {% set candidate_local_verify_href = url_for('platform_operations.data_lifecycle.index', tab='history') %}
 {% set candidate_local_verify_label = 'View Archive Evidence' %}
