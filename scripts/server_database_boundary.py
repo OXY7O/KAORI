@@ -802,6 +802,105 @@ def external_role_guard(cursor, connection: dict[str, str], other_database: str,
         fail('External PostgreSQL runtime has unexpected DDL authority')
 
 
+def external_storage_guard(cursor, runtime_user: str, migrator_user: str) -> None:
+    """Read-only storage contract from #5202/#5569, under the restricted login.
+
+    The DBA-owned SQL verifier remains unchanged for bundled operation.
+    No KV values are selected; the final boolean checks only fresh emptiness.
+    """
+    if scalar(cursor, """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_database d
+          JOIN pg_roles owner ON owner.oid = d.datdba
+          JOIN pg_namespace n ON n.nspname = 'public' AND n.nspowner = owner.oid
+          JOIN pg_class c ON c.relnamespace = n.oid AND c.relowner = owner.oid
+          WHERE d.datname = current_database() AND c.relname = 'openbao_kv_store'
+            AND c.relkind = 'r' AND c.relpersistence = 'p'
+            AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+            AND NOT owner.rolcanlogin AND NOT (owner.rolsuper OR owner.rolcreatedb
+              OR owner.rolcreaterole OR owner.rolreplication OR owner.rolbypassrls)
+            AND NOT pg_has_role(current_user, owner.oid, 'MEMBER')
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_roles r WHERE r.oid <> owner.oid
+                AND r.rolname <> 'pg_database_owner'
+                AND pg_has_role(owner.oid, r.oid, 'MEMBER')
+            )
+        )
+    """) is not True:
+        fail('External Secret Store ownership or persistent table is unqualified')
+    if scalar(cursor, """
+        SELECT array_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod)
+          || ':' || a.attnotnull::text || ':' || COALESCE(co.collname, '-') ORDER BY a.attnum)
+          FROM pg_attribute a LEFT JOIN pg_collation co ON co.oid = a.attcollation
+         WHERE a.attrelid = 'public.openbao_kv_store'::regclass
+           AND a.attnum > 0 AND NOT a.attisdropped
+    """) != ['parent_path:text:true:C', 'path:text:true:C', 'key:text:true:C', 'value:bytea:false:-']:
+        fail('External Secret Store column contract mismatch')
+    if scalar(cursor, """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_constraint c JOIN pg_index i ON i.indexrelid = c.conindid
+          WHERE c.conrelid = 'public.openbao_kv_store'::regclass AND c.contype = 'p'
+            AND c.convalidated AND NOT c.condeferrable AND c.conkey = ARRAY[2, 3]::smallint[]
+            AND i.indisvalid AND i.indisready AND i.indislive AND i.indisprimary
+        ) AND EXISTS (
+          SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+          JOIN pg_am am ON am.oid = c.relam
+          WHERE i.indrelid = 'public.openbao_kv_store'::regclass
+            AND c.relname = 'openbao_kv_store_idx' AND c.relnamespace = 'public'::regnamespace
+            AND i.indisvalid AND i.indisready AND i.indislive AND NOT i.indisunique
+            AND i.indnatts = 1 AND i.indkey::text = '1'
+            AND i.indpred IS NULL AND i.indexprs IS NULL AND am.amname = 'btree'
+        )
+    """) is not True:
+        fail('External Secret Store primary key or parent-path index mismatch')
+    if scalar(cursor, """
+        SELECT NOT EXISTS (
+          SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.openbao_kv_store'::regclass AND NOT tgisinternal
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_rewrite WHERE ev_class = 'public.openbao_kv_store'::regclass
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid = 'public.openbao_kv_store'::regclass AND contype NOT IN ('p', 'n')
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_attrdef WHERE adrelid = 'public.openbao_kv_store'::regclass
+        )
+    """) is not True:
+        fail('External Secret Store unexpected triggers, rules, constraints or defaults')
+    # PostgreSQL 16 does not recognize MAINTAIN; match the admitted #5572 guard.
+    forbidden = ['TRUNCATE', 'REFERENCES', 'TRIGGER']
+    if int(str(scalar(cursor, "SELECT current_setting('server_version_num')"))) >= 170000:
+        forbidden.append('MAINTAIN')
+    cursor.execute(
+        """
+        SELECT NOT EXISTS (
+          SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p(privilege)
+          WHERE NOT has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
+             OR has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege || ' WITH GRANT OPTION')
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(%s::text[]) AS p(privilege)
+          WHERE has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(%s::text[]) AS r(role_name)
+          CROSS JOIN unnest(%s::text[]) AS p(privilege)
+          WHERE has_table_privilege(r.role_name, 'public.openbao_kv_store', p.privilege)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(%s::text[]) AS r(role_name)
+          CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) AS p(privilege)
+          WHERE has_any_column_privilege(r.role_name, 'public.openbao_kv_store', p.privilege)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) AS p(privilege)
+          WHERE has_any_column_privilege(current_user, 'public.openbao_kv_store', p.privilege || ' WITH GRANT OPTION')
+        ) AND NOT has_any_column_privilege(current_user, 'public.openbao_kv_store', 'REFERENCES')
+        """,
+        (forbidden, [runtime_user, migrator_user], ['SELECT', 'INSERT', 'UPDATE', 'DELETE', *forbidden],
+         [runtime_user, migrator_user]),
+    )
+    if cursor.fetchone() != (True,):
+        fail('External Secret Store effective ACL contract mismatch')
+    if scalar(cursor, 'SELECT NOT EXISTS (SELECT 1 FROM public.openbao_kv_store)') is not True:
+        fail('External Secret Store is not empty; refusing fresh initialization')
+
+
 def external_fresh_preflight(runtime_url: str, migration_url: str, storage_url: str) -> None:
     """Read-only first-stage preflight; no DDL, provider init or runtime admission."""
     runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
@@ -820,7 +919,7 @@ def external_fresh_preflight(runtime_url: str, migration_url: str, storage_url: 
             with closing(psycopg2.connect(
                 **connection, connect_timeout=5, gssencmode='disable',
                 ssl_min_protocol_version='TLSv1.2',
-                options='-c statement_timeout=5000 -c lock_timeout=5000',
+                options='-c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=5000',
             )) as conn:
                 conn.set_session(readonly=True)
                 with conn.cursor() as cursor:
@@ -836,27 +935,10 @@ def external_fresh_preflight(runtime_url: str, migration_url: str, storage_url: 
                         """) is not False:
                             fail('External application database is not virgin')
                     if label == 'storage':
-                        if scalar(cursor, """
-                            SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                              WHERE n.nspname = 'public' AND c.relname = 'openbao_kv_store'
-                                AND c.relkind = 'r' AND c.relpersistence = 'p'
-                                AND pg_get_userbyid(c.relowner) <> current_user)
-                        """) is not True:
-                            fail('External Secret Store schema is not prepared')
-                        if scalar(cursor, """
-                            SELECT NOT EXISTS (
-                              SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p(privilege)
-                              WHERE NOT has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
-                                 OR has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege || ' WITH GRANT OPTION')
-                            ) AND NOT EXISTS (
-                              SELECT 1 FROM unnest(ARRAY['TRUNCATE','REFERENCES','TRIGGER']) AS p(privilege)
-                              WHERE has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
-                            )
-                        """) is not True:
-                            fail('External Secret Store effective table ACL is unqualified')
+                        external_storage_guard(cursor, runtime['user'], migrator['user'])
     except psycopg2.Error:
         raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
-    print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; full schema, isolation and lifecycle qualification still required')
+    print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; cluster identity and lifecycle qualification still required')
 
 
 def external_preflight_inputs() -> None:

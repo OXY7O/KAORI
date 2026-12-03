@@ -100,12 +100,19 @@ def _external_inputs():
     )
 
 
+_STORAGE_ROWS = [
+    (True,),
+    (['parent_path:text:true:C', 'path:text:true:C', 'key:text:true:C', 'value:bytea:false:-'],),
+    (True,), (True,), ('160000',), (True,), (True,),
+]
+
+
 def _mock_external_sessions(monkeypatch):
     connections = []
     for user, database, extra in (
         ('app_login', 'appdb', []),
         ('ddl_login', 'appdb', [(False,)]),
-        ('bao_login', 'baodb', [(True,), (True,)]),
+        ('bao_login', 'baodb', _STORAGE_ROWS),
     ):
         conn = MagicMock()
         cursor = conn.cursor.return_value.__enter__.return_value
@@ -129,6 +136,7 @@ def test_external_preflight_uses_read_only_sessions_and_explicit_tls(monkeypatch
         assert call.kwargs['connect_timeout'] == 5
         assert call.kwargs['ssl_min_protocol_version'] == 'TLSv1.2'
         assert call.kwargs['sslrootcert'] == '/run/kaori/trust/db-ca.pem'
+        assert '-c search_path=pg_catalog' in call.kwargs['options']
         conn.set_session.assert_called_once_with(readonly=True)
         conn.commit.assert_not_called()
         conn.close.assert_called_once()
@@ -179,3 +187,34 @@ def test_external_preflight_rejects_ambient_libpq_override(monkeypatch):
     with pytest.raises(RuntimeError, match='ambient libpq overrides'):
         boundary.external_fresh_preflight(*_external_inputs())
     connect.assert_not_called()
+
+
+@pytest.mark.parametrize('index,result,reason', [
+    (0, (False,), 'ownership or persistent table'),
+    (1, (['unexpected'],), 'column contract'),
+    (2, (False,), 'primary key or parent-path index'),
+    (3, (False,), 'unexpected triggers'),
+    (5, (False,), 'effective ACL'),
+    (6, (False,), 'not empty'),
+])
+def test_external_storage_guard_rejects_schema_or_acl_drift(index, result, reason):
+    cursor = MagicMock()
+    rows = list(_STORAGE_ROWS)
+    rows[index] = result
+    cursor.fetchone.side_effect = rows
+    with pytest.raises(RuntimeError, match=reason):
+        boundary.external_storage_guard(cursor, 'app_login', 'ddl_login')
+
+
+@pytest.mark.parametrize('version,maintain', [('160000', False), ('170000', True)])
+def test_external_storage_guard_version_aware_acl_and_no_value_reads(version, maintain):
+    cursor = MagicMock()
+    rows = list(_STORAGE_ROWS)
+    rows[4] = (version,)
+    cursor.fetchone.side_effect = rows
+    boundary.external_storage_guard(cursor, 'app_login', 'ddl_login')
+    acl_call = cursor.execute.call_args_list[5]
+    assert ('MAINTAIN' in acl_call.args[1][0]) is maintain
+    assert acl_call.args[1][1] == ['app_login', 'ddl_login']
+    assert acl_call.args[1][3] == ['app_login', 'ddl_login']
+    assert cursor.execute.call_args.args == ('SELECT NOT EXISTS (SELECT 1 FROM public.openbao_kv_store)',)

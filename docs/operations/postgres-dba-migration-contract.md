@@ -47,11 +47,20 @@ printed or written to shared application ENV.
 
 The preflight verifies the declared endpoint/profile and actual restricted
 sessions, TLS, database isolation, basic ownership, empty application schema
-and basic storage-table ACL. It does not qualify the full OpenBao storage
-schema/index/owner contract, prove cluster identity behind a load balancer,
-perform migrations, verify post-migration runtime ACL, or authorize deployment.
-The existing bundled-only runtime and full DBA schema verification remain
-unchanged. Actual external UAT and installer integration are pending.
+and the OpenBao 2.7 storage catalog contract from #5202/#5569 under the
+restricted storage login. The database, public schema and persistent KV table
+must share a separate non-login, non-elevated owner. The expected column
+types, order, nullability and collation, primary key and parent-path index
+must match; unexpected triggers, rules, defaults and additional non-primary/
+non-null constraints are refused. The storage login requires effective
+SELECT/INSERT/UPDATE/DELETE without grant options, forbidden table/column
+privileges or application-role ACLs; MAINTAIN is checked on PostgreSQL 17+.
+The fresh preflight checks only a boolean of table emptiness, never reads KV
+values, and rejects populated storage rather than authorizing initialization.
+Existing bundled DBA SQL verification remains unchanged; both paths require
+actual disposable regression and provider qualification. This does not prove
+cluster identity behind a load balancer, perform migrations, verify
+post-migration runtime ACL, or authorize deployment.
 
 ## Migration execution policy
 
