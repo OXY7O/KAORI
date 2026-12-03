@@ -72,6 +72,17 @@ def verify_tls(directory: Path, hostname: str) -> dict[str, bytes]:
     return files
 
 
+def verify_client_tls(directory: Path) -> dict[str, bytes]:
+    files = {name: source_file(directory / name, private=name == 'client.key')
+             for name in ('client.crt', 'client.key', 'ca.crt')}
+    cert, key, ca = (str(directory / n) for n in ('client.crt', 'client.key', 'ca.crt'))
+    run('openssl', 'verify', '-purpose', 'sslclient', '-CAfile', ca, cert)
+    run('openssl', 'x509', '-in', cert, '-noout', '-checkend', '86400')
+    require(run('openssl', 'x509', '-in', cert, '-pubkey', '-noout') ==
+            run('openssl', 'pkey', '-in', key, '-passin', 'pass:', '-pubout'), 'Client TLS key mismatch')
+    return files
+
+
 def image_user(image: str, user: str | None = None) -> tuple[int, int]:
     # Inspect the actual pinned local image. No pulls, network or mounted data.
     prefix = ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none',
@@ -112,16 +123,13 @@ def app_config(hostname: str, admin_email: str) -> str:
     replacements = {
         'KAORI_PUBLIC_BASE_URL': f'https://{hostname}',
         'TRUSTED_HOSTS': f'{hostname},localhost',
-        'REPORT_STORAGE_BACKEND': 'local',
-        'REPORT_S3_BUCKET': '',
         'ADMIN_EMAIL': admin_email,
     }
     source = (ROOT / 'deploy/env/app.env.example').read_text()
     for key, value in replacements.items():
         source, count = re.subn(rf'^{key}=.*$', lambda _: f'{key}={value}', source, flags=re.M)
         require(count == 1, 'Existing app template changed; review before preparation')
-    # Pin Archive independently instead of relying on legacy Report fallback.
-    source += '\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
+    # Fresh Report and Archive configuration is owned by persisted UI defaults.
     return source
 
 
@@ -276,6 +284,10 @@ def prepare(args: argparse.Namespace) -> None:
     tls = Path(args.tls_dir)
     pg_tls = verify_tls(tls / 'postgres', 'postgres')
     bao_tls = verify_tls(tls / 'openbao', 'secret-store')
+    proxy_tls = {scope: verify_client_tls(tls / scope) for scope in ('registration', 'checkpoint')}
+    require(proxy_tls['registration']['client.crt'] != proxy_tls['checkpoint']['client.crt']
+            and proxy_tls['registration']['client.key'] != proxy_tls['checkpoint']['client.key'],
+            'Independent registration and checkpoint identities required')
     cfg = Path('/etc/kaori/targets') / args.target
     state = Path('/var/lib/kaori/targets') / args.target
     release_root = Path('/opt/kaori/targets') / args.target
@@ -336,6 +348,15 @@ def prepare(args: argparse.Namespace) -> None:
     os.chown(cfg / 'postgres-tls', *postgres_owner)
     for name, content in bao_tls.items():
         write(cfg / 'secret-store/tls' / name, content, bao_owner, 0o600 if name == 'server.key' else 0o644)
+    directory(cfg / 'proxy-identities')
+    for scope, material in proxy_tls.items():
+        directory(cfg / 'proxy-identities' / scope, owner=bao_owner)
+        for name in ('client.crt', 'client.key'):
+            write(cfg / 'proxy-identities' / scope / name, material[name], bao_owner,
+                  0o600 if name == 'client.key' else 0o644)
+        write(cfg / 'proxy-identities' / scope / 'ca.crt', bao_tls['ca.crt'], bao_owner, 0o644)
+    write(cfg / 'secret-store/tls/client-ca.crt',
+          b'\n'.join(material['ca.crt'] for material in proxy_tls.values()), bao_owner, 0o644)
     write(cfg / 'secret-store/tls/postgres-ca.pem', pg_tls['ca.crt'], bao_owner, 0o644)
     write(cfg / 'trust/openbao-ca.crt', bao_tls['ca.crt'], mode=0o644)
     write(cfg / 'secret-store/openbao.hcl',

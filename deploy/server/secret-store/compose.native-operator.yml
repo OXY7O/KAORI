@@ -45,6 +45,12 @@ services:
   native-startup-provision:
     <<: *native-operator
     volumes:
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/checkpoint/client.crt
+        target: /run/kaori/checkpoint-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
       - *native-output
       - *native-ca
       - *native-redis
@@ -100,3 +106,20 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  native-startup-proxy-compare:
+    <<: *native-operator
+    networks: !reset []
+    network_mode: service:native-checkpoint-proxy
+    volumes:
+      - <<: *native-output
+        read_only: true
+      - *native-ca
+      - *native-redis
+      - type: bind
+        source: ${KAORI_NATIVE_DB_INPUT_FILE:?Supply independent runtime role input}
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false
+

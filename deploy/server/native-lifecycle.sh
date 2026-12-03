@@ -180,19 +180,62 @@ wait_infra() {
     test "$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null)" != PONG
   ' || fail 'authenticated Redis or anonymous denial failed'
 }
+# Keep privileged operator-only Proxy services scoped to the current lifecycle.
+native_proxy_service=''
+cleanup_native_proxy() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$native_proxy_service" ]] && ! "${compose[@]}" stop "$native_proxy_service"; then
+    printf 'Native Proxy cleanup failed; inspect the isolated target before retrying.\n' >&2
+    if (( status == 0 )); then status=1; fi
+  fi
+  exit "$status"
+}
+start_native_proxy() {
+  [[ -z "$native_proxy_service" ]] || return 1
+  case "$1" in native-registration-proxy|native-checkpoint-proxy) ;; *) return 1 ;; esac
+  native_proxy_service="$1"
+  trap cleanup_native_proxy EXIT
+  "${compose[@]}" up -d --no-deps --pull never "$native_proxy_service"
+}
+stop_native_proxy() {
+  [[ "$native_proxy_service" = "$1" ]] || return 1
+  "${compose[@]}" stop "$native_proxy_service"
+  native_proxy_service=''
+  trap - EXIT
+}
+
+wait_registration_proxy() {
+  local attempt
+  for attempt in {1..30}; do
+    if "${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job flask --app run:app verify-secret-store --registration-proxy-cluster-id "$cluster" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  fail 'native registration Proxy not qualified'
+}
 verify_registration() {
-  registration_result=$("${compose[@]}" run --rm --no-deps --pull never -T native-registration \
+  start_native_proxy native-registration-proxy
+  wait_registration_proxy
+  registration_result=$("${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job \
     flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster") || fail 'registration verification failed'
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || fail 'native registration required'
+  stop_native_proxy native-registration-proxy
   printf '%s\n' "$registration_result"
 }
 compare_startup_material() {
-  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
-    "${compose[@]}" run --rm --no-deps --pull never -T native-startup-compare --server-compare "$cluster" "${refs[@]}"
-  elif grep -Fxq 'REGISTRATION_AUTH_METHOD=approle' <<< "${registration_result:-}"; then
-    "${compose[@]}" run --rm --no-deps --pull never native-startup-compare --server-legacy-compare "$cluster" "${refs[@]}"
-  else
-    fail 'registration authentication method unqualified'
-  fi
+  [[ "${1:-}" = native_proxy ]] || grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}" || fail 'native registration required'
+  start_native_proxy native-checkpoint-proxy
+  local attempt
+  for attempt in {1..30}; do
+    if "${compose[@]}" run --rm --no-deps --pull never -T native-startup-proxy-compare --server-proxy-compare "$cluster" "${refs[@]}"; then
+      stop_native_proxy native-checkpoint-proxy
+      return 0
+    fi
+    sleep 2
+  done
+  fail 'native checkpoint Proxy comparison failed'
 }
 verify_container_identity() {
   local service cid expected network
@@ -373,21 +416,24 @@ case "$action" in
     observe && [[ "$initialized" = true && "$sealed" = false &&
       "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail 'native initialization or unseal not verified'
     cluster="$observed_cluster"
-    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-startup-provision --server-provision "$cluster" --installer-stdin
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-startup-provision --server-provision "$cluster" --proxy-installer-stdin
     "${compose[@]}" run --rm --no-deps --pull never -T validate
     "${compose[@]}" run --rm --no-deps --pull never -T migrate
     "${compose[@]}" run --rm --no-deps --pull never db-bootstrap-admin
     "${compose[@]}" run --rm --no-deps --pull never -T db-verify
-    # Static application credentials use the existing encrypted database boundary.
-    # Fresh Local installation needs neither planned LDAP IDs nor optional S3 signers.
-    # Existing native registration, checkpoint custody and root retirement remain.
-    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration \
-      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin
+    # Verify native checkpoint access before retiring the initial root.
+    version_refs
+    compare_startup_material native_proxy
+    start_native_proxy native-registration-proxy
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job \
+      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin --enroll-native-proxy
+    wait_registration_proxy
+    printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job \
+      flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin --native-proxy
     unset bootstrap_root
+    stop_native_proxy native-registration-proxy
     echo 'OPTIONAL_STATIC_CREDENTIAL_ENROLLMENT=NOT_REQUIRED; UI configuration remains separately qualified'
     verify_registration
-    version_refs
-    compare_startup_material
     "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
     verify_before_beat
     "${compose[@]}" up -d --no-deps --pull never beat

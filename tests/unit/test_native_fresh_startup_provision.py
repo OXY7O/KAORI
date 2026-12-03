@@ -47,14 +47,17 @@ def test_initial_policy_never_updates_or_deletes():
 
 def test_fresh_overlay_has_no_existing_identity_or_storage_selectors():
     overlay = (Path(__file__).resolve().parents[2] / '.devcontainer/compose.fresh-native.yml').read_text()
-    assert 'REPORT_STORAGE_BACKEND: local' in overlay
-    assert 'ARCHIVE_STORAGE_BACKEND: local' in overlay
+    assert 'REPORT_STORAGE_BACKEND:' not in overlay
+    assert 'ARCHIVE_STORAGE_BACKEND:' not in overlay
+    assert 'REPORT_LOCAL_STORAGE_DIR:' not in overlay
+    assert 'ARCHIVE_LOCAL_STORAGE_DIR:' not in overlay
     assert 'KAORI_IDP_1_' not in overlay
     assert 'REPORT_OPENBAO_PROVIDER_ID' not in overlay
     assert 'ARCHIVE_OPENBAO_PROVIDER_ID' not in overlay
     assert 'DATABASE_URL_SOURCE: protected-file' in overlay
     assert 'ADMIN_PASSWORD: ""' in overlay
-    assert 'postgres-bootstrap.env' not in overlay
+    normal_runtime = overlay.split('  native-startup-provision:', 1)[0]
+    assert 'postgres-bootstrap.env' not in normal_runtime
 
 
 def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monkeypatch):

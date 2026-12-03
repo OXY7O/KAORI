@@ -13,7 +13,9 @@ spec.loader.exec_module(prepare)
 
 def test_native_templates_use_local_storage_and_exact_selectors():
     text = prepare.app_config('kaori.test.internal', 'admin@test.internal')
-    assert 'REPORT_STORAGE_BACKEND=local\n' in text
+    for key in ('REPORT_STORAGE_BACKEND', 'ARCHIVE_STORAGE_BACKEND',
+                'REPORT_LOCAL_STORAGE_DIR', 'ARCHIVE_LOCAL_STORAGE_DIR'):
+        assert not any(line.startswith(key + '=') for line in text.splitlines())
     assert 'KAORI_PUBLIC_BASE_URL=https://kaori.test.internal\n' in text
     assert 'ADMIN_EMAIL=admin@test.internal\n' in text
     selectors = prepare.selectors()

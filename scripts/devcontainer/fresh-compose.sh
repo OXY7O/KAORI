@@ -43,7 +43,7 @@ if [[ "$1" = ps || "$1" = logs || "$1" = exec ]]; then
   profile=(--profile operator-bootstrap)
 elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
   for argument in "$@"; do
-    if [[ "$argument" = secret-store ]]; then
+    if [[ "$argument" = secret-store || "$argument" = native-registration-proxy || "$argument" = native-checkpoint-proxy ]]; then
       profile=(--profile operator-bootstrap)
       break
     fi

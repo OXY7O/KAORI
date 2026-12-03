@@ -10,6 +10,8 @@ listener "tcp" {
   tls_cert_file = "/openbao/config/tls/server.crt"
   tls_key_file = "/openbao/config/tls/server.key"
   tls_min_version = "tls12"
+  tls_client_ca_file = "/openbao/config/tls/client-ca.crt"
+  tls_disable_client_certs = false
 }
 
 storage "postgresql" {

@@ -185,11 +185,54 @@ verify_native_ready() {
     abort 'OpenBao native cluster identity differs from expected receipt'
 }
 
+# Keep privileged operator-only Proxy services scoped to the current lifecycle.
+native_proxy_service=''
+cleanup_native_proxy() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$native_proxy_service" ]] && ! "${compose[@]}" stop "$native_proxy_service"; then
+    printf 'Native Proxy cleanup failed; inspect the isolated target before retrying.\n' >&2
+    if (( status == 0 )); then status=1; fi
+  fi
+  exit "$status"
+}
+start_native_proxy() {
+  [[ -z "$native_proxy_service" ]] || return 1
+  case "$1" in native-registration-proxy|native-checkpoint-proxy) ;; *) return 1 ;; esac
+  native_proxy_service="$1"
+  trap cleanup_native_proxy EXIT
+  "${compose[@]}" up -d --no-deps "$native_proxy_service"
+}
+stop_native_proxy() {
+  [[ "$native_proxy_service" = "$1" ]] || return 1
+  "${compose[@]}" stop "$native_proxy_service"
+  native_proxy_service=''
+  trap - EXIT
+}
+
+wait_registration_proxy() {
+  local attempt
+  for attempt in {1..30}; do
+    if "${compose[@]}" run --rm --no-deps -T native-registration verify-secret-store --registration-proxy-cluster-id "$cluster_id" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  abort 'native registration Proxy not qualified'
+}
+
 verify_registration() {
   verify_peer_inactive
   verify_native_ready
-  registration_result=$("${compose[@]}" exec -T -u vscode workspace flask --app run:app \
-    verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
+  if [[ "$(cat "$state/install-mode")" = native ]]; then
+    start_native_proxy native-registration-proxy
+    wait_registration_proxy
+    registration_result=$("${compose[@]}" run --rm --no-deps -T native-registration verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
+    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || abort 'native registration required'
+    stop_native_proxy native-registration-proxy
+  else
+    registration_result=$("${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
+  fi
   printf '%s\n' "$registration_result"
 }
 
@@ -243,6 +286,11 @@ registration_operator_status() {
 }
 
 registration_admission_if_enrolled() {
+  if grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
+    [[ ! -e "$state/runtime-registration-state" && ! -e "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts'
+    echo 'REGISTRATION_LIFETIME=NATIVE_PROXY'
+    return
+  fi
   if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
     [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
        ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts; review required'
@@ -521,7 +569,18 @@ except Exception:
         abort 'unexpected native version reference output'
     done
     mapfile -t version_refs <<< "$native_versions"
-    if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
+    if [[ "${1:-}" = native_proxy ]] || grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
+      start_native_proxy native-checkpoint-proxy
+      local attempt
+      for attempt in {1..30}; do
+        if "${compose[@]}" run --rm --no-deps -T native-startup-proxy-compare --proxy-compare "$cluster_id" "${version_refs[@]}"; then
+          stop_native_proxy native-checkpoint-proxy
+          return 0
+        fi
+        sleep 2
+      done
+      abort 'native checkpoint Proxy comparison failed'
+    elif grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
       "${compose[@]}" run --rm --no-deps -T native-startup-compare --compare "$cluster_id" "${version_refs[@]}"
     elif grep -Fxq 'REGISTRATION_AUTH_METHOD=approle' <<< "${registration_result:-}"; then
       [[ -t 0 && -t 1 && -t 2 ]] || abort 'legacy checkpoint requires independent operator authority'
@@ -544,18 +603,18 @@ case "$action" in
     ;;
   bootstrap)
     if [[ "$(cat "$state/install-mode")" = native && ! -f "$state/installed-source" ]]; then
-      [[ ( $# -eq 1 || ( $# -eq 2 && "$2" = --installer-stdin ) ||
-         ( $# -eq 3 && "$2" = --installer-stdin && "$3" = --prepare-optional-readers ) ) &&
-         -f "$state/native-preinit" && "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort "native pre-init source/cluster argument missing"
-      installer=false
-      prepare_optional_readers=false
-      if [[ "${3:-}" = --prepare-optional-readers ]]; then prepare_optional_readers=true; fi
+      [[ ( $# -eq 1 || ( $# -eq 2 && "$2" = --installer-stdin ) ) &&
+         -f "$state/native-preinit" && "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'native pre-init source/cluster argument missing'
+      [[ ! -e "$state/native-schema-ready" ]] || abort 'partial native bootstrap; inspect rather than replay'
       if [[ "${2:-}" = --installer-stdin ]]; then
-        installer=true
         IFS= read -r -u 7 bootstrap_root || abort 'fresh installer authority unavailable'
         exec 7<&-
-        [[ -n "$bootstrap_root" && ! -e "$state/native-schema-ready" ]] || abort 'fresh installer authority boundary mismatch'
+      else
+        [[ -t 0 && -t 1 ]] || abort 'private bootstrap terminal required'
+        IFS= read -r -s -p 'Transient native bootstrap root token: ' bootstrap_root
+        printf '\n'
       fi
+      [[ -n "$bootstrap_root" ]] || abort 'fresh installer authority unavailable'
       require_clean
       cluster_id="$1"
       [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || abort "invalid native cluster UUID"
@@ -567,11 +626,7 @@ case "$action" in
         [[ -f "$state/postgres-runtime.input" && -z "$(find "$state/startup" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
           abort 'partial native provisioning; operator inspection required'
         confirm "Confirm native startup provisioning and virgin schema bootstrap"
-        if [[ "$installer" = true ]]; then
-          printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-startup-provision "$cluster_id" --installer-stdin
-        else
-          "${compose[@]}" run --rm --no-deps native-startup-provision "$cluster_id"
-        fi
+        printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-startup-provision "$cluster_id" --proxy-installer-stdin
         rm -- "$state/postgres-runtime.input"
         "${compose[@]}" up -d --no-deps workspace
         prepare_frontend
@@ -614,37 +669,14 @@ except Exception:
         *) abort 'unexpected administrator state' ;;
       esac
       verify_app
-      if [[ "$installer" = true ]]; then
-        reader_manifest=''
-        if [[ "$prepare_optional_readers" = true ]]; then
-          # Only explicitly requested optional identities. Each existing consumer
-          # retains a separate owner-only file outside the checkout. No delivery
-          # or activation of an optional backend occurs at this point.
-          reader_dir="$state/runtime-readers"
-          [[ ! -e "$reader_dir" && ! -L "$reader_dir" ]] || abort 'optional reader custody already exists'
-          mkdir -m 0700 "$reader_dir"
-          for reader in report-workspace report-worker report-maintenance archive-workspace archive-maintenance; do
-            openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$reader_dir/$reader.pem" 2>/dev/null
-            chmod 0600 "$reader_dir/$reader.pem"
-          done
-          reader_manifest=$(python3 -c 'import json,subprocess,sys
-from pathlib import Path
-root=Path(sys.argv[1])
-items=[]
-for name,scope in (("report-workspace","report"),("report-worker","report"),("report-maintenance","report"),("archive-workspace","archive"),("archive-maintenance","archive")):
-    public=subprocess.check_output(["openssl","pkey","-in",str(root/(name+".pem")),"-pubout"],stderr=subprocess.DEVNULL,text=True)
-    items.append({"scope":scope,"public_key":public})
-print(json.dumps(items))' "$reader_dir") || abort 'optional public reader enrollment preparation failed'
-        fi
-        { printf '%s\n' "$bootstrap_root"; printf '%s' "$reader_manifest"; } | "${compose[@]}" exec -T -u vscode workspace flask --app run:app \
-          bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin
-        unset reader_manifest
-        unset bootstrap_root
-      elif ! "${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id"; then
-        "${compose[@]}" exec -u vscode workspace flask --app run:app bootstrap-secret-store --apply --cluster-id "$cluster_id"
-      fi
+      qualify_native_checkpoint_material native_proxy
+      start_native_proxy native-registration-proxy
+      printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --enroll-native-proxy
+      wait_registration_proxy
+      printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --native-proxy
+      unset bootstrap_root
+      stop_native_proxy native-registration-proxy
       verify_registration
-      if [[ "$installer" = true ]]; then qualify_native_checkpoint_material; fi
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"
       echo "FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT."
