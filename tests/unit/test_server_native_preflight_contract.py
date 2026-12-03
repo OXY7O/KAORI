@@ -139,3 +139,5 @@ def test_external_preflight_selects_only_infrastructure_and_operator_models():
     assert 'compose.server.yml' not in section and 'compose.production.yml' not in section
     assert 'config --quiet' in section and 'config --services' in section and 'config --volumes' in section
     assert 'up -d' not in section and 'docker pull' not in section
+    assert 'operator_volumes' in section
+    assert 'COMPOSE_REMOVE_ORPHANS' in source and 'ambient Compose model or orphan removal override refused' in source

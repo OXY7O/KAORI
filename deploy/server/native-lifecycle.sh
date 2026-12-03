@@ -190,15 +190,17 @@ wait_infra() {
 qualify_external_infrastructure() {
   [[ "$external_postgres" = true && "$action" = --native-external-infrastructure ]] ||
     fail 'explicit external infrastructure phase required'
-  local name observed application_uid authority config_root="/etc/kaori/targets/$project"
+  local name observed application_uid authority rechecked redis_cid config_root="/etc/kaori/targets/$project"
   for name in native-install-pending native-qualified native-upgrade-pending native-recovery-fence \
     host-recovery-intent external-postgres-infrastructure-pending external-postgres-infrastructure-qualified \
     external-postgres-preinit.json external-postgres-provider-pre-init.json external-postgres-provider-post-init.json; do
     [[ ! -e "$KAORI_STATE_DIR/$name" && ! -L "$KAORI_STATE_DIR/$name" ]] ||
       fail 'existing external or native transaction; no automatic replay'
   done
+  observed=$(find "$KAORI_NATIVE_STARTUP_DIR" -mindepth 1 -maxdepth 1 -print -quit) ||
+    fail 'protected startup directory inspection failed'
   [[ ! -e "$config_root/external-postgres-authority" && ! -L "$config_root/external-postgres-authority" &&
-     -z "$(find "$KAORI_NATIVE_STARTUP_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+     -z "$observed" ]] ||
     fail 'existing native material; no fresh infrastructure qualification'
   observed=$(docker ps -aq --filter "label=com.docker.compose.project=$project") || fail 'target inspection failed'
   [[ -z "$observed" ]] || fail 'existing target containers'
@@ -220,12 +222,27 @@ qualify_external_infrastructure() {
   [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_NETWORK_NAME")" = "$project" &&
      "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$KAORI_REDIS_VOLUME")" = "$project" ]] ||
     fail 'external infrastructure resource ownership mismatch'
+  redis_cid=$("${compose[@]}" ps -q redis) || fail 'Redis identity inspection failed'
+  [[ "$redis_cid" =~ ^[0-9a-f]{12,64}$ &&
+     "$(docker inspect --format '{{.Config.Image}}' "$redis_cid")" = "$KAORI_REDIS_IMAGE" &&
+     "$(docker inspect --format '{{.Image}}' "$redis_cid")" = "$(docker image inspect --format '{{.Id}}' "$KAORI_REDIS_IMAGE")" &&
+     "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$redis_cid")" = "$project" &&
+     "$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$redis_cid")" = "$KAORI_NETWORK_NAME" &&
+     "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Name}}{{end}}{{end}}' "$redis_cid")" = "volume:$KAORI_REDIS_VOLUME" &&
+     "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$redis_cid")" = 0 ]] ||
+    fail 'external Redis image, network or persistence binding differs'
   authority=$("${external_operator[@]}" run --rm --no-deps --pull never -T native-external-preinit) ||
     fail 'external database pre-init admission failed'
   [[ -n "$authority" && ${#authority} -le 16384 ]] || fail 'external operator authority unavailable'
   "${compose[@]}" up -d --no-deps --pull never secret-store
   wait_provider
   [[ "$initialized" = false && "$sealed" = true ]] || fail 'external provider is not virgin and sealed'
+  # OpenBao must still be using a virgin, prepared storage table after startup.
+  # This repeats read-only admission, not initialization or data mutation.
+  rechecked=$("${external_operator[@]}" run --rm --no-deps --pull never -T native-external-preinit) ||
+    fail 'external database admission changed after provider startup'
+  [[ "$rechecked" = "$authority" ]] || fail 'external pre-init authority changed'
+  unset rechecked
   printf '%s\n' "$authority" | python3 "$SCRIPT_DIR/prepare-native-host.py" \
     --external-authority-phase pre-init --target "$project" --source "$sha" \
     --provider-image "$KAORI_SECRET_STORE_IMAGE" --provider-user "$KAORI_NATIVE_PROVIDER_USER" \

@@ -345,6 +345,10 @@ def test_external_infrastructure_phase_stops_before_initialization_and_uses_one_
     )
     assert phase.index('external provider is not virgin and sealed') < phase.index('--external-authority-phase pre-init')
     assert '--lifecycle-lock-fd 8' in phase
+    assert phase.count('run --rm --no-deps --pull never -T native-external-preinit') == 2
+    assert phase.index('external Redis image, network or persistence binding differs') < phase.index('native-external-preinit')
+    assert phase.index('external pre-init authority changed') < phase.index('--external-authority-phase pre-init')
+    assert 'len .HostConfig.PortBindings' in phase
     assert phase.index('--external-authority-phase pre-init') < phase.index('record "$stage_qualified"')
     assert 'initialize_native_provider' not in phase and 'bootstrap_root' not in phase
     assert 'native-storage prepare' not in phase and 'up -d --no-deps --pull never postgres' not in phase

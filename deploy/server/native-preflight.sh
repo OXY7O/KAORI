@@ -47,6 +47,10 @@ if [[ "${KAORI_POSTGRES_DEPLOYMENT_PROFILE:-bundled}" = external ]]; then
   [[ "$external_infrastructure_mode" = true || "${BASH_SOURCE[0]}" = "$0" ]] ||
     fail 'External PostgreSQL lifecycle is not yet admitted; only infrastructure qualification is supported'
   kaori_validate_external_target_config || fail 'external target or custody profile not qualified'
+  # Separate operator/infrastructure models share one project. Never allow an
+  # ambient Compose setting to remove a service missing from the other model.
+  [[ -z "${COMPOSE_REMOVE_ORPHANS:-}${COMPOSE_FILE:-}${COMPOSE_ENV_FILES:-}${COMPOSE_PROFILES:-}" ]] ||
+    fail 'ambient Compose model or orphan removal override refused'
   external_postgres=true
 else
   [[ "$external_infrastructure_mode" = false ]] || fail 'explicit External PostgreSQL profile required'
@@ -278,7 +282,8 @@ if [[ "$external_postgres" = true ]]; then
   rendered_services=$("${compose[@]}" config --services | sort)
   rendered_volumes=$("${compose[@]}" config --volumes)
   operator_services=$("${external_operator[@]}" config --services | sort)
-  [[ "$rendered_services" = "$(printf '%s\n' redis secret-store)" &&
+  operator_volumes=$("${external_operator[@]}" config --volumes)
+  [[ -z "$operator_volumes" && "$rendered_services" = "$(printf '%s\n' redis secret-store)" &&
      "$rendered_volumes" = kaori_vps_redis_data &&
      "$operator_services" = "$(printf '%s\n' native-external-preinit native-external-startup-provision)" ]] ||
     fail 'external infrastructure model contains unexpected services or volumes'

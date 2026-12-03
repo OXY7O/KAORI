@@ -208,9 +208,12 @@ No normal install or runtime selection is enabled.
 The explicit internal `deploy.sh --native-external-infrastructure` candidate
 action reuses the existing native lifecycle lock, confirmation, Redis health
 and anonymous-denial checks, provider status and create-only receipt writer.
-It starts only Redis, verifies resource ownership, runs the read-only three
-role admission on the target network, then starts and observes the virgin
-sealed provider. The host pre-init authority phase borrows the inherited
+It starts only Redis, verifies actual image/network/volume ownership and
+absence of published ports, runs the read-only three-role admission on the
+target network, then starts and observes the virgin sealed provider. It
+repeats the read-only admission after provider startup and requires the same
+names-only authority before committing the receipt. Ambient Compose model
+and orphan-removal overrides are refused. The host pre-init authority phase borrows the inherited
 lifecycle lock descriptor (same inode) rather than acquiring a conflicting
 second lock. A separate pending/qualified infrastructure receipt records the
 bounded phase; it never writes the installation-qualified receipt, performs
