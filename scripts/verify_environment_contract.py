@@ -214,6 +214,7 @@ RETIRED_REPORT_RETENTION_KEYS = {'REPORT_RETENTION_DAYS', 'REPORT_ARCHIVE_RETENT
 
 FORBIDDEN_ENV_TOKENS = {
     'INTEGRATION_HARBOR_CA_BUNDLE',
+    'INTEGRATION_MINIO_CA_BUNDLE',
     'KAORI_LDAP_CA_BUNDLE',
     'CELERY_WORKER_CONCURRENCY',
     'DEV_ARCHIVE_LOCAL_STORAGE_DIR',
@@ -442,8 +443,8 @@ def verify() -> None:
 
     runtime_sources = runtime_python_sources()
     runtime_keys = accessed_env_keys(*runtime_sources)
-    if 'INTEGRATION_HARBOR_CA_BUNDLE' in runtime_keys:
-        raise AssertionError('Retired Harbor CA ENV input remains in runtime.')
+    if {'INTEGRATION_HARBOR_CA_BUNDLE', 'INTEGRATION_MINIO_CA_BUNDLE'} & runtime_keys:
+        raise AssertionError('Retired provider CA ENV input remains in runtime.')
     retired_report_keys = (RETIRED_REPORT_DOMAIN_KEYS | RETIRED_REPORT_RETENTION_KEYS) & (
         runtime_keys | development_keys | persistent_union | rc_keys
     )

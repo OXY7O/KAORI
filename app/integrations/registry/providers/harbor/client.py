@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from collections.abc import Callable
 from time import perf_counter, sleep
 from typing import Any
 from urllib.parse import quote
@@ -19,6 +16,7 @@ from app.integrations.registry.providers.harbor.exceptions import (
     HarborResponseError,
 )
 from app.integrations.registry.providers.harbor.transport_policy import validate_harbor_endpoint
+from app.security.public_ca import scoped_public_ca as _request_ca
 from app.security.public_ca import validate_public_ca
 
 _TRANSIENT_STATUS_CODES = frozenset({429, 502, 503, 504})
@@ -29,20 +27,6 @@ def _direct_get(url: str, **kwargs: Any) -> Response:
     with requests.Session() as session:
         session.trust_env = False
         return session.get(url, allow_redirects=False, **kwargs)
-
-
-@contextmanager
-def _request_ca(pem: str | None) -> Iterator[bool | str]:
-    """Materialize only qualified per-instance public CA bytes for one request."""
-    if pem is None:
-        yield True
-        return
-    raw = pem.encode('ascii')
-    validate_public_ca(raw)
-    with TemporaryDirectory(prefix='kaori-harbor-ca-') as directory:
-        path = Path(directory) / 'ca.pem'
-        path.write_bytes(raw)
-        yield str(path)
 
 
 class HarborClient:

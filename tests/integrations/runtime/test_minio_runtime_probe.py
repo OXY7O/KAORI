@@ -57,75 +57,90 @@ def test_fallback_timeout_never_produces_connected_state(monkeypatch) -> None:
         runtime.probe_runtime_values(endpoint='https://s3.example.invalid', product='s3_compatible')
 
 
-def test_private_ca_applies_to_runtime_and_invalid_ca_blocks(monkeypatch, tmp_path) -> None:
-    import ssl
+@pytest.fixture
+def public_ca_pem():
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'MinIO test CA')])
+    now = datetime.now(UTC)
+    return (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode('ascii')
+    )
+
+
+def test_private_ca_applies_to_runtime_and_invalid_ca_blocks(monkeypatch, public_ca_pem) -> None:
     from pathlib import Path
 
-    ca = ssl.get_default_verify_paths().cafile
-    if ca is None:
-        pytest.fail('Test environment requires its default CA bundle')
-    path = str(Path(ca).resolve())
-    monkeypatch.setenv('INTEGRATION_MINIO_CA_BUNDLE', path)
+    paths = []
+    monkeypatch.setenv('INTEGRATION_MINIO_CA_BUNDLE', '/obsolete/ca.pem')
 
     def respond(*_args, **kwargs):
-        assert kwargs['verify'] == path
+        verify = kwargs['verify']
+        if isinstance(verify, str):
+            assert Path(verify).read_text(encoding='ascii') == public_ca_pem
+        paths.append(verify)
         return SimpleNamespace(status_code=200)
 
     monkeypatch.setattr(runtime.requests, 'request', respond)
+    assert runtime.probe_runtime_values(
+        endpoint='https://minio.example.invalid', product='minio', tls_ca_pem=public_ca_pem,
+    ).connected
+    assert isinstance(paths[0], str) and not Path(paths[0]).exists()
     assert runtime.probe_runtime_values(endpoint='https://minio.example.invalid', product='minio').connected
-    monkeypatch.setenv('INTEGRATION_MINIO_CA_BUNDLE', str(tmp_path / 'missing.pem'))
-    with pytest.raises(MinioConnectionError, match='CA bundle'):
-        runtime.probe_runtime_values(endpoint='https://minio.example.invalid', product='minio')
+    assert paths[1] is True
+    with pytest.raises(MinioConnectionError, match='public CA'):
+        runtime.probe_runtime_values(
+            endpoint='https://minio.example.invalid', product='minio', tls_ca_pem='invalid',
+        )
+    assert len(paths) == 2
 
 
-def test_private_ca_wires_s3_and_admin_transport(monkeypatch) -> None:
-    import ssl
+def test_private_ca_wires_s3_and_admin_transport(monkeypatch, public_ca_pem) -> None:
     from pathlib import Path
 
     from app.integrations.storage.object_storage.providers.minio import admin, client
     from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
 
-    ca = ssl.get_default_verify_paths().cafile
-    if ca is None:
-        pytest.fail('Test environment requires its default CA bundle')
-    path = str(Path(ca).resolve())
-    monkeypatch.setenv('INTEGRATION_MINIO_CA_BUNDLE', path)
     endpoint = 'https://minio.example.invalid'
+    paths = []
 
     def list_buckets(**kwargs):
-        assert kwargs['verify_ssl'] == path
-        return {'Buckets': []}, 1
+        path = kwargs['verify_ssl']
+        assert Path(path).read_text(encoding='ascii') == public_ca_pem
+        paths.append(path)
+        return {'Buckets': [], 'ResponseMetadata': {'HTTPHeaders': {'server': 'MinIO'}}}, 1
 
     monkeypatch.setattr(client, 'list_s3_buckets', list_buckets)
-    assert client._list_buckets_values(
-        endpoint=endpoint,
-        access_key='fixture',
-        secret_key='fixture',
-        region='us-east-1',
-        addressing_style='path',
-        timeout=5,
-        verify_ssl=True,
-    ) == ({'Buckets': []}, 1)
+    result = client.test_connection_values(
+        endpoint=endpoint, access_key='fixture', secret_key='fixture', tls_ca_pem=public_ca_pem,
+    )
+    assert result.connected
+    assert not Path(paths[0]).exists()
 
     response = requests.Response()
     response.status_code = 200
 
     def request_get(*_args, **kwargs):
-        assert kwargs['verify'] == path
+        assert Path(kwargs['verify']).read_text(encoding='ascii') == public_ca_pem
         assert kwargs['allow_redirects'] is False
         return response
 
-    assert admin._signed_admin_get(
-        request_get=request_get,
-        url=endpoint + '/minio/admin/v3/get-bucket-quota',
-        params={},
-        access_key='fixture',
-        secret_key='fixture',
-        region='us-east-1',
-        timeout=5,
-        verify_ssl=True,
-    ) == (response, None)
-    assert minio_tls_verify('http://minio.example.invalid', True) is True
-    assert minio_tls_verify(endpoint, False) is False
-    monkeypatch.delenv('INTEGRATION_MINIO_CA_BUNDLE')
-    assert minio_tls_verify(endpoint, True) is True
+    with minio_tls_verify(endpoint, True, public_ca_pem) as verify:
+        assert admin._signed_admin_get(
+            request_get=request_get, url=endpoint + '/minio/admin/v3/get-bucket-quota',
+            params={}, access_key='fixture', secret_key='fixture', region='us-east-1',
+            timeout=5, verify_ssl=verify,
+        ) == (response, None)
+    with pytest.raises(MinioConnectionError, match='verified HTTPS'):
+        with minio_tls_verify(endpoint, False, public_ca_pem):
+            pytest.fail('Custom CA must not disable verification')

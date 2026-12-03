@@ -19,6 +19,7 @@ def probe_runtime_values(
     timeout: int = 5,
     verify_ssl: bool = True,
     product: str | None = None,
+    tls_ca_pem: str | None = None,
 ) -> MinioRuntimeProbeResult:
     parsed = urlsplit(endpoint)
     if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
@@ -34,13 +35,14 @@ def probe_runtime_values(
 
     started = perf_counter()
     try:
-        response = requests.request(
-            method,
-            probe_url,
-            timeout=max(int(timeout), 1),
-            verify=minio_tls_verify(endpoint, verify_ssl),
-            allow_redirects=False,
-        )
+        with minio_tls_verify(endpoint, verify_ssl, tls_ca_pem) as verify:
+            response = requests.request(
+                method,
+                probe_url,
+                timeout=max(int(timeout), 1),
+                verify=verify,
+                allow_redirects=False,
+            )
     except requests.exceptions.SSLError as exc:
         raise MinioConnectionError('TLS validation failed during the object-storage runtime health probe.') from exc
     except RequestException as exc:
