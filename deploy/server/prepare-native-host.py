@@ -378,6 +378,24 @@ EXTERNAL_CHECKPOINT_SCHEMA = 'kaori.postgresql.external-paired-checkpoint.v1'
 EXTERNAL_RESTORE_SCHEMA = 'kaori.postgresql.external-dba-restore.v1'
 
 
+def qualify_external_paired_backups(backups: object, database: dict) -> dict:
+    """One exact pair contract shared by source publication and restore."""
+    require(type(backups) is dict and set(backups) == {'application', 'openbao'},
+            'Both DBA backup artifacts required')
+    for label, index in (('application', 0), ('openbao', 2)):
+        backup = backups[label]
+        require(type(backup) is dict and set(backup) == {'database', 'backup_id', 'sha256'}
+                and backup['database'] == database['identities'][index][2]
+                and isinstance(backup['backup_id'], str)
+                and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', backup['backup_id'])
+                and isinstance(backup['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', backup['sha256']),
+                'External backup artifact binding differs')
+    require(backups['application']['backup_id'] != backups['openbao']['backup_id']
+            and backups['application']['sha256'] != backups['openbao']['sha256'],
+            'Independent paired backup artifacts required')
+    return backups
+
+
 def qualify_external_recovery_lineage(
     checkpoint_raw: bytes, restore_raw: bytes, source_authority_raw: bytes,
     *, source_project: str, target: str, source: str, application_image: str,
@@ -456,18 +474,7 @@ def qualify_external_recovery_lineage(
     target_db = qualify_external_preinit_authority(target_database, target)
     require(target_db == {**original_db, 'target': target},
             'External recovery refuses database identity remapping')
-    backups = checkpoint['backups']
-    require(type(backups) is dict and set(backups) == {'application', 'openbao'},
-            'Both DBA backup artifacts required')
-    for label, index in (('application', 0), ('openbao', 2)):
-        backup = backups[label]
-        require(type(backup) is dict and set(backup) == {'database', 'backup_id', 'sha256'}
-                and backup['database'] == original_db['identities'][index][2]
-                and identifier(backup['backup_id']) and sha(backup['sha256']),
-                'External backup artifact binding differs')
-    require(backups['application']['backup_id'] != backups['openbao']['backup_id']
-            and backups['application']['sha256'] != backups['openbao']['sha256'],
-            'Independent paired backup artifacts required')
+    backups = qualify_external_paired_backups(checkpoint['backups'], original_db)
     require(type(restored) is dict and set(restored) == {
         'schema', 'checkpoint_sha256', 'pair_id', 'quiescence_id', 'target_database',
         'openbao_cluster_id', 'dba_change_ref', 'source_write_fence_ref', 'restores',
@@ -715,7 +722,12 @@ def commit_external_paired_checkpoint(
             return not run('docker', 'ps', '-q', '--filter', f'label=com.docker.compose.project={project}') and (
                 witness['container_id'] in run('docker', 'ps', '-aq', '--no-trunc', '--filter',
                                               f'label=com.docker.compose.project={project}').splitlines()
-            ) and run('docker', 'inspect', '--format', '{{.State.Running}}', witness['container_id']) == 'false'
+            ) and run('docker', 'inspect', '--format', '{{.State.Running}}', witness['container_id']) == 'false' and (
+                run('docker', 'inspect', '--format',
+                    '{{index .Config.Labels "com.docker.compose.project"}}', witness['container_id']) == project
+                and run('docker', 'inspect', '--format',
+                        '{{index .Config.Labels "com.docker.compose.service"}}', witness['container_id']) == 'secret-store'
+            )
         require(stopped(), 'External checkpoint source not stopped')
         app = source_file(cfg / 'app.env', private=True)
         require(source_file(cfg / 'native-startup.env', private=True) == selectors().encode()
@@ -744,25 +756,14 @@ def commit_external_paired_checkpoint(
         for key in ('pair_id', 'quiescence_id'):
             require(isinstance(pair[key], str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', pair[key]),
                     'Unqualified DBA pair identifier')
-        backups = pair['backups']
-        require(type(backups) is dict and set(backups) == {'application', 'openbao'},
-                'Both DBA backup artifacts required')
-        for label, index in (('application', 0), ('openbao', 2)):
-            backup = backups[label]
-            require(type(backup) is dict and set(backup) == {'database', 'backup_id', 'sha256'}
-                    and backup['database'] == database['identities'][index][2]
-                    and isinstance(backup['backup_id'], str)
-                    and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', backup['backup_id'])
-                    and isinstance(backup['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', backup['sha256']),
-                    'External backup artifact binding differs')
-        require(backups['application']['backup_id'] != backups['openbao']['backup_id']
-                and backups['application']['sha256'] != backups['openbao']['sha256'],
-                'Independent paired backup artifacts required')
+        qualify_external_paired_backups(pair['backups'], database)
         raw = (json.dumps(checkpoint, sort_keys=True) + '\n').encode()
         digest = hashlib.sha256(raw).hexdigest()
         require(stopped() and source_file(authority_file) == authority_raw
                 and source_file(state / 'external-postgres-dba-backup.json', private=True) == pair_raw
                 and source_file(pending, private=True) == attempt
+                and external_instance_archive_digest(state / 'external-postgres-instance.tar') ==
+                checkpoint['instance_sha256']
                 and _external_recovery_profile(cfg, state, project, provider_image, redis_image) == profile,
                 'External checkpoint evidence changed during capture')
         # Existing lifecycle fence is the eligibility boundary. If either
@@ -852,6 +853,14 @@ def inspect_external_recovery_binding(
         target_profile = _external_recovery_profile(cfg, state, target, provider_image, redis_image)
         require(source_receipt == f'{source_project} {source} {application_image} {original_profile} {cluster}\n',
                 'Original External bootstrap evidence differs')
+        capture_attempt = (
+            f'{source_project} {source} {application_image} {original_profile} {cluster} {target} '
+            + ' '.join(lineage['certificate_fingerprints']) + '\n'
+        ).encode()
+        require(source_file(original_state / 'external-postgres-checkpoint-pending', private=True) ==
+                capture_attempt and external_instance_archive_digest(
+                    original_state / 'external-postgres-instance.tar',
+                ) == lineage['instance_sha256'], 'Original External checkpoint capture evidence differs')
         for host_cfg in (cfg, original_cfg):
             require(hashlib.sha256(source_file(host_cfg / 'app.env', private=True)).hexdigest() ==
                     lineage['app_config_sha256'], 'Recovery application configuration differs')
@@ -896,6 +905,9 @@ def inspect_external_recovery_binding(
         require(source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True) == checkpoint_raw
                 and source_file(state / 'external-postgres-dba-restore.json', private=True) == restore_raw
                 and source_file(original_file) == original_raw
+                and source_file(original_state / 'external-postgres-checkpoint-pending', private=True) == capture_attempt
+                and external_instance_archive_digest(original_state / 'external-postgres-instance.tar') ==
+                lineage['instance_sha256']
                 and source_file(original_state / 'native-recovery-fence', private=True) ==
                 f'{target} {cluster} {checkpoint_sha256}\n'.encode()
                 and source_file(state / 'host-recovery-intent', private=True) == f'{checkpoint_sha256}\n'.encode()

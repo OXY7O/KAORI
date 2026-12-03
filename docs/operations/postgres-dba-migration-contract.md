@@ -544,3 +544,8 @@ is not a public installer command. No actual stop or backup is performed
 by this source change. The target preparation and SQL/authority
 publication chain remains to be integrated, and production capture is
 not admitted by this bootstrap-only candidate.
+
+The same backup-pair validator is shared by source publication and the
+restore consumer. Both the source commit and target host witness recheck
+the original private instance archive digest and source capture attempt.
+This checks source archive identity, not target volume restore success.
