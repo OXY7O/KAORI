@@ -249,15 +249,7 @@ def runtime_schema_guard(cursor, *, require_admin: bool = True) -> None:
         """,
     ):
         fail('Runtime effective table privileges violate immutable evidence contract')
-    # Check the exact release's Alembic heads, not merely table existence.
-    migration_dir = Path(__file__).resolve().parents[1] / 'migrations'
-    config = Config(str(migration_dir / 'alembic.ini'))
-    config.set_main_option('script_location', str(migration_dir))
-    expected_heads = frozenset(ScriptDirectory.from_config(config).get_heads())
-    cursor.execute('SELECT version_num FROM public.alembic_version')
-    actual_heads = frozenset(row[0] for row in cursor.fetchall())
-    if not expected_heads or actual_heads != expected_heads:
-        fail('PostgreSQL Alembic heads do not match the immutable release')
+    release_schema_heads_guard(cursor)
 
     if not scalar(
         cursor,
@@ -291,6 +283,19 @@ def runtime_schema_guard(cursor, *, require_admin: bool = True) -> None:
         """,
     ):
         fail('First active super administrator has not been initialized')
+
+
+def release_schema_heads_guard(cursor) -> None:
+    # Check the exact release's Alembic heads, not merely table existence.
+    migration_dir = Path(__file__).resolve().parents[1] / 'migrations'
+    config = Config(str(migration_dir / 'alembic.ini'))
+    config.set_main_option('script_location', str(migration_dir))
+    expected_heads = frozenset(ScriptDirectory.from_config(config).get_heads())
+    cursor.execute('SELECT version_num FROM public.alembic_version')
+    actual_heads = frozenset(row[0] for row in cursor.fetchall())
+    if not expected_heads or actual_heads != expected_heads:
+        fail('PostgreSQL Alembic heads do not match the immutable release')
+
 
 
 def scram_password_verifier(password: str) -> str:
@@ -1000,6 +1005,7 @@ def external_virgin_application_guard(cursor) -> None:
 
 def external_runtime_grants(cursor, *, database: str, runtime_user: str) -> None:
     """Preserve bundled runtime and immutable evidence ACLs for DBA names."""
+    release_schema_heads_guard(cursor)
     db, role = sql.Identifier(database), sql.Identifier(runtime_user)
     for template in (
         'GRANT CONNECT ON DATABASE {} TO {}',
@@ -1025,6 +1031,7 @@ def external_runtime_grants(cursor, *, database: str, runtime_user: str) -> None
             AND c.relkind IN ('r', 'p')
             AND (
               has_table_privilege(%s, c.oid, 'TRUNCATE,REFERENCES,TRIGGER')
+              OR has_any_column_privilege(%s, c.oid, 'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION')
               OR has_table_privilege(%s, c.oid, 'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION,DELETE WITH GRANT OPTION')
               OR (c.relname IN ('alembic_version', 'capsule_handoff_ledger_events',
                                 'capsule_handoff_audit_batches', 'capsule_handoff_resource_consent_records')
@@ -1033,9 +1040,16 @@ def external_runtime_grants(cursor, *, database: str, runtime_user: str) -> None
               OR (c.relname = 'alembic_version' AND has_any_column_privilege(%s, c.oid, 'INSERT'))
             )
         )
-    """, (runtime_user,) * 5)
+    """, (runtime_user,) * 6)
     if cursor.fetchone() != (True,):
         fail('External runtime effective privilege denied; grants rolled back')
+    cursor.execute("""
+        SELECT NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+          AND c.relkind = 'S' AND has_sequence_privilege(%s, c.oid,
+              'UPDATE,USAGE WITH GRANT OPTION,SELECT WITH GRANT OPTION'))
+    """, (runtime_user,))
+    if cursor.fetchone() != (True,):
+        fail('External runtime sequence privilege denied; grants rolled back')
     if int(str(scalar(cursor, "SELECT current_setting('server_version_num')"))) >= 170000:
         cursor.execute("""
             SELECT NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace

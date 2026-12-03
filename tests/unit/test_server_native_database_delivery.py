@@ -420,7 +420,8 @@ def test_external_migrator_connection_guards_actual_ddl_connection(monkeypatch):
     conn.commit.assert_called_once()
 
 
-def test_external_grants_quote_dba_identifiers_and_refuse_inherited_acl():
+def test_external_grants_quote_dba_identifiers_and_refuse_inherited_acl(monkeypatch):
+    monkeypatch.setattr(boundary, 'release_schema_heads_guard', MagicMock())
     cursor = MagicMock()
     cursor.fetchone.return_value = (False,)
     with pytest.raises(RuntimeError, match='grants rolled back'):
@@ -428,7 +429,7 @@ def test_external_grants_quote_dba_identifiers_and_refuse_inherited_acl():
     first = cursor.execute.call_args_list[0].args[0]
     assert boundary.sql.Identifier('db"quoted') in first.seq
     assert boundary.sql.Identifier('role"quoted') in first.seq
-    assert cursor.execute.call_args.args[1] == ('role"quoted',) * 5
+    assert cursor.execute.call_args.args[1] == ('role"quoted',) * 6
 
 
 @pytest.mark.parametrize('result', [(False,), (True,), (None,)])
@@ -440,3 +441,38 @@ def test_external_virgin_application_guard_refuses_existing_state_or_clients(res
     else:
         with pytest.raises(RuntimeError):
             boundary.external_virgin_application_guard(cursor)
+
+
+@pytest.mark.parametrize('scenario', ['head-mismatch', 'sequence-acl', 'maintain-acl', 'valid'])
+def test_external_grants_require_release_heads_and_effective_acl(monkeypatch, scenario):
+    cursor = MagicMock()
+    guard = MagicMock(side_effect=RuntimeError('wrong heads') if scenario == 'head-mismatch' else None)
+    monkeypatch.setattr(boundary, 'release_schema_heads_guard', guard)
+    cursor.fetchone.side_effect = [
+        (True,), (scenario != 'sequence-acl',), ('170000',), (scenario != 'maintain-acl',),
+    ]
+    if scenario == 'valid':
+        boundary.external_runtime_grants(cursor, database='appdb', runtime_user='app_login')
+    else:
+        with pytest.raises(RuntimeError):
+            boundary.external_runtime_grants(cursor, database='appdb', runtime_user='app_login')
+    guard.assert_called_once_with(cursor)
+    if scenario == 'head-mismatch':
+        cursor.execute.assert_not_called()
+
+
+def test_external_migration_runner_uses_guarded_factory_and_grants_in_order():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    source = (root / 'scripts/server_native_migrate.py').read_text()
+    external = source.split('def external_main(', 1)[1].split('def main()', 1)[0]
+    assert external.index('_read_external_authority(cluster_id, source)') < external.index('external_virgin_application_guard(cursor)')
+    assert external.index('external_virgin_application_guard(cursor)') < external.index('upgrade()')
+    assert external.index('upgrade()') < external.index('external_runtime_grants(cursor')
+    assert external.index('external_runtime_grants(cursor') < external.index('connection.commit()')
+    assert external.index('connection.commit()') < external.index('external_runtime_admission(runtime')
+    assert 'require_admin=False' in external
+    factory = (root / 'app/__init__.py').read_text()
+    assert "'creator': creator" in factory
+    assert 'return external_migrator_connection(' in factory

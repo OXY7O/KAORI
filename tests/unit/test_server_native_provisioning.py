@@ -320,20 +320,33 @@ def test_external_provision_entrypoint_requires_receipt_before_root(monkeypatch)
 
 def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
     model = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.external-postgres-operator.yml').read_text())
-    assert set(model['services']) == {'native-external-preinit', 'native-external-startup-provision'}
+    assert set(model['services']) == {'native-external-preinit', 'native-external-startup-provision',
+                                      'native-external-migrate'}
     assert model['networks']['kaori_production']['external'] is True
     assert 'volumes' not in model
     for name, service in model['services'].items():
         assert service['profiles'] == ['external-operator-bootstrap']
-        assert service['read_only'] is True and 'env_file' not in service
+        assert service['read_only'] is True
+        if name != 'native-external-migrate':
+            assert 'env_file' not in service
         assert 'depends_on' not in service
         mounts = {item['target']: item for item in service['volumes']}
         assert '/run/kaori/postgres-runtime.input' not in mounts
         for mount in mounts.values():
             assert mount['bind']['create_host_path'] is False
+        assert mounts['/openbao/config/tls']['read_only'] is True
+        if name == 'native-external-migrate':
+            assert service['command'] == ['--external']
+            assert service['entrypoint'] == ['python', '-m', 'scripts.server_native_migrate']
+            assert all(mount['read_only'] for mount in mounts.values())
+            assert set(mounts) == {'/run/kaori/external-postgres-migrate.input',
+                                   '/openbao/config/tls', '/run/kaori/external-postgres-authority',
+                                   '/run/kaori/startup'}
+            assert len(service['env_file']) == 2
+            assert not any('SECRETS_ENV' in value or 'MIGRATION_ENV' in value for value in service['env_file'])
+            continue
         for suffix in ('runtime', 'migrate', 'storage', 'system-id'):
             assert mounts[f'/run/kaori/external-postgres-{suffix}.input']['read_only'] is True
-        assert mounts['/openbao/config/tls']['read_only'] is True
         if name == 'native-external-preinit':
             assert service['command'] == ['external-preinit-authority']
             assert all(mount['read_only'] for mount in mounts.values())

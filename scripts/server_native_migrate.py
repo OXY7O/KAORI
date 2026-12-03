@@ -35,6 +35,8 @@ def external_main(cluster_id: str, source: str) -> None:
     payload = read_protected_material(
         os.environ['DATABASE_MATERIAL_FILE'], version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
     )
+    if os.getenv('DATABASE_OPENBAO_VERSION') != '1':
+        raise RuntimeError('Fresh External migration requires exact version-1 runtime material')
     migration = _private_file(_EXTERNAL_INPUTS[1]).removesuffix('\n')
     runtime = qualify_external_database_payload(
         payload, expected_system_id=system_id, expected_identity=runtime_identity,

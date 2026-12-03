@@ -285,7 +285,7 @@ if [[ "$external_postgres" = true ]]; then
   operator_volumes=$("${external_operator[@]}" config --volumes)
   [[ -z "$operator_volumes" && "$rendered_services" = "$(printf '%s\n' redis secret-store)" &&
      "$rendered_volumes" = kaori_vps_redis_data &&
-     "$operator_services" = "$(printf '%s\n' native-external-preinit native-external-startup-provision)" ]] ||
+     "$operator_services" = "$(printf '%s\n' native-external-migrate native-external-preinit native-external-startup-provision)" ]] ||
     fail 'external infrastructure model contains unexpected services or volumes'
   printf 'NATIVE_EXTERNAL_INFRA_PREFLIGHT=PASS; target=%s; source=%s; render only\n' "$project" "$sha"
   if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then exit 0; else return 0; fi

@@ -256,8 +256,14 @@ authority, published runtime envelope and independently mounted migrator input;
 it refuses raw runtime/storage inputs and privileged environment variables.
 After Alembic, it refreshes grants and checks runtime schema without first
 administrator. The fresh-only runner cannot automatically replay partial DDL.
-Operator Compose delivery, lifecycle continuation, first administrator and
-normal runtime activation remain pending. No DDL or grants executed.
+The External operator Compose model now includes the isolated
+`native-external-migrate` job. It mounts only the independent migrator input,
+protected native startup material, read-only deployment authority and CA;
+no raw runtime/storage input or bundled administrator credential. Its default
+command is incomplete and refuses execution. The release heads must match
+before grants, and sequence/column/table effective ACLs are checked before
+commit. Lifecycle continuation, first administrator and normal runtime
+activation remain pending. No DDL or grants executed.
 
 ## Migration execution policy
 

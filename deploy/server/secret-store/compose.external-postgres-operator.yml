@@ -93,6 +93,24 @@ services:
         target: /run/kaori/native-startup
         read_only: false
 
+  native-external-migrate:
+    <<: *external-operator
+    entrypoint: ["python", "-m", "scripts.server_native_migrate"]
+    # No automatic migration: default command is incomplete and fails closed.
+    command: ["--external"]
+    env_file:
+      - ${KAORI_APP_ENV_FILE:?Supply target application configuration}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply protected native selectors}
+    volumes:
+      - *external-migrator
+      - *external-trust
+      - <<: *external-runtime
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
+        target: /run/kaori/external-postgres-authority
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/startup
+
 networks:
   kaori_production:
     external: true
