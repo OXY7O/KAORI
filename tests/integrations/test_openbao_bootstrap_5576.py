@@ -32,14 +32,16 @@ def test_existing_conflict_rejected_before_provider_write(monkeypatch):
     transport._request.assert_not_called()
 
 
-def test_matching_existing_registration_does_not_issue_secret_id(monkeypatch):
+def test_matching_existing_native_registration_does_not_issue_secret_id(monkeypatch):
     transport = Mock()
     monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
     monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root']})
-    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock())
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock(auth_mount=bootstrap.REGISTRATION_AUTH_MOUNT))
+    monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
+    monkeypatch.setattr(bootstrap, 'verify_native_registration_values', Mock())
     monkeypatch.setattr(bootstrap, '_plan', lambda *args: [])
     monkeypatch.setattr(bootstrap, 'verify_registered_internal', lambda _: 12)
-    assert bootstrap.apply_bootstrap('fixture', 'token') == (12, 0)
+    assert bootstrap.apply_bootstrap('fixture', 'token', native_proxy=True) == (12, 0)
     transport._request.assert_not_called()
 
 
@@ -47,10 +49,12 @@ def test_existing_registration_missing_objects_fails_closed(monkeypatch):
     transport = Mock()
     monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
     monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root']})
-    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock())
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock(auth_mount=bootstrap.REGISTRATION_AUTH_MOUNT))
+    monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
+    monkeypatch.setattr(bootstrap, 'verify_native_registration_values', Mock())
     monkeypatch.setattr(bootstrap, '_plan', lambda *args: [('/v1/sys/mounts/kaori-config', {})])
     with pytest.raises(SecretProviderError):
-        bootstrap.apply_bootstrap('fixture', 'token')
+        bootstrap.apply_bootstrap('fixture', 'token', native_proxy=True)
     transport._request.assert_not_called()
 
 
@@ -105,11 +109,11 @@ def test_native_registration_has_no_direct_authentication_fallback():
         service.register_connection(values, actor_id=1)
 
 
-def test_native_bootstrap_disallows_dual_authentication(monkeypatch):
+def test_bootstrap_requires_explicit_native_proxy(monkeypatch):
     transport = Mock()
     monkeypatch.setattr(bootstrap, '_transport', transport)
     with pytest.raises(SecretProviderError):
-        bootstrap.apply_bootstrap('fixture', 'root-fixture', native_workload=True, native_proxy=True)
+        bootstrap.apply_bootstrap('fixture', 'root-fixture')
     transport.assert_not_called()
 
 

@@ -9,7 +9,6 @@ from flask import current_app
 from flask.cli import with_appcontext
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import (
-    REGISTRATION_JWT_MOUNT,
     _registered,
     apply_bootstrap,
     enroll_native_registration_proxy,
@@ -108,50 +107,38 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
         raise click.ClickException('Fresh installer requires native Proxy; custom JWT is retired.')
     if plan == apply_changes:
         raise click.ClickException('Only --plan or explicit --apply is permitted; select one.')
+    if apply_changes and not installer_stdin:
+        raise click.ClickException('Apply requires the qualified fresh native Proxy installer.')
     if apply_changes:
         _internal_endpoint()
         if not internal_provider_enabled() or not cluster_id:
             raise click.ClickException('Apply requires a qualified internal target and independently observed cluster UUID.')
-        if installer_stdin:
-            stream = click.get_text_stream('stdin')
-            if stream.isatty() or (
-                os.getenv('APP_ENV') == 'development'
-                and not os.getenv('KAORI_DEV_SESSION_NAMESPACE', '').startswith('kaori-dev-fresh-')
-            ):
-                raise click.ClickException('Fresh isolated installer transport required.')
-            token = stream.readline(4098).removesuffix('\n')
-            if not 1 <= len(token) <= 4096 or not all(33 <= ord(c) <= 126 for c in token):
-                raise click.ClickException('Installer authority transport invalid.')
-            if stream.read(1):
-                raise click.ClickException('Unexpected installer authority payload.')
-        else:
-            if os.getenv('APP_ENV') == 'production':
-                target = os.environ['KAORI_SERVER_NATIVE_TARGET']
-                if click.prompt(f'Confirm isolated server target {target}') != target:
-                    raise click.ClickException('Target confirmation failed.')
-            click.confirm('Create missing exact bootstrap objects and register this internal cluster?', abort=True)
-            token = click.prompt('Transient native bootstrap root token', hide_input=True)
+        stream = click.get_text_stream('stdin')
+        if stream.isatty() or (
+            os.getenv('APP_ENV') == 'development'
+            and not os.getenv('KAORI_DEV_SESSION_NAMESPACE', '').startswith('kaori-dev-fresh-')
+        ):
+            raise click.ClickException('Fresh isolated installer transport required.')
+        token = stream.readline(4098).removesuffix('\n')
+        if not 1 <= len(token) <= 4096 or not all(33 <= ord(c) <= 126 for c in token):
+            raise click.ClickException('Installer authority transport invalid.')
+        if stream.read(1):
+            raise click.ClickException('Unexpected installer authority payload.')
         try:
             if enroll_native_proxy:
                 enroll_native_registration_proxy(cluster_id, token)
                 click.echo('NATIVE_REGISTRATION_CERT_ENROLLMENT=PASS; root retained for governed registration.')
                 return
-            if installer_stdin:
-                identity, created = apply_bootstrap(cluster_id, token, native_proxy=True)
-                retire_initial_root(cluster_id, token)
-            else:
-                identity, created = apply_bootstrap(cluster_id, token)
+            identity, created = apply_bootstrap(cluster_id, token, native_proxy=True)
+            retire_initial_root(cluster_id, token)
         except Exception:
             raise click.ClickException('Bootstrap blocked; inspect exact existing resources and registration. No destructive repair.') from None
         finally:
             del token
         click.echo(f'Internal bootstrap: PASS; canonical integration ID {identity}; created resources={created}.')
-        if installer_stdin:
-            click.echo('REGISTRATION_AUTH_METHOD=native_proxy')
-            click.echo('ROOT_TOKEN_RETIREMENT=PASS')
-            click.echo('Optional consumer readiness remains separate.')
-        else:
-            click.echo('Recovery custody, root retirement, credential rotation and consumer readiness remain separate.')
+        click.echo('REGISTRATION_AUTH_METHOD=native_proxy')
+        click.echo('ROOT_TOKEN_RETIREMENT=PASS')
+        click.echo('Optional consumer readiness remains separate.')
         return
     if cluster_id is not None:
         raise click.ClickException('--cluster-id is for explicit apply; plan remains read-only.')
@@ -234,10 +221,7 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
         row = _registered(cluster_id)
         if row is None or row.integration_instance_id != identity:
             raise ValueError('Registration identity changed during verification.')
-        method = (
-            'native_proxy' if row.auth_mount == REGISTRATION_AUTH_MOUNT
-            else 'jwt' if row.auth_mount == REGISTRATION_JWT_MOUNT else 'approle'
-        )
+        method = 'native_proxy'
     except Exception:
         raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')

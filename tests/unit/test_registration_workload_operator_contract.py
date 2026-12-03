@@ -176,3 +176,17 @@ def test_retired_registration_commands_absent_from_application_registry():
     assert (
         ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_retirement.py'
     ).is_file()
+
+
+def test_internal_bootstrap_has_no_legacy_issuance_path():
+    commands = (ROOT / 'app/commands/__init__.py').read_text()
+    bootstrap = (
+        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/bootstrap.py'
+    ).read_text()
+    apply = bootstrap.split('def apply_bootstrap(', 1)[1].split('def enroll_runtime_readers(', 1)[0]
+    assert 'register_internal_openbao' not in commands
+    assert 'if not native_proxy:' in apply
+    assert 'register_native_proxy(values)' in apply
+    assert 'generate_private_key' not in apply
+    assert '/secret-id' not in apply
+    assert 'register_connection(' not in apply

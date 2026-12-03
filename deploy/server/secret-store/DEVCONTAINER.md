@@ -97,22 +97,12 @@ For this pilot `kaori-automation` is the proposed KV v2 mount and
 `kaori-automation-approle` the proposed auth mount; confirm existing state
 before creating either. A separate `kaori-config` KV v2 scope is proposed
 for component-specific platform configuration, not a dump of ENV.
-Registration uses an independently provisioned scoped AppRole (short-lived
-non-root token) and a hidden SecretID prompt. Do not use the same policy
-for metadata, configuration writers and worker material readers.
-
-```bash
-flask --app run:app qualify-openbao --ownership internal \
-  --cluster-id "$CLUSTER_ID" --kv-mount "$KV_MOUNT" \
-  --auth-mount "$AUTH_MOUNT" --audit-mount kaori-operator
-flask --app run:app register-internal-openbao \
-  --cluster-id "$CLUSTER_ID" --auth-mount "$AUTH_MOUNT" --role-id "$ROLE_ID"
-```
-
-If already registered, reuse the existing canonical integration ID; do not
-register duplicates. Confirm the connection in Integrations → Secrets
-Management → Secrets & PKI → OpenBao. Health/registration does not yet admit
-general application configuration reads or SSH material.
+The historical internal AppRole registration command is retired. For fresh
+internal registration use the guided native Proxy installer in
+[FRESH_INSTALL.md](FRESH_INSTALL.md). Do not create a second provider row or
+use a manual SecretID prompt. External OpenBao AppRole and independently
+scoped inventory metadata inspection are separate capabilities. Native
+registration and recovery qualification remain pending.
 
 ## 4. Store actual Ansible/Kubespray inventory/configuration
 

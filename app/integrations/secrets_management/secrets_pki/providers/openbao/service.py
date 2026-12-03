@@ -188,7 +188,7 @@ def verify_connection(values: OpenBaoConnectionInput) -> None:
 
 def register_connection(values: OpenBaoConnectionInput, *, actor_id: int | None) -> OpenBaoInstance:
     """Register exact connection only after fresh native observation; never mark credential-ready."""
-    if values.auth_mount == REGISTRATION_AUTH_MOUNT:
+    if values.ownership == 'internal' or values.auth_mount == REGISTRATION_AUTH_MOUNT:
         raise SecretProviderError('Native Proxy registration requires installer authority.')
     verify_connection(values)
     return _persist_connection(values, actor_id=actor_id)
