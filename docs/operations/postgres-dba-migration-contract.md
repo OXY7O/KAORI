@@ -473,3 +473,31 @@ actual inventory and read-only database/provider admission. No receipt
 producer, source capture, host preparation or runtime dispatch is
 authorized by this validator alone. No actual DBA backup or restore has
 been requested or executed.
+
+
+### Locked cross-target witness (source-only)
+
+The host adapter consumes the exact paired checkpoint metadata from the
+source protected state, the independent DBA restore receipt from the target
+state, the original authority delivery and original provider witnesses.
+The inherited target/source lifecycle descriptors (8/9) must refer to the
+existing private lock inodes. It requires the original External
+bootstrap-qualified evidence, target host-recovery-intent and existing
+source native-recovery-fence, exact prepared release/CA, matching original
+application configuration and version selectors, and byte-identical
+independent PostgreSQL/Redis inputs (no credential rotation). The original
+provider container must still exist and be stopped, with no running
+source containers. The target inventory must contain only Redis and the
+restored OpenBao provider. The existing host configuration inspector and
+native status check bind the new provider container to the same image,
+config, CA and original OpenBao cluster. Source/target inventory, provider
+and lineage are rechecked before returning a names-only in-memory witness.
+
+This is deliberately not the ordinary host preparation command or a
+new public action. The approved source checkpoint capture/eligibility
+producer, source fence establishment, original application-instance
+archive verification, target recovery preparation, actual DBA fencing
+and target SQL admission are prerequisites still to be integrated.
+Neither the lineage validator nor the host witness can publish a
+new installation authority or permit writes. No target is started or
+state file written by this helper.

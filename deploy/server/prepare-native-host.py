@@ -11,6 +11,7 @@ import secrets
 import stat
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 from uuid import UUID
@@ -553,6 +554,175 @@ def _external_authority_state(target: str) -> tuple[Path, Path]:
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700,
                 'Unqualified external target authority directory')
     return cfg, state
+
+
+def _borrow_recovery_lock(stack: ExitStack, state: Path, fd: int) -> None:
+    """Borrow the caller's existing lock; never create a lock or state file."""
+    path = state / 'native-lifecycle.lock'
+    canonical(path)
+    handle = stack.enter_context(os.fdopen(os.dup(fd), 'rb+'))
+    info, current = os.fstat(handle.fileno()), path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600 and stat.S_ISREG(current.st_mode)
+            and (info.st_dev, info.st_ino) == (current.st_dev, current.st_ino),
+            'Unqualified inherited recovery lifecycle lock')
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError('Another native recovery lifecycle action is active') from None
+
+
+def _recovery_host_prepared(cfg: Path, state: Path, target: str, source: str,
+                            application_image: str, provider_image: str) -> dict:
+    prepared = _unique_json(source_file(state / 'external-postgres-host-prepared.json', private=True))
+    require(type(prepared) is dict and set(prepared) == {
+        'target', 'source', 'application_image', 'application_uid', 'provider_image', 'provider_user', 'ca_sha256',
+    } and prepared['target'] == target and prepared['source'] == source
+            and prepared['application_image'] == application_image and prepared['provider_image'] == provider_image
+            and type(prepared['application_uid']) is int and prepared['application_uid'] > 0
+            and isinstance(prepared['provider_user'], str)
+            and re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', prepared['provider_user']),
+            'External recovery prepared host identity differs')
+    require(source_file(state / 'host-prepared', private=True) ==
+            f'{target} {source} {application_image}\n'.encode(), 'Recovery host preparation receipt differs')
+    release = _provider_env(source_file(state / 'candidate-release.env', private=True).decode().splitlines())
+    require(release.get('KAORI_IMAGE') == application_image and release.get('APP_BUILD_SHA') == source,
+            'Recovery candidate release differs')
+    ca = source_file(cfg / 'trust/postgres-ca.pem')
+    require(len(ca) <= 16384 and hashlib.sha256(ca).hexdigest() == prepared['ca_sha256'],
+            'Recovery prepared PostgreSQL CA differs')
+    require(not any(os.path.lexists(cfg / name) for name in (
+        'postgres-admin.env', 'postgres-migrate.env', 'postgres-runtime.input', 'postgres-tls',
+    )), 'External recovery refuses bundled host inputs')
+    return prepared
+
+
+def inspect_external_recovery_binding(
+    *, source_project: str, target: str, source: str, application_image: str,
+    provider_image: str, redis_image: str, checkpoint_sha256: str,
+    lifecycle_lock_fd: int, source_lock_fd: int,
+) -> dict:
+    """Read-only cross-target witness. Not a dispatch or authority publisher.
+
+    Both locks belong to the same-host lifecycle caller. The approved
+    checkpoint producer, source fencing and target preparation are separate
+    prerequisites; this function never synthesizes missing evidence.
+    """
+    require(source_project != target and lifecycle_lock_fd == 8 and source_lock_fd == 9,
+            'Both inherited external recovery locks required')
+    local_docker()
+    cfg, state = _external_authority_state(target)
+    original_cfg, original_state = _external_authority_state(source_project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        for name in ('native-install-pending', 'native-qualified', 'native-upgrade-pending',
+                     'native-recovery-fence', 'host-prepare-pending', 'external-postgres-bootstrap-qualified'):
+            require(not os.path.lexists(state / name), 'External recovery target lifecycle already used')
+        for name in ('native-install-pending', 'native-upgrade-pending', 'host-prepare-pending',
+                     'report-activation-pending', 'archive-activation-pending'):
+            require(not os.path.lexists(original_state / name), 'Source lifecycle transition incomplete')
+        require(not os.path.lexists(cfg / 'external-postgres-authority'),
+                'Target authority must not already exist')
+        prepared = _recovery_host_prepared(cfg, state, target, source, application_image, provider_image)
+        original_prepared = _recovery_host_prepared(
+            original_cfg, original_state, source_project, source, application_image, provider_image,
+        )
+        require(prepared['ca_sha256'] == original_prepared['ca_sha256'],
+                'External recovery trust remapping refused')
+        original_file = original_cfg / 'external-postgres-authority/postgresql.json'
+        canonical(original_file)
+        info = original_file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o444, 'Unqualified original authority file')
+        original_raw = source_file(original_file)
+        original = _unique_json(original_raw)
+        require(type(original) is dict and isinstance(original.get('provider_binding'), dict),
+                'Original provider authority missing')
+        witness = original['provider_binding']
+        for phase in ('pre-init', 'post-init'):
+            require(_unique_json(source_file(
+                original_state / f'external-postgres-provider-{phase}.json', private=True,
+            )) == {'phase': phase, **witness}, 'Original provider witness differs')
+        inputs = []
+        for name in (*EXTERNAL_DB_FILES, EXTERNAL_SYSTEM_FILE, 'redis.env'):
+            value = _provider_public_file(cfg / name, owner=prepared['application_uid'], mode=0o600)
+            require(value == _provider_public_file(
+                original_cfg / name, owner=original_prepared['application_uid'], mode=0o600,
+            ), 'External recovery independent input differs; rotation not admitted')
+            inputs.append(value.decode('ascii').removesuffix('\n'))
+        target_db = {
+            'target': target, 'system_identifier': inputs[3],
+            'identities': [_storage_input_identity(value) for value in inputs[:3]],
+        }
+        checkpoint_raw = source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True)
+        restore_raw = source_file(state / 'external-postgres-dba-restore.json', private=True)
+        lineage = qualify_external_recovery_lineage(
+            checkpoint_raw, restore_raw, original_raw, source_project=source_project, target=target,
+            source=source, application_image=application_image, provider_image=provider_image,
+            redis_image=redis_image, target_database=target_db,
+            target_ca_sha256=prepared['ca_sha256'], checkpoint_sha256=checkpoint_sha256,
+        )
+        cluster = lineage['openbao_cluster_id']
+        require(source_file(state / 'host-recovery-intent', private=True) == f'{checkpoint_sha256}\n'.encode()
+                and source_file(original_state / 'native-recovery-fence', private=True) ==
+                f'{target} {cluster} {checkpoint_sha256}\n'.encode(),
+                'External recovery intent or source fence differs')
+        source_receipt = source_file(
+            original_state / 'external-postgres-bootstrap-qualified', private=True,
+        ).decode('ascii')
+        require(re.fullmatch(
+            rf'{re.escape(source_project)} {re.escape(source)} {re.escape(application_image)} [0-9a-f]{{64}} {cluster}\n',
+            source_receipt,
+        ) is not None, 'Original External bootstrap evidence differs')
+        for host_cfg in (cfg, original_cfg):
+            require(hashlib.sha256(source_file(host_cfg / 'app.env', private=True)).hexdigest() ==
+                    lineage['app_config_sha256'], 'Recovery application configuration differs')
+            require(source_file(host_cfg / 'native-startup.env', private=True) == selectors().encode(),
+                    'Recovery startup selectors differ')
+        # Inspect the original stopped provider, not an absent source.
+        source_ids = run('docker', 'ps', '-aq', '--no-trunc', '--filter',
+                         f'label=com.docker.compose.project={source_project}').splitlines()
+        require(witness['container_id'] in source_ids and not run(
+            'docker', 'ps', '-q', '--filter', f'label=com.docker.compose.project={source_project}',
+        ), 'Original source is not fully stopped or provider missing')
+        require(run('docker', 'inspect', '--format', '{{.State.Running}}', witness['container_id']) == 'false'
+                and run('docker', 'inspect', '--format',
+                        '{{index .Config.Labels "com.docker.compose.project"}}', witness['container_id']) ==
+                source_project
+                and run('docker', 'inspect', '--format',
+                        '{{index .Config.Labels "com.docker.compose.service"}}', witness['container_id']) ==
+                'secret-store', 'Original stopped provider identity differs')
+        services = run('docker', 'ps', '--filter', f'label=com.docker.compose.project={target}',
+                       '--format', '{{.Label "com.docker.compose.service"}}').splitlines()
+        require(sorted(services) == ['redis', 'secret-store'],
+                'Recovery target infrastructure inventory differs')
+        ca = source_file(cfg / 'trust/postgres-ca.pem')
+        proof = inspect_external_provider_binding(
+            target=target, source=source, provider_image=provider_image,
+            provider_user=prepared['provider_user'], storage_url=inputs[2], approved_ca=ca,
+        )
+        require(proof['container_id'] != witness['container_id']
+                and proof['image_id'] == witness['image_id']
+                and proof['config_sha256'] == witness['config_sha256']
+                and proof['ca_sha256'] == witness['ca_sha256']
+                and _external_provider_status(proof['container_id'], phase='post-init') == cluster,
+                'Restored provider identity or immutable binding differs')
+        require(inspect_external_provider_binding(
+            target=target, source=source, provider_image=provider_image,
+            provider_user=prepared['provider_user'], storage_url=inputs[2], approved_ca=ca,
+        ) == proof and not run(
+            'docker', 'ps', '-q', '--filter', f'label=com.docker.compose.project={source_project}',
+        ) and sorted(run('docker', 'ps', '--filter', f'label=com.docker.compose.project={target}',
+                         '--format', '{{.Label "com.docker.compose.service"}}').splitlines()) == ['redis', 'secret-store'],
+                'Recovery provider or writer inventory changed')
+        require(source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True) == checkpoint_raw
+                and source_file(state / 'external-postgres-dba-restore.json', private=True) == restore_raw
+                and source_file(original_file) == original_raw,
+                'External recovery evidence changed during inspection')
+        # No durable publication here: SQL admission, instance archive
+        # verification and approved DBA fencing are not replaced by this proof.
+        return {'lineage': lineage, 'provider_binding': proof, 'application_image': application_image}
 
 
 def bind_external_deployment_authority(

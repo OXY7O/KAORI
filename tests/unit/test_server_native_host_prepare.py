@@ -605,3 +605,65 @@ def test_external_recovery_lineage_requires_exact_paired_dba_metadata(scenario):
         with pytest.raises(RuntimeError) as exc:
             prepare.qualify_external_recovery_lineage(raw, restored, original, **kwargs)
         assert 'synthetic-secret' not in str(exc.value)
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'wrong-fd', 'wrong-inode', 'insecure-lock', 'symlink'])
+def test_borrow_recovery_lock_requires_exact_existing_private_inode(tmp_path, monkeypatch, scenario):
+    import os
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+
+    lock = tmp_path / 'native-lifecycle.lock'
+    other = tmp_path / 'other'
+    other.touch(mode=0o600)
+    if scenario == 'symlink':
+        lock.symlink_to(other)
+    else:
+        lock.touch(mode=0o644 if scenario == 'insecure-lock' else 0o600)
+        lock.chmod(0o644 if scenario == 'insecure-lock' else 0o600)
+    monkeypatch.setattr(prepare, 'canonical', lambda path: prepare.require(
+        path.resolve() == path, 'Noncanonical path',
+    ))
+    actual_fstat = os.fstat
+
+    def root_owned(fd):
+        info = actual_fstat(fd)
+        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink,
+                               st_dev=info.st_dev, st_ino=info.st_ino)
+
+    monkeypatch.setattr(prepare.os, 'fstat', root_owned)
+    with (other if scenario == 'wrong-inode' else lock).open('r+b') as handle, ExitStack() as stack:
+        fd = -1 if scenario == 'wrong-fd' else handle.fileno()
+        if scenario == 'valid':
+            prepare._borrow_recovery_lock(stack, tmp_path, fd)
+        else:
+            with pytest.raises((RuntimeError, OSError)):
+                prepare._borrow_recovery_lock(stack, tmp_path, fd)
+
+
+def test_external_cross_target_witness_is_read_only_and_undispatched():
+    source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
+    witness = source.split('def inspect_external_recovery_binding(', 1)[1].split(
+        'def bind_external_deployment_authority(', 1,
+    )[0]
+    steps = (
+        '_borrow_recovery_lock(stack, state', '_borrow_recovery_lock(stack, original_state',
+        '_recovery_host_prepared', 'qualify_external_recovery_lineage',
+        'host-recovery-intent', 'native-recovery-fence', 'external-postgres-bootstrap-qualified',
+        'Original source is not fully stopped', 'Recovery target infrastructure inventory differs',
+        'inspect_external_provider_binding(', '_external_provider_status',
+        'Recovery provider or writer inventory changed', 'External recovery evidence changed',
+        "return {'lineage': lineage",
+    )
+    positions = [witness.index(step) for step in steps]
+    # The target denylist mentions the fence and qualification receipt
+    # before the exact protected receipt read; inspect the specific reads.
+    assert positions[:4] == sorted(positions[:4])
+    assert witness.index("source_file(state / 'host-recovery-intent'") < witness.index(
+        "source_file(original_state / 'native-recovery-fence'"
+    ) < witness.index('Original source is not fully stopped')
+    assert positions[7:] == sorted(positions[7:])
+    for forbidden in ('write(', 'directory(', 'docker compose up', 'operator init', 'record_external_provider_binding('):
+        assert forbidden not in witness
+    assert 'inspect_external_recovery_binding' not in source.split('def main()', 1)[1]
+    assert 'inspect_external_recovery_binding' not in (ROOT / 'deploy/server/native-lifecycle.sh').read_text()
