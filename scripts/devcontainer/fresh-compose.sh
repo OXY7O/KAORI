@@ -4,13 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 [[ $# -ge 2 ]] || abort 'usage: fresh-compose.sh PROJECT COMPOSE_ARGUMENTS...'
 fresh_context "$1"
 shift
-[[ -d "$state" && ! -L "$state" && -f "$state/checkout" && -f "$state/web-port" ]] ||
-  abort 'fresh target state not found'
-[[ "$(cat "$state/checkout")" = "$root" ]] || abort 'target belongs to another checkout'
-[[ -f "$state/install-mode" && ! -L "$state/install-mode" ]] || abort 'native target mode missing'
-mode=$(cat "$state/install-mode")
-[[ "$mode" = native || "$mode" = native-recovery ]] ||
-  abort 'legacy ENV Compose target retired; native target required'
+require_native_target
 # The runtime asset cache belongs only to this target, outside the checkout.
 # Refuse symlinks; Docker must not silently create root-owned bind sources.
 for directory in "$state/frontend" "$state/frontend/vendor" "$state/frontend/fonts"; do
@@ -20,7 +14,6 @@ for directory in "$state/frontend" "$state/frontend/vendor" "$state/frontend/fon
     abort 'frontend runtime directory must belong to the target operator'
 done
 port=$(cat "$state/web-port")
-check_port "$port"
 [[ -f "$root/.env" && ! -L "$root/.env" ]] || abort 'canonical local ENV missing'
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in

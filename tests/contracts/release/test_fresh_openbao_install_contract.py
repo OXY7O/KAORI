@@ -1,6 +1,10 @@
 """Source regression for the opt-in isolated fresh OpenBao target (#5574)."""
 
+import os
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -112,9 +116,78 @@ def test_native_admission_and_recovery_volume_hygiene() -> None:
 def test_fresh_compose_has_no_legacy_overlay_fallback() -> None:
     wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
     installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
-    assert wrapper.index('legacy ENV Compose target retired') < wrapper.index('mkdir -p -m 0700')
-    assert wrapper.index('legacy ENV Compose target retired') < wrapper.index('docker_local compose')
+    common = (ROOT / 'scripts/devcontainer/fresh-common.sh').read_text(encoding='utf-8')
+    assert 'legacy ENV Compose target retired' in common
+    assert wrapper.index('require_native_target') < wrapper.index('mkdir -p -m 0700')
+    assert wrapper.index('require_native_target') < wrapper.index('docker_local compose')
     assert 'native_overlay=' not in wrapper
     assert '-f "$root/.devcontainer/compose.fresh-native.yml"' in wrapper
     assert 'init_options=' not in installer
     assert '-e KAORI_DEV_DOCKER_INIT=1 -e KAORI_DEV_FRESH_NATIVE=1' in installer
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='native isolated adapter requires Linux permissions')
+@pytest.mark.parametrize(
+    ('scenario', 'expected'),
+    [
+        ('native', ''),
+        ('native-recovery', ''),
+        ('legacy', 'legacy ENV Compose target retired'),
+        ('wrong-checkout', 'target belongs to another checkout'),
+        ('missing-mode', 'invalid native target receipt: install-mode'),
+        ('linked-mode', 'invalid native target receipt: install-mode'),
+        ('hardlinked-mode', 'invalid native target receipt: install-mode'),
+        ('public-receipt', 'invalid native target receipt: web-port'),
+        ('public-state', 'private native target state unavailable'),
+        ('invalid-port', 'supply an alternate loopback port'),
+    ],
+)
+def test_native_target_identity_guard(tmp_path: Path, scenario: str, expected: str) -> None:
+    state = tmp_path / 'target'
+    state.mkdir(mode=0o700)
+    checkout = tmp_path / 'checkout'
+    checkout.mkdir()
+    receipts = {
+        'checkout': str(checkout),
+        'install-mode': 'native-recovery' if scenario == 'native-recovery' else 'native',
+        'web-port': '5500',
+    }
+    if scenario == 'legacy':
+        receipts['install-mode'] = 'env'
+    elif scenario == 'wrong-checkout':
+        receipts['checkout'] = str(tmp_path / 'other')
+    elif scenario == 'invalid-port':
+        receipts['web-port'] = '5000'
+    for name, value in receipts.items():
+        path = state / name
+        path.write_text(value + '\\n', encoding='utf-8')
+        path.chmod(0o600)
+    mode = state / 'install-mode'
+    if scenario == 'missing-mode':
+        mode.unlink()
+    elif scenario == 'linked-mode':
+        elsewhere = tmp_path / 'elsewhere'
+        mode.rename(elsewhere)
+        mode.symlink_to(elsewhere)
+    elif scenario == 'hardlinked-mode':
+        os.link(mode, tmp_path / 'elsewhere')
+    elif scenario == 'public-receipt':
+        (state / 'web-port').chmod(0o644)
+    elif scenario == 'public-state':
+        state.chmod(0o755)
+    before = {p.name: p.read_bytes() for p in state.iterdir()}
+    result = subprocess.run(
+        [
+            'bash', '-c',
+            'set -euo pipefail; source "$1"; root="$2"; state="$3"; require_native_target',
+            'fixture', str(ROOT / 'scripts/devcontainer/fresh-common.sh'), str(checkout), str(state),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    if expected:
+        assert result.returncode != 0
+        assert expected in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+    assert result.stdout == ''
+    assert {p.name: p.read_bytes() for p in state.iterdir()} == before

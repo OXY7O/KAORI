@@ -24,6 +24,26 @@ check_port() {
     abort 'supply an alternate loopback port (1024-65535, not 5000)'
 }
 
+# Common read-only target identity guard. A receipt proves local target binding,
+# not runtime readiness; callers still own source, cluster and lifecycle checks.
+require_native_target() {
+  local receipt mode
+  [[ -d "$state" && ! -L "$state" &&
+     "$(stat -c %u:%a "$state")" = "$(id -u):700" ]] ||
+    abort 'private native target state unavailable'
+  for receipt in checkout install-mode web-port; do
+    [[ -f "$state/$receipt" && ! -L "$state/$receipt" &&
+       "$(stat -c %u:%a:%h "$state/$receipt")" = "$(id -u):600:1" ]] ||
+      abort "invalid native target receipt: $receipt"
+  done
+  [[ "$(cat "$state/checkout")" = "$root" ]] ||
+    abort 'target belongs to another checkout'
+  mode=$(cat "$state/install-mode")
+  [[ "$mode" = native || "$mode" = native-recovery ]] ||
+    abort 'legacy ENV Compose target retired; native target required'
+  check_port "$(cat "$state/web-port")"
+}
+
 # Never inherit current project/database/runtime selectors from another
 # checkout. Preserve only Docker connectivity and host execution context.
 docker_local() {

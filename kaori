@@ -212,6 +212,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 fresh_context "$project_name"
+# New targets are checked by fresh-install; existing targets must be bound
+# before any lifecycle command, lock creation or recovery receipt inspection.
+if [[ "$command_name" != install && "$command_name" != restore ]]; then
+  require_native_target
+fi
 if [[ "$command_name" = upgrade ]]; then
   [[ "$project_explicit" = true && -n "$upgrade_sha" ]] || abort 'upgrade requires explicit --project and --to'
 fi
@@ -228,8 +233,7 @@ if [[ "$command_name" = logs ]]; then
     *) abort 'select one named runtime service with --service' ;;
   esac
   [[ -t 0 && -t 1 && -t 2 ]] || abort 'logs require a private interactive terminal; do not redirect or record'
-  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native ]] || abort 'native target identity unavailable'
+  [[ "$(cat "$state/install-mode")" = native ]] || abort 'native target identity unavailable'
   cli_banner "Local service logs"
   cli_field Target "$project"
   cli_field Service "$log_service"
@@ -256,8 +260,7 @@ exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
 flock -n 7 || abort 'another installation wizard is active'
 trap fail_stage ERR
 if [[ "$command_name" = upgrade ]]; then
-  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native ]] || abort 'upgrade requires a completed native target'
+  [[ "$(cat "$state/install-mode")" = native ]] || abort 'upgrade requires a completed native target'
   cli_banner "Native application upgrade"
   cli_field Target "$project"
   cli_field "Reviewed source" "$upgrade_sha"
@@ -284,8 +287,7 @@ if [[ "$command_name" = stop && -f "$state/upgrade-pending" ]]; then
   exit 0
 fi
 if [[ "$command_name" = backup ]]; then
-  [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
-     "$(cat "$state/install-mode")" = native ]] || abort 'backup requires a completed native target'
+  [[ "$(cat "$state/install-mode")" = native ]] || abort 'backup requires a completed native target'
   cli_banner "Native paired backup"
   cli_field Target "$project"
   cli_status ACTION "Stop foreground web, drain queues and exclude external writers before capture."

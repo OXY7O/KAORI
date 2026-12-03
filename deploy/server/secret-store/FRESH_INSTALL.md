@@ -141,6 +141,14 @@ would select the original fixed `kaori-dev` project/volume.
 
 On failure the target stays intact for diagnosis; no reset or auto-cleanup.
 Use the target-scoped wrapper for ps/logs/exec and named service restart.
+The CLI, lifecycle adapter and Compose wrapper share a read-only native target
+identity guard: the target state directory must be operator-owned mode 0700;
+checkout, install-mode and web-port receipts must be regular, single-link,
+operator-owned mode 0600 files. The checkout must match exactly, the mode
+must be native or native-recovery, and the port must be an admitted alternate
+loopback port. Refusal precedes Compose dispatch; identity validation does not
+establish runtime readiness or authorize recovery. The primary VS Code
+DevContainer is not enrolled by this change.
 Review any partial first-run before reattempting. The fresh installer is
 not a repair tool and refuses repeat execution. Start a new isolated target
 with another checkout/project/port to repeat a genuine fresh UAT.

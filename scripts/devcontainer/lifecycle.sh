@@ -77,8 +77,7 @@ case "$action" in
     exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
     ;;
 esac
-[[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" ]] ||
-  abort 'target state or checkout identity mismatch'
+require_native_target
 command -v flock >/dev/null || abort 'flock required for exclusive lifecycle command'
 # Serialize reviewed installed/recovery actions across this host's targets.
 # Raw Docker and older checkout scripts are not covered by this local lock.
