@@ -287,29 +287,13 @@ registration_operator_status() {
     --cluster-id "$cluster_id" --status
 }
 
-registration_admission_if_enrolled() {
-  if grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
-    [[ ! -e "$state/runtime-registration-state" && ! -e "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts'
-    echo 'REGISTRATION_LIFETIME=NATIVE_PROXY'
-    return
-  fi
-  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
-    [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
-       ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts; review required'
-    echo 'REGISTRATION_LIFETIME=NATIVE_REAUTH'
-    return
-  fi
-  if [[ -e "$state/runtime-registration-state" || -L "$state/runtime-registration-state" ||
-        -e "$state/runtime-registration-keys" || -L "$state/runtime-registration-keys" ]]; then
-    local result
-    # Called with existing exclusive lifecycle lock, never recursively acquire it.
-    result=$(registration_operator_status) || abort 'registration lifetime observation failed'
-    printf '%s\n' "$result"
-    grep -Fxq 'REGISTRATION_LIFETIME=HEALTHY' <<< "$result" ||
-      abort 'enrolled registration lifetime not healthy; reconcile with existing registration cycle/recovery before activation'
-  else
-    echo 'REGISTRATION_LIFETIME=NOT_ENROLLED; credential durability not admitted'
-  fi
+require_native_registration_admission() {
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}" ||
+    abort 'native Proxy registration required for lifecycle admission'
+  [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
+     ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] ||
+    abort 'conflicting legacy registration receipts; review required'
+  echo 'REGISTRATION_LIFETIME=NATIVE_PROXY'
 }
 
 confirm() {
@@ -780,7 +764,7 @@ except Exception:
     verify_storage
     verify_app
     verify_registration
-    registration_admission_if_enrolled
+    require_native_registration_admission
     prepare_frontend
     confirm 'Confirm external configuration, job state, source identity and intended worker activation'
     if [[ -f "$state/worker-recreate-pending" ]]; then
@@ -795,7 +779,7 @@ except Exception:
     [[ $# -eq 0 ]] || abort 'web takes no additional arguments'
     require_same_source
     verify_registration
-    registration_admission_if_enrolled
+    require_native_registration_admission
     verify_storage
     verify_app
     for worker in "${workers[@]}"; do
@@ -805,16 +789,8 @@ except Exception:
     done
     prepare_frontend
     echo 'WEB_ADMISSION=PASS; local development server only.'
-    # Keep target exclusion during foreground web. Only an already
-    # enrolled native candidate may downgrade to a shared target lock.
-    # The global lock is still held during conversion, preventing another
-    # reviewed lifecycle action from entering during flock conversion.
-    # All mutations except the bounded registration cycle remain exclusive.
-    if [[ "$(cat "$state/install-mode")" = native &&
-          -f "$state/runtime-registration-state/registration.active.json" &&
-          ! -L "$state/runtime-registration-state/registration.active.json" ]]; then
-      flock -s 9 || abort 'cannot establish shared web lifecycle lock'
-    fi
+    # Native Proxy admission excludes historical workload receipts. Keep the
+    # target lock exclusive throughout foreground web execution.
     flock -u 8
     exec 8>&-
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000

@@ -1,6 +1,9 @@
 """Source contracts for isolated registration operator wiring."""
 
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -30,15 +33,16 @@ def test_existing_lock_and_no_interactive_cycle():
     assert 'openss' in action
 
 
-def test_registration_cycle_shares_only_with_enrolled_web():
+def test_registration_cycle_cannot_share_with_native_web():
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     lock = script.split('exec 9>"$state/lifecycle.lock"', 1)[1].split('compose=(', 1)[0]
     assert 'if [[ "$action" = registration-workload-cycle || "$action" = registration-workload-status ]]' in lock
     assert 'flock -sn 9' in lock and 'flock -n 9' in lock
     assert script.index('flock -n 8') < script.index('flock -sn 9')
     web = script.split('  web)', 1)[1].split('  config-apply|config-rollback)', 1)[0]
-    assert 'registration.active.json' in web
-    assert web.index('flock -s 9') < web.index('flock -u 8')
+    assert 'registration.active.json' not in web
+    assert 'flock -s 9' not in web
+    assert web.index('require_native_registration_admission') < web.index('flock -u 8')
     action = script.split('  registration-workload-enroll|registration-workload-cycle|registration-workload-status)', 1)[1].split('  rotate-registration)', 1)[0]
     preflight = script.split('registration_operator_preflight() {', 1)[1].split('registration_operator_custody() {', 1)[0]
     assert 'registration_operator_preflight' in action
@@ -78,10 +82,45 @@ def test_schedule_requires_completed_native_evidence_and_never_forces_rotation()
     assert 'grep -Fvx -- "$entry"' in schedule
 
 
-def test_enrolled_resume_and_web_require_current_lifetime():
+def test_resume_and_web_require_native_proxy_admission():
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    gate = script.split('registration_admission_if_enrolled() {', 1)[1].split('confirm() {', 1)[0]
-    assert 'REGISTRATION_LIFETIME=HEALTHY' in gate
     for action, following in (('resume', 'web'), ('web', 'config-apply|config-rollback')):
         section = script.split(f'  {action})', 1)[1].split(f'  {following})', 1)[0]
-        assert 'registration_admission_if_enrolled' in section
+        assert section.index('verify_registration') < section.index('require_native_registration_admission')
+
+
+@pytest.mark.parametrize('method', ['', 'jwt', 'approle', 'native_proxy'])
+@pytest.mark.parametrize('receipt', ['absent', 'state', 'keys', 'dangling-state', 'dangling-keys'])
+def test_native_registration_admission_rejects_legacy(method, receipt, tmp_path):
+    script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    helper = 'require_native_registration_admission() {' + script.split(
+        'require_native_registration_admission() {', 1,
+    )[1].split('\n}', 1)[0] + '\n}'
+    if receipt != 'absent':
+        name = 'runtime-registration-keys' if receipt.endswith('keys') else 'runtime-registration-state'
+        path = tmp_path / name
+        if receipt.startswith('dangling'):
+            path.symlink_to(tmp_path / 'missing')
+        else:
+            path.mkdir()
+    result = subprocess.run([
+        'bash', '-c', '''
+set -euo pipefail
+abort() { printf '%s\\n' "$*" >&2; exit 19; }
+state="$1"
+registration_result="REGISTRATION_AUTH_METHOD=$2"
+''' + helper + '''
+require_native_registration_admission
+''', 'fixture', str(tmp_path), method,
+    ], capture_output=True, text=True, check=False)
+    if method == 'native_proxy' and receipt == 'absent':
+        assert result.returncode == 0
+        assert result.stdout.strip() == 'REGISTRATION_LIFETIME=NATIVE_PROXY'
+    else:
+        assert result.returncode == 19
+        assert result.stdout == ''
+        expected = (
+            'conflicting legacy registration receipts; review required' if method == 'native_proxy'
+            else 'native Proxy registration required for lifecycle admission'
+        )
+        assert result.stderr.strip() == expected
