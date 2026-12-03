@@ -186,8 +186,11 @@ def test_unified_storage_overview_refines_sections_without_standalone_cards() ->
     assert 'rounded-lg border' not in ownership
     assert 'data-storage-object-key-contract="readable"' in overview
     assert 'data-report-domain-policy' in ownership
-    assert 'sm:grid-cols-[14rem_minmax(0,1fr)]' in ownership
-    assert 'sm:grid-cols-[minmax(0,1fr)_auto]' in ownership
+    assert 'data-storage-ownership-layout="compact-band"' in ownership
+    assert 'sm:grid-cols-2 xl:grid-cols-4' in ownership
+    assert 'data-report-defaults-layout="compact-form"' in ownership
+    assert 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto]' in ownership
+    assert 'sm:grid-cols-[14rem_minmax(0,1fr)]' not in ownership
     assert "url_for('reports.save_report_domain_policy')" in ownership
     assert 'name="revision" value="{{ report_domain_policy.revision }}"' in ownership
     assert 'name="current_password" required' in ownership
