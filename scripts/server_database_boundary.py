@@ -902,10 +902,7 @@ def external_fresh_preflight(
     expected_system_id = external_system_identifier(expected_system_id)
     runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
     # Reject libpq ambient connection and session selectors in this operator job.
-    if any(os.environ.get(key) for key in (
-        'PGSERVICE', 'PGSERVICEFILE', 'PGHOSTADDR', 'PGOPTIONS', 'PGSSLCERT', 'PGSSLKEY',
-        'PGSSLCRL', 'PGSSLCRLDIR', 'PGREQUIREPEER', 'PGTARGETSESSIONATTRS',
-    )):
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
         fail('External PostgreSQL preflight refuses ambient libpq overrides')
     try:
         for label, connection, other in (
@@ -936,9 +933,15 @@ def external_fresh_preflight(
                         external_storage_guard(cursor, runtime['user'], migrator['user'])
     except psycopg2.Error:
         raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
-    from app.security.runtime_connection_material import external_database_payload
+    from app.security.runtime_connection_material import (
+        external_database_identity, external_database_payload, qualify_external_database_payload,
+    )
 
-    return external_database_payload(runtime_url, expected_system_id=expected_system_id)
+    payload = external_database_payload(runtime_url, expected_system_id=expected_system_id)
+    qualify_external_database_payload(
+        payload, expected_system_id=expected_system_id, expected_identity=external_database_identity(runtime),
+    )
+    return payload
 
 
 def external_preflight_inputs() -> dict[str, str]:

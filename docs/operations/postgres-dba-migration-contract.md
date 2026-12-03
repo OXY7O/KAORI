@@ -82,8 +82,11 @@ the pinned system identifier. It contains neither migrator nor OpenBao
 storage credentials. The shared URI validator compares libpq and SQLAlchemy
 interpretation, rejects overrides, and adds explicit GSS disable and TLS 1.2
 minimum to the candidate runtime URI. The separate candidate validator
-requires an independently supplied system identifier; the currently admitted
-bundled validator rejects this schema.
+requires an independently supplied system identifier and exact non-secret
+host/port/database/login/CA-path binding; the currently admitted bundled
+validator rejects this schema. The external operator job refuses nonempty
+ambient PG-prefixed environment variables instead of allowing libpq defaults
+or connection/session overrides.
 
 This is not a native publication, startup selector, or runtime admission.
 The installer must bind a reviewed external profile to the target, mount

@@ -105,9 +105,9 @@ def parse_external_database_url(raw: str, *, runtime: bool = False) -> dict[str,
             or values['user'] != unquote(uri.username)
             or values['password'] != unquote(uri.password)
             or values['host'].lower() != uri.hostname.lower()
-            or runtime and (
+            or (runtime and (
                 values['gssencmode'] != 'disable' or values['ssl_min_protocol_version'] != 'TLSv1.2'
-            )
+            ))
         ):
             raise _deny()
         # Prove that SQLAlchemy and libpq interpret the same identity and query.
@@ -135,7 +135,17 @@ def external_database_payload(runtime_url: str, *, expected_system_id: str) -> d
     return {'schema': EXTERNAL_DATABASE_SCHEMA, 'DATABASE_URL': protected_url, 'system_identifier': system_id}
 
 
-def qualify_external_database_payload(payload: object, *, expected_system_id: str) -> str:
+def external_database_identity(connection: Mapping[str, str]) -> tuple[str, int, str, str, str]:
+    """Non-secret target authority: host, port, database, login and CA path."""
+    return (
+        connection['host'].lower(), int(connection['port']), connection['dbname'],
+        connection['user'], connection['sslrootcert'],
+    )
+
+
+def qualify_external_database_payload(
+    payload: object, *, expected_system_id: str, expected_identity: tuple[str, int, str, str, str],
+) -> str:
     """Explicit external candidate validator; not a selector for normal startup."""
     try:
         if type(payload) is not dict or set(payload) != {'schema', 'DATABASE_URL', 'system_identifier'}:
@@ -147,7 +157,9 @@ def qualify_external_database_payload(payload: object, *, expected_system_id: st
         ):
             raise _deny()
         raw = _text(payload['DATABASE_URL'])
-        parse_external_database_url(raw, runtime=True)
+        connection = parse_external_database_url(raw, runtime=True)
+        if external_database_identity(connection) != expected_identity:
+            raise _deny()
         return raw
     except Exception:
         raise _deny() from None

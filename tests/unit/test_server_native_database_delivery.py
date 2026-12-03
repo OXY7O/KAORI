@@ -111,6 +111,9 @@ _STORAGE_ROWS = [
 
 
 def _mock_external_sessions(monkeypatch):
+    for key in list(boundary.os.environ):
+        if key.startswith('PG'):
+            monkeypatch.delenv(key, raising=False)
     connections = []
     for user, database, extra in (
         ('app_login', 'appdb', []),
@@ -178,6 +181,9 @@ def test_external_preflight_rejects_unqualified_session(monkeypatch, index, resu
 
 
 def test_external_preflight_redacts_connection_error(monkeypatch, capsys):
+    for key in list(boundary.os.environ):
+        if key.startswith('PG'):
+            monkeypatch.delenv(key, raising=False)
     connect = MagicMock(side_effect=psycopg2.OperationalError('private-test-value'))
     monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
     with pytest.raises(RuntimeError, match='connection or SQL admission failed') as exc:
@@ -186,10 +192,11 @@ def test_external_preflight_redacts_connection_error(monkeypatch, capsys):
     assert 'private-test-value' not in capsys.readouterr().out
 
 
-def test_external_preflight_rejects_ambient_libpq_override(monkeypatch):
+@pytest.mark.parametrize('key', ['PGOPTIONS', 'PGHOSTADDR', 'PGSSLNEGOTIATION', 'PGSERVICE', 'PGPASSWORD'])
+def test_external_preflight_rejects_ambient_libpq_override(monkeypatch, key):
     connect = MagicMock()
     monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
-    monkeypatch.setenv('PGOPTIONS', '-c role=postgres')
+    monkeypatch.setenv(key, 'synthetic-ambient-override')
     with pytest.raises(RuntimeError, match='ambient libpq overrides'):
         boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     connect.assert_not_called()
