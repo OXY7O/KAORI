@@ -59,6 +59,9 @@ def _storage_form_environment():
         'platform_operations/data_lifecycle/partials/_storage_configuration.html': (
             ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html'
         ).read_text(),
+        'platform_operations/data_lifecycle/partials/_storage_cutoff.html': (
+            ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_cutoff.html'
+        ).read_text(),
         'reports/storage/_historical_handling.html': (
             ROOT / 'app/templates/reports/storage/_historical_handling.html'
         ).read_text(),
@@ -915,7 +918,7 @@ def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
     html = _storage_form_environment().get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured', 'trust_mode': mode},
         candidate_editable=True, candidate_explicit_tls=True, candidate_archive_flow=True,
-        candidate_title_id='archive', candidate_domain_label='Archive Storage',
+        archive_apply_epoch=19, candidate_title_id='archive', candidate_domain_label='Archive Storage',
         candidate_active_backend='s3', candidate_selected_backend='s3',
         candidate_save_url='/save', candidate_verify_url='/verify',
         candidate_local_url='/local', candidate_s3_url='/s3',
@@ -926,7 +929,9 @@ def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
     assert 'type="file" name="ca_file"' in html
     panel = html.split('data-storage-custom-ca', 1)[1].split('>', 1)[0]
     assert ('hidden' in panel) == (mode != 'custom')
-    assert 'Verify &amp; Save Candidate' in html
+    assert 'Verify &amp; Save' in html
+    assert 'name="activate_storage" value="true"' in html
+    assert 'name="historical_ack" value="true" required' in html
     assert 'name="configure_and_verify" value="true"' in html
     assert 'name="current_password"' not in html
     assert 'form="archive-configuration-form"' in html
@@ -943,7 +948,7 @@ def test_archive_candidate_uses_runtime_backend_and_explicit_trust_before_commit
     assert "config.get('ARCHIVE_STORAGE_BACKEND'" not in template
 
 
-def test_archive_local_configuration_is_read_only_until_transition_is_admitted():
+def test_archive_local_configuration_is_read_only_without_transition_authority():
     html = _storage_form_environment().get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured'},
         candidate_editable=True, candidate_archive_flow=True,
@@ -1032,3 +1037,30 @@ def test_archive_password_exception_is_explicit_and_development_only():
     assert 'if combined and adopting:' in save
     assert "simple_retry = development_report_storage() and request.form.get('simple_configuration') == 'true'" in verify
     assert "fields.add('simple_configuration' if simple_retry else 'current_password')" in verify
+
+
+def test_archive_local_dev_cutoff_has_real_form_and_footer_action():
+    html = _storage_form_environment().get_template('form').render(
+        database_candidate={'revision': '', 'status': 'Not configured'},
+        candidate_editable=True, candidate_archive_flow=True, archive_apply_epoch=0,
+        candidate_title_id='archive', candidate_domain_label='Archive Storage',
+        candidate_active_backend='s3', candidate_selected_backend='local',
+        candidate_local_location='/managed/archive', candidate_local_apply_url='/apply',
+        candidate_local_url='/local', candidate_s3_url='/s3', csrf_token=lambda: 'synthetic',
+    )
+    assert 'action="/apply"' in html
+    assert 'name="historical_ack" value="true" required' in html
+    assert 'name="epoch" value="0"' in html
+    assert 'form="archive-configuration-form"' in html
+    assert 'Verify &amp; Save' in html
+    assert 'name="current_password"' not in html
+
+
+def test_dev_archive_apply_does_not_expose_native_transition():
+    source = ROUTE.read_text()
+    local = source.split('def apply_local_storage()', 1)[1].split('def save_storage_candidate()', 1)[0]
+    assert 'if not development_report_storage():' in local
+    assert "actor = _storage_candidate_actor(simple_development_storage=True)" in local
+    assert '_archive_cutover_epoch()' in local
+    assert '_enqueue_archive_cutover(' in local
+    assert "activate = combined and request.form.get('activate_storage') == 'true'" in source
