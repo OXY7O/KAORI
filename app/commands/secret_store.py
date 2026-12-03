@@ -30,12 +30,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.qualifica
 @with_appcontext
 def secret_store_status() -> None:
     """Use only the deployment-selected internal HTTPS endpoint and approved CA."""
-    provider = os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', '').strip()
-    if provider != 'openbao':
-        raise click.ClickException('Internal secret store provider is missing or unsupported.')
-    endpoint = os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', '').strip()
-    if not endpoint:
-        raise click.ClickException('Internal secret store endpoint is not configured.')
+    endpoint = _internal_endpoint()
     try:
         health = OpenBaoClient.probe_health(endpoint=endpoint)
     except ValueError as exc:
@@ -47,7 +42,7 @@ def secret_store_status() -> None:
     initialized = health['initialized']
     sealed = health['sealed']
     click.echo(
-        f'Secret store provider={provider}, status={status}, '
+        f'Secret store provider=openbao, status={status}, '
         f'initialized={str(initialized).lower()}, sealed={str(sealed).lower()}'
     )
     click.echo('Health observation only; credential and bootstrap readiness are not admitted.')

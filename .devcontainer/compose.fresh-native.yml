@@ -2,6 +2,9 @@
 x-runtime-env: &runtime-env
   KAORI_CONFIG_ENV_MODE: process
   FLASK_SKIP_DOTENV: "1"
+  # Only the explicit workspace/operator override selects internal provider access.
+  KAORI_INTERNAL_SECRET_STORE_PROVIDER: ""
+  KAORI_INTERNAL_SECRET_STORE_ENDPOINT: ""
   REPORT_S3_CREDENTIAL_SOURCE: env
   ARCHIVE_S3_CREDENTIAL_SOURCE: env
   REPORT_STORAGE_BACKEND: local
