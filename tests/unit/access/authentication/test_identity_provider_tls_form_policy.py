@@ -4,7 +4,7 @@ import pytest
 from flask import Flask
 from wtforms.validators import ValidationError
 
-from app.access.identity_providers.forms import IdentityProviderForm
+from app.access.identity_providers.forms import IdentityProviderForm, configuration_from_form
 
 
 @pytest.mark.parametrize(
@@ -67,6 +67,9 @@ def test_custom_ca_form_accepts_only_public_certificates() -> None:
         form = IdentityProviderForm()
         form.validate_ca_trust_mode(form.ca_trust_mode)
         assert form.ca_pem.data == cert.decode('ascii')
+        configuration = configuration_from_form(form).configuration
+        assert configuration['tls_trust_mode'] == 'custom'
+        assert configuration['tls_ca_pem'] == cert.decode('ascii')
     with app.test_request_context(method='POST', data={
         'provider_key': 'ldap_directory', 'ca_trust_mode': 'custom',
         'ca_file': (BytesIO(b'-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----'), 'bad.pem'),

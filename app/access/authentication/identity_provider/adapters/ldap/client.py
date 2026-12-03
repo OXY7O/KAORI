@@ -158,6 +158,7 @@ class LdapDirectoryClient:
             user=user or None,
             password=password or None,
             auto_bind=False,
+            auto_referrals=False,
             receive_timeout=self._timeout_seconds(),
         )
 
