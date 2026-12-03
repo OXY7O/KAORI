@@ -1,26 +1,31 @@
 {% if selected_backend == 'local' %}
-    <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-3" aria-label="Local Storage Configuration">
-        <div>
-            <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
-            <p class="mt-0.5 text-xs leading-5 text-content-muted">No external credentials required.</p>
-        </div>
+    <section class="space-y-3" aria-label="Local Storage Configuration">
         {% if candidate_local_apply.job_active %}
             <p class="text-xs text-content-muted">Verifying the selected storage location.</p>
             <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
         {% elif candidate_local_apply and candidate_editable %}
-            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_recovery_url }}" class="space-y-2">
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_recovery_url }}" class="space-y-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="simple_configuration" value="true">
                 <input type="hidden" name="backend" value="local">
                 <input type="hidden" name="revision" value="">
                 <input type="hidden" name="epoch" value="{{ candidate_local_apply.epoch }}">
-                <label class="block min-w-0">
-                    {{ form_field.label_row("Storage Location") }}
-                    <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
-                           placeholder="{{ managed_local_root|default(candidate_local_location, true) }}"
-                           aria-describedby="{{ candidate_title_id }}-local-path-help" class="{{ form_field.input_classes() }}">
-                </label>
-                <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
+                <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                    <div class="flex items-start gap-2.5">
+                        <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                        <div>
+                            <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
+                            <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
+                        </div>
+                    </div>
+                    <label class="block min-w-0">
+                        {{ form_field.label_row("Storage Location") }}
+                        <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
+                               placeholder="{{ managed_local_root|default(candidate_local_location, true) }}"
+                               aria-describedby="{{ candidate_title_id }}-local-path-help" class="{{ form_field.input_classes() }}">
+                    </label>
+                    <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
+                </div>
                 {% with historical=candidate_local_apply.historical_handling|default({}) %}
                     {% include 'reports/storage/_historical_handling.html' %}
                 {% endwith %}
@@ -38,10 +43,10 @@
         {% endif %}
     </section>
 {% elif selected_backend == 's3' %}
-    <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-3" aria-label="S3 Storage Configuration">
-        <h4 class="text-sm font-semibold text-content-primary">S3-compatible Storage</h4>
+    <section class="space-y-3" aria-label="S3 Storage Configuration">
         {% if database_candidate is not none and candidate_editable %}
             <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}"
+                  enctype="multipart/form-data" hx-encoding="multipart/form-data"
                   data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"
                   hx-target="#{{ candidate_title_id }}-feedback" hx-swap="innerHTML show:none"
                   hx-sync="closest dialog:drop" hx-push-url="false"
@@ -50,47 +55,78 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="configure_and_verify" value="true">
                 <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
-                <div class="grid gap-3 sm:grid-cols-2">
-                    {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Object Prefix', candidate_prefix_placeholder)] %}
-                        <label class="block min-w-0 {{ 'sm:col-span-2' if name == 'endpoint_url' else '' }}">
-                            {{ form_field.label_row(label) }}
-                            <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}" placeholder="{{ placeholder }}"
-                                   {% if name != 'prefix' %}required{% endif %} class="{{ form_field.input_classes() }}">
+                <div class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4">
+                    <div class="flex items-start gap-2.5">
+                        <i data-lucide="database" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                        <div>
+                            <h4 class="text-sm font-semibold text-content-primary">S3-compatible Storage</h4>
+                            <p class="text-xs leading-5 text-content-muted">Configure the destination and its dedicated credentials.</p>
+                        </div>
+                    </div>
+                    <div class="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+                        {% for name, label, placeholder in [('endpoint_url', 'Endpoint URL', 'https://s3.example.com'), ('bucket', 'Bucket', candidate_bucket_placeholder), ('region', 'Region', 'us-east-1'), ('prefix', 'Object Prefix', candidate_prefix_placeholder)] %}
+                            <label class="block min-w-0 {{ 'sm:col-span-2' if name == 'endpoint_url' else '' }}">
+                                {{ form_field.label_row(label) }}
+                                <input type="text" name="{{ name }}" value="{{ database_candidate.get(name, '') }}" placeholder="{{ placeholder }}"
+                                       {% if name != 'prefix' %}required{% endif %} class="{{ form_field.input_classes() }}">
+                            </label>
+                        {% endfor %}
+                        <label class="block min-w-0">
+                            {{ form_field.label_row("Addressing Style") }}
+                            <select name="force_path_style" class="{{ form_field.select_classes() }}">
+                                {% set path_style = database_candidate.get('force_path_style', true) %}
+                                <option value="true" {% if path_style %}selected{% endif %}>Path style</option>
+                                <option value="false" {% if not path_style %}selected{% endif %}>Virtual-hosted</option>
+                            </select>
                         </label>
-                    {% endfor %}
-                    <label class="block min-w-0">
-                        {{ form_field.label_row("Addressing Style") }}
-                        <select name="force_path_style" class="{{ form_field.select_classes() }}">
-                            {% set path_style = database_candidate.get('force_path_style', true) %}
-                            <option value="true" {% if path_style %}selected{% endif %}>Path style</option>
-                            <option value="false" {% if not path_style %}selected{% endif %}>Virtual-hosted</option>
-                        </select>
-                    </label>
-                    <label class="block min-w-0">
-                        {{ form_field.label_row("S3 Access Key") }}
-                        <input type="password" name="access_key_id" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
-                    </label>
-                    <label class="block min-w-0">
-                        {{ form_field.label_row("S3 Secret Key") }}
-                        <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
-                    </label>
+                        <label class="block min-w-0">
+                            {{ form_field.label_row("S3 Access Key") }}
+                            <input type="password" name="access_key_id" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                        </label>
+                        <label class="block min-w-0">
+                            {{ form_field.label_row("S3 Secret Key") }}
+                            <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                        </label>
+                    </div>
                 </div>
-                <div class="space-y-2 border-t border-outline-subtle pt-3" data-storage-tls-trust>
-                    <label class="block">
-                        {{ form_field.label_row('TLS Trust') }}
-                        <select name="trust_mode" required aria-describedby="{{ candidate_title_id }}-tls-trust-help"
-                                class="{{ form_field.select_classes() }}">
-                            {% set trust_mode = database_candidate.get('trust_mode', '') %}
-                            <option value="" {% if not trust_mode %}selected{% endif %} disabled>Choose TLS Trust</option>
-                            <option value="system" {% if trust_mode == 'system' %}selected{% endif %}>System CA Trust</option>
-                            <option value="custom" {% if trust_mode == 'custom' %}selected{% endif %}>Custom CA Trust</option>
-                        </select>
-                    </label>
-                    <p id="{{ candidate_title_id }}-tls-trust-help" class="text-xs leading-5 text-content-muted">Use System CA Trust for publicly trusted HTTPS or Custom CA Trust for an approved private CA. The selection must match the endpoint's independently approved trust or exact qualified previous configuration. Certificate and hostname verification are always required.</p>
-                    {% if trust_mode %}
-                        <p class="text-xs text-content-secondary">Saved candidate trust: {{ 'Custom CA Trust' if trust_mode == 'custom' else 'System CA Trust' }}. Changing the endpoint requires its own trust admission.</p>
-                    {% endif %}
-                </div>
+                {% set trust_mode = database_candidate.get('trust_mode', '') %}
+                <fieldset class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4" data-storage-tls-trust>
+                    <legend class="sr-only">TLS Trust</legend>
+                    <div class="flex items-start gap-2.5">
+                        <i data-lucide="shield-check" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                        <div>
+                            <h4 class="text-sm font-semibold text-content-primary">TLS Trust</h4>
+                            <p id="{{ candidate_title_id }}-tls-trust-help" class="text-xs leading-5 text-content-muted">Certificate and hostname verification are always required.</p>
+                        </div>
+                    </div>
+                    <div class="grid gap-2 sm:grid-cols-2">
+                        {% for mode, title, description in [('system', 'System CA Trust', 'Use system-trusted certificates. No file required.'), ('custom', 'Custom CA Trust', 'Use an approved private CA certificate.')] %}
+                            <label class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-outline-default p-3 has-[:checked]:border-kaori-primary has-[:checked]:bg-kaori-soft">
+                                <input type="radio" name="trust_mode" value="{{ mode }}" required {% if trust_mode == mode %}checked{% endif %}
+                                       aria-describedby="{{ candidate_title_id }}-tls-trust-help" class="mt-0.5 accent-kaori-primary">
+                                <span class="min-w-0">
+                                    <span class="block text-xs font-semibold text-content-primary">{{ title }}</span>
+                                    <span class="block text-xs leading-5 text-content-muted">{{ description }}</span>
+                                </span>
+                            </label>
+                        {% endfor %}
+                    </div>
+                    <div data-storage-custom-ca {% if trust_mode != 'custom' %}hidden{% endif %}>
+                        <div class="space-y-2 rounded-lg border border-outline-subtle bg-surface-page p-3">
+                            <label class="block min-w-0">
+                                {{ form_field.label_row('Custom CA Certificate File') }}
+                                <input type="file" name="ca_file" accept=".pem,.crt,.cer,application/x-pem-file"
+                                       {% if trust_mode != 'custom' %}disabled{% endif %}
+                                       aria-describedby="{{ candidate_title_id }}-ca-file-help"
+                                       class="mt-2 block w-full min-w-0 rounded-lg border border-outline-default bg-surface-card p-2 text-xs text-content-primary file:mr-3 file:rounded-md file:border-0 file:bg-kaori-soft file:px-3 file:py-2 file:font-semibold file:text-kaori-primary focus-visible:ring-2 focus-visible:ring-outline-focus">
+                            </label>
+                            <p id="{{ candidate_title_id }}-ca-file-help" class="text-xs leading-5 text-content-muted">Public PEM certificates only, up to 1 MiB. Upload the approved certificate bundle for a new destination. Leave empty only to reuse an exact previously verified target. Private keys are rejected.</p>
+                            {% if trust_mode == 'custom' %}
+                                <p class="text-xs text-content-secondary">Saved candidate: Custom CA Trust. An upload must match the approved endpoint trust.</p>
+                            {% endif %}
+                        </div>
+                    </div>
+                </fieldset>
                 {% with historical=database_candidate.historical_handling|default({}) %}
                     {% include 'reports/storage/_historical_handling.html' %}
                 {% endwith %}
@@ -119,7 +155,7 @@
                     <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Status</a>
                 {% endif %}
             </form>
-            <p class="text-xs text-content-muted">Verified settings activate automatically. Credentials are encrypted and never displayed.</p>
+            <p class="flex items-center gap-2 px-1 text-xs leading-5 text-content-muted"><i data-lucide="shield-check" class="h-4 w-4 shrink-0" aria-hidden="true"></i>Verified settings activate automatically. Credentials are encrypted and never displayed.</p>
         {% else %}
             <p class="text-xs text-content-secondary">Configuration is unavailable for this session.</p>
         {% endif %}

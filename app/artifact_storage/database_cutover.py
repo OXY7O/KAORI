@@ -401,7 +401,25 @@ def _require_expected_tls_trust(material: bytes | None, mode: str | None) -> Non
         raise ValueError('Storage TLS trust mode differs from approved endpoint trust.')
 
 
-def stage_candidate_target(domain: str, revision: str, *, trust_mode: str | None = None) -> bool:
+def _require_uploaded_ca(
+    material: bytes | None, mode: str | None, uploaded_ca: bytes | None, *, required: bool,
+) -> None:
+    """Check operator-supplied public material against independently admitted trust."""
+    if uploaded_ca is None:
+        if required and mode == 'custom':
+            raise ValueError('Upload the approved CA certificate for this destination.')
+        return
+    if mode != 'custom':
+        raise ValueError('Custom CA file is only allowed with Custom CA Trust.')
+    _validate_ca_material(uploaded_ca)
+    if material is None or uploaded_ca != material:
+        raise ValueError('Uploaded CA certificate differs from approved endpoint trust.')
+
+
+def stage_candidate_target(
+    domain: str, revision: str, *, trust_mode: str | None = None,
+    uploaded_ca: bytes | None = None, require_custom_ca_file: bool = False,
+) -> bool:
     """Bind an exact legacy-approved target and trust in the audited transaction.
 
     Legacy exact target, previously verified identical destination, or independent
@@ -423,6 +441,7 @@ def stage_candidate_target(domain: str, revision: str, *, trust_mode: str | None
         material = _candidate_ca_material(domain, row)
         _qualify_candidate_with_trust(domain, row, material)
         _require_expected_tls_trust(material, trust_mode)
+        _require_uploaded_ca(material, trust_mode, uploaded_ca, required=False)
         if row.approved_ca_bundle is None and material is not None:
             # Backfill an older exact approval while its original CA is
             # available; a changed or missing CA cannot qualify this path.
@@ -430,6 +449,7 @@ def stage_candidate_target(domain: str, revision: str, *, trust_mode: str | None
             row.approved_ca_bundle = material
             return True
         return False
+    reused_prior = False
     if _legacy_destination_declared(domain):
         if _development_report_target_admission(domain):
             material = _development_report_target_trust(row)
@@ -439,11 +459,13 @@ def stage_candidate_target(domain: str, revision: str, *, trust_mode: str | None
     else:
         try:
             material = _prior_custodied_target(domain, row)
+            reused_prior = True
         except NoPriorStorageTarget:
             material = require_new_target_trust(row.endpoint_url)
     if material is not None:
         _validate_ca_material(material)
     _require_expected_tls_trust(material, trust_mode)
+    _require_uploaded_ca(material, trust_mode, uploaded_ca, required=require_custom_ca_file and not reused_prior)
     _require_independent_committed_target(domain, row)
     row.approved_target_digest = _profile_digest(domain, row, _trust_digest(material))
     row.approved_ca_bundle = material

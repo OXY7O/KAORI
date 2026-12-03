@@ -470,3 +470,51 @@ def test_tls_mode_cannot_override_prior_custodied_custom_ca(bound_candidate, mon
         cutover.stage_candidate_target('report', row.revision, trust_mode='system')
     assert row.approved_target_digest is None
     admission.assert_not_called()
+
+
+@pytest.mark.parametrize('case', ['missing', 'matched', 'different', 'mixed', 'system_upload'])
+def test_custom_ca_upload_is_evidence_not_authority(bound_candidate, monkeypatch, public_ca_pem, case):
+    app, row, _ = bound_candidate
+    material = None if case == 'system_upload' else public_ca_pem
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(return_value=material))
+    uploaded = {
+        'missing': None, 'matched': public_ca_pem, 'different': public_ca_pem + b'\n',
+        'mixed': public_ca_pem + b'-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n',
+        'system_upload': public_ca_pem,
+    }[case]
+    with app.app_context():
+        if case == 'matched':
+            assert cutover.stage_candidate_target(
+                'report', row.revision, trust_mode='custom', uploaded_ca=uploaded, require_custom_ca_file=True,
+            )
+            assert row.approved_ca_bundle == material
+        else:
+            with pytest.raises(ValueError):
+                cutover.stage_candidate_target(
+                    'report', row.revision, trust_mode='system' if case == 'system_upload' else 'custom',
+                    uploaded_ca=uploaded, require_custom_ca_file=True,
+                )
+            assert row.approved_target_digest is None
+            assert row.approved_ca_bundle is None
+
+
+def test_exact_prior_ca_can_be_reused_without_new_upload(bound_candidate, monkeypatch, public_ca_pem):
+    app, row, _ = bound_candidate
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(return_value=public_ca_pem))
+    with app.app_context():
+        assert cutover.stage_candidate_target(
+            'report', row.revision, trust_mode='custom', require_custom_ca_file=True,
+        )
+        assert row.approved_ca_bundle == public_ca_pem
+
+
+def test_upload_cannot_admit_unknown_origin(bound_candidate, monkeypatch, public_ca_pem):
+    app, row, _ = bound_candidate
+    monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
+    monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(side_effect=ValueError('Unapproved origin.')))
+    with app.app_context(), pytest.raises(ValueError, match='Unapproved origin'):
+        cutover.stage_candidate_target(
+            'report', row.revision, trust_mode='custom', uploaded_ca=public_ca_pem, require_custom_ca_file=True,
+        )
+    assert row.approved_target_digest is None
