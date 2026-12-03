@@ -88,13 +88,21 @@ validator rejects this schema. The external operator job refuses nonempty
 ambient PG-prefixed environment variables instead of allowing libpq defaults
 or connection/session overrides.
 
-This is not a native publication, startup selector, or runtime admission.
-The installer must bind a reviewed external profile to the target, mount
-approved CA material, revalidate cluster identity and role boundaries,
-publish/read back the exact native scope, and carry the independent
-migrator and storage inputs through their own custody paths before normal
-runtime consumers may accept external material. Existing bundled envelope
-and normal startup behavior are unchanged.
+The existing create-only native provisioning callable now has an explicit
+internal external authority argument, restricted to the server native Proxy
+path. The adapter must supply the independently reviewed target, OpenBao
+cluster ID, PostgreSQL system ID and three exact connection identities in
+memory after verifying the actual provider storage configuration and virgin
+pre-init admission. No CLI or Compose selector exposes this argument yet.
+The publication preflight rechecks all three sessions and the prepared
+storage contract, now requiring initialized (nonempty) storage rather than
+fresh emptiness. Bundled bootstrap input is refused and Redis credentials
+must differ from all three database credentials. Publication uses the existing
+CAS=0, exact version-1 read-back and temporary policy/token flow; only the
+runtime candidate enters the PostgreSQL scope. This does not by itself prove
+that the provider is actually using the declared storage database. That
+binding, adapter wiring, protected target authority persistence and normal
+runtime acceptance remain pending; bundled behavior remains unchanged.
 
 ## Migration authority source checkpoint
 

@@ -36,7 +36,7 @@ from app.security import flask_signing_key, integration_keyring_material, resolv
 from app.security.protected_startup_material import parse_version, read_protected_material
 from app.security.runtime_connection_material import (
     DATABASE_DATA_PATH, DATABASE_SCHEMA, REDIS_DATA_PATH, REDIS_SCHEMA,
-    qualify_database_payload, qualify_redis_payload,
+    qualify_database_payload, qualify_external_database_payload, qualify_redis_payload,
 )
 
 OUTPUT = Path('/run/kaori/native-startup')
@@ -103,18 +103,26 @@ def _server_redis(payload: object) -> dict[str, str | None]:
     return values
 
 
-def _fresh_payloads(*, server: bool = False) -> dict[str, tuple[str, Callable[[object], object], dict[str, Any]]]:
+def _fresh_payloads(
+    *, server: bool = False,
+    external_database: tuple[Callable[[object], object], dict[str, str]] | None = None,
+) -> dict[str, tuple[str, Callable[[object], object], dict[str, Any]]]:
     # PostgreSQL role is independently generated before OpenBao's storage is
     # initialized; the new runtime DSN is constructed from that role, never .env.
-    lines = _private_file(DB_ROOT).splitlines()
-    if server:
-        _require(len(lines) == 1 and lines[0].startswith('KAORI_RUNTIME_PASSWORD='))
-    values = dict(line.split('=', 1) for line in lines)
-    _require(set(values) == {'KAORI_RUNTIME_PASSWORD'})
-    password = values['KAORI_RUNTIME_PASSWORD']
-    _require(len(password) >= 32)
-    if server:
-        _require(bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password)))
+    _require(external_database is None or server)
+    password = ''
+    if external_database is None:
+        lines = _private_file(DB_ROOT).splitlines()
+        if server:
+            _require(len(lines) == 1 and lines[0].startswith('KAORI_RUNTIME_PASSWORD='))
+        values = dict(line.split('=', 1) for line in lines)
+        _require(set(values) == {'KAORI_RUNTIME_PASSWORD'})
+        password = values['KAORI_RUNTIME_PASSWORD']
+        _require(len(password) >= 32)
+        if server:
+            _require(bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password)))
+    else:
+        _require(not DB_ROOT.exists() and not DB_ROOT.is_symlink())
     payloads = {
         'flask-signing': (flask_signing_key.DATA_PATH, flask_signing_key.qualify_signing_payload,
             {'schema': flask_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
@@ -122,14 +130,20 @@ def _fresh_payloads(*, server: bool = False) -> dict[str, tuple[str, Callable[[o
             {'schema': integration_keyring_material.SCHEMA, 'current': base64.urlsafe_b64encode(os.urandom(32)).decode(), 'previous': []}),
         'resolver-signing': (resolver_signing_key.DATA_PATH, resolver_signing_key.qualify_signing_payload,
             {'schema': resolver_signing_key.SCHEMA, 'key': secrets.token_urlsafe(48)}),
-        'postgresql-runtime': (DATABASE_DATA_PATH, qualify_database_payload,
-            {'schema': DATABASE_SCHEMA, 'DATABASE_URL': f'postgresql://kaori_runtime:{quote(password, safe="")}@{"postgres" if server else "db"}:5432/kaori'}),
     }
+    if external_database is None:
+        payloads['postgresql-runtime'] = (
+            DATABASE_DATA_PATH, _server_database if server else qualify_database_payload,
+            {'schema': DATABASE_SCHEMA,
+             'DATABASE_URL': f'postgresql://kaori_runtime:{quote(password, safe="")}@{"postgres" if server else "db"}:5432/kaori'},
+        )
+    else:
+        qualify, external_payload = external_database
+        qualify(external_payload)
+        payloads['postgresql-runtime'] = (DATABASE_DATA_PATH, qualify, external_payload)
     if server:
         redis_password = _server_redis_password()
         _require(redis_password != password)
-        path, _, payload = payloads['postgresql-runtime']
-        payloads['postgresql-runtime'] = (path, _server_database, payload)
         payloads['redis-clients'] = (
             REDIS_DATA_PATH, _server_redis,
             {'schema': REDIS_SCHEMA, **{
@@ -238,9 +252,50 @@ def _enroll_checkpoint_proxy(transport: KV2HTTPTransport, root: str, cluster_id:
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
+def _external_publication_scope(
+    cluster_id: str, authority: dict[str, object],
+) -> tuple[Callable[[object], object], dict[str, str]]:
+    """Recheck the deployment-owned external identities after provider initialization.
+
+    The future adapter must supply this in-memory authority after proving the
+    actual provider storage configuration and virgin pre-init admission.
+    No CLI switch or normal runtime selector is introduced here.
+    """
+    from scripts.server_database_boundary import external_preflight_inputs
+
+    _server_target()
+    _require(set(authority) == {'target', 'openbao_cluster_id', 'system_identifier', 'identities'})
+    _require(authority['target'] == os.environ['KAORI_SERVER_NATIVE_TARGET']
+             and authority['openbao_cluster_id'] == cluster_id)
+    system_id = authority['system_identifier']
+    identities = authority['identities']
+    if not isinstance(system_id, str) or not isinstance(identities, tuple) or len(identities) != 3:
+        raise RuntimeError('External PostgreSQL publication authority is unqualified.')
+    for identity in identities:
+        _require(isinstance(identity, tuple) and len(identity) == 5
+                 and type(identity[1]) is int
+                 and all(isinstance(identity[i], str) for i in (0, 2, 3, 4)))
+    _require(not DB_ROOT.exists() and not DB_ROOT.is_symlink())
+    payload = external_preflight_inputs(
+        publication_system_id=system_id, publication_identities=identities,
+        redis_password=_server_redis_password(),
+    )
+
+    def qualify(value: object) -> str:
+        raw = qualify_external_database_payload(
+            value, expected_system_id=system_id, expected_identity=identities[0],
+        )
+        _require(value == payload)
+        return raw
+
+    qualify(payload)
+    return qualify, payload
+
+
 def provision(cluster_id: str, root: str, *, server: bool = False, native_workload: bool = False,
-              native_proxy: bool = False) -> None:
+              native_proxy: bool = False, external_authority: dict[str, object] | None = None) -> None:
     _require(not (native_workload and native_proxy))
+    _require(external_authority is None or (server and native_proxy and not native_workload))
     if native_proxy:
         from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint, native_registration
 
@@ -264,7 +319,11 @@ def provision(cluster_id: str, root: str, *, server: bool = False, native_worklo
     pending = bootstrap._plan(transport, root)
     payloads = {}
     if server:
-        payloads = _fresh_payloads(server=True)
+        if external_authority is None:
+            payloads = _fresh_payloads(server=True)
+        else:
+            external_database = _external_publication_scope(cluster_id, external_authority)
+            payloads = _fresh_payloads(server=True, external_database=external_database)
         for _, qualify, payload in payloads.values():
             qualify(payload)
         _require(len(pending) == len(bootstrap.KV_MOUNTS) + len(bootstrap.AUTH_MOUNTS)

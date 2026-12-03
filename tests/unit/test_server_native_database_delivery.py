@@ -110,7 +110,7 @@ _STORAGE_ROWS = [
 ]
 
 
-def _mock_external_sessions(monkeypatch):
+def _mock_external_sessions(monkeypatch, *, initialized=False):
     for key in list(boundary.os.environ):
         if key.startswith('PG'):
             monkeypatch.delenv(key, raising=False)
@@ -118,7 +118,7 @@ def _mock_external_sessions(monkeypatch):
     for user, database, extra in (
         ('app_login', 'appdb', []),
         ('ddl_login', 'appdb', [(True,), (False,)]),
-        ('bao_login', 'baodb', _STORAGE_ROWS),
+        ('bao_login', 'baodb', [*_STORAGE_ROWS[:-1], (not initialized,)]),
     ):
         conn = MagicMock()
         cursor = conn.cursor.return_value.__enter__.return_value
@@ -313,3 +313,30 @@ def test_external_preflight_denies_migrator_object_ownership_drift(monkeypatch):
         boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
     assert connect.call_count == 2
     connections[1].commit.assert_not_called()
+
+
+def test_external_publication_requires_initialized_storage_and_pinned_identities(monkeypatch):
+    from app.security.runtime_connection_material import external_database_identity
+
+    inputs = _external_inputs()
+    identities = tuple(external_database_identity(external_connection(url)) for url in inputs)
+    connect, _ = _mock_external_sessions(monkeypatch, initialized=True)
+    payload = boundary.external_fresh_preflight(
+        *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities,
+    )
+    assert payload['system_identifier'] == _SYSTEM_ID
+    assert connect.call_count == 3
+
+    connect, _ = _mock_external_sessions(monkeypatch)
+    with pytest.raises(RuntimeError, match='empty after provider initialization'):
+        boundary.external_fresh_preflight(
+            *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities,
+        )
+    assert connect.call_count == 3
+
+    connect, _ = _mock_external_sessions(monkeypatch, initialized=True)
+    with pytest.raises(RuntimeError, match='publication target differs'):
+        boundary.external_fresh_preflight(
+            *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities[::-1],
+        )
+    connect.assert_not_called()

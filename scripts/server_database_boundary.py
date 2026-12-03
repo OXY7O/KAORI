@@ -781,11 +781,13 @@ def external_role_guard(cursor, connection: dict[str, str], other_database: str,
         fail('External PostgreSQL runtime has unexpected DDL authority')
 
 
-def external_storage_guard(cursor, runtime_user: str, migrator_user: str) -> None:
+def external_storage_guard(
+    cursor, runtime_user: str, migrator_user: str, *, initialized: bool = False,
+) -> None:
     """Read-only storage contract from #5202/#5569, under the restricted login.
 
     The DBA-owned SQL verifier remains unchanged for bundled operation.
-    No KV values are selected; the final boolean checks only fresh emptiness.
+    No KV values are selected; the final boolean checks the expected storage phase.
     """
     if scalar(cursor, """
         SELECT EXISTS (
@@ -879,7 +881,11 @@ def external_storage_guard(cursor, runtime_user: str, migrator_user: str) -> Non
     )
     if cursor.fetchone() != (True,):
         fail('External Secret Store effective ACL contract mismatch')
-    if scalar(cursor, 'SELECT NOT EXISTS (SELECT 1 FROM public.openbao_kv_store)') is not True:
+    empty = scalar(cursor, 'SELECT NOT EXISTS (SELECT 1 FROM public.openbao_kv_store)')
+    if initialized:
+        if empty is not False:
+            fail('External Secret Store is empty after provider initialization')
+    elif empty is not True:
         fail('External Secret Store is not empty; refusing fresh initialization')
 
 
@@ -947,10 +953,17 @@ def external_migration_objects_guard(cursor, runtime_user: str) -> None:
 
 def external_fresh_preflight(
     runtime_url: str, migration_url: str, storage_url: str, *, expected_system_id: str,
+    publication_identities: tuple[tuple[str, int, str, str, str], ...] | None = None,
 ) -> dict[str, str]:
     """Qualify three read-only sessions; return only a candidate runtime payload in memory."""
     expected_system_id = external_system_identifier(expected_system_id)
     runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
+    from app.security.runtime_connection_material import external_database_identity
+
+    if publication_identities is not None and tuple(
+        external_database_identity(connection) for connection in (runtime, migrator, storage)
+    ) != publication_identities:
+        fail('External PostgreSQL publication target differs from deployment authority')
     # Reject libpq ambient connection and session selectors in this operator job.
     if any(key.startswith('PG') and value for key, value in os.environ.items()):
         fail('External PostgreSQL preflight refuses ambient libpq overrides')
@@ -981,11 +994,13 @@ def external_fresh_preflight(
                         """) is not False:
                             fail('External application database is not virgin')
                     if label == 'storage':
-                        external_storage_guard(cursor, runtime['user'], migrator['user'])
+                        external_storage_guard(
+                            cursor, runtime['user'], migrator['user'], initialized=publication_identities is not None,
+                        )
     except psycopg2.Error:
         raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
     from app.security.runtime_connection_material import (
-        external_database_identity, external_database_payload, qualify_external_database_payload,
+        external_database_payload, qualify_external_database_payload,
     )
 
     payload = external_database_payload(runtime_url, expected_system_id=expected_system_id)
@@ -1000,7 +1015,11 @@ def external_fresh_preflight(
     return payload
 
 
-def external_preflight_inputs() -> dict[str, str]:
+def external_preflight_inputs(
+    *, publication_system_id: str | None = None,
+    publication_identities: tuple[tuple[str, int, str, str, str], ...] | None = None,
+    redis_password: str | None = None,
+) -> dict[str, str]:
     from scripts.devcontainer.provision_native_startup import _private_file
 
     try:
@@ -1008,7 +1027,18 @@ def external_preflight_inputs() -> dict[str, str]:
         expected_system_id = _private_file(_EXTERNAL_SYSTEM_ID).removesuffix('\n')
     except (OSError, UnicodeError, RuntimeError):
         raise RuntimeError('External PostgreSQL protected input unavailable') from None
-    return external_fresh_preflight(runtime_url, migration_url, storage_url, expected_system_id=expected_system_id)
+    if publication_identities is not None:
+        if publication_system_id != expected_system_id or not redis_password:
+            fail('External PostgreSQL publication authority is incomplete')
+        connections = external_profile(runtime_url, migration_url, storage_url)
+        if any(connection['password'] == redis_password for connection in connections):
+            fail('PostgreSQL and Redis credentials must be independent')
+    elif publication_system_id is not None or redis_password is not None:
+        fail('External PostgreSQL publication authority is incomplete')
+    return external_fresh_preflight(
+        runtime_url, migration_url, storage_url, expected_system_id=expected_system_id,
+        publication_identities=publication_identities,
+    )
 
 
 def main() -> None:

@@ -184,3 +184,51 @@ def test_checkpoint_workload_compare_has_no_root_issuance():
     assert 'auth/token/create' not in compare
     assert 'getpass' not in compare
     assert 'bootstrap._write' not in compare
+
+
+def test_external_publication_scope_reuses_native_payloads_and_rejects_drift(tmp_path, monkeypatch):
+    from app.security.runtime_connection_material import external_database_identity, external_database_payload
+    from scripts import server_database_boundary as boundary
+
+    cluster = '11111111-1111-4111-8111-111111111111'
+    target = 'kaori-app-external-test'
+    system_id = '7450000000000000001'
+    runtime = 'postgresql://app_login:runtime-test@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
+    migration = runtime.replace('app_login:runtime-test', 'ddl_login:migrate-test')
+    storage = runtime.replace('app_login:runtime-test', 'bao_login:storage-test').replace('/appdb?', '/baodb?')
+    identities = tuple(external_database_identity(boundary.external_connection(url))
+                       for url in (runtime, migration, storage))
+    authority = {'target': target, 'openbao_cluster_id': cluster, 'system_identifier': system_id,
+                 'identities': identities}
+    payload = external_database_payload(runtime, expected_system_id=system_id)
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
+    monkeypatch.setattr(native, 'DB_ROOT', tmp_path / 'bundled-not-mounted')
+    redis = tmp_path / 'redis-auth.input'
+    redis.write_text('REDIS_PASSWORD=' + 'r' * 36 + '\n', encoding='utf-8')
+    redis.chmod(0o600)
+    monkeypatch.setattr(native, 'REDIS_ROOT', redis)
+    from unittest.mock import Mock
+
+    preflight = Mock(return_value=payload)
+    monkeypatch.setattr(boundary, 'external_preflight_inputs', preflight)
+    scope = native._external_publication_scope(cluster, authority)
+    preflight.assert_called_once_with(
+        publication_system_id=system_id, publication_identities=identities, redis_password='r' * 36,
+    )
+    payloads = native._fresh_payloads(server=True, external_database=scope)
+    assert len(payloads) == 5
+    path, qualify, db = payloads['postgresql-runtime']
+    assert path == native.DATABASE_DATA_PATH and db == payload
+    qualify(db)
+    assert 'migrate-test' not in str(payloads) and 'storage-test' not in str(payloads)
+    with pytest.raises(RuntimeError):
+        qualify({**db, 'DATABASE_URL': db['DATABASE_URL'].replace('runtime-test', 'other-test')})
+    with pytest.raises(RuntimeError):
+        native._external_publication_scope(cluster, {**authority, 'target': 'kaori-app-other'})
+    with pytest.raises(RuntimeError):
+        native._external_publication_scope(cluster, {**authority, 'openbao_cluster_id': 'wrong'})
+    native.DB_ROOT.write_text('unexpected bundled input', encoding='utf-8')
+    with pytest.raises(RuntimeError):
+        native._external_publication_scope(cluster, authority)
+    assert preflight.call_count == 1
