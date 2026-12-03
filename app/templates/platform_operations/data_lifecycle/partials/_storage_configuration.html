@@ -11,14 +11,20 @@
             <div>
                 <p class="text-xs font-medium text-content-primary">Storage Location</p>
                 <p class="mt-1 break-all rounded-lg border border-outline-subtle bg-surface-page px-3 py-2 text-sm text-content-secondary">{{ candidate_local_location|default('Managed deployment volume', true) }}</p>
-                <p class="mt-1 text-xs leading-5 text-content-muted">Existing managed Archive destination. Path changes require retained artifact qualification.</p>
+                <p class="mt-1 text-xs leading-5 text-content-muted">Dedicated managed Archive destination. No external credentials required.</p>
             </div>
         </div>
-        {% if active_backend == 'local' %}
-            {{ operational_callout.render('Local Storage Active', candidate_local_readiness, icon='shield-check', tone='info', compact_message=true) }}
-            <a href="{{ candidate_local_verify_href }}" class="{{ action_button.classes('secondary') }}">{{ candidate_local_verify_label }}</a>
+        {% if archive_apply_pending|default(false) %}
+            {{ operational_callout.render('Archive Storage Apply Queued', 'Refresh to review the committed result. Existing storage remains unchanged until verification succeeds.', icon='clock', tone='info', compact_message=true) }}
+            <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Verification</a>
+        {% elif candidate_editable and archive_apply_epoch is defined and archive_apply_epoch is not none %}
+            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_local_apply_url }}" class="space-y-3">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="epoch" value="{{ archive_apply_epoch }}">
+                {% include 'platform_operations/data_lifecycle/partials/_storage_cutoff.html' %}
+            </form>
         {% else %}
-            {{ operational_callout.render('Local Transition Required', 'Activation requires qualified retained Archive readers, coordinated transition and independent recovery. Existing storage remains unchanged.', icon='shield-check', tone='info', compact_message=true) }}
+            {{ operational_callout.render('Local Transition Required', 'DEV transition authority is unavailable. Existing storage remains unchanged.', icon='shield-check', tone='info', compact_message=true) }}
         {% endif %}
     </section>
 {% elif selected_backend == 's3' %}
@@ -28,14 +34,17 @@
         {% elif not candidate_editable %}
             {{ operational_callout.render('Authentication Required', 'Sign out from the account menu and sign in again with an authorized local account.', icon='lock-keyhole', tone='warning') }}
         {% else %}
-            {% set verification_running = database_candidate.status in ['Queued', 'Verifying'] %}
-            {% if not verification_running %}
+            {% set verification_running = archive_apply_pending|default(false) or database_candidate.status in ['Queued', 'Verifying'] %}
+            {% if not verification_running and archive_apply_epoch is defined and archive_apply_epoch is not none %}
                 <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}" enctype="multipart/form-data" autocomplete="off" class="space-y-3">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
                     <input type="hidden" name="configure_and_verify" value="true">
+                    <input type="hidden" name="activate_storage" value="true">
+                    <input type="hidden" name="epoch" value="{{ archive_apply_epoch }}">
                     {% include 'components/storage_s3_destination.html' %}
                     {% include 'components/storage_tls_trust.html' %}
+                    {% include 'platform_operations/data_lifecycle/partials/_storage_cutoff.html' %}
                 </form>
             {% endif %}
             {% if database_candidate.revision %}
@@ -60,7 +69,10 @@
                     {% endif %}
                 </section>
             {% endif %}
-            <p class="px-1 text-xs leading-5 text-content-muted">Verification qualifies the saved candidate only. Active Archive storage and historical artifacts remain unchanged until coordinated activation is admitted.</p>
+            {% if verification_running %}
+                <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Storage Status</a>
+            {% endif %}
+            <p class="px-1 text-xs leading-5 text-content-muted">Verify &amp; Save activates the destination only after successful worker verification. Historical access is disconnected only on successful DEV apply.</p>
         {% endif %}
     </section>
 {% else %}
