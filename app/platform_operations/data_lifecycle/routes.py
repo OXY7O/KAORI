@@ -18,6 +18,7 @@ from app.artifact_storage.runtime_lock import development_report_storage
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
+from app.models.job import JobExecution
 from app.models.user import User
 from app.platform_operations.data_lifecycle.storage_candidate import (
     candidate_presentation,
@@ -193,7 +194,7 @@ def _storage_candidate_actor() -> User:
     return actor
 
 
-def _enqueue_storage_candidate_verification(revision: str, actor_id: int):
+def _enqueue_storage_candidate_verification(revision: str, actor_id: int) -> tuple[JobExecution, bool]:
     """Dispatch the canonical verification for save-and-verify and explicit retry."""
     return enqueue_canonical_job(
         task=verify_archive_storage_candidate_task,
@@ -236,6 +237,8 @@ def save_storage_candidate() -> ResponseReturnValue:
         ):
             raise ValueError('Invalid candidate input.')
         adopting = submitted == adoption_fields
+        if combined and adopting:
+            raise ValueError('Invalid candidate input.')
         if request.files and (adopting or not explicit_tls):
             raise ValueError('Unexpected storage CA file.')
         if adopting:
