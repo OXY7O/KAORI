@@ -1470,6 +1470,14 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
                     for name in EXTERNAL_DB_FILES), 'PostgreSQL and Redis credentials must be independent')
     native = selectors()
     require(input(f'Confirm virgin isolated target {args.target}: ') == args.target, 'Target not confirmed')
+    if external_recovery is not None:
+        require(external_preparation_inputs(Path(external_dir), args.target) == external_materials
+                and external_recovery_preparation_inputs(
+                    args, source_project, recovery_hash, external_materials,
+                ) == (application, redis, lineage, restore_raw)
+                and all(verify_client_tls(tls / scope) == material for scope, material in proxy_tls.items())
+                and verify_tls(tls / 'openbao', 'secret-store') == bao_tls,
+                'External recovery custody changed before preparation')
     # Exclusive roots reserve the target. Any failure leaves partial state for
     # review, never automatic deletion, regeneration or overwrite.
     directory(cfg)

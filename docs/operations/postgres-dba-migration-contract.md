@@ -570,3 +570,21 @@ published before host-prepare-pending is removed. No service or database
 is started, no authority is published, and the wrapper is not dispatched
 by the public CLI. Target archive restoration and later live admission
 remain separate gates.
+
+
+### Exact External startup recovery scope
+
+The existing exact-version recovery engine accepts an internal External
+source argument, with no public root-recovery CLI dispatch. It consumes
+the existing committed authority reader and original three independent
+DB inputs, checks system/role identities and Redis independence, and
+requires the recovered version-1 database URI to equal the original
+protected runtime URI byte-for-byte. It never calls the fresh database
+publication or provisioning path. The native checkpoint certificate
+mount is mandatory and legacy JWT metadata/policy/mount absence is
+required even for comparison. Before publishing any protected envelope,
+all five scopes and independent inputs are checked again. The eventual
+independent quorum caller must separately re-admit the actual target
+SQL/provider authority before generating a root. This change does not
+publish cross-target authority, wire the recovery operator action, or
+activate a runtime.

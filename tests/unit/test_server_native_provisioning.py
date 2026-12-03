@@ -459,3 +459,79 @@ def test_external_registration_model_reuses_proxy_contract_and_isolates_credenti
         assert 'ports' not in service
     assert external['native-external-registration-proxy-job']['network_mode'] == 'service:native-registration-proxy'
     assert external['native-external-startup-proxy-compare']['network_mode'] == 'service:native-checkpoint-proxy'
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'bundled-input', 'system-drift', 'identity-drift', 'redis-reuse',
+    'kv-credential-drift', 'kv-system-drift', 'custody-drift',
+])
+def test_external_recovery_scope_requires_exact_original_dsn(
+    independent_inputs, external_authority_fixture, monkeypatch, scenario,
+):
+    from app.security.runtime_connection_material import external_database_payload
+    from scripts import server_database_boundary as boundary
+
+    database, redis = independent_inputs
+    if scenario != 'bundled-input':
+        database.unlink()
+    receipt, _ = external_authority_fixture
+    cluster = receipt['openbao_cluster_id']
+    source = receipt['provider_binding']['source']
+    authority = {
+        'target': receipt['target'], 'openbao_cluster_id': cluster,
+        'system_identifier': receipt['system_identifier'],
+        'identities': tuple(tuple(item) for item in receipt['identities']),
+    }
+    monkeypatch.setattr(startup, '_read_external_authority', lambda *args: authority)
+    suffix = '?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem'
+    urls = (
+        'postgresql://app_login:synthetic-runtime@db.invalid/appdb' + suffix,
+        'postgresql://ddl_login:synthetic-migrator@db.invalid/appdb' + suffix,
+        'postgresql://bao_login:synthetic-storage@db.invalid/baodb' + suffix,
+    )
+    system_id = authority['system_identifier']
+    if scenario == 'system-drift':
+        system_id = '7450000000000000002'
+    elif scenario == 'identity-drift':
+        urls = (urls[0].replace('app_login', 'other_login'), *urls[1:])
+    elif scenario == 'redis-reuse':
+        redis.write_text('REDIS_PASSWORD=' + 'r' * 48 + '\n')
+        urls = (urls[0].replace('synthetic-runtime', 'r' * 48), *urls[1:])
+    monkeypatch.setattr(boundary, '_external_input_values', lambda: (*urls, system_id))
+    if scenario in ('bundled-input', 'system-drift', 'identity-drift', 'redis-reuse'):
+        with pytest.raises(RuntimeError):
+            startup.external_recovery_read_scopes(cluster, source)
+        return
+    scopes = startup.external_recovery_read_scopes(cluster, source)
+    assert len(scopes) == 5
+    path, qualify = scopes['postgresql-runtime']
+    assert path == startup.DATABASE_DATA_PATH
+    payload = external_database_payload(urls[0], expected_system_id=system_id)
+    if scenario == 'kv-credential-drift':
+        payload['DATABASE_URL'] = urls[0].replace('synthetic-runtime', 'changed')
+    elif scenario == 'kv-system-drift':
+        payload['system_identifier'] = '7450000000000000002'
+    elif scenario == 'custody-drift':
+        monkeypatch.setattr(boundary, '_external_input_values',
+                            lambda: (urls[0].replace('synthetic-runtime', 'changed'), *urls[1:], system_id))
+    if scenario == 'valid':
+        assert qualify(payload) == urls[0]
+    else:
+        with pytest.raises(RuntimeError):
+            qualify(payload)
+
+
+def test_external_recover_reuses_exact_version_engine_without_legacy_fallback():
+    source = (ROOT / 'scripts/devcontainer/provision_native_startup.py').read_text()
+    recover = source.split('def recover(cluster_id:', 1)[1].split('def compare_native(', 1)[0]
+    assert recover.index('external_recovery_read_scopes(cluster_id, external_source)') < recover.index(
+        '/v1/auth/token/create'
+    )
+    assert "CHECKPOINT_MOUNT + '/' not in mounts" in recover
+    assert 'elif not compare_only:' in recover
+    assert recover.index('final_scopes = external_recovery_read_scopes') < recover.index(
+        'for scope, material in recovered.items():'
+    )
+    assert 'external_source=' not in source.split('def main()', 1)[1].split('if __name__', 1)[0] or (
+        '--server-external-recover' not in source
+    )

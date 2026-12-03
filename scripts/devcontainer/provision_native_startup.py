@@ -493,9 +493,38 @@ def _recovery_versions(references: list[str], *, server: bool = False) -> dict[s
     return versions
 
 
+def external_recovery_read_scopes(cluster_id: str, source: str) -> dict[str, tuple[str, Callable[[object], object]]]:
+    """Recover the existing exact external DSN, never generate or remap it."""
+    from app.security.runtime_connection_material import external_database_identity, require_equivalent
+    from scripts.server_database_boundary import _external_input_values, external_profile
+
+    authority = _read_external_authority(cluster_id, source)
+    _require(not DB_ROOT.exists() and not DB_ROOT.is_symlink())
+    runtime_url, migration_url, storage_url, system_id = _external_input_values()
+    connections = external_profile(runtime_url, migration_url, storage_url)
+    _require(system_id == authority['system_identifier']
+             and tuple(external_database_identity(value) for value in connections) == authority['identities'])
+    redis_password = _server_redis_password()
+    _require(all(value['password'] != redis_password for value in connections))
+    scopes = _startup_read_scopes(server=True, external_authority=authority)
+    path, qualify_external = scopes['postgresql-runtime']
+
+    def exact(value: object) -> str:
+        raw = qualify_external(value)
+        _require(isinstance(raw, str))
+        require_equivalent(runtime_url, raw)
+        _require(_external_input_values() == (runtime_url, migration_url, storage_url, system_id)
+                 and _server_redis_password() == redis_password)
+        return raw
+
+    scopes['postgresql-runtime'] = (path, exact)
+    return scopes
+
+
 def recover(cluster_id: str, root: str, references: list[str], *, compare_only: bool = False,
-            server: bool = False) -> None:
+            server: bool = False, external_source: str | None = None) -> None:
     """Re-deliver or compare exact KV values using existing read-only policies."""
+    _require(external_source is None or server)
     if server:
         _server_target()
     else:
@@ -511,8 +540,22 @@ def recover(cluster_id: str, root: str, references: list[str], *, compare_only: 
     _require_current_cluster(transport, cluster_id=cluster_id)
     authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
     _require(authority is not None and authority.get('policies') == ['root'])
-    scopes = _startup_read_scopes(server=server)
-    if not compare_only:
+    scopes = (_startup_read_scopes(server=server) if external_source is None
+              else external_recovery_read_scopes(cluster_id, external_source))
+    if external_source is not None:
+        # External recovery is native-cert only. No legacy checkpoint
+        # enrollment/token fallback, even on a compare-only invocation.
+        from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint
+
+        mounts = bootstrap._data(transport, root, '/v1/sys/auth')
+        _require(mounts is not None and mounts.get(native_checkpoint.MOUNT + '/', {}).get('type') == 'cert'
+                 and CHECKPOINT_MOUNT + '/' not in mounts)
+        for path in (
+            '/v1/' + CHECKPOINT_DATA_PATH.replace('/data/', '/metadata/'),
+            '/v1/sys/policies/acl/' + CHECKPOINT_POLICY,
+        ):
+            _require(transport._request(path, token=root)[0] == 404)
+    elif not compare_only:
         mounts = bootstrap._data(transport, root, '/v1/sys/auth')
         _require(mounts is not None)
         checkpoint_metadata = bootstrap._data(transport, root, '/v1/' + CHECKPOINT_DATA_PATH.replace('/data/', '/metadata/'))
@@ -550,6 +593,13 @@ def recover(cluster_id: str, root: str, references: list[str], *, compare_only: 
         finally:
             bootstrap._write(transport, root, '/v1/auth/token/revoke-accessor', {'accessor': accessor})
     _require_current_cluster(transport, cluster_id=cluster_id)
+    if external_source is not None:
+        # Repeat the independent custody comparison after all reads and
+        # before any envelope is delivered.
+        final_scopes = external_recovery_read_scopes(cluster_id, external_source)
+        _require(set(recovered) == set(final_scopes))
+        for scope, (_, qualify) in final_scopes.items():
+            qualify(recovered[scope])
     if CHECKPOINT_SCOPE in recovered:
         checkpoint_token = acquire_checkpoint_token(transport, cluster_id=cluster_id,
             key=_checkpoint_key(recovered[CHECKPOINT_SCOPE], cluster_id))
