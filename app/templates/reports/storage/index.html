@@ -447,7 +447,6 @@
                             </div>
                         </aside>
                     </div>
-                    {% include 'reports/storage/_configuration_ownership.html' %}
                 </div>
             {% elif payload.workspace == 'integrity' %}
                 {% set verification_execution = payload.verification_execution %}
@@ -724,5 +723,8 @@
                 </div>
             {% endif %}
         </div>
+        {% if payload.workspace == 'overview' %}
+            {% include 'reports/storage/_configuration_ownership.html' %}
+        {% endif %}
     </div>
 {% endblock dashboard_content %}

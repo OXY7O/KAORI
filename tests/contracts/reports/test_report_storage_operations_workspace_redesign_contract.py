@@ -243,7 +243,9 @@ def test_storage_overview_uses_active_backend_connection_contract_not_field_card
         "{% elif payload.workspace == 'integrity' %}", 1
     )[0]
     assert "reports/storage/_database_candidate.html" in overview
-    assert "reports/storage/_configuration_ownership.html" in overview
+    assert "reports/storage/_configuration_ownership.html" not in overview
+    assert template.count("{% include 'reports/storage/_configuration_ownership.html' %}") == 1
+    assert "{% if payload.workspace == 'overview' %}\n            {% include 'reports/storage/_configuration_ownership.html' %}" in template
     assert '{% set active_items = [' not in overview
     assert 'Backend Contract' not in overview
     assert 'data-storage-posture="summary"' not in overview

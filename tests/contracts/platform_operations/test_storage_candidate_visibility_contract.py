@@ -883,3 +883,21 @@ def test_storage_file_control_is_reset_when_system_trust_selected():
     assert 'file.disabled = !custom' in source
     assert "if (!custom) file.value = ''" in source
     assert 'form.reset()\n            syncStorageTrust(form)' in source
+
+
+def test_report_domain_policy_uses_password_proven_dev_reauthentication():
+    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    route = next(
+        node for node in source.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'save_report_domain_policy'
+    )
+    calls = [node for node in ast.walk(route) if isinstance(node, ast.Call)]
+    actor = next(node for node in calls if ast.unparse(node.func) == '_candidate_actor')
+    assert len(actor.keywords) == 1
+    assert actor.keywords[0].arg == 'allow_development_reauthentication'
+    assert isinstance(actor.keywords[0].value, ast.Constant) and actor.keywords[0].value.value is True
+    code = ast.unparse(route)
+    assert "actor.has_permission('reports.manage_schedules')" in code
+    assert "expected_revision=int(request.form['revision'])" in code
+    assert 'REPORT_DOMAIN_POLICY_SAVE=FAIL stage=%s error=%s' in code
+    assert 'db.session.rollback()' in code and 'db.session.commit()' in code
