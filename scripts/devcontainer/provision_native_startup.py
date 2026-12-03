@@ -6,6 +6,7 @@ token delivery to runtime consumers. A partial attempt is retained for review.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -33,15 +34,20 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_w
     CHECKPOINT_MOUNT, CHECKPOINT_POLICY, acquire_checkpoint_token, checkpoint_workload_enrollment,
 )
 from app.security import flask_signing_key, integration_keyring_material, resolver_signing_key
-from app.security.protected_startup_material import parse_version, read_protected_material
+from app.security.authority_files import read_authority_file
+from app.security.protected_startup_material import _unique_object, parse_version, read_protected_material
 from app.security.runtime_connection_material import (
     DATABASE_DATA_PATH, DATABASE_SCHEMA, REDIS_DATA_PATH, REDIS_SCHEMA,
-    parse_external_database_url, qualify_database_payload, qualify_external_database_payload, qualify_redis_payload,
+    parse_external_database_url, qualify_database_payload, qualify_external_database_payload,
+    qualify_postgres_system_identifier, qualify_redis_payload,
 )
 
 OUTPUT = Path('/run/kaori/native-startup')
 DB_ROOT = Path('/run/kaori/postgres-runtime.input')
 REDIS_ROOT = Path('/run/kaori/redis-auth.input')
+EXTERNAL_AUTHORITY = Path('/run/kaori/external-postgres-authority')
+EXTERNAL_POSTGRES_TRUST = Path('/openbao/config/tls')
+EXTERNAL_AUTHORITY_SCHEMA = 'kaori.postgresql.external-install-authority.v1'
 CHECKPOINT_SCOPE = 'checkpoint-identity'
 CHECKPOINT_DATA_PATH = 'kaori-config/data/deployment/checkpoint-identity'
 CHECKPOINT_SCHEMA = 'kaori.secrets.kv2.checkpoint_identity.v1'
@@ -253,6 +259,54 @@ def _enroll_checkpoint_proxy(transport: KV2HTTPTransport, root: str, cluster_id:
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
+def _read_external_authority(cluster_id: str, source: str) -> dict[str, object]:
+    """Only the locked host adapter's root-owned read-only delivery is trusted."""
+    _server_target()
+    raw = read_authority_file(EXTERNAL_AUTHORITY, 'postgresql.json')
+    ca = read_authority_file(EXTERNAL_POSTGRES_TRUST, 'postgres-ca.pem')
+    if raw is None or ca is None:
+        raise RuntimeError('External PostgreSQL authority mount unavailable.')
+    try:
+        value = json.loads(raw, object_pairs_hook=_unique_object)
+        _require(type(value) is dict and set(value) == {
+            'schema', 'target', 'openbao_cluster_id', 'system_identifier', 'identities', 'provider_binding',
+        })
+        _require(value['schema'] == EXTERNAL_AUTHORITY_SCHEMA
+                 and value['target'] == os.environ['KAORI_SERVER_NATIVE_TARGET']
+                 and len(value['target']) <= 63 and str(UUID(cluster_id)) == cluster_id
+                 and value['openbao_cluster_id'] == cluster_id)
+        system_id = qualify_postgres_system_identifier(value['system_identifier'])
+        binding = value['provider_binding']
+        _require(type(binding) is dict and set(binding) == {
+            'target', 'container_id', 'image_id', 'provider_image', 'source',
+            'config_sha256', 'ca_sha256', 'started_at',
+        })
+        _require(binding['target'] == value['target']
+                 and bool(re.fullmatch(r'[0-9a-f]{40}', source)) and binding['source'] == source
+                 and binding['ca_sha256'] == hashlib.sha256(ca).hexdigest()
+                 and all(isinstance(binding[key], str) and re.fullmatch(r'[0-9a-f]{64}', binding[key])
+                         for key in ('container_id', 'config_sha256', 'ca_sha256'))
+                 and bool(re.fullmatch(r'sha256:[0-9a-f]{64}', binding['image_id']))
+                 and bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}', binding['provider_image']))
+                 and bool(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z', binding['started_at'])))
+        identities = value['identities']
+        _require(type(identities) is list and len(identities) == 3)
+        for identity in identities:
+            _require(type(identity) is list and len(identity) == 5
+                     and isinstance(identity[0], str) and bool(re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}', identity[0]))
+                     and type(identity[1]) is int and 1 <= identity[1] <= 65535
+                     and all(isinstance(identity[i], str) and 0 < len(identity[i].encode()) <= 63
+                             and all(char.isprintable() for char in identity[i]) for i in (2, 3))
+                     and identity[4] == str(EXTERNAL_POSTGRES_TRUST / 'postgres-ca.pem'))
+        runtime, migrator, storage = identities
+        _require(runtime[:3] == migrator[:3] and runtime[:2] == storage[:2]
+                 and runtime[2] != storage[2] and len({item[3] for item in identities}) == 3)
+        return {'target': value['target'], 'openbao_cluster_id': cluster_id,
+                'system_identifier': system_id, 'identities': tuple(tuple(item) for item in identities)}
+    except Exception:
+        raise RuntimeError('External PostgreSQL deployment authority is unqualified.') from None
+
+
 def _external_publication_scope(
     cluster_id: str, authority: dict[str, object],
 ) -> tuple[Callable[[object], object], dict[str, str]]:
@@ -260,7 +314,8 @@ def _external_publication_scope(
 
     The future adapter must supply this in-memory authority after proving the
     actual provider storage configuration and virgin pre-init admission.
-    No CLI switch or normal runtime selector is introduced here.
+    Only the explicit server operator phase consumes the read-only authority.
+    Normal runtime selection is unchanged.
     """
     from scripts.server_database_boundary import external_preflight_inputs
 
@@ -610,6 +665,14 @@ def reconcile_runtime(version: int) -> None:
 
 def main() -> None:
     try:
+        if len(sys.argv) > 1 and sys.argv[1] == '--server-external-provision':
+            _require(len(sys.argv) == 5 and sys.argv[4] == '--proxy-installer-stdin' and not sys.stdin.isatty())
+            cluster_id, source = sys.argv[2:4]
+            authority = _read_external_authority(cluster_id, source)
+            root = sys.stdin.readline(4098).removesuffix('\n')
+            _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
+            provision(cluster_id, root, server=True, native_proxy=True, external_authority=authority)
+            return
         if len(sys.argv) == 3 and sys.argv[1] == '--reconcile-runtime':
             reconcile_runtime(parse_version(sys.argv[2]))
             return

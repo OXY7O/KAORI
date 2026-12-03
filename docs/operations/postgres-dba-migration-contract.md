@@ -93,7 +93,14 @@ internal external authority argument, restricted to the server native Proxy
 path. The adapter must supply the independently reviewed target, OpenBao
 cluster ID, PostgreSQL system ID and three exact connection identities in
 memory after verifying the actual provider storage configuration and virgin
-pre-init admission. No CLI or Compose selector exposes this argument yet.
+pre-init admission. An internal operator command now exposes it only with the root-owned,
+read-only authority mount and exact source SHA:
+`--server-external-provision CLUSTER_UUID SOURCE_SHA --proxy-installer-stdin`.
+The authority reader reuses `app/security/authority_files.py` and compares
+its independently mounted PostgreSQL CA bytes to the committed CA hash
+before accepting transient root on stdin. No ENV or raw-DSN fallback.
+The existing normal install command and Compose profile selection are not
+changed; operator mount and lifecycle orchestration remain pending.
 The publication preflight rechecks all three sessions and the prepared
 storage contract, now requiring initialized (nonempty) storage rather than
 fresh emptiness. Bundled bootstrap input is refused and Redis credentials
@@ -153,9 +160,9 @@ client backend marked with the exact target, in the correct database with
 TLS 1.2+; any other unqualified storage-role client backend fails closed.
 This is correlation, not authenticated process attribution. Provider health,
 provider-supported transport, independent DBA single-writer fencing and
-receipt transfer into the adapter still require qualification. Neither the
-host preparation CLI nor the existing bundled lifecycle invokes this
-candidate yet.
+receipt transfer through the actual Compose mount still require qualification.
+The host phase and internal provisioner entrypoint now share the receipt
+contract. The existing bundled lifecycle does not invoke them yet.
 
 ## Migration authority source checkpoint
 

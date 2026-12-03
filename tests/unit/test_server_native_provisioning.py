@@ -209,3 +209,102 @@ def test_external_native_publication_reuses_create_only_engine(independent_input
     assert json.loads(material.read_text())['version'] == 1
     assert 'synthetic-root' not in material.read_text()
     assert len([call for call in write.call_args_list if call.args[2].endswith('/revoke-accessor')]) == 5
+
+
+@pytest.fixture
+def external_authority_fixture():
+    import hashlib
+
+    target = 'kaori-app-external-test'
+    cluster = '11111111-1111-4111-8111-111111111111'
+    source = 'a' * 40
+    ca = b'approved-dba-ca'
+    return {
+        'schema': startup.EXTERNAL_AUTHORITY_SCHEMA, 'target': target, 'openbao_cluster_id': cluster,
+        'system_identifier': '7450000000000000001',
+        'identities': [
+            ['db.invalid', 5432, 'appdb', 'app_login', '/openbao/config/tls/postgres-ca.pem'],
+            ['db.invalid', 5432, 'appdb', 'ddl_login', '/openbao/config/tls/postgres-ca.pem'],
+            ['db.invalid', 5432, 'baodb', 'bao_login', '/openbao/config/tls/postgres-ca.pem'],
+        ],
+        'provider_binding': {
+            'target': target, 'container_id': 'b' * 64, 'image_id': 'sha256:' + 'c' * 64,
+            'provider_image': 'registry.invalid/openbao@sha256:' + 'd' * 64, 'source': source,
+            'config_sha256': 'e' * 64, 'ca_sha256': hashlib.sha256(ca).hexdigest(),
+            'started_at': '2026-12-03T10:00:00Z',
+        },
+    }, ca
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'missing-receipt', 'missing-ca', 'ca-drift', 'source-drift', 'target-drift',
+    'cluster-drift', 'system-drift', 'schema-drift', 'extra-secret', 'duplicate-json', 'wrong-ca-path',
+])
+def test_external_authority_readonly_delivery(external_authority_fixture, monkeypatch, scenario):
+    import json
+
+    receipt, ca = external_authority_fixture
+    target, cluster = receipt['target'], receipt['openbao_cluster_id']
+    source = receipt['provider_binding']['source']
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
+    if scenario == 'ca-drift':
+        ca = b'other-ca'
+    elif scenario == 'source-drift':
+        receipt['provider_binding']['source'] = 'f' * 40
+    elif scenario == 'target-drift':
+        receipt['target'] = 'kaori-app-other'
+    elif scenario == 'cluster-drift':
+        receipt['openbao_cluster_id'] = '22222222-2222-4222-8222-222222222222'
+    elif scenario == 'system-drift':
+        receipt['system_identifier'] = '0'
+    elif scenario == 'schema-drift':
+        receipt['schema'] = 'unknown'
+    elif scenario == 'extra-secret':
+        receipt['password'] = 'synthetic-secret'
+    elif scenario == 'wrong-ca-path':
+        receipt['identities'][0][4] = '/wrong.pem'
+    raw = json.dumps(receipt).encode()
+    if scenario == 'duplicate-json':
+        raw = b'{"schema":"ambiguous",' + raw[1:]
+
+    def reader(directory, name):
+        if directory == startup.EXTERNAL_AUTHORITY and name == 'postgresql.json':
+            return None if scenario == 'missing-receipt' else raw
+        assert directory == startup.EXTERNAL_POSTGRES_TRUST and name == 'postgres-ca.pem'
+        return None if scenario == 'missing-ca' else ca
+
+    monkeypatch.setattr(startup, 'read_authority_file', reader)
+    if scenario == 'valid':
+        assert startup._read_external_authority(cluster, source) == {
+            'target': target, 'openbao_cluster_id': cluster, 'system_identifier': receipt['system_identifier'],
+            'identities': tuple(tuple(item) for item in receipt['identities']),
+        }
+    else:
+        with pytest.raises(RuntimeError) as exc:
+            startup._read_external_authority(cluster, source)
+        assert 'synthetic-secret' not in str(exc.value)
+
+
+def test_external_provision_entrypoint_requires_receipt_before_root(monkeypatch):
+    import io
+    import sys
+    from unittest.mock import Mock
+
+    cluster, source = '11111111-1111-4111-8111-111111111111', 'a' * 40
+    monkeypatch.setattr(sys, 'argv', ['operator', '--server-external-provision', cluster, source, '--proxy-installer-stdin'])
+    root_stream = io.StringIO('synthetic-root\n')
+    monkeypatch.setattr(sys, 'stdin', root_stream)
+    provision = Mock()
+    monkeypatch.setattr(startup, 'provision', provision)
+    reader = Mock(side_effect=RuntimeError('missing authority'))
+    monkeypatch.setattr(startup, '_read_external_authority', reader)
+    with pytest.raises(SystemExit):
+        startup.main()
+    assert root_stream.tell() == 0
+    provision.assert_not_called()
+    authority = {'target': 'kaori-app-external-test'}
+    reader.side_effect = None
+    reader.return_value = authority
+    startup.main()
+    provision.assert_called_once_with(cluster, 'synthetic-root', server=True, native_proxy=True, external_authority=authority)

@@ -187,7 +187,7 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     cfg.mkdir()
     state.mkdir()
     (cfg / 'trust').mkdir()
-    (cfg / 'trust/external-postgres-ca.pem').write_bytes(b'approved-ca')
+    (cfg / 'trust/postgres-ca.pem').write_bytes(b'approved-ca')
     (cfg / 'external-postgres-storage.input').write_text(_STORAGE_URL + '\n')
     monkeypatch.setattr(prepare, '_external_authority_state', lambda target: (cfg, state))
     from types import SimpleNamespace

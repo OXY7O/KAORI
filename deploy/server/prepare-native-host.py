@@ -477,7 +477,7 @@ def bind_external_deployment_authority(
         ).decode('utf-8').removesuffix('\n')
         require(_storage_input_identity(storage_url) == database['identities'][2],
                 'Provider storage identity differs from pre-init database authority')
-        approved_ca = source_file(cfg / 'trust/external-postgres-ca.pem')
+        approved_ca = source_file(cfg / 'trust/postgres-ca.pem')
         proof = inspect_external_provider_binding(
             target=target, source=source, provider_image=provider_image,
             provider_user=provider_user, storage_url=storage_url, approved_ca=approved_ca,
