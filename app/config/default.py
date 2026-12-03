@@ -626,17 +626,10 @@ class Config:
     # Reusable archive storage profile. The unified Activity Audit Log uses
     # this profile now; reports and future domains can reuse the same Local/S3
     # lifecycle without introducing parallel retention implementations.
-    ARCHIVE_STORAGE_BACKEND = _normalize_storage_backend(
-        _env_str(
-            'ARCHIVE_STORAGE_BACKEND',
-            _env_str('REPORT_STORAGE_BACKEND', 'local'),
-        )
-    )
+    # Archive must never inherit Report's storage target or credentials.
+    ARCHIVE_STORAGE_BACKEND = _normalize_storage_backend(_env_str('ARCHIVE_STORAGE_BACKEND', 'local'))
     ARCHIVE_LOCAL_STORAGE_DIR = _resolve_path(
-        _env_str(
-            'ARCHIVE_LOCAL_STORAGE_DIR',
-            _env_str('REPORT_LOCAL_STORAGE_DIR', 'instance'),
-        ),
+        _env_str('ARCHIVE_LOCAL_STORAGE_DIR', 'instance'),
         BASE_DIR / 'instance',
     )
     ARCHIVE_DOWNLOAD_CACHE_DIR = _resolve_path(
@@ -660,18 +653,13 @@ class Config:
     )
     ARCHIVE_S3_CREDENTIAL_SOURCE = _env_str('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
     ARCHIVE_S3_DATABASE_REVISION = _env_str('ARCHIVE_S3_DATABASE_REVISION', '')
-    ARCHIVE_S3_BUCKET = _env_str('ARCHIVE_S3_BUCKET', _env_str('REPORT_S3_BUCKET', ''))
-    ARCHIVE_S3_REGION = _env_str('ARCHIVE_S3_REGION', _env_str('REPORT_S3_REGION', 'us-east-1'))
+    ARCHIVE_S3_BUCKET = _env_str('ARCHIVE_S3_BUCKET', '')
+    ARCHIVE_S3_REGION = _env_str('ARCHIVE_S3_REGION', 'us-east-1')
     ARCHIVE_S3_ACCESS_KEY_ID, ARCHIVE_S3_SECRET_ACCESS_KEY = _archive_legacy_credentials()
-    ARCHIVE_S3_ENDPOINT_URL = _env_optional_str('ARCHIVE_S3_ENDPOINT_URL') or _env_optional_str(
-        'REPORT_S3_ENDPOINT_URL'
-    )
+    ARCHIVE_S3_ENDPOINT_URL = _env_optional_str('ARCHIVE_S3_ENDPOINT_URL')
     ARCHIVE_S3_CA_BUNDLE = _env_optional_str('ARCHIVE_S3_CA_BUNDLE')
-    ARCHIVE_S3_PREFIX = _env_str('ARCHIVE_S3_PREFIX', _env_str('REPORT_S3_PREFIX', '')).strip().strip('/')
-    ARCHIVE_S3_FORCE_PATH_STYLE = _env_bool(
-        'ARCHIVE_S3_FORCE_PATH_STYLE',
-        _env_bool('REPORT_S3_FORCE_PATH_STYLE', False),
-    )
+    ARCHIVE_S3_PREFIX = _env_str('ARCHIVE_S3_PREFIX', '').strip().strip('/')
+    ARCHIVE_S3_FORCE_PATH_STYLE = _env_bool('ARCHIVE_S3_FORCE_PATH_STYLE', False)
 
     # Operational Activity archive-first retention policy.
     ACTIVITY_RETENTION_ENABLED = _env_bool('ACTIVITY_RETENTION_ENABLED', True)

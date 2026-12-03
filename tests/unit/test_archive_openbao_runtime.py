@@ -142,13 +142,35 @@ def test_report_guard_rejects_invalid_archive_source(
         report_credentials.require_archive_independence()
 
 
-def test_archive_config_never_exposes_report_fallback_in_provider_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_archive_config_never_inherits_report_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     _archive_source(monkeypatch)
     monkeypatch.setenv('REPORT_S3_ACCESS_KEY_ID', 'report-access')
     monkeypatch.setenv('REPORT_S3_SECRET_ACCESS_KEY', 'report-secret')
     assert _archive_legacy_credentials() == (None, None)
     monkeypatch.setenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
-    assert _archive_legacy_credentials() == ('report-access', 'report-secret')
+    assert _archive_legacy_credentials() == (None, None)
+    monkeypatch.setenv('ARCHIVE_S3_ACCESS_KEY_ID', 'archive-access')
+    assert _archive_legacy_credentials() == ('archive-access', None)
+    monkeypatch.setenv('ARCHIVE_S3_SECRET_ACCESS_KEY', 'archive-secret')
+    assert _archive_legacy_credentials() == ('archive-access', 'archive-secret')
+
+
+@pytest.mark.parametrize('pair', [(None, None), ('archive-access', None), (None, 'archive-secret')])
+def test_archive_missing_or_partial_pair_denies_before_sdk(
+    archive_app, monkeypatch: pytest.MonkeyPatch, pair: tuple[str | None, str | None]
+) -> None:
+    monkeypatch.setenv('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
+    monkeypatch.setenv('AWS_ACCESS_KEY_ID', 'ambient-access')
+    monkeypatch.setenv('AWS_SECRET_ACCESS_KEY', 'ambient-secret')
+    archive_app.config.update(
+        ARCHIVE_S3_ACCESS_KEY_ID=pair[0],
+        ARCHIVE_S3_SECRET_ACCESS_KEY=pair[1],
+    )
+    backend = Mock()
+    monkeypatch.setattr(service, 'S3ArtifactStorage', backend)
+    with archive_app.app_context(), pytest.raises(RuntimeError, match='independent complete credential pair'):
+        service.build_artifact_storage_for_backend('archive', 's3')
+    backend.assert_not_called()
 
 
 def test_archive_server_without_explicit_candidate_denies_before_provider_lookup(archive_app, monkeypatch):

@@ -234,6 +234,10 @@ def build_artifact_storage_for_backend(
         elif source != 'env':
             raise RuntimeError('Unsupported Archive S3 credential source.')
 
+        # A missing or partial explicit pair must not trigger ambient SDK auth.
+        if not str(access_key_id or '').strip() or not str(secret_access_key or '').strip():
+            raise RuntimeError('Archive S3 requires an independent complete credential pair.')
+
     if profile.name == 'report' and storage_credential_source('report') != 'env':
         # Report's canonical adapter owns non-ENV resolution; this generic
         # builder must not allow a missing pair to become ambient SDK auth.

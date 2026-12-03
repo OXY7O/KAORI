@@ -1,5 +1,6 @@
 """Configuration bootstrap ownership and default precedence (#5603, #3413)."""
 
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -69,3 +70,52 @@ def test_dotenv_permission_failure_is_not_suppressed(monkeypatch: pytest.MonkeyP
 
     with pytest.raises(PermissionError, match='protected dotenv'):
         environment._load_environment_files()
+
+
+@pytest.mark.parametrize('app_env', ['development', 'production'])
+def test_archive_defaults_never_inherit_report_target(
+    monkeypatch: pytest.MonkeyPatch, app_env: str
+) -> None:
+    monkeypatch.setenv('APP_ENV', app_env)
+    monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
+    report = {
+        'STORAGE_BACKEND': 's3',
+        'LOCAL_STORAGE_DIR': 'instance/report-only',
+        'S3_BUCKET': 'report-bucket',
+        'S3_REGION': 'report-region',
+        'S3_ENDPOINT_URL': 'https://report.example.invalid',
+        'S3_PREFIX': 'report-only',
+        'S3_FORCE_PATH_STYLE': 'true',
+        'S3_ACCESS_KEY_ID': 'report-access',
+        'S3_SECRET_ACCESS_KEY': 'report-secret',
+        'S3_CA_BUNDLE': '/report-only-ca.pem',
+        'S3_CREDENTIAL_SOURCE': 'env',
+    }
+    for key, value in report.items():
+        monkeypatch.setenv(f'REPORT_{key}', value)
+        monkeypatch.delenv(f'ARCHIVE_{key}', raising=False)
+
+    source = Path(__file__).resolve().parents[3] / 'app/config/default.py'
+    config = runpy.run_path(str(source))['Config']
+
+    assert config.REPORT_STORAGE_BACKEND == 's3'
+    assert config.ARCHIVE_STORAGE_BACKEND == 'local'
+    assert Path(config.ARCHIVE_LOCAL_STORAGE_DIR) == source.parents[2] / 'instance'
+    assert config.ARCHIVE_S3_BUCKET == ''
+    assert config.ARCHIVE_S3_REGION == 'us-east-1'
+    assert config.ARCHIVE_S3_ENDPOINT_URL is None
+    assert config.ARCHIVE_S3_PREFIX == ''
+    assert config.ARCHIVE_S3_FORCE_PATH_STYLE is False
+    assert config.ARCHIVE_S3_ACCESS_KEY_ID is None
+    assert config.ARCHIVE_S3_SECRET_ACCESS_KEY is None
+    assert config.ARCHIVE_S3_CA_BUNDLE is None
+
+    monkeypatch.setenv('ARCHIVE_STORAGE_BACKEND', 's3')
+    monkeypatch.setenv('ARCHIVE_S3_BUCKET', 'archive-bucket')
+    monkeypatch.setenv('ARCHIVE_S3_ACCESS_KEY_ID', 'archive-access')
+    monkeypatch.setenv('ARCHIVE_S3_SECRET_ACCESS_KEY', 'archive-secret')
+    config = runpy.run_path(str(source))['Config']
+    assert config.ARCHIVE_STORAGE_BACKEND == 's3'
+    assert config.ARCHIVE_S3_BUCKET == 'archive-bucket'
+    assert config.ARCHIVE_S3_ACCESS_KEY_ID == 'archive-access'
+    assert config.ARCHIVE_S3_SECRET_ACCESS_KEY == 'archive-secret'
