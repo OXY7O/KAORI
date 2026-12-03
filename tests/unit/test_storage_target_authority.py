@@ -518,3 +518,57 @@ def test_upload_cannot_admit_unknown_origin(bound_candidate, monkeypatch, public
             'report', row.revision, trust_mode='custom', uploaded_ca=public_ca_pem, require_custom_ca_file=True,
         )
     assert row.approved_target_digest is None
+
+
+@pytest.mark.parametrize('approved', [True, False])
+def test_dev_archive_requires_independent_ca_even_with_ambient_trust(
+    bound_candidate, monkeypatch, public_ca_pem, approved,
+):
+    app, row, _ = bound_candidate
+    row.bucket = 'archive-bucket'
+    row.prefix = 'archives'
+    fields = {
+        'ENDPOINT_URL': row.endpoint_url, 'BUCKET': row.bucket,
+        'REGION': row.region, 'PREFIX': row.prefix, 'FORCE_PATH_STYLE': True,
+    }
+    for key, value in fields.items():
+        name = f'ARCHIVE_S3_{key}'
+        app.config[name] = value
+        monkeypatch.setenv(name, 'true' if value is True else value)
+    monkeypatch.setenv('AWS_CA_BUNDLE', '/unrelated/report-ca.pem')
+    monkeypatch.setattr(cutover, '_development_archive_target_admission', lambda domain: domain == 'archive')
+    admission = Mock(return_value=public_ca_pem) if approved else Mock(
+        side_effect=ValueError('Independent storage outbound authority is unavailable.'),
+    )
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context():
+        if approved:
+            assert cutover.stage_candidate_target(
+                'archive', row.revision, trust_mode='custom', uploaded_ca=public_ca_pem,
+                require_custom_ca_file=True,
+            )
+            assert row.approved_ca_bundle == public_ca_pem
+            assert cutover.candidate_qualification_digest('archive', row) == row.approved_target_digest
+            row.verified_target_digest = row.approved_target_digest
+            assert cutover.custodied_generation_digest('archive', row) == row.verified_target_digest
+        else:
+            with pytest.raises(ValueError, match='outbound authority'):
+                cutover.stage_candidate_target(
+                    'archive', row.revision, trust_mode='custom', uploaded_ca=public_ca_pem,
+                    require_custom_ca_file=True,
+                )
+            assert row.approved_target_digest is None
+    admission.assert_called_once_with(row.endpoint_url)
+
+
+def test_dev_archive_explicit_tls_preserves_exact_legacy_destination(bound_candidate, monkeypatch):
+    app, row, _ = bound_candidate
+    app.config['ARCHIVE_S3_BUCKET'] = 'different-archive-bucket'
+    app.config['ARCHIVE_S3_ENDPOINT_URL'] = row.endpoint_url
+    monkeypatch.setattr(cutover, '_development_archive_target_admission', lambda domain: domain == 'archive')
+    admission = Mock()
+    monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
+    with app.app_context(), pytest.raises(ValueError):
+        cutover.stage_candidate_target('archive', row.revision, trust_mode='system')
+    admission.assert_not_called()
+    assert row.approved_target_digest is None

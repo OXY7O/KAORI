@@ -1,0 +1,39 @@
+{% import "components/form_field.html" as form_field %}
+{% set trust_mode = database_candidate.get('trust_mode', '') %}
+<fieldset class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4" data-storage-tls-trust>
+    <legend class="sr-only">TLS Trust</legend>
+    <div class="flex items-start gap-2.5">
+        <i data-lucide="shield-check" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+        <div>
+            <h4 class="text-sm font-semibold text-content-primary">TLS Trust</h4>
+            <p id="{{ candidate_title_id }}-tls-trust-help" class="text-xs leading-5 text-content-muted">Certificate and hostname verification are always required.</p>
+        </div>
+    </div>
+    <div class="grid gap-2 sm:grid-cols-2">
+        {% for mode, title, description in [('system', 'System CA Trust', 'Use system-trusted certificates. No file required.'), ('custom', 'Custom CA Trust', 'Use an approved private CA certificate.')] %}
+            <label class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-outline-default p-3 has-[:checked]:border-kaori-primary has-[:checked]:bg-kaori-soft">
+                <input type="radio" name="trust_mode" value="{{ mode }}" required {% if trust_mode == mode %}checked{% endif %}
+                       aria-describedby="{{ candidate_title_id }}-tls-trust-help" class="mt-0.5 accent-kaori-primary">
+                <span class="min-w-0">
+                    <span class="block text-xs font-semibold text-content-primary">{{ title }}</span>
+                    <span class="block text-xs leading-5 text-content-muted">{{ description }}</span>
+                </span>
+            </label>
+        {% endfor %}
+    </div>
+    <div data-storage-custom-ca {% if trust_mode != 'custom' %}hidden{% endif %}>
+        <div class="space-y-2 rounded-lg border border-outline-subtle bg-surface-page p-3">
+            <label class="block min-w-0">
+                {{ form_field.label_row('Custom CA Certificate File') }}
+                <input type="file" name="ca_file" accept=".pem,.crt,.cer,application/x-pem-file"
+                       {% if trust_mode != 'custom' %}disabled{% endif %}
+                       aria-describedby="{{ candidate_title_id }}-ca-file-help"
+                       class="mt-2 block w-full min-w-0 rounded-lg border border-outline-default bg-surface-card p-2 text-xs text-content-primary file:mr-3 file:rounded-md file:border-0 file:bg-kaori-soft file:px-3 file:py-2 file:font-semibold file:text-kaori-primary focus-visible:ring-2 focus-visible:ring-outline-focus">
+            </label>
+            <p id="{{ candidate_title_id }}-ca-file-help" class="text-xs leading-5 text-content-muted">Public PEM certificates only, up to 1 MiB. Upload the approved certificate bundle for a new destination. Leave empty only to reuse an exact previously verified target. Private keys are rejected.</p>
+            {% if trust_mode == 'custom' %}
+                <p class="text-xs text-content-secondary">Saved candidate: Custom CA Trust. An upload must match the approved endpoint trust.</p>
+            {% endif %}
+        </div>
+    </div>
+</fieldset>
