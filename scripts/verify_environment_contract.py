@@ -133,8 +133,12 @@ INSTALLER_SELECTION_KEYS = {
     'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
     'KAORI_INTERNAL_SECRET_STORE_PROVIDER',
 }
+SCOPED_PROVIDER_CA_KEYS = {
+    'INTEGRATION_OPENBAO_CA_BUNDLE',
+    'INTEGRATION_VAULT_CA_BUNDLE',
+}
 MODE_SPECIFIC_KEYS = (
-    INSTALLER_SELECTION_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STARTUP_KEYS | NATIVE_STORAGE_KEYS | ISOLATED_PROFILE_KEYS
+    SCOPED_PROVIDER_CA_KEYS | INSTALLER_SELECTION_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STARTUP_KEYS | NATIVE_STORAGE_KEYS | ISOLATED_PROFILE_KEYS
     | LEGACY_STATIC_CREDENTIAL_KEYS | LEGACY_STORAGE_SELECTOR_KEYS
 )
 DEV_PRIVATE_KEYS = DEV_GENERATED_KEYS | LEGACY_STARTUP_KEYS
@@ -366,6 +370,8 @@ def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: 
         raise AssertionError('Mode-specific inputs in normal server templates: ' + ', '.join(leaked_production))
     if not DEV_PRIVATE_KEYS.issubset(persistent_sets[SECRETS_TEMPLATE]):
         raise AssertionError('Legacy server or installer credential authority is undocumented')
+    if SCOPED_PROVIDER_CA_KEYS & documented_env_keys(RC_EXAMPLE_TEMPLATE):
+        raise AssertionError('Standalone example must not declare scoped provider CA inputs')
     if LEGACY_STORAGE_SELECTOR_KEYS & documented_env_keys(RC_EXAMPLE_TEMPLATE):
         raise AssertionError('Standalone example must not declare legacy storage selectors')
     native_fresh = read('.devcontainer/compose.fresh-native.yml')

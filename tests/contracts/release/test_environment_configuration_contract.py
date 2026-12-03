@@ -252,6 +252,18 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
         assert key in owned
         assert key not in development
         assert all(key not in values for values in persistent.values())
+    scoped_ca = {'INTEGRATION_OPENBAO_CA_BUNDLE', 'INTEGRATION_VAULT_CA_BUNDLE'}
+    assert scoped_ca == contract['SCOPED_PROVIDER_CA_KEYS']
+    assert scoped_ca <= owned
+    assert not scoped_ca & development
+    assert all(not scoped_ca & keys for keys in persistent.values())
+    for key in scoped_ca:
+        with pytest.raises(AssertionError, match='Private or mode-specific'):
+            contract['verify_mode_specific_ownership'](development | {key}, persistent)
+        with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
+            contract['verify_mode_specific_ownership'](
+                development, {**persistent, APP_ENV: persistent[APP_ENV] | {key}}
+            )
     assert 'KAORI_LDAP_CA_BUNDLE' not in development
     assert all('KAORI_LDAP_CA_BUNDLE' not in values for values in persistent.values())
     selectors = {'REPORT_STORAGE_BACKEND', 'REPORT_LOCAL_STORAGE_DIR', 'ARCHIVE_STORAGE_BACKEND', 'ARCHIVE_LOCAL_STORAGE_DIR'}
