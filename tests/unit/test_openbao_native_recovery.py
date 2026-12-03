@@ -276,3 +276,84 @@ def test_generated_root_identity_proof_is_read_only(monkeypatch, scenario):
         assert call.kwargs['token'] == root
         assert call.kwargs['payload'] is None
         assert '/data/' not in call.args[0]
+
+
+def test_independent_recovery_helpers_reuse_locked_operator_without_activation():
+    from pathlib import Path
+
+    server = Path(__file__).resolve().parents[2] / 'deploy/server'
+    lifecycle = (server / 'native-lifecycle.sh').read_text()
+    source = (server / 'native-recovery.sh').read_text()
+    assert lifecycle.index('flock -n 8') < lifecycle.index('source "$SCRIPT_DIR/native-recovery.sh"')
+    assert 'independent_recovery_before_retirement' not in lifecycle
+    assert 'independent_recovery_proof' not in lifecycle
+    model = source.split('independent_recovery_model() {', 1)[1].split('independent_recovery_proof() (', 1)[0]
+    assert model.index('flock -n 8') < model.index('observe &&')
+    assert 'compose.native-recovery-operator.yml' in model
+    assert 'config --services' in model and 'config --volumes' in model
+    before = source.split('independent_recovery_before_retirement() (', 1)[1].split(
+        'private_checkpoint_file() {', 1,
+    )[0]
+    assert before.index('independent_recovery_model') < before.index('read -r -s')
+    assert before.index('enroll-installer-stdin') < before.rindex('unset recovery_password recovery_confirmation')
+    assert before.index('enroll-installer-stdin') < before.index('independent_recovery_proof')
+    assert 'revoke-self' not in before and 'operator init' not in before
+    assert 'export recovery_password' not in before
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'target-drift', 'cluster-drift', 'extra-service', 'volume-present', 'inventory-failure',
+])
+def test_independent_recovery_model_checks_locked_identity(tmp_path, scenario):
+    import subprocess
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
+    result = subprocess.run([
+        'bash', '-c', r'''
+set -Eeuo pipefail
+source "$1"
+KAORI_STATE_DIR="$2"
+scenario="$3"
+project=kaori-app-fixture
+KAORI_NETWORK_NAME="$project"
+KAORI_COMPOSE_PROJECT="$project"
+image=fixture/image@sha256:fixture
+KAORI_IMAGE="$image"
+cluster=12345678-1234-4234-9234-123456789abc
+ROOT_DIR=/fixture
+SCRIPT_DIR=/fixture/deploy/server
+deploy_env=/fixture/deploy.env
+unset COMPOSE_REMOVE_ORPHANS COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES
+exec 8<>"$KAORI_STATE_DIR/native-lifecycle.lock"
+flock -n 8
+fail() { echo "$*" >&2; exit 1; }
+observe() {
+  initialized=true sealed=false observed_cluster="$cluster"
+  if [[ "$scenario" = cluster-drift ]]; then observed_cluster=other; fi
+}
+docker() {
+  case "${*: -2}" in
+    'config --quiet') return 0 ;;
+    'config --services')
+      echo native-recovery-operator
+      if [[ "$scenario" = extra-service ]]; then echo unexpected; fi
+      return 0 ;;
+    'config --volumes')
+      if [[ "$scenario" = volume-present ]]; then echo unexpected; fi
+      if [[ "$scenario" = inventory-failure ]]; then return 1; fi
+      return 0 ;;
+    *) return 99 ;;
+  esac
+}
+if [[ "$scenario" = target-drift ]]; then KAORI_NETWORK_NAME=other; fi
+independent_recovery_model
+echo MODEL_OK
+''', 'fixture', str(source), str(tmp_path), scenario,
+    ], capture_output=True, text=True, check=False)
+    if scenario == 'valid':
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == 'MODEL_OK'
+    else:
+        assert result.returncode != 0
+        assert 'MODEL_OK' not in result.stdout

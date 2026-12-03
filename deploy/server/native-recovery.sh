@@ -9,7 +9,7 @@ independent_recovery_model() {
   [[ "${KAORI_NETWORK_NAME:-}" = "$project" &&
      "${KAORI_COMPOSE_PROJECT:-}" = "$project" &&
      "${KAORI_IMAGE:-}" = "$image" &&
-     "$(readlink -- "/proc/$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] ||
+     "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] ||
     fail 'independent recovery target, image or lifecycle lock differs'
   flock -n 8 || fail 'independent recovery lifecycle lock unavailable'
   [[ -z "${COMPOSE_REMOVE_ORPHANS:-}${COMPOSE_FILE:-}${COMPOSE_ENV_FILES:-}${COMPOSE_PROFILES:-}" ]] ||
@@ -19,9 +19,13 @@ independent_recovery_model() {
   recovery_operator=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
     --project-name "$project" --profile native-recovery-operator
     -f "$SCRIPT_DIR/secret-store/compose.native-recovery-operator.yml")
-  "${recovery_operator[@]}" config --quiet &&
-    [[ "$("${recovery_operator[@]}" config --services)" = native-recovery-operator &&
-       -z "$("${recovery_operator[@]}" config --volumes)" ]] ||
+  local services volumes
+  "${recovery_operator[@]}" config --quiet ||
+    fail 'independent recovery operator model not qualified'
+  services=$("${recovery_operator[@]}" config --services) &&
+    volumes=$("${recovery_operator[@]}" config --volumes) ||
+    fail 'independent recovery operator inventory unavailable'
+  [[ "$services" = native-recovery-operator && -z "$volumes" ]] ||
     fail 'independent recovery operator model not qualified'
 }
 independent_recovery_proof() (
