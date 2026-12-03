@@ -36,7 +36,7 @@ from app.security import flask_signing_key, integration_keyring_material, resolv
 from app.security.protected_startup_material import parse_version, read_protected_material
 from app.security.runtime_connection_material import (
     DATABASE_DATA_PATH, DATABASE_SCHEMA, REDIS_DATA_PATH, REDIS_SCHEMA,
-    qualify_database_payload, qualify_external_database_payload, qualify_redis_payload,
+    parse_external_database_url, qualify_database_payload, qualify_external_database_payload, qualify_redis_payload,
 )
 
 OUTPUT = Path('/run/kaori/native-startup')
@@ -140,6 +140,7 @@ def _fresh_payloads(
     else:
         qualify, external_payload = external_database
         qualify(external_payload)
+        password = parse_external_database_url(external_payload['DATABASE_URL'], runtime=True)['password']
         payloads['postgresql-runtime'] = (DATABASE_DATA_PATH, qualify, external_payload)
     if server:
         redis_password = _server_redis_password()
@@ -276,16 +277,19 @@ def _external_publication_scope(
                  and type(identity[1]) is int
                  and all(isinstance(identity[i], str) for i in (0, 2, 3, 4)))
     _require(not DB_ROOT.exists() and not DB_ROOT.is_symlink())
+    redis_password = _server_redis_password()
     payload = external_preflight_inputs(
         publication_system_id=system_id, publication_identities=identities,
-        redis_password=_server_redis_password(),
+        redis_password=redis_password,
     )
+    expected_payload = payload.copy()
 
     def qualify(value: object) -> str:
+        _require(_server_redis_password() == redis_password)
         raw = qualify_external_database_payload(
             value, expected_system_id=system_id, expected_identity=identities[0],
         )
-        _require(value == payload)
+        _require(value == expected_payload)
         return raw
 
     qualify(payload)

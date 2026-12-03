@@ -228,6 +228,10 @@ def test_external_publication_scope_reuses_native_payloads_and_rejects_drift(tmp
         native._external_publication_scope(cluster, {**authority, 'target': 'kaori-app-other'})
     with pytest.raises(RuntimeError):
         native._external_publication_scope(cluster, {**authority, 'openbao_cluster_id': 'wrong'})
+    redis.write_text('REDIS_PASSWORD=' + 's' * 36 + '\n', encoding='utf-8')
+    with pytest.raises(RuntimeError):
+        qualify(db)
+    redis.write_text('REDIS_PASSWORD=' + 'r' * 36 + '\n', encoding='utf-8')
     native.DB_ROOT.write_text('unexpected bundled input', encoding='utf-8')
     with pytest.raises(RuntimeError):
         native._external_publication_scope(cluster, authority)

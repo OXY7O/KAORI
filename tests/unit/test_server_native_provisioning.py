@@ -122,3 +122,90 @@ def test_recovery_rejects_wrong_independent_database_root(independent_inputs):
     database.write_text('KAORI_RUNTIME_PASSWORD=' + 'z' * 48 + '\n')
     with pytest.raises(RuntimeError):
         qualify(payload)
+
+
+@pytest.mark.parametrize('scenario', ['success', 'preflight-denied', 'readback-drift'])
+def test_external_native_publication_reuses_create_only_engine(independent_inputs, tmp_path, monkeypatch, scenario):
+    import json
+    from unittest.mock import Mock
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration
+    from app.security.runtime_connection_material import external_database_payload
+    from app.security.protected_startup_material import read_protected_material
+
+    database, _ = independent_inputs
+    database.unlink()
+    output = tmp_path / 'output'
+    output.mkdir(mode=0o700)
+    monkeypatch.setattr(startup, 'OUTPUT', output)
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', 'kaori-app-isolated')
+    cluster = '11111111-1111-4111-8111-111111111111'
+    raw = 'postgresql://app_login:synthetic@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
+    payload = external_database_payload(raw, expected_system_id='7450000000000000001')
+    authority = {'target': 'kaori-app-isolated'}
+    checked = Mock(side_effect=RuntimeError('preflight denied')) if scenario == 'preflight-denied' else Mock(
+        return_value=(lambda value: value, payload),
+    )
+    monkeypatch.setattr(startup, '_external_publication_scope', checked)
+    monkeypatch.setattr(native_registration, 'read_public_leaf', Mock())
+    monkeypatch.setattr(startup, '_require_current_cluster', Mock())
+    monkeypatch.setattr(startup, 'runtime_token', Mock())
+    enrolled = Mock()
+    monkeypatch.setattr(startup, '_enroll_checkpoint_proxy', enrolled)
+    policy = Mock()
+    monkeypatch.setattr(startup, '_create_exact_policy', policy)
+    write = Mock()
+    monkeypatch.setattr(startup.bootstrap, '_write', write)
+    monkeypatch.setattr(startup.bootstrap, '_data', lambda _transport, _root, path:
+                        {'policies': ['root']} if path.endswith('/lookup-self') else None)
+    count = sum(len(value) for value in (
+        startup.bootstrap.KV_MOUNTS, startup.bootstrap.AUTH_MOUNTS,
+        startup.bootstrap.POLICIES, startup.bootstrap.ROLES,
+    ))
+    pending = [('/v1/mock-plan', {}) for _ in range(count)]
+    monkeypatch.setattr(startup.bootstrap, '_plan', Mock(side_effect=[pending, []]))
+    stored = {}
+
+    def request(path, **kwargs):
+        if path == '/v1/auth/token/create':
+            return 200, {'auth': {'client_token': 'synthetic-token', 'accessor': 'synthetic-accessor'}}
+        assert kwargs['method'] == 'POST'
+        assert kwargs['payload']['options'] == {'cas': 0}
+        stored[path.removeprefix('/v1/')] = kwargs['payload']['data']
+        return 200, {'data': {'version': 1}}
+
+    transport = Mock()
+    transport._request.side_effect = request
+    monkeypatch.setattr(startup, 'KV2HTTPTransport', Mock(return_value=transport))
+
+    def readback(_transport, _token, version, observed_cluster, *, data_path, metadata_path, qualify):
+        assert version == 1 and observed_cluster == cluster
+        assert metadata_path == data_path.replace('/data/', '/metadata/')
+        value = stored[data_path]
+        if scenario == 'readback-drift' and data_path == startup.DATABASE_DATA_PATH:
+            value = {**value, 'DATABASE_URL': value['DATABASE_URL'].replace('synthetic', 'changed')}
+        return qualify(value)
+
+    monkeypatch.setattr(startup, 'read_exact_material', readback)
+    if scenario != 'success':
+        with pytest.raises(RuntimeError):
+            startup.provision(cluster, 'synthetic-root', server=True, native_proxy=True, external_authority=authority)
+        assert not any(output.iterdir())
+        enrolled.assert_not_called()
+        if scenario == 'preflight-denied':
+            write.assert_not_called()
+            policy.assert_not_called()
+            transport._request.assert_not_called()
+        return
+
+    startup.provision(cluster, 'synthetic-root', server=True, native_proxy=True, external_authority=authority)
+    checked.assert_called_once_with(cluster, authority)
+    enrolled.assert_called_once()
+    assert len(stored) == 5
+    assert stored[startup.DATABASE_DATA_PATH] == payload
+    material = output / 'postgresql-runtime.json'
+    assert read_protected_material(str(material), version=1) == payload
+    assert json.loads(material.read_text())['version'] == 1
+    assert 'synthetic-root' not in material.read_text()
+    assert len([call for call in write.call_args_list if call.args[2].endswith('/revoke-accessor')]) == 5

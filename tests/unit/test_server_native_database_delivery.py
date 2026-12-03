@@ -340,3 +340,29 @@ def test_external_publication_requires_initialized_storage_and_pinned_identities
             *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities[::-1],
         )
     connect.assert_not_called()
+
+
+@pytest.mark.parametrize('role_index', [0, 1, 2])
+def test_external_publication_refuses_shared_redis_credential(tmp_path, monkeypatch, role_index):
+    from app.security.runtime_connection_material import external_database_identity
+
+    urls = _external_inputs()
+    paths = tuple(tmp_path / f'input-{index}' for index in range(3))
+    system = tmp_path / 'system-id'
+    for path, value in zip(paths, urls, strict=True):
+        path.write_text(value + '\n', encoding='utf-8')
+        path.chmod(0o600)
+    system.write_text(_SYSTEM_ID + '\n', encoding='utf-8')
+    system.chmod(0o600)
+    monkeypatch.setattr(boundary, '_EXTERNAL_INPUTS', paths)
+    monkeypatch.setattr(boundary, '_EXTERNAL_SYSTEM_ID', system)
+    connections = tuple(external_connection(url) for url in urls)
+    identities = tuple(external_database_identity(connection) for connection in connections)
+    connect = MagicMock()
+    monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
+    with pytest.raises(RuntimeError, match='PostgreSQL and Redis credentials must be independent'):
+        boundary.external_preflight_inputs(
+            publication_system_id=_SYSTEM_ID, publication_identities=identities,
+            redis_password=connections[role_index]['password'],
+        )
+    connect.assert_not_called()
