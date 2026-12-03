@@ -966,3 +966,69 @@ def test_archive_combined_candidate_dispatch_follows_save_commit():
     assert handler.index('db.session.commit()') < handler.index('_enqueue_storage_candidate_verification(revision, actor_id)')
     assert 'Archive Candidate Saved; Verification Not Queued' in handler
     assert 'commit_prepared_selection' not in handler
+
+
+@pytest.mark.parametrize(
+    'development,simple,fresh,active,external,generation,allowed,accepted,proof',
+    [
+        (True, True, False, True, False, 2, True, True, False),
+        (True, True, True, True, False, 2, True, True, False),
+        (True, True, False, False, False, 2, True, False, False),
+        (True, True, False, True, True, 2, True, False, False),
+        (True, True, False, True, False, 1, True, False, False),
+        (True, True, False, True, False, 2, False, False, False),
+        (False, True, False, True, False, 2, True, False, False),
+        (False, True, True, True, False, 2, True, True, True),
+        (True, False, False, True, False, 2, True, True, True),
+    ],
+)
+def test_archive_dev_session_parity_preserves_actor_and_native_proof(
+    development, simple, fresh, active, external, generation, allowed, accepted, proof,
+):
+    from datetime import UTC, datetime
+
+    source = ast.parse(ROUTE.read_text())
+    actor_function = next(node for node in source.body if isinstance(node, ast.FunctionDef)
+                          and node.name == '_storage_candidate_actor')
+    actor_function.returns = None
+    actor = SimpleNamespace(id=1, is_active=active, is_external=external, auth_session_version=2,
+                            has_permission=lambda permission: allowed and permission == 'platform_operations.manage_data_lifecycle')
+    assure = Mock()
+    csrf = Mock()
+    namespace = {
+        'validate_csrf': csrf,
+        'request': SimpleNamespace(form={'csrf_token': 'synthetic', 'current_password': 'test'}),
+        'current_user': actor,
+        'session': {'_user_id': '1:2'},
+        'parse_authenticated_user_identifier': lambda _: (1, generation),
+        'db': SimpleNamespace(session=SimpleNamespace(get=lambda *_a, **_kw: actor)),
+        'User': object,
+        'login_fresh': lambda: fresh,
+        'development_report_storage': lambda: development,
+        'require_personal_factor_assurance': assure,
+        'datetime': datetime, 'UTC': UTC,
+    }
+    exec(compile(ast.Module(body=[actor_function], type_ignores=[]), str(ROUTE), 'exec'), namespace)
+    invoke = namespace['_storage_candidate_actor']
+    if accepted:
+        assert invoke(simple_development_storage=simple) is actor
+    else:
+        with pytest.raises(ValueError):
+            invoke(simple_development_storage=simple)
+    csrf.assert_called_once_with('synthetic')
+    assert assure.call_count == int(proof)
+    if proof:
+        assert assure.call_args.kwargs['strict_primary'] is True
+    assert namespace['session'] == {'_user_id': '1:2'}
+
+
+def test_archive_password_exception_is_explicit_and_development_only():
+    source = ROUTE.read_text()
+    save = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
+    verify = source.split('def verify_storage_candidate()', 1)[1]
+    assert "combined = explicit_tls and request.form.get('configure_and_verify') == 'true'" in save
+    assert "explicit_tls = development_report_storage()" in save
+    assert "fields.add('current_password')" in save
+    assert 'if combined and adopting:' in save
+    assert "simple_retry = development_report_storage() and request.form.get('simple_configuration') == 'true'" in verify
+    assert "fields.add('simple_configuration' if simple_retry else 'current_password')" in verify
