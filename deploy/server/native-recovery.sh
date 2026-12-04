@@ -62,7 +62,8 @@ independent_recovery_before_retirement() (
     [[ ! -e "$KAORI_STATE_DIR/$receipt" && ! -L "$KAORI_STATE_DIR/$receipt" ]] ||
       fail 'independent enrollment already attempted; preserve custody'
   done
-  confirm 'Enroll independent native recovery operator before initial root retirement'
+  confirm 'Enroll independent native recovery operator before initial root retirement' install-intent
+  printf 'Set the independent recovery operator password. This is separate from the application administrator.\n'
   # Validate before committing the durable attempt receipt; no provider call on invalid input.
   while :; do
     read -r -s -p 'Independent OpenBao operator password (32-64 printable non-space ASCII characters): ' recovery_password </dev/tty ||
@@ -85,6 +86,7 @@ independent_recovery_before_retirement() (
     "${recovery_operator[@]}" run --rm --no-deps --pull never -T native-recovery-operator enroll-installer-stdin "$cluster" ||
     fail 'independent enrollment incomplete; preserve initial authority and target'
   unset recovery_password recovery_confirmation
+  printf 'Recovery verification 1/2: prove access before retiring initial authority.\n'
   independent_recovery_proof
   record "$KAORI_STATE_DIR/native-operator-pre-retirement" "$retirement_binding"
 )
@@ -108,6 +110,7 @@ independent_recovery_after_retirement() (
   [[ "$(grep -Fxc 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$retirement_result")" = 1 &&
      "$(grep -Fxc 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$retirement_result")" = 1 ]] ||
     fail 'initial root retirement evidence missing'
+  printf 'Recovery verification 2/2: independently prove access after retiring initial authority.\n'
   independent_recovery_proof
   record "$KAORI_STATE_DIR/native-operator-post-retirement" "$retirement_binding"
 )

@@ -173,7 +173,7 @@ external_profile=false
 prepare_fresh=false
 if [[ "$global_fresh" = true ]]; then
   [[ "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
-    abort 'global fresh qualification requires a dedicated kaori-app-uat-* target'
+    abort 'Installation requires a dedicated application instance'
   case "$command_name" in install|start|stop|restart|doctor|preflight|version|upgrade-check) ;; *) abort 'fresh product qualification command not admitted' ;; esac
   if [[ "$command_name" = install ]]; then
     prepare_fresh=true
@@ -268,6 +268,10 @@ if [[ "$prepare_fresh" = true ]]; then
     read -r -p 'Confirmation: ' install_confirmation || abort 'Installation cancelled'
   fi
   [[ "$install_confirmation" = "$expected_confirmation" ]] || abort 'Installation confirmation did not match'
+  # Quiet Compose progress is presentation only; never suppress warnings,
+  # error streams or provider/credential prompts.
+  if [[ "${KAORI_TECHNICAL_OUTPUT:-0}" != 1 ]]; then export COMPOSE_PROGRESS=quiet; fi
+  cli_status INFO 'Preparing private host configuration and required images.'
   # Forward explicit authorization only to the same fresh target. Lower
   # layer source, artifact, target, custody and runtime checks remain mandatory.
   # Use the existing host preparation and lifecycle; no second deployment engine.
@@ -288,7 +292,9 @@ if [[ "$prepare_fresh" = true ]]; then
     --authorized-install-target "$target" "${database_args[@]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
     --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}" "${customer_args[@]}"
   bash "$root/deploy/server/native-preflight.sh" "${args[@]}" "${preflight_args[@]}"
+  cli_status INFO 'Installing infrastructure and application services.'
   bash "$root/deploy/server/deploy.sh" "$install_action" "${args[@]}" "--authorized-install-target=$target"
+  cli_status INFO 'Verifying installed application health.'
   bash "$root/deploy/server/deploy.sh" "$doctor_action" "${args[@]}"
   cli_banner 'Installation completed'
   cli_field Instance "${target#kaori-app-uat-}"

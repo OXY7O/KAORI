@@ -712,8 +712,7 @@ def main() -> None:
             require(target.startswith('kaori-app-uat-'))
             print(f'Installation recovery verification: {target.removeprefix("kaori-app-uat-")}', flush=True)
         elif not installer:
-            instance = target.removeprefix('kaori-app-uat-')
-            confirm_recovery_input(instance, 'Confirm the application instance for this recovery operation.')
+            confirm_recovery_input(target, 'Confirm the application instance for this recovery operation.')
         stage = 'trusted provider transport setup'
         transport = KV2HTTPTransport(endpoint='https://secret-store:8200',
                                     provider_label=OpenBaoClient.provider_label,

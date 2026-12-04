@@ -2198,6 +2198,7 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
                 and not args.custody_dir and external_recovery is None,
                 'Installation authorization is not valid for this target or action')
     instance = args.target.removeprefix('kaori-app-uat-')
+    fresh_instance = args.target.startswith('kaori-app-uat-') and not (args.checkpoint or args.custody_dir or external_recovery)
     local_docker()
     require_source(args.source, 'Exact clean checkout or verified deployment bundle required')
     if os.path.lexists(ROOT / 'deployment-bundle.json'):
@@ -2244,7 +2245,7 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
                     for image in missing:
                         print(image)
                 if authorized_target is None:
-                    expected = f'ACQUIRE {instance}'
+                    expected = f'ACQUIRE {instance}' if fresh_instance else args.target
                     print(f'Type exactly: {expected}')
                     require(input('Confirmation: ') == expected, 'Image acquisition not confirmed')
                 for image in missing:
@@ -2322,8 +2323,8 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
                     for name in EXTERNAL_DB_FILES), 'PostgreSQL and Redis credentials must be independent')
     native = selectors()
     if authorized_target is None:
-        expected = f'CONFIRM {instance}'
-        print(f'Prepare application instance: {instance}\nType exactly: {expected}')
+        expected = f'CONFIRM {instance}' if fresh_instance else args.target
+        print(f'Prepare application instance: {instance if fresh_instance else args.target}\nType exactly: {expected}')
         require(input('Confirmation: ') == expected, 'Target not confirmed')
     if external_recovery is not None:
         require(external_preparation_inputs(Path(external_dir), args.target) == external_materials

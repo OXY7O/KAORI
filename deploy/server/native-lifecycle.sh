@@ -107,12 +107,12 @@ infrastructure=(postgres redis secret-store)
 if [[ "$external_postgres" = true ]]; then infrastructure=(redis secret-store); fi
 if [[ "$fresh_install_uat" = true || "$external_runtime_uat" = true ]]; then
   [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
-    fail 'fresh UAT requires dedicated kaori-app-uat-* target'
-  [[ "$external_runtime_uat" = "$external_postgres" ]] || fail 'UAT profile differs'
+    fail 'Installation requires a dedicated application instance'
+  [[ "$external_runtime_uat" = "$external_postgres" ]] || fail 'Database profile differs'
 fi
 confirm() {
   [[ -t 0 && -t 1 ]] || fail 'private interactive terminal required'
-  if [[ "${fresh_install_authorized:-false}" = true ]]; then
+  if [[ "${fresh_install_authorized:-false}" = true && "${2:-}" = install-intent ]]; then
     return 0
   fi
   local expected="$project" answer
@@ -188,8 +188,14 @@ except Exception:
   printf 'Independent custody: retain these five unseal shares separately (3 required).\n' > /dev/tty
   printf '%s\n' "${material[@]:1}" > /dev/tty
   local answer
-  read -r -p 'Type CUSTODY to confirm independent share custody: ' answer
-  [[ "$answer" = CUSTODY ]] || return 1
+  printf 'Save all five shares independently before confirming. Do not paste shares into the confirmation prompt.\n' >/dev/tty
+  while :; do
+    read -r -s -p 'Type exactly CUSTODY (input hidden): ' answer </dev/tty || return 1
+    printf '\n' >/dev/tty
+    if [[ "$answer" = CUSTODY ]]; then break; fi
+    printf 'Confirmation did not match. Type CUSTODY only after securely saving the shares.\n' >/dev/tty
+  done
+  unset answer
   local i
   for i in 1 2 3; do
     printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null 2>&1 || return 1
@@ -296,7 +302,7 @@ qualify_external_infrastructure() {
   if grep -Fxq "$KAORI_NETWORK_NAME" <<< "$observed"; then fail 'existing target network'; fi
   application_uid=$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")
   [[ "$application_uid" =~ ^[1-9][0-9]*$ ]] || fail 'non-root operator identity required'
-  confirm 'Qualify External infrastructure only; DBA confirms private single-writer routing and independent custody'
+  confirm 'Qualify External infrastructure only; DBA confirms private single-writer routing and independent custody' install-intent
   local stage_pending="$KAORI_STATE_DIR/external-postgres-infrastructure-pending"
   local stage_qualified="$KAORI_STATE_DIR/external-postgres-infrastructure-qualified"
   record "$stage_pending" "$binding"
@@ -413,7 +419,7 @@ stop_native_proxy() {
 bootstrap_external_candidate() {
   local application_uid registration_result retirement_result attempt matched=false
   revalidate_external_infrastructure
-  confirm 'External bootstrap qualification only; confirm independent recovery custody and DBA single-writer fencing'
+  confirm 'External bootstrap qualification only; confirm independent recovery custody and DBA single-writer fencing' install-intent
   printf 'Independent recovery-share custody required. Never record this terminal.\n'
   if [[ "$fresh_install_authorized" != true ]]; then
     read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
@@ -1079,8 +1085,8 @@ fi
 case "$action" in
   --native-external-install-uat)
     [[ "$external_runtime_uat" = true && "$fresh_install_uat" = true && "$external_postgres" = true ]] ||
-      fail 'explicit External fresh UAT required'
-    confirm 'Install a new application instance using external PostgreSQL; existing deployments remain unchanged'
+      fail 'Explicit new External database installation required'
+    confirm 'Install a new application instance using external PostgreSQL; existing deployments remain unchanged' install-intent
     qualify_external_infrastructure
     bootstrap_external_candidate
     select_external_runtime_model "$cluster"
@@ -1091,7 +1097,7 @@ case "$action" in
     verify_all
     record "$qualified" "$binding $cluster"
     rm -- "$pending"
-    cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_EXTERNAL_INSTALL=PASS; isolated UAT only; human login and scheduled execution still required'
+    cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_EXTERNAL_INSTALL=PASS; human login and scheduled execution still required'
     ;;
   --native-resume-install) resume_pending_install ;;
   --native-report-publish) publish_native_report_candidate ;;
@@ -1121,12 +1127,13 @@ case "$action" in
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
-    confirm 'Install a new application instance with bundled PostgreSQL; existing deployments remain unchanged'
+    confirm 'Install a new application instance with bundled PostgreSQL; existing deployments remain unchanged' install-intent
     python3 "$ROOT_DIR/scripts/verify_environment_contract.py" --fresh-storage-env "$KAORI_APP_ENV_FILE" ||
       fail 'fresh application storage ENV not qualified'
-    confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
+    confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared' install-intent
     record "$pending" "$binding"
     trap 'echo "Native install incomplete; preserve target and pending receipt. No automatic replay." >&2' ERR
+    cli_status INFO 'Starting PostgreSQL and Redis.'
     "${compose[@]}" up -d --no-deps --pull never postgres redis
     wait_infra
     "${compose[@]}" run --rm --no-deps --pull never -T native-db-roles
@@ -1134,7 +1141,7 @@ case "$action" in
     "${compose[@]}" up -d --no-deps --pull never secret-store
     wait_provider
     [[ "$initialized" = false && "$sealed" = true ]] || fail 'expected virgin uninitialized provider'
-    printf 'Independent recovery-share custody required. Never record this terminal.\n'
+    cli_status ACTION 'Prepare independent recovery custody. Never record this terminal.'
     if [[ "$fresh_install_authorized" != true ]]; then
       read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
       [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
