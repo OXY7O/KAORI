@@ -96,7 +96,10 @@ ports, service ownership, proxy topology, protected secrets and release identity
 
 The guided CLI generates and validates the approved release defaults without
 an ENV selection prompt. Enter a short instance name; the isolated adapter
-retains its internal target prefix. The advanced explicit lifecycle CLI option
+retains its internal target prefix. Interactive CLI progress uses descriptive
+completion messages; redirected evidence retains machine-readable markers.
+Set `KAORI_TECHNICAL_OUTPUT=1` for the original diagnostic labels in a private
+terminal. Do not share recovery material, passwords, or unfiltered provider logs. The advanced explicit lifecycle CLI option
 `--customer-env /root/customer.env` and the Web Wizard's collapsed Advanced
 configuration may optionally select a root-owned, mode-0600 copy of the
 exact release template. Set `KAORI_PUBLIC_BASE_URL=https://<approved-host>`,

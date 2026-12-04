@@ -159,7 +159,7 @@ def test_backup_restore_wiring_uses_existing_guarded_lifecycle():
     backup = source.split('if [[ "$command_name" = backup ]]; then', 1)[1].split('if [[ "$command_name" = restore ]]; then', 1)[0]
     assert 'life native-checkpoint' in backup
     assert 'latest-checkpoint' in backup
-    assert 'recoverability still requires local restore UAT' in backup
+    assert 'verify recoverability through a separate restore' in backup
     restore = source.split('cli_banner "Native independent restore"', 1)[1].split('if [[ "$command_name" = start', 1)[0]
     stages = (
         'life prepare-native-recovery "$port" "$checkpoint_path"',

@@ -257,7 +257,10 @@ def main() -> None:
                        '--local-qualification-handoff']
             if '--web' in options:
                 command.append('--web')
-            subprocess.run(command, stdin=sys.stdin, check=True)
+            try:
+                subprocess.run(command, stdin=sys.stdin, check=True)
+            except subprocess.CalledProcessError as exc:
+                raise SystemExit(exc.returncode if exc.returncode > 0 else 1) from None
             return
         print(f'From a private non-root terminal: {root}/kaori setup --web --qualification')
         print(f'For CLI options: {root}/kaori setup --help')

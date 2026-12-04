@@ -487,7 +487,7 @@ verify_registration() {
       external-registration "$cluster" "$sha" verify) || fail 'External registration verification failed'
     grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || fail 'native registration required'
     stop_native_proxy native-registration-proxy
-    printf '%s\n' "$registration_result"
+    cli_evidence 'Application service identity verified' "$registration_result"
     return
   fi
   wait_registration_proxy
@@ -495,17 +495,19 @@ verify_registration() {
     flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster") || fail 'registration verification failed'
   grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || fail 'native registration required'
   stop_native_proxy native-registration-proxy
-  printf '%s\n' "$registration_result"
+  cli_evidence 'Application service identity verified' "$registration_result"
 }
 compare_startup_material() {
   [[ "${1:-}" = native_proxy ]] || grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}" || fail 'native registration required'
   start_native_proxy native-checkpoint-proxy
-  local attempt
+  local attempt comparison
   for attempt in {1..30}; do
-    if "${compose[@]}" run --rm --no-deps --pull never -T native-startup-proxy-compare --server-proxy-compare "$cluster" "${refs[@]}"; then
+    if comparison=$("${compose[@]}" run --rm --no-deps --pull never -T native-startup-proxy-compare --server-proxy-compare "$cluster" "${refs[@]}"); then
       stop_native_proxy native-checkpoint-proxy
+      cli_evidence 'Protected startup configuration verified' "$comparison"
       return 0
     fi
+    printf '%s\n' "$comparison"
     sleep 2
   done
   fail 'native checkpoint Proxy comparison failed'
@@ -1062,7 +1064,7 @@ case "$action" in
     verify_all
     record "$qualified" "$binding $cluster"
     rm -- "$pending"
-    echo 'NATIVE_EXTERNAL_INSTALL=PASS; isolated UAT only; human login and scheduled execution still required'
+    cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_EXTERNAL_INSTALL=PASS; isolated UAT only; human login and scheduled execution still required'
     ;;
   --native-resume-install) resume_pending_install ;;
   --native-report-publish) publish_native_report_candidate ;;
@@ -1142,7 +1144,7 @@ case "$action" in
     verify_all
     record "$qualified" "$binding $cluster"
     rm -- "$pending"
-    echo 'NATIVE_SERVER_INSTALL=PASS; isolated qualification only; human login and scheduled execution still required'
+    cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_SERVER_INSTALL=PASS; isolated qualification only; human login and scheduled execution still required'
     ;;
   --native-start)
     require_qualified
@@ -1178,7 +1180,7 @@ case "$action" in
     verify_before_beat
     "${compose[@]}" start beat
     verify_all
-    echo 'NATIVE_SERVER_START=PASS; no release activation'
+    cli_evidence 'Application services started; existing release selection unchanged' 'NATIVE_SERVER_START=PASS; no release activation'
     echo 'CREDENTIAL_DURABILITY=NOT_ADMITTED'
     ;;
   --native-stop)
@@ -1194,7 +1196,7 @@ case "$action" in
       "${compose[@]}" stop postgres redis
     fi
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'target still has running containers'
-    echo 'NATIVE_SERVER_STOP=PASS'
+    cli_evidence 'Application services stopped' 'NATIVE_SERVER_STOP=PASS'
     ;;
   --native-version)
     require_qualified
@@ -1207,7 +1209,7 @@ case "$action" in
     # Doctor uses existing verification; no storage provisioning or app recreation.
     verify_container_identity
     verify_all
-    echo 'NATIVE_SERVER_DOCTOR=PASS; actual scheduled execution is separate evidence'
+    cli_evidence 'Application health checks completed; scheduled execution requires verification' 'NATIVE_SERVER_DOCTOR=PASS; actual scheduled execution is separate evidence'
     echo 'CREDENTIAL_DURABILITY=NOT_ADMITTED; core readiness is not lifetime evidence'
     ;;
   *) fail 'unsupported lifecycle action' ;;

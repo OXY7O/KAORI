@@ -48,10 +48,12 @@
                                 {{ fields.label_row('Application instance name') }}
                                 <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project.removeprefix('kaori-app-uat-') }}" required />
                             </label>
+                            {% if w.pinned %}<details class="rounded-lg border border-outline-default p-3"><summary class="cursor-pointer text-sm font-semibold">Application release details</summary>{% endif %}
                             <label class="block">
                                 {{ fields.label_row('Application image digest') }}
                                 <input class="{{ fields.input_classes() }}" name="image" value="{{ w.plan.image }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
+                            {% if w.pinned %}</details>{% endif %}
                             <label class="block">
                                 {{ fields.label_row('Release version') }}
                                 <input class="{{ fields.input_classes() }}" name="release" value="{{ w.plan.release }}" required {% if w.pinned %}readonly{% endif %} />
@@ -96,7 +98,7 @@
                                 </label>
                                 <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
                                     <input type="radio" name="profile" value="external" required {% if w.profile == 'external' %}checked{% endif %} />
-                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">{% if w.global_qualification %}DBA-managed PostgreSQL; supply a protected input directory.{% else %}Use global qualification for external PostgreSQL.{% endif %}</span></span>
+                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">{% if w.global_qualification %}DBA-managed PostgreSQL; supply a protected input directory.{% else %}Use the server installer for external PostgreSQL.{% endif %}</span></span>
                                 </label>
                             </fieldset>
                             {% if w.global_qualification %}
@@ -117,12 +119,13 @@
                             </div>
                         {% elif w.step == 3 %}
                             <div class="space-y-3 text-sm text-content-secondary">
-                                <p><strong class="text-content-primary">Redis:</strong> bundled service; existing candidate authentication contract.</p>
-                                <p><strong class="text-content-primary">OpenBao:</strong> mandatory internal secret store. Native initialization, unseal and first administrator input remain in the private terminal.</p>
+                                <p><strong class="text-content-primary">Redis:</strong> Bundled service with authenticated access.</p>
+                                <p><strong class="text-content-primary">OpenBao:</strong> Internal secret store. Complete secure setup and administrator input in the private terminal.</p>
                                 <p>Keep all five recovery shares independently protected; three distinct shares are required. Never record the terminal, paste shares into the browser, or retain the initial root token.</p>
                                 <p class="text-status-warning-text">Independent recovery access must be verified before this preview can be accepted.</p>
                             </div>
                             {% if w.global_qualification %}
+                            {% if w.pinned %}<details class="rounded-lg border border-outline-default p-3"><summary class="cursor-pointer text-sm font-semibold">Infrastructure release details</summary>{% endif %}
                             <label class="block">
                                 {{ fields.label_row('Redis image digest') }}
                                 <input class="{{ fields.input_classes() }}" name="redis_image" value="{{ w.plan.redis_image }}" required {% if w.pinned %}readonly{% endif %} />
@@ -131,6 +134,7 @@
                                 {{ fields.label_row('OpenBao image digest') }}
                                 <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
+                            {% if w.pinned %}</details>{% endif %}
                             <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
                                 <p class="font-semibold">Internal TLS</p>
                                 <p class="mt-1 text-content-secondary">The installer creates short-lived private certificates automatically. External PostgreSQL retains its independent DBA-provided CA.</p>

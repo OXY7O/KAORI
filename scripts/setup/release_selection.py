@@ -246,6 +246,14 @@ def private_input_path(value: str, *, directory: bool) -> bool:
         return False
 
 
+def run_handoff(args: list[str]) -> None:
+    """Keep the child diagnostic and exit status; do not repeat generic failure banners."""
+    try:
+        subprocess.run(args, stdin=sys.stdin, check=True)
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(exc.returncode if exc.returncode > 0 else 1) from None
+
+
 def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
     operator = qualification_operator(web)
     require(SHA.fullmatch(source) is not None and root == Path('/opt/kaori/installers') / source,
@@ -256,8 +264,8 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
     ).splitlines()
     require(len(pinned) == 6 and pinned[0] == source, 'Pinned installation plan required')
     if web:
-        subprocess.run(['sudo', '-H', '-u', operator, '--', 'bash', str(root / 'kaori'),
-                        'setup', '--web', '--qualification'], stdin=sys.stdin, check=True)
+        run_handoff(['sudo', '-H', '-u', operator, '--', 'bash', str(root / 'kaori'),
+                     'setup', '--web', '--qualification'])
         return
     name = validated_input(
         'Application instance name: ', lambda value: unused_target(instance_target(value)),
@@ -280,7 +288,7 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
         )
         args += ['--external-postgres-input-dir', custody]
     print('Application configuration: defaults will be generated and validated.')
-    subprocess.run(args, stdin=sys.stdin, check=True)
+    run_handoff(args)
 
 
 def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
@@ -295,7 +303,7 @@ def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
     args = ['bash', str(directory / INSTALLER), '--qualification']
     if web:
         args.append('--web')
-    subprocess.run(args, stdin=sys.stdin, check=True)
+    run_handoff(args)
 
 
 def main() -> None:

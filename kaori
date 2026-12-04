@@ -38,7 +38,7 @@ KAORI | Installation and lifecycle
 Usage: ./kaori COMMAND [OPTIONS]
 
   setup      Guided environment selection and installation handoff
-  install    Guided native-first installation; --qualification selects global fresh UAT
+  install    Guided installation; --qualification selects isolated server installation
   resume     Continue a verified installation or recovery boundary (no partial-write retry)
   start      Start an installed target; guided unseal when required
   stop       Stop a drained installed target, preserve all data
@@ -54,7 +54,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   version    Display checkout product version
   help       Display this help
 
-Global fresh product qualification (same runtime for local/server):
+Isolated server installation (same runtime for local/server):
   ./kaori install --qualification --target kaori-app-uat-NAME [exact artifact and preparation options]
   See ./kaori setup --help. This is not a published customer installer.
 
@@ -329,7 +329,7 @@ if [[ "$command_name" = backup ]]; then
   cli_status ACTION "Native Proxy registration and protected startup comparison are required."
   stage="Quiesced checkpoint capture"
   life native-checkpoint
-  cli_status PASS "Checkpoint captured; recoverability still requires local restore UAT"
+  cli_status PASS "Checkpoint captured; verify recoverability through a separate restore"
   cli_field Checkpoint "$(cat "$state/latest-checkpoint")"
   cli_status INFO "Application writers and Secret Store stopped; PostgreSQL and Redis remain running."
   cli_status INFO "Use stop before restoring to another target, or start to return this source to service."
@@ -361,7 +361,7 @@ if [[ "$command_name" = restore ]]; then
   ok
   cli_status INFO "Recovered application admitted; workers and web not started."
   cli_status ACTION "Review configuration, then use ./kaori start --project $project and verify original login."
-  cli_status INFO "Keep the source stopped; actual local restore and scheduler UAT remain required."
+  cli_status INFO "Keep the source stopped; verify restored services and scheduled execution."
   exit 0
 fi
 # Resume only after data restore, before material writes, or after completed
@@ -431,7 +431,7 @@ if [[ -e "$state/upgrade-pending" || -e "$state/native-restore-pending" ]]; then
   abort 'pending upgrade or recovery; inspect or stop target, never resume partial mutation'
 fi
 if [[ "$command_name" = install ]]; then
-  cli_banner "Native-first local installation"
+  cli_banner "Development setup"
 else
   cli_banner "Native-first local lifecycle continuation"
 fi
