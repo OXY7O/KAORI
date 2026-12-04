@@ -9,33 +9,33 @@
         <link rel="stylesheet" href="/static/css/output.css" />
     </head>
     <body class="min-h-full bg-surface-page font-sans text-content-primary antialiased">
-        <main class="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-            <header class="mb-6 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <p class="text-sm font-semibold text-kaori-primary">KAORI</p>
-                    <h1 class="mt-1 text-2xl font-semibold">Setup Wizard</h1>
-                    <p class="mt-1 text-sm text-content-muted">{% if w.global_qualification %}Server installation{% else %}Development{% endif %}</p>
-                </div>
-                <form method="post">
-                    <input type="hidden" name="csrf" value="{{ w.csrf }}" />
-                    <button class="{{ buttons.classes() }}" name="action" value="theme">
-                        {% if w.dark %}Light mode{% else %}Dark mode{% endif %}
-                    </button>
-                </form>
-            </header>
-            <div class="space-y-4">
-                <nav class="rounded-xl border border-outline-default bg-surface-card p-4" aria-label="Installation stages">
-                    <ol class="flex flex-wrap items-center gap-2">
+        <main class="mx-auto max-w-3xl px-4 py-8 sm:px-6">
+            <div class="overflow-hidden rounded-xl border border-outline-default bg-surface-card shadow-sm" data-setup-shell>
+                <header class="flex flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-6">
+                    <div class="min-w-0">
+                        <p class="text-xs font-bold tracking-widest text-kaori-primary">KAORI</p>
+                        <h1 class="mt-1 text-xl font-semibold tracking-tight">Setup Wizard</h1>
+                        <p class="mt-1 text-xs text-content-muted">{% if w.global_qualification %}Server installation{% else %}Development{% endif %}</p>
+                    </div>
+                    <form method="post">
+                        <input type="hidden" name="csrf" value="{{ w.csrf }}" />
+                        <button class="{{ buttons.classes() }}" name="action" value="theme" aria-label="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}">
+                            {% if w.dark %}Light mode{% else %}Dark mode{% endif %}
+                        </button>
+                    </form>
+                </header>
+                <nav class="border-y border-outline-default bg-surface-muted px-5 py-4 sm:px-6" aria-label="Installation stages">
+                    <ol class="grid grid-cols-5 gap-2">
                         {% for name in steps %}
-                            <li class="flex items-center gap-3 rounded-lg px-3 py-2 {% if loop.index == w.step %}bg-kaori-soft text-kaori-primary{% else %}text-content-muted{% endif %}"
-                                {% if loop.index == w.step %}aria-current="step"{% endif %}>
-                                <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-elevated text-xs font-semibold">{% if loop.index < w.step %}✓{% else %}{{ loop.index }}{% endif %}</span>
-                                <span class="text-sm font-semibold">{{ name }}</span>
+                            <li class="flex min-w-0 flex-col items-center gap-2 text-center {% if loop.index == w.step %}text-kaori-primary{% else %}text-content-muted{% endif %}"
+                                {% if loop.index == w.step %}aria-current="step"{% endif %} aria-label="{{ name }}">
+                                <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-semibold {% if loop.index == w.step %}border-transparent bg-kaori-primary text-white{% elif loop.index < w.step %}border-brand-outline bg-kaori-soft text-kaori-primary{% else %}border-outline-default bg-surface-card{% endif %}">{% if loop.index < w.step %}✓{% else %}{{ loop.index }}{% endif %}</span>
+                                <span class="hidden text-xs font-semibold leading-4 sm:block">{{ name }}</span>
                             </li>
                         {% endfor %}
                     </ol>
                 </nav>
-                <section class="mx-auto max-w-3xl rounded-xl border border-outline-default bg-surface-card p-5 sm:p-6" aria-labelledby="stage-title">
+                <section class="px-5 py-6 sm:px-6" aria-labelledby="stage-title">
                     <p class="text-xs font-semibold text-content-muted">Step {{ w.step }} of {{ steps|length }}</p>
                     <h2 id="stage-title" class="mt-1 text-xl font-semibold">{{ steps[w.step - 1] }}</h2>
                     {% if error %}<p role="alert" class="mt-4 rounded-lg bg-status-critical-soft p-3 text-sm text-status-critical-text">{{ error }}</p>{% endif %}
@@ -215,12 +215,12 @@
                             {% elif not w.global_qualification and not w.verified and w.phase == 'Installation running' and w.verify_process is none %}
                                 <button class="{{ buttons.classes('primary') }}" name="action" value="verify">Verify readiness</button>
                             {% endif %}
+                            {% if w.step == 5 %}<a class="{{ buttons.classes() }}" href="/">Refresh status</a>{% endif %}
                         </div>
                     </form>
-                    {% if w.step == 5 %}<a class="{{ buttons.classes() }} mt-3" href="/">Refresh status</a>{% endif %}
                 </section>
+                <footer class="border-t border-outline-default bg-surface-muted px-5 py-3 text-center text-xs text-content-muted sm:px-6">Private local session · Secrets stay in the terminal</footer>
             </div>
-            <footer class="mt-5 text-center text-xs text-content-muted">Private local session · Secrets stay in the terminal</footer>
         </main>
     </body>
 </html>
