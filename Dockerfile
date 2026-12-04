@@ -190,6 +190,7 @@ COPY --chown=kaori:kaori \
     scripts/server_native_migrate.py \
     scripts/report_native_publication.py \
     scripts/report_publication_handoff_writer.py \
+    scripts/openbao_native_recovery.py \
     /app/scripts/
 COPY --chown=kaori:kaori scripts/devcontainer/provision_native_startup.py /app/scripts/devcontainer/
 COPY --from=frontend-build --chown=kaori:kaori \
