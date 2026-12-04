@@ -126,7 +126,14 @@ def test_guided_handoff_reuses_only_identical_pinned_bundle(checkout, monkeypatc
         inode = (root / bundle.MANIFEST).stat().st_ino
         assert bundle.stage_for_handoff(payload) == root
         assert (root / bundle.MANIFEST).stat().st_ino == inode
-        with pytest.raises(ValueError, match='differs'):
+        original_manifest = (root / bundle.MANIFEST).read_bytes()
+        rebuilt = {**plan, 'image': 'registry.invalid/image@sha256:' + 'b' * 64}
+        with pytest.raises(bundle.BundleConflict, match='same source') as conflict:
+            bundle.stage_for_handoff(bundle.pack(checkout, rebuilt))
+        assert 'Preserve the existing bundle and application instances' in str(conflict.value)
+        assert (root / bundle.MANIFEST).read_bytes() == original_manifest
+        assert (root / bundle.MANIFEST).stat().st_ino == inode
+        with pytest.raises(bundle.BundleConflict, match='differs'):
             bundle.stage_for_handoff(bundle.pack(checkout, {**plan, 'release': 'v1.2.3-rc.2'}))
         (root / 'VERSION').write_text('tampered')
         with pytest.raises(ValueError, match='changed'):

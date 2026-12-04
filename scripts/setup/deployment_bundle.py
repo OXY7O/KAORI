@@ -33,6 +33,10 @@ PATHS = (
 )
 
 
+class BundleConflict(ValueError):
+    """An existing verified source has a different immutable plan or payload."""
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
@@ -215,8 +219,12 @@ def stage_for_handoff(payload: bytes) -> Path:
         if not os.path.lexists(root):
             return install(payload)
         verify(root, manifest['source'])
-        require(protected_file(root / MANIFEST, 0o644) == raw,
-                'Installed bundle differs; preserve it for inspection')
+        if protected_file(root / MANIFEST, 0o644) != raw:
+            raise BundleConflict(
+                'Installed bundle differs from this installer for the same source. '
+                'Use the original pinned installer and image, or a separately reviewed source candidate. '
+                'Preserve the existing bundle and application instances.'
+            )
         return root
 
 
@@ -290,5 +298,7 @@ def main() -> None:
 if __name__ == '__main__':
     try:
         main()
+    except BundleConflict as exc:
+        raise SystemExit(f'Installation stopped: {exc}') from None
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile):
         raise SystemExit('ABORT: deployment bundle incomplete or unqualified; preserve existing files.') from None
