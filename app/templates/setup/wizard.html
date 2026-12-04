@@ -257,7 +257,7 @@
                                 <div class="flex flex-col rounded-xl border border-brand-outline bg-kaori-soft p-4">
                                     <div class="flex items-center gap-3">{{ icon_surface('key') }}<h3 class="text-base font-semibold">Recovery Custody</h3></div>
                                     <ul class="mt-3 space-y-2 text-sm leading-5 text-content-secondary">
-                                        {% for instruction in ['Protect all five recovery shares independently.', 'Three distinct shares are required for verification.', 'Enter secrets only in the private terminal.', 'Do not record secrets or retain the initial root token.'] %}
+                                        {% for instruction in ['Protect all five recovery shares independently.', 'Three distinct shares are required for verification.', 'Enter secrets only in the private terminal.', 'Never log secrets or keep the root token.'] %}
                                             <li class="flex items-start gap-2"><span class="mt-0.5 text-kaori-primary">{{ icon('check') }}</span><span>{{ instruction }}</span></li>
                                         {% endfor %}
                                     </ul>
