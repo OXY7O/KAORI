@@ -537,6 +537,27 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
+def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
+    """Validate local input before creating an attempt; never echo secrets."""
+    shares: list[bytes] = []
+    while len(shares) < 3:
+        share = prompt(f'Independent custodian share {len(shares) + 1}/3: ')
+        try:
+            raw = bytes.fromhex(share) if re.fullmatch(r'[0-9a-fA-F]+', share) else base64.b64decode(share, validate=True)
+        except (ValueError, binascii.Error):
+            raw = b''
+        del share
+        if not 16 <= len(raw) <= 128:
+            print('Invalid share format. Enter the original recovery share again.', file=sys.stderr, flush=True)
+            continue
+        if raw in shares:
+            print('That share was already entered. Use a different original share.', file=sys.stderr, flush=True)
+            continue
+        shares.append(raw)
+        print(f'Share {len(shares)}/3 received.', flush=True)
+    return tuple(shares)
+
+
 def prove_quorum(
     transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
     *, verify_identity: bool = False, startup_references: list[str] | None = None,
@@ -563,29 +584,21 @@ def prove_quorum(
     import secrets
     import string
 
+    shares = collect_recovery_shares(prompt)
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
     started = data(transport, ATTEMPT, token=operator_token, method='POST', payload={'otp': otp})
     nonce = started.get('nonce')
     require(isinstance(nonce, str) and str(UUID(nonce)) == nonce)
-    seen: set[bytes] = set()
     generated = None
     try:
         require(started.get('started') is True and started.get('complete') is False
                 and started.get('progress') == 0 and started.get('required') == 3
                 and started.get('otp_length') == len(otp))
-        for index in range(1, 4):
-            share = prompt(f'Independent custodian share {index}/3: ')
-            # Normalize the decoded bytes, not textual encodings, to detect duplicates.
-            try:
-                raw = bytes.fromhex(share) if re.fullmatch(r'[0-9a-fA-F]+', share) else base64.b64decode(share, validate=True)
-            except (ValueError, binascii.Error):
-                raise SecretProviderError('Recovery share format denied.') from None
-            require(16 <= len(raw) <= 128 and raw not in seen)
-            seen.add(raw)
+        for index, raw in enumerate(shares, start=1):
             _require_current_cluster(transport, cluster_id=cluster_id)
             result = data(transport, UPDATE, token=operator_token, method='POST',
                           payload={'key': raw.hex(), 'nonce': nonce})
-            del share, raw
+            del raw
             require(result.get('nonce') == nonce and result.get('required') == 3
                     and result.get('progress') == index and result.get('complete') is (index == 3))
             if index < 3:
@@ -612,7 +625,7 @@ def prove_quorum(
         require_idle(transport, operator_token)
         _require_current_cluster(transport, cluster_id=cluster_id)
     finally:
-        seen.clear()
+        del shares
         # Never cancel an attempt whose nonce was not observed as ours.
         # Uncertain generation/revocation must be treated as failed custody.
         # A revocation already attempted above is never replayed automatically.
@@ -716,7 +729,8 @@ def main() -> None:
             certificate_recovery_inputs(fingerprints)
             if negative_proof:
                 negative_certificate_inputs(fingerprints)
-        # Confirm before scoped login so typing mistakes cannot consume token lifetime.
+        # Collect and validate input before scoped login or provider mutation.
+        prepared_shares = None
         if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
             stage = 'independent recovery confirmation'
             confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
@@ -724,6 +738,8 @@ def main() -> None:
                 confirmation,
                 'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.',
             )
+            stage = 'private recovery share input'
+            prepared_shares = iter(collect_recovery_shares(hidden))
         stage = 'independent operator authentication'
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
@@ -738,7 +754,8 @@ def main() -> None:
             verify_operator_boundary(transport, token)
             if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
                 stage = 'three-share recovery proof'
-                prove_quorum(transport, cluster_id, token, hidden,
+                require(prepared_shares is not None)
+                prove_quorum(transport, cluster_id, token, lambda _prompt: next(prepared_shares).hex(),
                              verify_identity=action != 'rehearse', startup_references=references,
                              certificate_fingerprints=fingerprints, **(
                                  {'external_source': external_source} if external_source is not None else {}

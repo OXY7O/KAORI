@@ -197,7 +197,8 @@ unseal() {
   [[ "$initialized" = true ]] || fail 'provider must already be initialized'
   for ((attempt=0; attempt<5; attempt++)); do
     [[ "$sealed" = true ]] || break
-    native operator unseal
+    printf 'Enter the next distinct original unseal share in the private terminal.\n'
+    native operator unseal || fail 'OpenBao rejected the unseal operation; preserve original custody and inspect provider status before retrying'
     observe || fail 'unseal status unavailable'
   done
   [[ "$initialized" = true && "$sealed" = false &&

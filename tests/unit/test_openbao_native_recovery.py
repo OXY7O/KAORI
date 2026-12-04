@@ -153,16 +153,16 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
 
     shares = ['01' * 32, '02' * 32, '03' * 32]
     if scenario == 'duplicate':
-        shares[1] = base64.b64encode(bytes.fromhex(shares[0])).decode()
+        shares.insert(1, base64.b64encode(bytes.fromhex(shares[0])).decode())
     if scenario == 'insufficient':
-        shares[2] = ''
+        shares.insert(2, '')
     transport = Mock()
     transport._request.side_effect = request
     prompt = Mock(side_effect=shares)
     verify_identity = scenario.startswith(('identity-', 'material-', 'cert-'))
     references = ['synthetic'] if scenario.startswith('material-') else None
     fingerprints = ['a' * 64, 'b' * 64, 'c' * 64, 'd' * 64] if scenario.startswith('cert-') else None
-    if scenario in ('success', 'identity-success', 'material-success', 'cert-success'):
+    if scenario in ('success', 'duplicate', 'insufficient', 'identity-success', 'material-success', 'cert-success'):
         assert recovery.prove_quorum(
             transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity, startup_references=references,
                 certificate_fingerprints=fingerprints,
@@ -1373,3 +1373,20 @@ def test_enrollment_failure_identifies_stage_without_echoing_input(monkeypatch):
     with pytest.raises(recovery.RecoveryStageError, match='provider identity and initial authority verification') as error:
         recovery.enroll(Mock(), 'synthetic-cluster', 'R' * 24, 'P' * 40)
     assert 'synthetic confidential' not in str(error.value)
+
+
+def test_collect_shares_retries_format_and_duplicates_without_echo(capsys):
+    first = '01' * 32
+    prompt = Mock(side_effect=['bad!', first, base64.b64encode(bytes.fromhex(first)).decode(),
+                               '02' * 32, '03' * 32])
+    assert recovery.collect_recovery_shares(prompt) == tuple(bytes.fromhex(x) for x in
+                                                           (first, '02' * 32, '03' * 32))
+    captured = capsys.readouterr()
+    assert 'Invalid share format' in captured.err and 'already entered' in captured.err
+    assert first not in captured.out + captured.err
+    assert prompt.call_count == 5
+
+
+def test_collect_shares_interrupt_propagates():
+    with pytest.raises(KeyboardInterrupt):
+        recovery.collect_recovery_shares(Mock(side_effect=KeyboardInterrupt))

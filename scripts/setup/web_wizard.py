@@ -369,7 +369,7 @@ class Wizard:
         if self.install_process is not None and self.install_process.poll() is not None:
             self.verified = self.global_qualification and self.install_process.returncode == 0
             self.phase = ('Application runtime verified' if self.verified else
-                          'Installer exited; inspect the target. No automatic retry.')
+                          'Installation stopped. Inspect the terminal; preserve the instance.')
             if self.global_qualification:
                 self.verification = 'Install and doctor completed' if self.verified else 'Install or doctor failed'
                 if self.verified:
@@ -381,6 +381,8 @@ class Wizard:
                         ))
                     except (OSError, subprocess.SubprocessError, ValueError):
                         self.upstream = {}
+            if self.global_qualification:
+                print('\nInstallation completed. Refresh the Setup Wizard for the result.' if self.verified else '\nInstallation stopped. Refresh the Setup Wizard for the result. Ctrl+C closes the Wizard; preserve the instance.', flush=True)
             self.install_process = None
         if self.verify_requested:
             self.verify_requested = False

@@ -265,25 +265,31 @@
                                 </div>
                             {% endif %}
                             {% if w.global_qualification %}
-                                <details class="rounded-xl border border-outline-default p-4 text-sm" data-setup-advanced>
-                                    <summary class="cursor-pointer font-semibold">Installation Details (Advanced)</summary>
-                                    <p class="mt-2 text-xs text-content-muted">Immutable images, instance identity and internal configuration.</p>
-                                    <dl class="mt-3 space-y-3">
-                                        <div><dt class="text-xs text-content-muted">Internal instance identity</dt><dd class="mt-1 break-all">{{ w.project }}</dd></div>
-                                        <div><dt class="text-xs text-content-muted">Configuration</dt><dd class="mt-1">Automatic defaults</dd></div>
-                                        {% for key, title in [('image', 'Application image'), ('database_input', 'PostgreSQL image'), ('redis_image', 'Redis image'), ('provider_image', 'OpenBao image')] if w.plan[key] %}
-                                            <div class="min-w-0">
-                                                <dt class="text-xs text-content-muted">{{ title }}</dt>
-                                                <dd class="mt-1">
-                                                    <details>
-                                                        <summary class="cursor-pointer break-all text-xs font-medium">{{ w.plan[key].split('@')[0] }} · {{ w.plan[key].split('@')[-1][:19] }}…</summary>
-                                                        <p class="mt-2 break-all text-xs text-content-secondary">{{ w.plan[key] }}</p>
+                                <details class="rounded-xl border border-outline-default bg-surface-card p-4 text-sm" data-setup-advanced>
+                                    <summary class="cursor-pointer font-semibold text-content-primary">Installation Details (Advanced)</summary>
+                                    <div class="mt-4 space-y-4">
+                                        <dl class="grid gap-3 sm:grid-cols-2">
+                                            {{ summary_item('box', 'Application instance', w.project.removeprefix('kaori-app-uat-')) }}
+                                            {{ summary_item('shield', 'Internal TLS', 'Automatic') }}
+                                        </dl>
+                                        <div class="rounded-xl border border-outline-default">
+                                            <h3 class="border-b border-outline-default px-4 py-3 text-sm font-semibold">Release artifacts</h3>
+                                            <div class="divide-y divide-outline-subtle">
+                                                {% for key, title, image_name in [('image', 'KAORI Application', 'KAORI'), ('database_input', 'PostgreSQL', 'PostgreSQL'), ('redis_image', 'Redis', 'Redis'), ('provider_image', 'OpenBao', 'OpenBao')] if w.plan[key] %}
+                                                    <details class="px-4 py-3">
+                                                        <summary class="cursor-pointer">
+                                                            <span class="inline-flex max-w-full items-center gap-2 align-middle">
+                                                                <span class="text-kaori-primary">{{ icon('box' if key == 'image' else 'database') }}</span>
+                                                                <span class="min-w-0"><span class="block font-semibold">{{ title }}</span><span class="block text-xs text-content-muted">{{ w.plan[key].split('@')[-1][:19] }}…</span></span>
+                                                            </span>
+                                                        </summary>
+                                                        <p class="mt-2 break-all rounded-lg bg-surface-muted p-3 font-mono text-xs text-content-secondary">{{ w.plan[key] }}</p>
                                                     </details>
-                                                </dd>
+                                                {% endfor %}
                                             </div>
-                                        {% endfor %}
-                                        <div><dt class="text-xs text-content-muted">Internal TLS</dt><dd class="mt-1">{{ w.plan.tls_dir }}</dd></div>
-                                    </dl>
+                                        </div>
+                                        <p class="text-xs text-content-muted">Exact immutable references are retained for engineering and audit.</p>
+                                    </div>
                                 </details>
                             {% endif %}
                             {% set verified_checks = checks|selectattr('1')|list|length %}
@@ -329,7 +335,7 @@
                                             {{ summary_item('monitor', 'IP address', w.upstream.get('ip') or 'Unavailable') }}
                                             {{ summary_item('terminal', 'Port', 5000) }}
                                         </dl>
-                                        <p class="mt-3 break-all text-xs text-content-muted">Docker network: {{ w.project }}</p>
+                                        <p class="mt-3 break-all text-xs text-content-muted">Private Docker network · use service name <code>web</code> for a proxy on the same network.</p>
                                         <p class="mt-2 text-sm leading-5 text-content-secondary">The IP may change. Use the web service name for a proxy on the same network. Your infrastructure administrator manages DNS, external ingress and public TLS.</p>
                                     </div>
                                 {% else %}
@@ -344,7 +350,7 @@
                                             {% if w.verify_process is not none %}<p class="mt-1 text-xs text-content-muted">Doctor verification running.</p>{% endif %}
                                         </div>
                                     </div>
-                                    <p class="mt-3 text-sm leading-5 text-content-secondary">Follow the private terminal instructions and refresh status. Do not retry a failed installation automatically.</p>
+                                    <p class="mt-3 text-sm leading-5 text-content-secondary">{% if w.install_process is not none or w.install_requested %}Follow the private terminal instructions, then refresh status.{% else %}Inspect the terminal result. Preserve the instance; do not restart installation automatically.{% endif %}</p>
                                 </div>
                             {% endif %}
                         {% endif %}

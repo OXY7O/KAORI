@@ -158,6 +158,9 @@ CMD ["celery", "--app", "celery_worker:celery_app", "worker", "--queues=automati
 
 FROM base AS production
 
+# Keep font and report caches outside the protected application filesystem.
+ENV XDG_CACHE_HOME=/tmp/.cache
+
 ARG OCI_SOURCE=""
 ARG OCI_REVISION=""
 ARG OCI_VERSION=""
