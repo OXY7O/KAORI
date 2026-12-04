@@ -576,7 +576,17 @@ def test_local_https_plan_and_ready(monkeypatch, dark):
     def render():
         return template.render(w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False)
     assert 'Local access not verified' in render() and 'Open KAORI' not in render()
+    page = render()
+    assert 'href="https://localhost:5501/"' not in page
+    assert 'href="/local-ca.crt"' not in page
+    assert 'data-setup-certificate' not in page
     w.local_access = {'ready': True, 'fingerprint': 'a' * 64}
-    assert 'href="https://localhost:5501/"' in render()
-    assert 'href="/local-ca.crt"' in render()
-    assert 'Private Application Upstream' not in render()
+    page = render()
+    assert 'data-setup-local-endpoint' in page and 'Application URL' in page
+    assert page.count('href="https://localhost:5501/"') == 2
+    assert 'href="/local-ca.crt"' in page
+    assert 'Trust the local CA before signing in.' in page
+    assert 'SHA-256 fingerprint' in page and 'a' * 64 in page
+    assert '<details class="mt-4 rounded-lg border border-outline-default bg-surface-muted p-3" data-setup-certificate>' in page
+    assert page.index('Open KAORI') < page.index('Download local CA')
+    assert 'Private Application Upstream' not in page
