@@ -105,11 +105,22 @@
                                 <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project.removeprefix('kaori-app-uat-') }}" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="34" />
                                 {{ fields.help('Use lowercase letters, numbers and single hyphens.') }}
                             </label>
-                            <label class="block">
-                                {{ fields.label_row('HTTPS application hostname (optional)') }}
-                                <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname if w.application_url else '' }}" placeholder="kaori.company.net" maxlength="253" />
-                                {{ fields.help('Enter the DNS name managed by your HTTPS reverse proxy. Leave blank if ingress is not configured yet.') }}
-                            </label>
+                            <div class="rounded-xl border border-outline-default p-4 space-y-3">
+                                <div class="flex items-center gap-3">{{ icon_surface('monitor') }}<h3 class="text-sm font-semibold">Application Access</h3></div>
+                                <label class="block">
+                                    {{ fields.label_row('Local HTTPS port') }}
+                                    <input class="{{ fields.input_classes() }}" name="local_port" value="{{ w.local_port }}" type="number" min="1024" max="65535" placeholder="5501" />
+                                    {{ fields.help('Open KAORI on this computer. Choose a different port for each instance. Local HTTPS currently supports Bundled PostgreSQL.') }}
+                                </label>
+                                <details class="border-t border-outline-default pt-3">
+                                    <summary class="cursor-pointer text-sm font-semibold">Use an existing HTTPS endpoint instead</summary>
+                                    <label class="mt-3 block">
+                                        {{ fields.label_row('HTTPS application hostname (optional)') }}
+                                        <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname if w.plan.hostname and not w.plan.hostname.endswith('.invalid') else '' }}" placeholder="kaori.company.net" maxlength="253" />
+                                        {{ fields.help('Clear the local port when using an infrastructure-managed endpoint or External PostgreSQL. DNS, ingress and TLS remain your responsibility.') }}
+                                    </label>
+                                </details>
+                            </div>
                             {% if w.pinned %}
                                 <input type="hidden" name="image" value="{{ w.plan.image }}" />
                                 <input type="hidden" name="release" value="{{ w.plan.release }}" />
@@ -266,7 +277,11 @@
                                 <div class="rounded-xl border border-outline-default p-4">
                                     <h3 class="text-sm font-semibold">Application Access</h3>
                                     <p class="mt-1 break-all text-sm text-content-secondary">{{ w.application_url or 'HTTPS ingress not configured' }}</p>
-                                    <p class="mt-1 text-xs text-content-muted">DNS and trusted HTTPS are managed by your infrastructure administrator.</p>
+                                    {% if w.local_port %}
+                                        <p class="mt-1 text-xs text-content-muted">Loopback HTTPS only. Trust the generated public CA before signing in.</p>
+                                    {% else %}
+                                        <p class="mt-1 text-xs text-content-muted">DNS and trusted HTTPS are managed by your infrastructure administrator.</p>
+                                    {% endif %}
                                 </div>
                             {% endif %}
                             {% if w.global_qualification and w.profile == 'external' %}
@@ -346,7 +361,23 @@
                                 {% if w.global_qualification %}
                                     <div class="rounded-xl border border-outline-default p-4" data-setup-access>
                                         <div class="flex items-center gap-3">{{ icon_surface('monitor') }}<h3 class="text-base font-semibold">Application Access</h3></div>
-                                        {% if w.application_url %}
+                                        {% if w.local_port %}
+                                            <p class="mt-3 text-xs text-content-muted">Local HTTPS address</p>
+                                            <p class="mt-1 break-all text-sm font-semibold text-content-primary">{{ w.application_url }}</p>
+                                            {% if w.open_application_url %}
+                                                <p class="mt-2 text-sm text-content-secondary">Host HTTPS readiness verified. Trust this instance's public CA in your browser or operating system before signing in.</p>
+                                                <div class="mt-3 flex flex-wrap gap-2">
+                                                    <a class="{{ buttons.classes() }}" href="/local-ca.crt">Download local CA</a>
+                                                    <a class="{{ buttons.classes('primary') }}" href="{{ w.open_application_url }}" target="_blank" rel="noopener noreferrer">Open KAORI {{ icon('right') }}</a>
+                                                </div>
+                                                <details class="mt-3">
+                                                    <summary class="cursor-pointer text-xs font-semibold">Certificate details</summary>
+                                                    <p class="mt-1 break-all text-xs text-content-muted">SHA-256: {{ w.local_access.get('fingerprint') }}</p>
+                                                </details>
+                                            {% else %}
+                                                <p class="mt-2 text-sm text-content-secondary">Local access not verified. Check the selected loopback port and TLS, then refresh status. Do not reinstall the instance.</p>
+                                            {% endif %}
+                                        {% elif w.application_url %}
                                             <p class="mt-3 text-xs text-content-muted">Configured HTTPS address</p>
                                             <a class="mt-1 block break-all text-sm font-semibold text-kaori-primary hover:underline" href="{{ w.application_url }}" target="_blank" rel="noopener noreferrer">{{ w.application_url }}</a>
                                             <p class="mt-2 text-sm text-content-secondary">Verify DNS, HTTPS ingress and first login separately.</p>
@@ -355,6 +386,7 @@
                                             <p class="mt-3 text-sm font-semibold text-content-primary">Browser access not configured</p>
                                             <p class="mt-1 text-sm leading-5 text-content-secondary">Configure an infrastructure-managed HTTPS reverse proxy and application hostname before signing in. Port 5000 is not published on the host.</p>
                                         {% endif %}
+                                        {% if not w.local_port %}
                                         <details class="mt-4 border-t border-outline-default pt-3" {% if not w.application_url %}open{% endif %}>
                                             <summary class="cursor-pointer text-sm font-semibold text-content-primary">Private Application Upstream</summary>
                                             <dl class="mt-3 grid gap-3 sm:grid-cols-2">
@@ -363,6 +395,7 @@
                                             </dl>
                                             <p class="mt-2 text-xs text-content-muted">Reverse proxy destination only. Use <code>web:5000</code> on the same Docker network; container IP may change.</p>
                                         </details>
+                                        {% endif %}
                                     </div>
                                 {% else %}
                                     <a class="{{ buttons.classes('primary') }}" href="http://localhost:{{ w.port }}">Open KAORI {{ icon('right') }}</a>

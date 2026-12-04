@@ -548,3 +548,32 @@ def test_global_review_and_ready_preserve_private_upstream(monkeypatch, dark):
     w.install_process = None
     w.advance({'action': 'finish'})
     assert w.finished and 'value="finish"' not in render()
+
+@pytest.mark.parametrize('dark', [False, True])
+def test_local_https_plan_and_ready(monkeypatch, dark):
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    w.dark = dark
+    image = 'registry.invalid/kaori@sha256:' + 'c' * 64
+    first = dict(action='next', project='local-test', image=image, release='v1.2.3', hostname='')
+    for port in ('80', '65536', '05501', 'bad'):
+        with pytest.raises(ValueError):
+            w.advance({**first, 'local_port': port})
+    with pytest.raises(ValueError):
+        w.advance({**first, 'hostname': 'kaori.company.net', 'local_port': '5501'})
+    w.advance({**first, 'local_port': '5501'})
+    w.advance(dict(action='next', profile='bundled', database_input=image))
+    w.advance(dict(action='next', redis_image=image, provider_image=image,
+                   admin_email='admin@example.org', custody='yes'))
+    assert w.command('install')[-2:] == ['--local-port', '5501']
+    assert w.application_url == 'https://localhost:5501/'
+    w.step = 5
+    w.verified = True
+    template = w.templates.get_template('setup/wizard.html')
+    def render():
+        return template.render(w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False)
+    assert 'Local access not verified' in render() and 'Open KAORI' not in render()
+    w.local_access = {'ready': True, 'fingerprint': 'a' * 64}
+    assert 'href="https://localhost:5501/"' in render()
+    assert 'href="/local-ca.crt"' in render()
+    assert 'Private Application Upstream' not in render()

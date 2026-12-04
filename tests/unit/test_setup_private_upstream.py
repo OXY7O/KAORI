@@ -60,3 +60,51 @@ def test_cli_access_link_is_not_private_upstream(monkeypatch, capsys, hostname, 
     else:
         assert 'No browser URL is available' in output
         assert 'Open KAORI:' not in output
+
+@pytest.mark.parametrize(('target', 'port'), [
+    ('../other', '5501'), (TARGET, '80'), (TARGET, '65536'), (TARGET, '05501'),
+])
+def test_local_probe_rejects_invalid_identity_before_network(monkeypatch, target, port):
+    connection = Mock()
+    monkeypatch.setattr(private_upstream, 'HTTPSConnection', connection)
+    with pytest.raises(ValueError):
+        private_upstream.local_access(target, port)
+    connection.assert_not_called()
+
+
+@pytest.mark.parametrize(('status', 'body', 'ready'), [
+    (200, b'{"status":"ready","database":"ok","redis":"ok"}', True),
+    (200, b'{"status":"ready","database":"down","redis":"ok"}', False),
+    (302, b'', False),
+    (500, b'', False),
+])
+def test_local_probe_requires_exact_ca_and_readiness(monkeypatch, status, body, ready):
+    from types import SimpleNamespace
+
+    info = SimpleNamespace(st_uid=0, st_mode=0o100644, st_nlink=1, st_size=100)
+    from unittest.mock import MagicMock
+
+    path = MagicMock()
+    path.lstat.return_value = info
+    path.resolve.return_value = path
+    path.parents = []
+    path.read_text.return_value = 'certificate'
+    path.__str__ = Mock(return_value='/opt/kaori/targets/example/local-ca.crt')
+    root = MagicMock()
+    root.__truediv__.return_value.__truediv__.return_value = path
+    monkeypatch.setattr(private_upstream, 'Path', lambda *_args: root)
+    monkeypatch.setattr(private_upstream.ssl, 'PEM_cert_to_DER_cert', lambda _pem: b'public-cert')
+    context = Mock()
+    make_context = Mock(return_value=context)
+    monkeypatch.setattr(private_upstream.ssl, 'create_default_context', make_context)
+    connection = Mock()
+    connection.getresponse.return_value.status = status
+    connection.getresponse.return_value.read.return_value = body
+    make_connection = Mock(return_value=connection)
+    monkeypatch.setattr(private_upstream, 'HTTPSConnection', make_connection)
+    result = private_upstream.local_access(TARGET, '5501')
+    assert result['ready'] is ready
+    make_context.assert_called_once_with(cafile=str(path))
+    make_connection.assert_called_once_with('127.0.0.1', 5501, context=context, timeout=3)
+    connection.request.assert_called_once_with('GET', '/health/ready', headers={'Host': 'localhost:5501'})
+    connection.close.assert_called_once()

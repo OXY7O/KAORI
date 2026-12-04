@@ -1,0 +1,22 @@
+# Explicit fresh Bundled local access only. No external ingress or proxy.
+services:
+  web:
+    ports: !override
+      - "127.0.0.1:${KAORI_LOCAL_WEB_PORT:?Select local HTTPS port}:5000"
+    environment:
+      GUNICORN_CMD_ARGS: "--certfile=/run/kaori/local-web-tls/server.crt --keyfile=/run/kaori/local-web-tls/server.key --forwarded-allow-ips="
+    volumes:
+      - type: bind
+        source: ${KAORI_LOCAL_WEB_TLS_DIR:?Select local TLS custody}
+        target: /run/kaori/local-web-tls
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import ssl, urllib.request;
+          urllib.request.urlopen('https://localhost:5000/health/ready', context=ssl.create_default_context(cafile='/run/kaori/local-web-tls/ca.crt'), timeout=5).read()

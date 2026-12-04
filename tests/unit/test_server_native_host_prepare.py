@@ -1346,3 +1346,38 @@ def test_fresh_customer_env_refuses_unsafe_or_conflicting_input(mutate):
     customer, _ = prepare.customer_config('kaori.test.internal', 'admin@test.internal')
     with pytest.raises(RuntimeError):
         prepare.customer_config('kaori.test.internal', 'admin@test.internal', mutate(customer))
+
+def test_local_customer_env_preserves_https_and_disables_forwarded_trust():
+    product, runtime = prepare.customer_config(
+        'kaori-app-uat-example.invalid', 'admin@test.internal', local_port=5501,
+    )
+    for raw in (product, runtime):
+        values = prepare.parse_customer_env(raw)
+        assert values['KAORI_PUBLIC_BASE_URL'] == 'https://localhost:5501'
+        assert values['TRUSTED_HOSTS'] == 'localhost,127.0.0.1'
+        assert values['PROXY_FIX_ENABLED'] == 'false'
+
+
+@pytest.mark.parametrize('port', [0, 80, 65536])
+def test_invalid_local_port_fails_before_socket_or_docker(monkeypatch, port):
+    from unittest.mock import Mock
+
+    docker = Mock()
+    monkeypatch.setattr(prepare, 'run', docker)
+    with pytest.raises(RuntimeError, match='Local HTTPS port'):
+        prepare.require_local_port(port)
+    docker.assert_not_called()
+
+
+def test_local_port_refuses_existing_docker_publication(monkeypatch):
+    from unittest.mock import MagicMock, Mock
+
+    probe = Mock()
+    socket = MagicMock()
+    socket.socket.return_value.__enter__ = Mock(return_value=probe)
+    socket.socket.return_value.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(prepare, 'socket', socket)
+    monkeypatch.setattr(prepare, 'run', lambda *_args: '127.0.0.1:5501->5000/tcp')
+    with pytest.raises(RuntimeError, match='already published'):
+        prepare.require_local_port(5501)
+    probe.bind.assert_called_once_with(('127.0.0.1', 5501))

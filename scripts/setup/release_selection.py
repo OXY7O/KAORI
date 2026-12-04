@@ -274,20 +274,28 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
     target = instance_target(name)
     # A reserved non-resolving name preserves strict Host validation without
     # requiring ownership of DNS at installation time.
-    hostname = validated_input(
-        'HTTPS application hostname (Enter to configure ingress later): ',
-        lambda value: not value or (valid_hostname(value) and len(value) <= 253
-                                    and not value.endswith('.invalid') and not re.fullmatch(r'[0-9.]+', value)
-                                    and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', part)
-                                            for part in value.split('.'))),
-        'Enter a DNS hostname without scheme, port or path, or leave blank.',
-    ) or target + '.invalid'
+    access = validated_input(
+        'Local HTTPS port [5501] or existing HTTPS hostname: ',
+        lambda value: not value or (re.fullmatch(r'[1-9][0-9]{3,4}', value) is not None
+                                    and 1024 <= int(value) <= 65535)
+        or (valid_hostname(value) and len(value) <= 253
+            and not value.endswith('.invalid') and not re.fullmatch(r'[0-9.]+', value)
+            and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', part)
+                    for part in value.split('.'))),
+        'Enter a port from 1024 to 65535, a DNS hostname, or leave blank.',
+    )
+    local_port = access or '5501' if not access or access.isdigit() else ''
+    hostname = target + '.invalid' if local_port else access
     email = validated_input('Administrator email: ', valid_admin_email,
                             'Enter a valid non-placeholder administrator email address.')
     profile = numbered_choice('PostgreSQL profile', ('Bundled PostgreSQL', 'DBA-managed External PostgreSQL'))
     args = ['bash', str(root / 'kaori'), 'install', '--qualification', '--target', target,
             '--hostname', hostname, '--admin-email', email]
+    if profile == 1 and local_port:
+        args += ['--local-port', local_port]
     if profile == 2:
+        if access.isdigit():
+            raise ValueError('Local HTTPS currently requires Bundled PostgreSQL.')
         custody = validated_input(
             'Protected DBA input directory: ', lambda value: private_input_path(value, directory=True),
             'Use an existing canonical absolute root-owned private directory (0700).',
