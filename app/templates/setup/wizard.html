@@ -275,7 +275,7 @@
                                         <div class="rounded-xl border border-outline-default">
                                             <h3 class="border-b border-outline-default px-4 py-3 text-sm font-semibold">Release artifacts</h3>
                                             <div class="divide-y divide-outline-subtle">
-                                                {% for key, title, image_name in [('image', 'KAORI Application', 'KAORI'), ('database_input', 'PostgreSQL', 'PostgreSQL'), ('redis_image', 'Redis', 'Redis'), ('provider_image', 'OpenBao', 'OpenBao')] if w.plan[key] %}
+                                                {% for key, title in [('image', 'KAORI Application'), ('database_input', 'PostgreSQL'), ('redis_image', 'Redis'), ('provider_image', 'OpenBao')] if w.plan[key] %}
                                                     <details class="px-4 py-3">
                                                         <summary class="cursor-pointer">
                                                             <span class="inline-flex max-w-full items-center gap-2 align-middle">

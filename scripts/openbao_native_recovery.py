@@ -588,6 +588,7 @@ def prove_quorum(
     require(len(shares) == 3 and len(set(shares)) == 3
             and all(isinstance(share, bytes) and 16 <= len(share) <= 128 for share in shares))
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
+    print('Verifying independent recovery with OpenBao...', flush=True)
     started = data(transport, ATTEMPT, token=operator_token, method='POST', payload={'otp': otp})
     nonce = started.get('nonce')
     require(isinstance(nonce, str) and str(UUID(nonce)) == nonce)
@@ -607,6 +608,7 @@ def prove_quorum(
                 require(not result.get('encoded_token'))
             else:
                 generated = decode_native_token(result['encoded_token'], otp)
+        print('Recovery quorum received. Verifying authority and retiring the temporary credential.', flush=True)
         require(generated is not None)
         root_authority(transport, generated)
         if verify_identity:
