@@ -1189,3 +1189,29 @@ def test_external_restart_binding_requires_same_provider_and_later_start(scenari
         after[key] = value
         with pytest.raises(RuntimeError):
             prepare.qualify_external_restart_binding(before, after)
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'missing-attempt', 'missing-complete', 'wrong-certificate', 'fixture-marker'])
+def test_external_negative_receipt_rejects_unbound_or_disposable_evidence(tmp_path, monkeypatch, scenario):
+    import hashlib
+
+    certificate = b'exact replacement receipt'
+    receipt = prepare._external_instance_attempt_bytes({
+        'certificate_receipt_sha256': hashlib.sha256(certificate).hexdigest(),
+        'proof': 'original-leaf-valid-before-and-denied-after-v1',
+    })
+    (tmp_path / 'external-postgres-certificates-replaced.json').write_bytes(
+        b'drift' if scenario == 'wrong-certificate' else certificate,
+    )
+    if scenario != 'missing-attempt':
+        (tmp_path / 'external-postgres-negative-credentials-attempted.json').write_bytes(receipt)
+    if scenario != 'missing-complete':
+        (tmp_path / 'external-postgres-negative-credentials-verified.json').write_bytes(
+            b'DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2' if scenario == 'fixture-marker' else receipt,
+        )
+    monkeypatch.setattr(prepare, 'source_file', lambda path, private=False: path.read_bytes())
+    if scenario == 'valid':
+        assert prepare.verify_external_negative_credential_receipt(tmp_path) == hashlib.sha256(receipt).hexdigest()
+    else:
+        with pytest.raises((RuntimeError, OSError)):
+            prepare.verify_external_negative_credential_receipt(tmp_path)

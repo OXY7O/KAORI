@@ -1169,6 +1169,80 @@ def external_certificate_recovery_phase(
         return ' '.join(original + replacement)
 
 
+def external_negative_credential_phase(
+    *, phase: str, source_project: str, target: str, source: str,
+    application_image: str, provider_image: str, redis_image: str, checkpoint_sha256: str,
+    lifecycle_lock_fd: int, source_lock_fd: int, replacement: list[str],
+) -> str:
+    """Record only the locked, trusted operator handoff; no credentials in evidence."""
+    require(phase in ('attempt', 'complete') and lifecycle_lock_fd == 8 and source_lock_fd == 9,
+            'Unqualified External negative credential phase')
+    cfg, state = _external_authority_state(target)
+    original_cfg, original_state = _external_authority_state(source_project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        digest = external_material_recovery_phase(
+            phase='verify', source_project=source_project, target=target, source=source,
+            application_image=application_image, provider_image=provider_image, redis_image=redis_image,
+            checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd,
+        )
+        prepared = _recovery_host_prepared(cfg, state, target, source, application_image, provider_image)
+        original_prepared = _recovery_host_prepared(
+            original_cfg, original_state, source_project, source, application_image, provider_image,
+        )
+        require(source_project != target and prepared['provider_user'] == original_prepared['provider_user'],
+                'External negative credential custody owner differs')
+        original = _unique_json(source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True))
+        require(isinstance(original, dict), 'External original checkpoint differs')
+        previous = original.get('certificate_fingerprints')
+        require(isinstance(previous, list) and len(previous) == 2 and len(replacement) == 2
+                and all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
+                        for value in previous + replacement)
+                and len(set(previous + replacement)) == 4, 'External negative credential plan differs')
+        certificate_attempt = source_file(state / 'external-postgres-certificates-attempted.json', private=True)
+        binding = _unique_json(certificate_attempt)
+        material = source_file(state / 'external-postgres-material-recovered.json', private=True)
+        require(binding == {'authority_sha256': digest, 'material_receipt_sha256': hashlib.sha256(material).hexdigest(),
+                            'original_fingerprints': previous, 'replacement_fingerprints': replacement},
+                'External negative credential certificate attempt differs')
+        receipt = _external_instance_attempt_bytes({
+            'certificate_receipt_sha256': hashlib.sha256(certificate_attempt).hexdigest(),
+            'proof': 'original-leaf-valid-before-and-denied-after-v1',
+        })
+        attempt = state / 'external-postgres-negative-credentials-attempted.json'
+        complete = state / 'external-postgres-negative-credentials-verified.json'
+        require(not os.path.lexists(complete), 'External negative credential proof already committed')
+        if phase == 'attempt':
+            require(not os.path.lexists(attempt) and not os.path.lexists(
+                state / 'external-postgres-certificates-replaced.json'), 'External negative proof cannot be replayed')
+            write(attempt, receipt)
+        else:
+            require(source_file(attempt, private=True) == receipt
+                    and source_file(state / 'external-postgres-certificates-replaced.json', private=True)
+                    == certificate_attempt, 'External negative credential attempt or replacement differs')
+            write(complete, receipt)
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return hashlib.sha256(receipt).hexdigest()
+
+
+def verify_external_negative_credential_receipt(state: Path) -> str:
+    """No substitution of a disposable fixture or a positive-only certificate receipt."""
+    certificate = source_file(state / 'external-postgres-certificates-replaced.json', private=True)
+    receipt = _external_instance_attempt_bytes({
+        'certificate_receipt_sha256': hashlib.sha256(certificate).hexdigest(),
+        'proof': 'original-leaf-valid-before-and-denied-after-v1',
+    })
+    require(source_file(state / 'external-postgres-negative-credentials-attempted.json', private=True) == receipt
+            and source_file(state / 'external-postgres-negative-credentials-verified.json', private=True) == receipt,
+            'External restored-target negative credential evidence differs')
+    return hashlib.sha256(receipt).hexdigest()
+
+
 def external_continuity_phase(
     *, phase: str, source_project: str, target: str, source: str,
     application_image: str, provider_image: str, redis_image: str, checkpoint_sha256: str,
@@ -1203,6 +1277,7 @@ def external_continuity_phase(
         )
         proxy = source_file(state / 'external-postgres-proxy-verified.json', private=True)
         binding = {'authority_sha256': hashlib.sha256(published_raw).hexdigest(),
+                   'negative_receipt_sha256': verify_external_negative_credential_receipt(state),
                    'proxy_receipt_sha256': hashlib.sha256(proxy).hexdigest(),
                    'certificate_plan': plan.split(), 'before': before}
         receipt = _external_instance_attempt_bytes(binding)
@@ -2197,6 +2272,22 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-negative-credential-phase':
+        try:
+            parser = argparse.ArgumentParser(description='External negative credential evidence')
+            parser.add_argument('--external-negative-credential-phase', choices=('attempt', 'complete'), required=True)
+            for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
+                         'redis-image', 'checkpoint-sha256'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--replacement', nargs=2, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            parser.add_argument('--source-lock-fd', type=int, choices=(9,), required=True)
+            args = vars(parser.parse_args())
+            args['phase'] = args.pop('external_negative_credential_phase')
+            print(external_negative_credential_phase(**args))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: External negative credential proof incomplete; preserve target.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-continuity-phase':
         try:
             parser = argparse.ArgumentParser(description='External continuity evidence')

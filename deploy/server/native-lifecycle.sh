@@ -823,7 +823,19 @@ recover_external_certificates_candidate() (
     fail 'External certificate recovery plan unavailable'
   read -r -a fingerprints <<< "$plan"
   [[ ${#fingerprints[@]} = 4 ]] || fail 'External certificate plan differs'
-  recovery_operator+=(-f "$SCRIPT_DIR/secret-store/compose.native-recovery-certificates.yml")
+  local original_fingerprints scope old_leaf negative_attempt negative_complete
+  original_fingerprints=$(native_proxy_fingerprints "/etc/kaori/targets/$original_project" "$KAORI_NATIVE_PROVIDER_USER") ||
+    fail 'Original source certificate custody unavailable'
+  [[ "$original_fingerprints" = "${fingerprints[0]} ${fingerprints[1]}" ]] || fail 'Original leaf fingerprint differs'
+  for scope in checkpoint registration; do
+    old_leaf="/etc/kaori/targets/$original_project/proxy-identities/$scope/client.crt"
+    openssl verify -purpose sslclient -CAfile "/etc/kaori/targets/$project/secret-store/tls/client-ca.crt" \
+      -no-CApath -no-CAstore "$old_leaf" >/dev/null 2>&1 || fail 'Original leaf not admitted by target TLS trust'
+  done
+  [[ -z "${KAORI_NEGATIVE_SOURCE_PROJECT:-}" ]] || fail 'Ambient negative custody selector refused'
+  export KAORI_NEGATIVE_SOURCE_PROJECT="$original_project"
+  recovery_operator+=(-f "$SCRIPT_DIR/secret-store/compose.native-recovery-certificates.yml"
+    -f "$SCRIPT_DIR/secret-store/compose.native-recovery-negative.yml")
   local services volumes
   "${recovery_operator[@]}" config --quiet || fail 'certificate recovery model unavailable'
   services=$("${recovery_operator[@]}" config --services) &&
@@ -837,17 +849,24 @@ recover_external_certificates_candidate() (
      "$volumes" = kaori_production_instance ]] || fail 'External recovery registration model differs'
   "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
     external-committed-recovery-admission "$cluster" "$sha" || fail 'External certificate SQL re-admission failed'
-  confirm 'Replace original native certificate roles using independent quorum; preserve source and DBA custody'
+  confirm 'Authorize original and replacement private leaf custody for one independent negative proof; preserve source and DBA custody'
   observed=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-certificate-phase attempt "${host_phase[@]}") ||
     fail 'External certificate attempt not admitted'
   [[ "$observed" = "$plan" ]] || fail 'External certificate plan changed'
+  negative_attempt=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-negative-credential-phase attempt "${host_phase[@]}") ||
+    fail 'External negative credential attempt not admitted'
+  [[ "$negative_attempt" =~ ^[0-9a-f]{64}$ ]] || fail 'External negative credential attempt digest differs'
   "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator \
-    recover-certificates "$cluster" "${fingerprints[@]}" || fail 'External certificate replacement incomplete; preserve attempt'
+    recover-certificates-negative "$cluster" "${fingerprints[@]}" || fail 'External negative credential proof incomplete; preserve attempt'
   [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$replacement" ]] ||
     fail 'External replacement custody changed'
   observed=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-certificate-phase complete "${host_phase[@]}") ||
     fail 'External certificate evidence incomplete'
   [[ "$observed" = "$plan" ]] || fail 'External certificate plan changed'
+  negative_complete=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-negative-credential-phase complete "${host_phase[@]}") ||
+    fail 'External negative credential completion incomplete'
+  [[ "$negative_complete" = "$negative_attempt" ]] || fail 'External negative credential digest differs'
+  unset KAORI_NEGATIVE_SOURCE_PROJECT
   verify_external_recovery_proxies
   verify_external_redis_binding
   "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
@@ -858,7 +877,7 @@ recover_external_certificates_candidate() (
     fail 'External Proxy evidence incomplete'
   [[ "$observed" = "$plan" ]] || fail 'External certificate plan changed'
   echo 'EXTERNAL_CERTIFICATE_PROXY=RECORDED; positive verification only'
-  fail 'External recovery runtime fenced pending previous credential denial and restart continuity'
+  fail 'External recovery runtime fenced pending restart continuity and final runtime admission'
 )
 
 # Source-only continuity; never admits normal runtime, even after positive checks.
@@ -924,7 +943,7 @@ recover_external_continuity_candidate() (
     fail 'External continuity evidence incomplete'
   [[ "$observed" = "$before" ]] || fail 'External continuity container differs'
   echo 'EXTERNAL_PROVIDER_CONTINUITY=RECORDED; positive continuity only'
-  fail 'External recovery runtime fenced pending restored-target previous credential denial'
+  fail 'External recovery runtime fenced pending final runtime admission and integrated qualification'
 )
 
 source "$SCRIPT_DIR/native-upgrade.sh"

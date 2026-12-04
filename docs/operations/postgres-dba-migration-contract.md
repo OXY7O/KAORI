@@ -758,3 +758,24 @@ against the restored target. Direct old-leaf and unexpired old-token
 denial with approved original custody and positive controls remains a
 blocking requirement. No old credential is fabricated, copied to a
 new receipt, or inferred denied from lease enumeration alone.
+
+
+### Restored-target previous credential qualification candidate
+
+The certificate continuation now requires original source-owned
+checkpoint and registration key custody under both locks, exact
+fingerprints and matching prepared provider owner. Both old leaves
+must remain valid under the target listener's existing client trust;
+no trust change is admitted. A separate explicit operator overlay
+is selected only after host preflight and human confirmation. The
+existing quorum action performs the valid-before / denied-after proof
+in the same invocation as role replacement, not retrospectively.
+A create-only negative attempt precedes the operator; successful
+operator exit (including token retirement), certificate completion and
+exact host re-admission precede the negative completion receipt.
+Both negative receipts bind the certificate receipt SHA-256.
+Continuity requires that exact pair and carries its digest; positive
+Proxy evidence or the disposable fixture alone cannot substitute.
+Historical positive-only replacement attempts cannot be replayed;
+manual reconciliation is required. This source candidate is not
+actual provider proof, and normal runtime admission remains fenced.

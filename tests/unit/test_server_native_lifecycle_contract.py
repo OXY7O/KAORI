@@ -500,10 +500,11 @@ def test_external_certificate_recovery_stays_fenced_after_positive_proxy_verific
         'recover_external_continuity_candidate() (', 1,
     )[0]
     steps = ('--external-certificate-phase plan', 'external-committed-recovery-admission',
-             '--external-certificate-phase attempt', 'recover-certificates "$cluster"',
-             '--external-certificate-phase complete', 'verify_external_recovery_proxies',
+             '--external-certificate-phase attempt', '--external-negative-credential-phase attempt',
+             'recover-certificates-negative "$cluster"',
+             '--external-certificate-phase complete', '--external-negative-credential-phase complete', 'verify_external_recovery_proxies',
              '--external-certificate-phase proxy-verified',
-             'pending previous credential denial and restart continuity')
+             'pending restart continuity and final runtime admission')
     positions = [recovery.index(step) for step in steps]
     assert positions == sorted(positions)
     assert recovery.count('external-committed-recovery-admission') == 2
@@ -519,7 +520,7 @@ def test_external_continuity_reuses_positive_checks_without_runtime_dispatch():
     steps = ('--external-continuity-phase attempt', 'stop secret-store', 'start secret-store',
              '"$sealed" = true', 'unseal', '--external-continuity-phase restarted',
              'independent_recovery_proof', 'verify_external_recovery_proxies',
-             '--external-continuity-phase complete', 'pending restored-target previous credential denial')
+             '--external-continuity-phase complete', 'pending final runtime admission and integrated qualification')
     positions = [continuation.index(step) for step in steps]
     assert positions == sorted(positions)
     assert source.count('recover_external_continuity_candidate') == 1
