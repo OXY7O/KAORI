@@ -294,18 +294,19 @@ def test_untrusted_external_database_url_cannot_be_overwritten(
 
 
 def test_native_windows_docker_command_checks_actual_db_volume() -> None:
-    spec = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text())
+    spec = json.loads((ROOT / '.devcontainer/legacy/devcontainer.json').read_text())
     cmd = spec['initializeCommand']
     assert cmd[:3] == ['docker', 'run', '--rm']
     assert 'python:3.12-alpine' in cmd
     assert 'KAORI_DEV_DOCKER_INIT=1' in cmd
+    assert 'KAORI_DEV_EXISTING_ONLY=1' in cmd
     assert any('kaori-dev_kaori_postgres_data' in value for value in cmd)
     assert 'db-bootstrap' not in spec['runServices']
     compose = (ROOT / '.devcontainer/compose.devcontainer.yml').read_text()
     assert 'postgres-bootstrap.env' in compose
     assert spec['dockerComposeFile'][-2:] == [
-        '../secrets/devcontainer/compose.host-overrides.yml',
-        '../secrets/devcontainer/compose.runtime-overrides.yml',
+        '../../secrets/devcontainer/compose.host-overrides.yml',
+        '../../secrets/devcontainer/compose.runtime-overrides.yml',
     ]
     assert 'postgres-migrate.env' in compose
     assert 'external: true' in compose
@@ -363,3 +364,11 @@ def test_no_legacy_env_backup_or_url_reconciliation_helper() -> None:
     assert 'application-env-before-three-role.bak' not in source
     assert 'BACKUP_ENV' not in source
     assert 'def valid_local_url(' not in source
+
+
+def test_legacy_profile_cannot_create_fresh_env(tmp_path, monkeypatch):
+    main, scope = _sandbox(tmp_path, monkeypatch)
+    monkeypatch.setenv('KAORI_DEV_EXISTING_ONLY', '1')
+    with pytest.raises(SystemExit, match='existing-state only'):
+        main()
+    assert not scope['APP_ENV'].exists()

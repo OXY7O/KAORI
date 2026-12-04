@@ -72,6 +72,8 @@ services:
   redis:
     ports: !reset []
   workspace:
+    build:
+      target: development-editor
     ports: !override
       - "127.0.0.1:${KAORI_FRESH_WEB_PORT:?Supply an alternate local web port}:5000"
     environment:

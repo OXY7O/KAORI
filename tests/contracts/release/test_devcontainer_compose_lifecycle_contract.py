@@ -55,7 +55,9 @@ def test_devcontainer_starts_every_canonical_worker_and_beat() -> None:
         'beat',
     }
 
-    assert required_services <= run_services
+    assert run_services == {'workspace'}
+    legacy = json.loads(read(ROOT / '.devcontainer/legacy/devcontainer.json'))
+    assert required_services <= set(legacy['runServices'])
     for service in required_services - {'db', 'redis'}:
         assert f'  {service}:\n' in compose
 
@@ -211,3 +213,25 @@ def test_development_postgres_bootstrap_is_image_owned_and_health_gated() -> Non
     assert '**\n' in context and 'secrets/' not in context
     install = read(ROOT / 'scripts/devcontainer/fresh-install.sh')
     assert 'up -d --build --wait db redis' in install
+
+
+def test_default_native_devcontainer_uses_host_lifecycle_and_existing_f5() -> None:
+    config = json.loads(read(DEVCONTAINER))
+    assert config['initializeCommand'] == ['bash', '${localWorkspaceFolder}/.devcontainer/initialize-native.sh']
+    assert config['runServices'] == ['workspace']
+    assert config['waitFor'] == 'postStartCommand'
+    assert config['updateRemoteUserUID'] is False
+    assert config['forwardPorts'] == [5000]
+    assert config['dockerComposeFile'][-3:] == [
+        '../secrets/devcontainer/compose.vscode-secret-store.yml',
+        '../secrets/devcontainer/compose.vscode-infrastructure.yml',
+        '../secrets/devcontainer/compose.vscode-native.yml',
+    ]
+    host = read(ROOT / '.devcontainer/initialize-native.sh')
+    assert 'launch_private install' in host and 'launch_private start' in host
+    assert 'wt.exe' in host and '--private-terminal' in host
+    assert 'docker.sock:' not in host
+    assert 'KAORI_NATIVE_HOST_READY=PASS' in host
+    assert 'KAORI_DEVCONTAINER_READY=PASS' in read(ROOT / '.devcontainer/post-start.sh')
+    assert 'development-editor' in read(DOCKERFILE)
+    assert 'target: development-editor' in read(ROOT / '.devcontainer/compose.fresh-openbao.yml')

@@ -136,6 +136,8 @@ def main() -> None:
     check_regular_file(RUNTIME_OVERRIDES)
 
     data_exists = check_pgdata()
+    if os.getenv('KAORI_DEV_EXISTING_ONLY') == '1' and not data_exists:
+        abort('legacy DevContainer is existing-state only; use the native default for fresh development')
     source = (
         APP_ENV.read_text(encoding='utf-8') if APP_ENV.exists() else (ROOT / '.env.example').read_text(encoding='utf-8')
     )

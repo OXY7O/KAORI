@@ -24,13 +24,20 @@ def test_node_and_npm_toolchain_is_exact_and_aligned() -> None:
     dockerfile = read('Dockerfile')
     ci_dockerfile = read('.github/ci/Dockerfile')
     devcontainer = json.loads(read('.devcontainer/devcontainer.json'))
-    devcontainer_lock = json.loads(read('.devcontainer/devcontainer-lock.json'))
+    legacy = json.loads(read('.devcontainer/legacy/devcontainer.json'))
+    devcontainer_lock = json.loads(read('.devcontainer/legacy/devcontainer-lock.json'))
     post_create = read('.devcontainer/post-create.sh')
     package = json.loads(read('package.json'))
 
-    node_feature = devcontainer['features']['ghcr.io/devcontainers/features/node:1']
+    assert 'features' not in devcontainer
+    node_feature = legacy['features']['ghcr.io/devcontainers/features/node:1']
 
     assert f'FROM node:{NODE_VERSION}-alpine AS frontend-build' in dockerfile
+    assert f'FROM node:{NODE_VERSION}-bookworm-slim AS development-node' in dockerfile
+    assert 'FROM development AS development-editor' in dockerfile
+    assert 'COPY --from=development-node /usr/local/bin/node' in dockerfile
+    editor_node = dockerfile.split('AS development-node', 1)[1].split('FROM development AS development-editor', 1)[0]
+    assert f'npm install --global npm@{NPM_VERSION}' in editor_node
     assert f'FROM node:{NODE_VERSION}-bookworm-slim AS node-runtime' in ci_dockerfile
     assert node_feature['version'] == NODE_VERSION
     assert 'npmVersion' not in node_feature

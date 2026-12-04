@@ -6,81 +6,51 @@ KAORI development uses VS Code Dev Containers and Docker Compose. Python, Flask,
 PostgreSQL, Redis, Node.js, Tailwind, and development linters run inside Linux
 containers. A host `.venv` is not required.
 
-See the [environment configuration guide](operations/environment-configuration.md) before editing `.env`. Existing admitted native OpenBao deployments use persistent protected delivery; simple virgin development and the [isolated native-first OpenBao lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md) are distinct. Native fresh provisioning is a review candidate; native paired recovery and explicit upgrade remain gated. Do not regenerate signing/encryption material or assume provider IDs on a new target.
+See the [environment configuration guide](operations/environment-configuration.md) before editing `.env`. The default fresh Development review candidate reuses the [native-first OpenBao lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md); existing legacy deployments retain their original profile. Native fresh provisioning is a review candidate; native paired recovery and explicit upgrade remain gated. Do not regenerate signing/encryption material or assume provider IDs on a new target.
 
-## Host prerequisites
+## First setup — native Dev Container review candidate
 
-- Docker Desktop with the WSL2 backend on Windows, or Docker Desktop on macOS.
-- Visual Studio Code.
-- VS Code Dev Containers extension.
-- Git.
-- Docker Desktop with a working Docker CLI on the host; host-side Python is not needed.
+On Windows use Docker Desktop with WSL2, VS Code with WSL and Dev Containers
+extensions, and a clean clone on the Linux filesystem (not a Windows drive).
+The native host adapter requires Linux UID/GID 1000, local Unix Docker,
+Git, Python 3, OpenSSL, flock, and a private host terminal (Windows Terminal
+in WSL or x-terminal-emulator on Linux). Ensure localhost:5000 is free.
+No manual project or port selection is necessary.
 
-For preliminary native contributor debugging, the [guided editor handoff](../deploy/server/secret-store/FRESH_INSTALL.md#vs-code-native-editor-handoff--preliminary-contributor-uat) reuses the isolated native bootstrap and existing F5 configuration without launching a competing Flask process. This is a Linux/WSL qualification path, not the replacement of the ordinary Dev Container default.
+```bash
+git clone --branch kaori/review/staging-uat https://github.com/OXY7O/KAORI.git
+cd KAORI
+code .
+```
 
-## Windows VS Code DevContainer host — supported workflow
+Select **KAORI Development** and **Reopen in Container**. The host
+initializeCommand binds an isolated project to the canonical checkout path,
+opens a private terminal automatically for native init/unseal, recovery
+custody and first administrator, then reuses the existing native bootstrap
+and worker-before-Beat admission. The VS Code process receives only the
+completion status, never recovery shares, root tokens or passwords. Do not
+record the private terminal. Do not open a second bootstrap or reset a
+failed target. Once the Dev Container reports KAORI_DEVCONTAINER_READY=PASS,
+press F5 (KAORI: Flask Debug) and visit http://localhost:5000/auth/login.
 
-KAORI supports the existing workflow: **open the repository directly in
-VS Code Windows**, including a checkout under `C:\\Users\\...\\KAORI`,
-then choose **Dev Containers: Rebuild and Reopen in Container**.
-You do **not** need to open VS Code through WSL Remote or run Python on
-the Windows host. Docker Desktop must be running with **Linux containers**.
+Reopen/rebuild reuses the checkout-specific project, database, provider and
+protected startup envelopes. Running infrastructure is inspected without
+reinitializing it; stopped/sealed infrastructure uses the existing guarded
+start path and original custody. A changed migration head or incomplete
+transaction fails closed; no implicit schema upgrades. Actual first-run,
+reopen/rebuild, debugging and login remain pending human UAT.
 
-The `initializeCommand` now starts a small, short-lived
-`python:3.12-alpine` container through the normal Docker CLI. This
-container prepares private runtime `.env` and two separately
-ignored role-credential files under `secrets/devcontainer/` in
-the checkout. It also reads the PostgreSQL Docker data volume
-**read-only** to distinguish genuinely empty data from an initialized
-database. This preserves the standard Windows-host workflow without
-putting credentials in source control. It then exits before the
-normal DevContainer services start.
+The former Windows-native ENV workflow remains available only for existing
+matching installations via **KAORI Development (Existing ENV - Legacy)**.
+It uses the original fixed kaori-dev volume and Docker initializer; it will
+not initialize a new legacy database. Do not switch an existing checkout
+between modes or regenerate credentials. Native fresh setup on direct Windows
+paths or macOS is not admitted by this candidate.
 
-When Dev Containers reports an error, inspect the **first failing
-command** in the full VS Code Dev Containers log, not only the final
-`Exit code 1`. A clean list of running containers does not prove that PostgreSQL
-data is absent. Do not delete volumes as a troubleshooting shortcut.
+## Existing legacy configuration
 
-The pre-release Docker-secret-volume migration helper has been retired
-(#5961). Use a fresh target for new installations. A populated current
-installation requires its original matching credential authority; do not
-generate replacement credentials to bypass initialization.
-
-## First setup — new DevContainer PostgreSQL volume
-
-1. Open the project directly in VS Code Windows (or supported Linux/macOS
-   Docker host) and choose **Dev Containers → Rebuild and Reopen in Container**.
-   The Docker-based host initializer prepares ignored development-only
-   credentials and checks PGDATA without host Python or WSL Remote.
-2. On empty PGDATA, PostgreSQL 16 creates the separated `postgres`,
-   `kaori_migrator` and `kaori_runtime` roles. The automatic `db-first-run`
-   one-shot service inspects the local database as migrator and invokes the
-   existing guarded `db-bootstrap` only when schema is genuinely virgin.
-   It creates Alembic schema, restricted grants, RBAC and first administrator.
-3. Press F5 → **KAORI: Flask Debug** and visit `http://localhost:5000/auth/login`.
-   When bootstrap succeeds, log in with `ADMIN_USERNAME` and private
-   `ADMIN_PASSWORD` in the ignored `.env`. Workers and Beat begin only after
-   schema head, immutable-ledger grants and first-admin admission pass.
-4. If auto bootstrap fails or finds a non-virgin/partial schema, no data is
-   removed or automatically migrated. Inspect from the **host terminal**:
-
-   ```bash
-   docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml logs db-first-run
-   ```
-
-   For an interrupted first install, diagnose the failure and use the
-   **Database Setup Required** Copy Command (run from Windows PowerShell
-   at the repository root):
-
-   ```bash
-   docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml run --rm db-bootstrap
-   ```
-
-   Future migration upgrades remain **explicit** and must use
-   `sh scripts/devcontainer/bootstrap-db.sh --upgrade-only`, never
-   automatic first-run migration.
-
-
+The following ENV and fixed-project commands describe existing matching
+legacy deployments only, not the native first-run candidate.
 
 **Local ENV layout:** private ignored `.env` stays the normal
 application configuration and uses only `kaori_runtime`
@@ -144,9 +114,9 @@ The historical #1405 data-preserving cutover runbook is only for old owner-role
 clusters. Its `KAORI_DEV_RUNTIME_DATABASE_URL` override is **not** the active
 DevContainer Compose contract. Never delete a database to fix grants.
 
-### Dev Container Compose lifecycle
+### Existing legacy Dev Container Compose lifecycle
 
-The development stack uses the isolated Compose project **`kaori-dev`**. VS Code is configured with `shutdownAction: none`, so closing or reloading the editor does not stop PostgreSQL, Redis, Celery workers, or Beat. All development services use restart policies, and Celery workers have queue-appropriate graceful shutdown windows.
+The existing legacy profile uses the isolated Compose project **`kaori-dev`**. The native default uses its checkout-bound project and must not be operated with the fixed-project commands below. VS Code is configured with `shutdownAction: none`, so closing or reloading the editor does not stop PostgreSQL, Redis, Celery workers, or Beat. All development services use restart policies, and Celery workers have queue-appropriate graceful shutdown windows.
 
 Use the merged development Compose definition for host-side lifecycle commands:
 
@@ -168,13 +138,15 @@ flask --app run:app run --host=0.0.0.0 --port=5000 --debug
 
 ## Daily workflow
 
+For the native default, use Reopen/Rebuild in Container to manage the workspace; do not run the fixed-project migration or worker commands against it. Runtime schema changes require explicit review under the native lifecycle. The existing legacy profile retains its guarded migration procedure.
+
 Python and Jinja changes are visible immediately through the bind-mounted source.
 The Flask debugger starts without rebuilding the image. Rebuild the Dev Container
 only after changing the Dockerfile or Python dependency files.
 
 Useful VS Code tasks:
 
-- `KAORI: Database Upgrade` — now fails closed inside the DevContainer; use the guarded Windows-host PowerShell Docker Compose migrator command
+- `KAORI: Database Upgrade` — fails closed inside the DevContainer; the fixed-project host migrator is for legacy only, not the native default.
 - `KAORI: Database Current`
 - `KAORI: Ruff Check`
 - `KAORI: djLint Check`
@@ -247,7 +219,7 @@ The planner selects existing KAORI validators and focused pytest ownership from 
 
 ### Toolchain version authority
 
-KAORI targets **Node 22.23.2** and declares **npm 10.9.9** as the package-manager authority in `package.json`. CI and the frontend-image build explicitly install npm 10.9.9. The Dev Container pins Node through its existing locked `ghcr.io/devcontainers/features/node:1` feature; the npm version bundled with that feature may differ (for example, npm 10.9.8). The Dev Container lifecycle deliberately avoids a network-dependent global npm upgrade every time the container is created. `npm ci` installs exactly the committed frontend dependency tree from `package-lock.json`. For intentional lockfile regeneration, use the declared npm 10.9.9 toolchain. Changing the Dev Container feature major requires normal regeneration of `.devcontainer/devcontainer-lock.json`; do not edit the lock by hand.
+KAORI targets **Node 22.23.2** and declares **npm 10.9.9** as the package-manager authority in `package.json`. CI and the frontend-image build explicitly install npm 10.9.9. The default native workspace uses the dedicated development-editor image with Node 22.23.2 and npm 10.9.9. The existing legacy profile retains its locked Node feature. The Dev Container lifecycle deliberately avoids a network-dependent global npm upgrade every time the container is created. `npm ci` installs exactly the committed frontend dependency tree from `package-lock.json`. For intentional lockfile regeneration, use the declared npm 10.9.9 toolchain. Changing the legacy Dev Container feature major requires normal regeneration of `.devcontainer/legacy/devcontainer-lock.json`; do not edit the lock by hand.
 
 npm 12.0.2 was reviewed but is deliberately **deferred**. Its Node 22 engine floor is satisfied by Node 22.23.2, but adopting npm 12 would introduce a separate package-manager major lifecycle across Dev Container, CI, and frontend builds. KAORI stays on the latest reviewed npm 10 patch for this maintenance line instead.
 

@@ -9,7 +9,7 @@ as the ordinary checkout. The existing `kaori-dev` project remains untouched.
 
 ## Configuration boundary
 
-Two explicit modes exist. The original `fresh` path remains ENV-compatible for existing lifecycle/recovery qualification. The `fresh-native` candidate (#5629) creates new startup values natively before application schema, with no legacy ENV import. It requires actual isolated UAT before being the default. See the [environment configuration guide](../../../docs/operations/environment-configuration.md).
+Two explicit modes exist. The original `fresh` path remains ENV-compatible for existing lifecycle/recovery qualification. The `fresh-native` candidate (#5629) creates new startup values natively before application schema, with no legacy ENV import. The ordinary fresh Development review candidate now invokes this lifecycle through its host initialization hook; actual UAT and official admission remain required. See the [environment configuration guide](../../../docs/operations/environment-configuration.md).
 
 ## Native-first fresh install (#5629, review candidate)
 
@@ -160,9 +160,7 @@ old-password rejection on a genuinely virgin target; an upgraded test target
 with an existing admin does not prove this gate.
 Start the guarded local web process using
 `bash scripts/devcontainer/lifecycle.sh web PROJECT` after resume, or attach
-VS Code to the already running container for debugging. Do not use
-Reopen in Container or its default initializer for this checkout; that
-would select the original fixed `kaori-dev` project/volume.
+VS Code to the already running container for debugging. Do not use Reopen in Container for a manually provisioned isolated checkout; the default native adapter will refuse its existing unrelated configuration. Use a fresh clone for the automatic Dev Container candidate.
 
 ## Existing state and failure boundary
 
@@ -174,8 +172,7 @@ checkout, install-mode and web-port receipts must be regular, single-link,
 operator-owned mode 0600 files. The checkout must match exactly, the mode
 must be native or native-recovery, and the port must be an admitted alternate
 loopback port. Refusal precedes Compose dispatch; identity validation does not
-establish runtime readiness or authorize recovery. The primary VS Code
-DevContainer is not enrolled by this change.
+establish runtime readiness or authorize recovery. The default fresh VS Code profile selects a separate checkout-bound project; the original fixed kaori-dev deployment remains untouched.
 Review any partial first-run before reattempting. The fresh installer is
 not a repair tool and refuses repeat execution. Start a new isolated target
 with another checkout/project/port to repeat a genuine fresh UAT.

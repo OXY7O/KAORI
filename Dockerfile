@@ -110,6 +110,19 @@ RUN mkdir -p app/static/css app/static/vendor app/static/fonts \
 
 # Dedicated, unprivileged Ansible execution image; build only by explicit target.
 # The default build target remains production (defined below).
+# The native lifecycle creates workspace before VS Code attaches.
+# Keep Node out of worker and production images.
+FROM node:22.23.2-bookworm-slim AS development-node
+RUN npm install --global npm@10.9.9
+
+FROM development AS development-editor
+COPY --from=development-node /usr/local/bin/node /usr/local/bin/node
+COPY --from=development-node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+USER root
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+USER vscode
+
 FROM base AS automation-worker
 
 RUN apt-get update \

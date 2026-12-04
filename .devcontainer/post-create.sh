@@ -12,7 +12,9 @@ fi
 # global npm upgrade on every container creation; npm ci uses the lockfile.
 node --version
 npm --version
-bash .devcontainer/ensure-frontend.sh
+if [[ "${KAORI_DEV_VSCODE_NATIVE:-}" != 1 ]]; then
+    bash .devcontainer/ensure-frontend.sh
+fi
 
 python --version
 python -m pip --version
@@ -22,6 +24,9 @@ npm --version
 
 printf '\nKAORI development container is ready.\n'
 printf 'Frontend vendor assets and Tailwind CSS were rebuilt and validated locally.\n'
-printf 'Virgin PostgreSQL schema is initialized by the guarded db-first-run service.\n'
-printf 'If bootstrap fails, use Database Setup Required Copy Command in the host terminal.\n'
+if [[ "${KAORI_DEV_VSCODE_NATIVE:-}" = 1 ]]; then
+    printf 'Native runtime admission is verified by the post-start hook.\n'
+else
+    printf 'Existing legacy runtime; preserve its original configuration.\n'
+fi
 printf 'Press F5 to start Flask with the debugger.\n'

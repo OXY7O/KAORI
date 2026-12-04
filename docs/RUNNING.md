@@ -1,7 +1,7 @@
 # Running KAORI
 
 This document is the canonical entry point for three supported Docker Compose runtime modes:
-1. **Local development (Dev Container):** root `.env` + `compose.yml` + `.devcontainer/compose.devcontainer.yml` (`kaori-dev` project, bind-mounted source and VS Code debugging).
+1. **Local development (Dev Container):** checkout-bound native-first review candidate, protected startup delivery and VS Code debugging. The fixed `kaori-dev` profile remains existing-state legacy only. See [DEVELOPMENT.md](DEVELOPMENT.md).
 2. **Local standalone (no Dev Container):** `example/kaori/.env` + `example/kaori/compose.yml` (`kaori-laptop` project, admitted immutable RC image rather than live local source).
 3. **Governed server (UAT/production):** `/etc/kaori/{app,secrets,deploy}.env` + generated `/var/lib/kaori/deploy-state/release.env`, merged `compose.production.yml` + `deploy/server/compose.server.yml` (immutable release and backup/migrate/verify flow).
 
@@ -13,7 +13,7 @@ The current holding candidate exposes the existing production-equivalent native 
 
 Run only on a dedicated local rootful Docker qualification host, with exact locally present immutable image digests, a clean exact-source checkout or verified deployment-only bundle, OpenSSL and an unused `kaori-app-uat-*` target. Do not reuse an existing target or run on a live host. Use `./kaori setup --help` for the exact options. For Bundled supply `--postgres-image`; for External supply `--external-postgres-input-dir` instead, containing the DBA-prepared private inputs documented in [database preparation](../deploy/server/secret-store/DATABASE_PREPARATION.md). The command `./kaori install --qualification` delegates to the existing host preparation, preflight, independent recovery proof, native bootstrap, worker-before-Beat admission and doctor. Start, stop, restart and doctor use the same explicit qualification identity. Ordinary activation, restore, upgrade and official release remain fenced.
 
-The global candidate uses the existing protected terminal custody and network-only web contract. Fresh qualification generates a private CA and distinct short-lived service/client certificates by default (`--tls-dir auto`); the root-only CA remains outside service mounts. The isolated native contributor path reuses the same generator. External PostgreSQL retains its independently supplied DBA trust. Explicit approved TLS inputs remain available for engineering qualification; recovery does not automatically regenerate trust. These certificates expire after 14 days (CA: 30 days), and production certificate renewal is not yet qualified. Fresh single-file customer configuration projection is connected; transactional configuration changes, stable distribution, secure browser custody, ordinary native-first Dev Container first-run and actual full-cycle verification remain outstanding; a successful source render is not runtime acceptance.
+The global candidate uses the existing protected terminal custody and network-only web contract. Fresh qualification generates a private CA and distinct short-lived service/client certificates by default (`--tls-dir auto`); the root-only CA remains outside service mounts. The isolated native contributor path reuses the same generator. External PostgreSQL retains its independently supplied DBA trust. Explicit approved TLS inputs remain available for engineering qualification; recovery does not automatically regenerate trust. These certificates expire after 14 days (CA: 30 days), and production certificate renewal is not yet qualified. Fresh single-file customer configuration projection is connected; transactional configuration changes, stable distribution, secure browser custody, ordinary native-first Dev Container runtime UAT and actual full-cycle verification remain outstanding; a successful source render is not runtime acceptance.
 
 ### Source-less installation qualification
 
@@ -122,9 +122,15 @@ This is a local contributor qualification candidate, not the admitted universal 
 
 ## Mode 1 — Local development in VS Code Dev Container
 
-### 1. Prepare the application environment
+### Native-first default — review candidate
 
-Read the [environment configuration guide](operations/environment-configuration.md). The following automatic first run is the simple ENV-compatible DevContainer mode. For an existing admitted OpenBao runtime, keep `KAORI_DEV_RUNTIME_MODE=openbao` and the generated persistent runtime overlay; never reintroduce legacy credential values. For a genuinely new bundled native installation, use the isolated [fresh-native lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md) review candidate (#5629), not the primary fixed project. Native backup/restore and explicit upgrade require separate admission.
+For a fresh Linux/WSL clone, open VS Code and choose **KAORI Development → Reopen in Container**. The host adapter opens a private terminal for first-run custody and administrator setup, reuses native lifecycle and binds the project to the checkout. Once the post-start gate passes, press F5 at localhost:5000. See [DEVELOPMENT.md](DEVELOPMENT.md#first-setup--native-dev-container-review-candidate). Actual first login, reopen and rebuild require UAT.
+
+### Existing ENV profile — legacy only
+
+Do not use the following steps for a new target. They describe the original matching kaori-dev installation and explicit legacy profile.
+
+Read the [environment configuration guide](operations/environment-configuration.md). The following describes the historical ENV-compatible DevContainer mode. For an existing admitted OpenBao runtime, keep `KAORI_DEV_RUNTIME_MODE=openbao` and the generated persistent runtime overlay; never reintroduce legacy credential values. The manual isolated [fresh-native lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md) remains an engineering diagnostic path, not the default contributor workflow. Native backup/restore and explicit upgrade require separate admission.
 
 `.env.example` is the canonical product configuration candidate also consumed by the current contributor initializer. This section describes the DevContainer adapter. The Docker-host
 `initializeCommand` automatically creates private root `.env` if it

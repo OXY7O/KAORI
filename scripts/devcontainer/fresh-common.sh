@@ -20,8 +20,10 @@ fresh_context() {
 check_port() {
   [[ "$1" =~ ^[0-9]{4,5}$ && "$1" != 0* ]] ||
     abort 'supply an alternate loopback port (1024-65535, not 5000)'
-  (( $1 >= 1024 && $1 <= 65535 && $1 != 5000 )) ||
-    abort 'supply an alternate loopback port (1024-65535, not 5000)'
+  (( $1 >= 1024 && $1 <= 65535 )) || abort 'invalid loopback port'
+  if [[ "$1" = 5000 && ! "$project" =~ ^kaori-dev-fresh-vscode-[0-9a-f]{16}$ ]]; then
+    abort 'port 5000 is reserved for the automatically bound VS Code target'
+  fi
 }
 
 # Common read-only target identity guard. A receipt proves local target binding,
