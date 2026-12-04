@@ -42,6 +42,7 @@ for parent in /etc /etc/kaori /etc/kaori/targets "$(dirname "$deploy_env")"; do
 done
 [[ "$(stat -c %u:%h "$deploy_env")" = 0:1 ]] || fail 'root-owned deployment configuration required'
 # Existing governed adapter treats deploy.env as trusted host configuration.
+unset KAORI_LOCAL_WEB_PORT KAORI_LOCAL_WEB_TLS_DIR
 set -a
 source "$deploy_env"
 set +a
@@ -271,6 +272,7 @@ load_release_env_file "$KAORI_RELEASE_ENV_FILE" || fail 'invalid candidate relea
 [[ "$KAORI_IMAGE" == "$image" && "$APP_BUILD_SHA" == "$sha" && "$APP_VERSION" == "${version#v}" &&
    "$APP_BUILD_DATE" == "$created" ]] || fail 'release receipt and candidate mismatch'
 if [[ "$external_postgres" = true ]]; then
+  [[ -z "${KAORI_LOCAL_WEB_PORT:-}" ]] || fail 'Local HTTPS with External PostgreSQL is not admitted'
   [[ "$report_active" = false && "$archive_active" = false && "$report_database_profile" = false ]] ||
     fail 'external infrastructure qualification requires virgin Local storage'
   # Render only the dedicated infrastructure and operator models. Do not
@@ -360,6 +362,31 @@ compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
   -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml"
   -f "$SCRIPT_DIR/secret-store/compose.native-storage.yml"
   -f "$SCRIPT_DIR/secret-store/compose.native-operator.yml")
+if [[ -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
+  [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     "$KAORI_LOCAL_WEB_PORT" =~ ^[1-9][0-9]{3,4}$ ]] &&
+    (( KAORI_LOCAL_WEB_PORT >= 1024 && KAORI_LOCAL_WEB_PORT <= 65535 )) ||
+    fail 'Invalid local application port or target'
+  export KAORI_LOCAL_WEB_TLS_DIR="$config_root/local-web-tls"
+  local_ca="$KAORI_DEPLOY_ROOT/local-ca.crt"
+  [[ -d "$KAORI_LOCAL_WEB_TLS_DIR" && ! -L "$KAORI_LOCAL_WEB_TLS_DIR" &&
+     "$(readlink -f -- "$KAORI_LOCAL_WEB_TLS_DIR")" = "$KAORI_LOCAL_WEB_TLS_DIR" &&
+     "$(stat -c %u:%a "$KAORI_LOCAL_WEB_TLS_DIR")" = "$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR"):700" &&
+     -f "$local_ca" && ! -L "$local_ca" && "$(stat -c %u:%a:%h "$local_ca")" = 0:644:1 ]] ||
+    fail 'Invalid local TLS custody'
+  for file in server.key server.crt ca.crt; do
+    path="$KAORI_LOCAL_WEB_TLS_DIR/$file"
+    [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = "$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR"):600:1" ]] ||
+      fail 'Invalid local TLS file custody'
+  done
+  cmp -s "$local_ca" "$KAORI_LOCAL_WEB_TLS_DIR/ca.crt" &&
+    openssl verify -purpose sslserver -verify_hostname localhost -CAfile "$local_ca" "$KAORI_LOCAL_WEB_TLS_DIR/server.crt" >/dev/null &&
+    [[ "$(grep -Fxc "KAORI_PUBLIC_BASE_URL=https://localhost:$KAORI_LOCAL_WEB_PORT" "$KAORI_APP_ENV_FILE")" = 1 &&
+       "$(grep -Fxc 'TRUSTED_HOSTS=localhost,127.0.0.1' "$KAORI_APP_ENV_FILE")" = 1 &&
+       "$(grep -Fxc 'PROXY_FIX_ENABLED=false' "$KAORI_APP_ENV_FILE")" = 1 ]] ||
+    fail 'Local HTTPS identity or trust differs'
+  compose+=(-f "$SCRIPT_DIR/compose.local-access.yml")
+fi
 if [[ "$report_active" = true ]]; then
   compose+=(-f "$SCRIPT_DIR/secret-store/compose.report-active.yml")
 fi

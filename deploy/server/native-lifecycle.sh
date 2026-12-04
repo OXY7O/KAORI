@@ -90,6 +90,12 @@ source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 [[ "$fresh_install_authorized" != true || "$authorized_install_target" = "$project" ]] ||
   fail 'Installation authorization target changed during preflight'
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
+if [[ -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
+  case "$action" in
+    --native-install|--native-start|--native-stop|--native-doctor|--native-version) ;;
+    *) fail 'This local access candidate supports install, start, stop, doctor and version only' ;;
+  esac
+fi
 # Never write or supersede the governed active receipt in candidate mode.
 for receipt in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image" "$KAORI_STATE_DIR/previous-image"; do
   [[ ! -e "$receipt" && ! -L "$receipt" ]] || fail 'active or previous governed release exists'
@@ -1214,7 +1220,9 @@ case "$action" in
     "${compose[@]}" start web "${workers[@]}"
     # Wait for actual web and worker startup before final verification.
     for _ in {1..30}; do
-      if "${compose[@]}" exec -T web python -c 'import urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:5000/health/ready",headers={"Host":"localhost"}),timeout=5).read()' >/dev/null 2>&1; then break; fi
+      if [[ -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
+        if "${compose[@]}" exec -T web python -c 'import ssl,urllib.request; urllib.request.urlopen("https://localhost:5000/health/ready",context=ssl.create_default_context(cafile="/run/kaori/local-web-tls/ca.crt"),timeout=5).read()' >/dev/null 2>&1; then break; fi
+      elif "${compose[@]}" exec -T web python -c 'import urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:5000/health/ready",headers={"Host":"localhost"}),timeout=5).read()' >/dev/null 2>&1; then break; fi
       sleep 3
     done
     verify_before_beat

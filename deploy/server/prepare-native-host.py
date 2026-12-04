@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -125,6 +126,43 @@ def generate_internal_tls(
             str(state / 'internal-pki'), '-' if external else str(tls / 'postgres'),
             '-' if external else 'postgres', str(tls / 'openbao'), str(tls / 'proxy-identities'))
         return read_internal_tls(tls, external, tls / 'proxy-identities')
+
+
+def require_local_port(port: int) -> None:
+    require(1024 <= port <= 65535, 'Local HTTPS port must be between 1024 and 65535')
+    # Docker Desktop may use a different host network from this shell.
+    # Check both the local socket and existing Docker publications; Docker
+    # remains the final authority and refuses conflicting binds.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(('127.0.0.1', port))
+        except OSError:
+            raise RuntimeError('Local HTTPS port already in use; choose another port') from None
+    require(not re.search(rf':{port}->', run('docker', 'ps', '--format', '{{.Ports}}')),
+            'Local HTTPS port already published; choose another port')
+
+
+def generate_local_web_tls(state: Path, cfg: Path, release_root: Path, owner: tuple[int, int]) -> None:
+    # Separate, short-lived signing custody; never expose a CA private key
+    # to the web container or the browser. Only the public CA is exported.
+    with tempfile.TemporaryDirectory(prefix='local-web-tls-', dir=state) as raw:
+        tmp = Path(raw)
+        ca, ca_key = tmp / 'ca.crt', tmp / 'ca.key'
+        key, csr, cert = tmp / 'server.key', tmp / 'server.csr', tmp / 'server.crt'
+        extensions = tmp / 'leaf.ext'
+        extensions.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n')
+        run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '365',
+            '-subj', '/CN=KAORI Local Application CA', '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
+            '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', str(ca_key), '-out', str(ca))
+        run('openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
+            '-keyout', str(key), '-out', str(csr))
+        run('openssl', 'x509', '-req', '-in', str(csr), '-CA', str(ca), '-CAkey', str(ca_key),
+            '-CAcreateserial', '-days', '365', '-sha256', '-extfile', str(extensions), '-out', str(cert))
+        run('openssl', 'verify', '-purpose', 'sslserver', '-verify_hostname', 'localhost', '-CAfile', str(ca), str(cert))
+        directory(cfg / 'local-web-tls', owner=owner)
+        for path in (key, cert, ca):
+            write(cfg / 'local-web-tls' / path.name, path.read_bytes(), owner)
+        write(release_root / 'local-ca.crt', ca.read_bytes(), mode=0o644)
 
 
 def image_user(image: str, user: str | None = None) -> tuple[int, int]:
@@ -1845,7 +1883,8 @@ def parse_customer_env(source: str) -> dict[str, str]:
     return result
 
 
-def customer_config(hostname: str, admin_email: str, supplied: str | None = None) -> tuple[str, str]:
+def customer_config(hostname: str, admin_email: str, supplied: str | None = None, *,
+                    local_port: int | None = None) -> tuple[str, str]:
     """Project one customer ENV to the existing server adapter for a fresh target.
 
     Capacity and application settings use the approved product defaults.
@@ -1871,6 +1910,9 @@ def customer_config(hostname: str, admin_email: str, supplied: str | None = None
         'ADMIN_EMAIL': admin_email, 'PROXY_FIX_ENABLED': 'true',
         **{key: server[key] for key in server if key.startswith('PROXY_FIX_X_')},
     }
+    if local_port is not None:
+        identity.update(KAORI_PUBLIC_BASE_URL=f'https://localhost:{local_port}',
+                        TRUSTED_HOSTS='localhost,127.0.0.1', PROXY_FIX_ENABLED='false')
     product_only = {'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PORT', 'REDIS_PORT', 'WAIT_FOR_SCHEMA'}
     adapter_only = {'APP_ENV'} | {
         f'{prefix}_WORKER_{suffix}_LIMIT'
@@ -2200,6 +2242,12 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     instance = args.target.removeprefix('kaori-app-uat-')
     fresh_instance = args.target.startswith('kaori-app-uat-') and not (args.checkpoint or args.custody_dir or external_recovery)
     local_docker()
+    local_port = getattr(args, 'local_port', None)
+    if local_port is not None:
+        require(fresh_instance and authorized_target == args.target and args.hostname == args.target + '.invalid'
+                and not getattr(args, 'external_postgres_input_dir', None),
+                'Local HTTPS is restricted to a new guided Bundled PostgreSQL instance')
+        require_local_port(local_port)
     require_source(args.source, 'Exact clean checkout or verified deployment bundle required')
     if os.path.lexists(ROOT / 'deployment-bundle.json'):
         require(args.target.startswith('kaori-app-uat-') and not args.checkpoint
@@ -2210,7 +2258,7 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     projected_application = None
     if args.target.startswith('kaori-app-uat-') and not args.checkpoint and not args.custody_dir and external_recovery is None:
         raw = source_file(Path(customer_path), private=True).decode('utf-8') if customer_path else None
-        customer, projected_application = customer_config(args.hostname, args.admin_email, raw)
+        customer, projected_application = customer_config(args.hostname, args.admin_email, raw, local_port=local_port)
     else:
         require(not customer_path, 'Customer ENV is admitted only for fresh isolated qualification')
     external_dir = getattr(args, 'external_postgres_input_dir', None)
@@ -2343,6 +2391,8 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     write(state / 'deploy-state/host-prepare-pending', args.source + '\n')
     if automatic_tls:
         pg_tls, bao_tls, proxy_tls = generate_internal_tls(state, args.target, external)
+    if local_port is not None:
+        generate_local_web_tls(state, cfg, release_root, app_owner)
     directory(state / 'backups')
     directory(state / 'native-startup', owner=app_owner)
     directory(state / 'secret-store-audit', owner=bao_owner)
@@ -2454,6 +2504,8 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
             values.pop(key)
         values['KAORI_POSTGRES_DEPLOYMENT_PROFILE'] = 'external'
         values['KAORI_BUNDLED_FRESH_BOOTSTRAP'] = 'false'
+    if local_port is not None:
+        values['KAORI_LOCAL_WEB_PORT'] = str(local_port)
     write(cfg / 'deploy.env', env_text(values))
     write(state / 'deploy-state/candidate-release.env', env_text({
         'KAORI_IMAGE': args.image, 'APP_VERSION': args.release[1:],
@@ -2651,6 +2703,7 @@ def main() -> None:
     parser.add_argument('--custody-dir')
     parser.add_argument('--customer-env')
     parser.add_argument('--authorized-install-target', help=argparse.SUPPRESS)
+    parser.add_argument('--local-port', type=int)
     try:
         prepare(parser.parse_args())
     except RuntimeError as error:

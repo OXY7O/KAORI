@@ -108,7 +108,12 @@ fi
 
 web_cid="$("${compose[@]}" ps -q web)"
 web_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$web_cid")"
-[[ "$web_ports" != *'HostPort'* ]] || fail 'web unexpectedly publishes a host port'
+if [[ "$native_candidate" = true && -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
+  python3 -c 'import json,sys; p=json.loads(sys.argv[1]); assert p == {"5000/tcp":[{"HostIp":"127.0.0.1","HostPort":sys.argv[2]}]}' \
+    "$web_ports" "$KAORI_LOCAL_WEB_PORT" || fail 'Local web publication differs from approved loopback port'
+else
+  [[ "$web_ports" != *'HostPort'* ]] || fail 'web unexpectedly publishes a host port'
+fi
 printf '✅ KAORI web is Docker-network only\n'
 
 
@@ -262,9 +267,14 @@ cli_evidence 'Restricted database access verified' '🔒 Every application servi
 
 
 printf '⏳ Verifying internal web readiness (not public-edge acceptance)\n'
-"${compose[@]}" exec -T web python -c \
-  "import urllib.request; request = urllib.request.Request('http://127.0.0.1:5000/health/ready', headers={'Host': 'localhost'}); urllib.request.urlopen(request, timeout=10).read()" \
-  >/dev/null || fail 'internal web readiness failed inside the web container'
+if [[ "$native_candidate" = true && -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
+  "${compose[@]}" exec -T web python -c 'import ssl,urllib.request; urllib.request.urlopen("https://localhost:5000/health/ready",context=ssl.create_default_context(cafile="/run/kaori/local-web-tls/ca.crt"),timeout=10).read()' \
+    >/dev/null || fail 'internal HTTPS readiness failed'
+else
+  "${compose[@]}" exec -T web python -c \
+    "import urllib.request; request = urllib.request.Request('http://127.0.0.1:5000/health/ready', headers={'Host': 'localhost'}); urllib.request.urlopen(request, timeout=10).read()" \
+    >/dev/null || fail 'internal web readiness failed inside the web container'
+fi
 cli_evidence 'Internal application readiness verified' '🩺 Internal web:5000 readiness PASS'
 
 if [[ "$restart_check" == 'true' ]]; then
