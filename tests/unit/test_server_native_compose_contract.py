@@ -78,3 +78,18 @@ def test_native_operator_network_namespace_is_exclusive():
     assert proxy['read_only'] is True
     assert proxy['cap_drop'] == ['ALL']
     assert proxy['security_opt'] == ['no-new-privileges:true']
+
+def test_local_access_overlay_is_web_only_and_loopback_bound():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    local = (root / 'deploy/server/compose.local-access.yml').read_text()
+    assert '127.0.0.1:${KAORI_LOCAL_WEB_PORT:' in local
+    assert 'ports: !override' in local
+    assert 'GUNICORN_CMD_ARGS:' in local and '--forwarded-allow-ips=' in local
+    assert 'https://localhost:5000/health/ready' in local
+    assert 'read_only: true' in local and 'create_host_path: false' in local
+    assert '  redis:' not in local and '  postgres:' not in local and '  secret-store:' not in local
+    preflight = (root / 'deploy/server/native-preflight.sh').read_text()
+    assert 'unset KAORI_LOCAL_WEB_PORT KAORI_LOCAL_WEB_TLS_DIR' in preflight
+    assert 'compose+=(-f "$SCRIPT_DIR/compose.local-access.yml")' in preflight

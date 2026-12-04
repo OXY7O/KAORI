@@ -109,12 +109,13 @@ fi
 web_cid="$("${compose[@]}" ps -q web)"
 web_ports="$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$web_cid")"
 if [[ "$native_candidate" = true && -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
-  python3 -c 'import json,sys; p=json.loads(sys.argv[1]); assert p == {"5000/tcp":[{"HostIp":"127.0.0.1","HostPort":sys.argv[2]}]}' \
+  python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]) == {"5000/tcp":[{"HostIp":"127.0.0.1","HostPort":sys.argv[2]}]} else 1)' \
     "$web_ports" "$KAORI_LOCAL_WEB_PORT" || fail 'Local web publication differs from approved loopback port'
+  cli_status PASS 'Web published on the approved loopback port only.'
 else
   [[ "$web_ports" != *'HostPort'* ]] || fail 'web unexpectedly publishes a host port'
+  printf '✅ KAORI web is Docker-network only\n'
 fi
-printf '✅ KAORI web is Docker-network only\n'
 
 
 if [[ -n "$KAORI_EXPECTED_IMAGE" ]]; then

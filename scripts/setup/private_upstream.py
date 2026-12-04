@@ -53,7 +53,8 @@ def local_access(target: str, port: str) -> dict:
     try:
         info = ca.lstat()
         if (ca.resolve() != ca or not stat.S_ISREG(info.st_mode) or info.st_uid != 0
-                or info.st_mode & 0o022 or not 0 < info.st_size <= 16384):
+                or info.st_mode & 0o022 or info.st_nlink != 1 or not 0 < info.st_size <= 16384
+                or any(parent.stat().st_uid != 0 or parent.stat().st_mode & 0o022 for parent in ca.parents)):
             return result
         pem = ca.read_text(encoding='ascii')
         result.update(ca_path=str(ca), fingerprint=sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest())
