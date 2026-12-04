@@ -2,6 +2,56 @@
 <html lang="en" class="h-full{% if w.dark %} dark{% endif %}">
     {% import "components/action_button.html" as buttons %}
     {% import "components/form_field.html" as fields %}
+    {% import "components/table_label.html" as labels %}
+    {# The standalone wizard uses inline outline icons because its private
+       HTTP server does not load the application JavaScript runtime. #}
+    {% macro icon(name, size='h-4 w-4') -%}
+        <svg class="{{ size }} shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            {% if name == 'box' %}<path d="m12 3 9 5v8l-9 5-9-5V8l9-5Zm0 9v9M3 8l9 4 9-4" />
+            {% elif name == 'tag' %}<path d="M20 13 11 22 2 13V3h10l8 8a1.4 1.4 0 0 1 0 2Z" /><circle cx="7" cy="8" r="1" />
+            {% elif name == 'database' %}<ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+            {% elif name == 'layers' %}<path d="m12 2 10 6-10 6L2 8l10-6ZM2 12l10 6 10-6M2 16l10 6 10-6" />
+            {% elif name == 'user' %}<circle cx="12" cy="8" r="4" /><path d="M4 21v-2a8 8 0 0 1 16 0v2" />
+            {% elif name == 'shield' %}<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z" /><path d="m9 12 2 2 4-4" />
+            {% elif name == 'key' %}<circle cx="15.5" cy="8.5" r="5.5" /><path d="m12 12-9 9v-4l5-5m8-4h.01" />
+            {% elif name == 'lock' %}<rect x="5" y="10" width="14" height="12" rx="2" /><path d="M8 10V6a4 4 0 0 1 8 0v4m-4 5v2" />
+            {% elif name == 'monitor' %}<rect x="2" y="3" width="20" height="14" rx="2" /><path d="M12 17v5m-5 0h10" />
+            {% elif name == 'check' %}<path d="m5 12 4 4L19 6" />
+            {% elif name == 'alert' %}<circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 4h.01" />
+            {% elif name == 'info' %}<circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" />
+            {% elif name == 'terminal' %}<path d="m4 6 6 6-6 6m9 0h7" />
+            {% elif name == 'left' %}<path d="M19 12H5m7-7-7 7 7 7" />
+            {% elif name == 'right' %}<path d="M5 12h14m-7-7 7 7-7 7" />
+            {% elif name == 'refresh' %}<path d="M20 11a8 8 0 1 0-2 7m2-14v7h-7" />
+            {% endif %}
+        </svg>
+    {%- endmacro %}
+    {% macro icon_surface(name) -%}
+        <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">{{ icon(name, 'h-5 w-5') }}</span>
+    {%- endmacro %}
+    {% macro summary_item(name, label, value) -%}
+        <div class="flex min-w-0 items-center gap-3 rounded-xl border border-outline-default bg-surface-muted p-3">
+            {{ icon_surface(name) }}
+            <div class="min-w-0">
+                <dt class="text-xs text-content-muted">{{ label }}</dt>
+                <dd class="mt-1 break-all text-sm font-semibold text-content-primary">{{ value }}</dd>
+            </div>
+        </div>
+    {%- endmacro %}
+    {% macro configuration_summary(w) -%}
+        <dl class="grid gap-3 sm:grid-cols-2" data-setup-summary>
+            {% if w.global_qualification %}
+                {{ summary_item('box', 'Application instance', w.project.removeprefix('kaori-app-uat-')) }}
+                {{ summary_item('tag', 'Release', w.plan.release) }}
+                {{ summary_item('database', 'Database', ('Bundled' if w.profile == 'bundled' else 'External') ~ ' PostgreSQL') }}
+                {{ summary_item('user', 'Administrator', w.plan.admin_email) }}
+            {% else %}
+                {{ summary_item('box', 'Development workspace', w.project) }}
+                {{ summary_item('database', 'Database', ('Bundled' if w.profile == 'bundled' else 'External') ~ ' PostgreSQL') }}
+                {{ summary_item('monitor', 'Application port', w.port) }}
+            {% endif %}
+        </dl>
+    {%- endmacro %}
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,7 +59,7 @@
         <link rel="stylesheet" href="/static/css/output.css" />
     </head>
     <body class="min-h-full bg-surface-page font-sans text-content-primary antialiased">
-        <main class="mx-auto max-w-3xl px-4 py-8 sm:px-6">
+        <main class="mx-auto max-w-4xl px-4 py-6 sm:px-6">
             <div class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm" data-setup-shell>
                 <header class="flex flex-wrap items-center justify-between gap-4 px-6 py-4">
                     <div class="min-w-0">
@@ -42,7 +92,7 @@
                     </ol>
                 </nav>
                 <section class="p-4 sm:p-6" aria-labelledby="stage-title">
-                    <p class="text-xs font-semibold text-content-muted">Step {{ w.step }} of {{ steps|length }}</p>
+                    <p class="text-xs font-semibold text-kaori-primary">Step {{ w.step }} of {{ steps|length }}</p>
                     <h2 id="stage-title" class="mt-1 text-lg font-semibold">{{ steps[w.step - 1] }}</h2>
                     {% if error %}<p role="alert" class="mt-4 rounded-lg bg-status-critical-soft p-3 text-sm text-status-critical-text">{{ error }}</p>{% endif %}
                     <form method="post" class="mt-5 space-y-4">
@@ -58,12 +108,13 @@
                             {% if w.pinned %}
                                 <input type="hidden" name="image" value="{{ w.plan.image }}" />
                                 <input type="hidden" name="release" value="{{ w.plan.release }}" />
-                                <div class="rounded-lg border border-outline-default bg-surface-muted p-4">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <p class="text-sm font-semibold">Application release</p>
-                                        <p class="text-sm font-semibold text-kaori-primary">{{ w.plan.release }}</p>
+                                <div class="flex items-center gap-3 rounded-xl border border-outline-default bg-surface-muted p-4">
+                                    {{ icon_surface('tag') }}
+                                    <div class="min-w-0">
+                                        <p class="text-xs text-content-muted">Application release</p>
+                                        <p class="mt-1 text-lg font-semibold">{{ w.plan.release }}</p>
+                                        <p class="mt-1 text-xs text-content-muted">Selected by the verified installation bundle.</p>
                                     </div>
-                                    <p class="mt-1 text-xs text-content-muted">Selected by the verified installation bundle.</p>
                                 </div>
                             {% else %}
                                 <label class="block">
@@ -90,23 +141,27 @@
                             {% endif %}
                         {% elif w.step == 2 %}
                             {% if w.global_qualification %}
+                                <p class="text-sm leading-5 text-content-secondary">Choose how PostgreSQL is provided for this installation.</p>
                                 <fieldset class="space-y-3">
-                                    <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>
+                                    <legend class="sr-only">PostgreSQL deployment profile</legend>
                                     {% for profile, label, description in [('bundled', 'Bundled PostgreSQL', 'Automatically provisioned and configured by KAORI.'), ('external', 'External PostgreSQL', 'Connect to an existing DBA-managed PostgreSQL server.')] %}
-                                        <button type="submit" name="action" value="select-{{ profile }}" formnovalidate aria-pressed="{{ 'true' if w.profile == profile else 'false' }}" class="flex w-full items-start gap-3 rounded-lg border p-4 text-left {% if w.profile == profile %}border-kaori-primary bg-kaori-soft{% else %}border-outline-default bg-surface-card{% endif %}">
-                                            <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-xs {% if w.profile == profile %}border-transparent bg-kaori-primary text-white{% else %}border-outline-default{% endif %}" aria-hidden="true">{% if w.profile == profile %}✓{% endif %}</span>
-                                            <span><span class="block text-sm font-semibold">{{ label }}</span><span class="text-xs text-content-muted">{{ description }}</span></span>
+                                        <button type="submit" name="action" value="select-{{ profile }}" formnovalidate aria-pressed="{{ 'true' if w.profile == profile else 'false' }}" class="flex w-full cursor-pointer items-center gap-3 rounded-xl border p-4 text-left transition-colors hover:border-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus {% if w.profile == profile %}border-kaori-primary bg-kaori-soft{% else %}border-outline-default bg-surface-card{% endif %}">
+                                            {{ icon_surface('database') }}
+                                            <span class="min-w-0 flex-1"><span class="block text-base font-semibold">{{ label }}</span><span class="mt-1 block text-xs leading-5 text-content-muted">{{ description }}</span></span>
+                                            <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border {% if w.profile == profile %}border-transparent bg-kaori-primary text-white{% else %}border-outline-strong{% endif %}" aria-hidden="true">{% if w.profile == profile %}{{ icon('check') }}{% endif %}</span>
                                         </button>
                                     {% endfor %}
                                 </fieldset>
                                 <input type="hidden" name="profile" value="{{ w.profile }}" />
                                 {% if w.profile == 'external' %}
-                                    <div class="space-y-4 rounded-lg border border-outline-default p-4">
-                                        <h3 class="text-sm font-semibold">Server connection</h3>
+                                    <div class="space-y-4 rounded-xl border border-outline-default p-4">
+                                        <div class="flex items-center gap-3">{{ icon_surface('database') }}<h3 class="text-base font-semibold">External PostgreSQL Connection</h3></div>
+                                        <div class="grid gap-3 sm:grid-cols-2">
                                         {% for key, label in [('db_host', 'Hostname or IPv4 address'), ('db_port', 'Port')] %}
                                             <label class="block">{{ fields.label_row(label) }}<input class="{{ fields.input_classes() }}" name="{{ key }}" value="{{ w.external[key] }}" required {% if key == 'db_port' %}type="number" min="1" max="65535"{% endif %} /></label>
                                         {% endfor %}
-                                        <h3 class="border-t border-outline-default pt-4 text-sm font-semibold">Application database</h3>
+                                        </div>
+                                        <h3 class="border-t border-outline-default pt-4 text-sm font-semibold">Application Database</h3>
                                         {% for key, label in [('app_database', 'Database name'), ('runtime_user', 'Runtime username'), ('migration_user', 'Migration username')] %}
                                             <label class="block">{{ fields.label_row(label) }}<input class="{{ fields.input_classes() }}" name="{{ key }}" value="{{ w.external[key] }}" required /></label>
                                         {% endfor %}
@@ -137,9 +192,10 @@
                                     </label>
                                 </fieldset>
                             {% endif %}
-                            <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
-                                <p class="font-semibold">Storage</p>
-                                <p class="mt-1 text-content-secondary">Local Report and Archive storage. Optional external storage is configured after installation.</p>
+                            <div class="flex items-start gap-3 rounded-xl border border-outline-default bg-surface-muted p-4">
+                                {{ icon_surface('layers') }}
+                                <div><h3 class="text-base font-semibold">Storage</h3>
+                                    <p class="mt-1 text-sm leading-5 text-content-secondary">Local Report and Archive storage. Optional external storage is configured after installation.</p></div>
                             </div>
                         {% elif w.step == 3 %}
                             <p class="text-sm leading-5 text-content-secondary">Configure administrator identity and prepare independent recovery custody.</p>
@@ -163,122 +219,151 @@
                                     {{ fields.help('Used for the initial administrator account. Set the password in the private terminal.') }}
                                 </label>
                             {% endif %}
-                            <div class="rounded-xl border border-outline-default bg-surface-card p-4">
-                                <h3 class="text-base font-semibold text-content-primary">Automatic Security Configuration</h3>
-                                <dl class="mt-3 space-y-3 text-sm">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <dt class="text-content-muted">Redis</dt>
-                                        <dd class="font-medium">Authenticated access</dd>
-                                    </div>
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <dt class="text-content-muted">Secret store</dt>
-                                        <dd class="font-medium">OpenBao</dd>
-                                    </div>
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <dt class="text-content-muted">Internal TLS</dt>
-                                        <dd class="font-medium">Automatically configured</dd>
-                                    </div>
-                                    {% if w.global_qualification and w.profile == 'external' %}
-                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                            <dt class="text-content-muted">PostgreSQL TLS</dt>
-                                            <dd class="font-medium">DBA-provided CA</dd>
-                                        </div>
-                                    {% endif %}
-                                </dl>
-                            </div>
-                            <div class="rounded-xl border border-outline-default bg-surface-muted p-4">
-                                <h3 class="text-base font-semibold text-content-primary">Recovery Custody</h3>
-                                <p class="mt-2 text-sm leading-5 text-content-secondary">Protect all five recovery shares independently. Three distinct shares are required for recovery verification. Enter secrets only in the private terminal; do not record them or retain the initial root token.</p>
-                                <label class="mt-3 flex cursor-pointer items-start gap-2 text-sm leading-5 text-content-secondary">
-                                    <input class="mt-0.5 h-4 w-4 shrink-0 rounded border-outline-strong bg-surface-card accent-kaori-primary focus:ring-2 focus:ring-outline-focus" type="checkbox" name="custody" value="yes" required {% if w.custody %}checked{% endif %} />
-                                    <span>I have arranged independent recovery custody.</span>
-                                </label>
+                            <div class="grid gap-4 sm:grid-cols-2">
+                                <div class="rounded-xl border border-outline-default bg-surface-card p-4">
+                                    <div class="flex items-center gap-3">{{ icon_surface('shield') }}<h3 class="text-base font-semibold">Automatic Security Setup</h3></div>
+                                    <dl class="mt-3 divide-y divide-outline-subtle text-sm">
+                                        {% for name, title, value in [('layers', 'Redis', 'Authenticated'), ('key', 'Secret Store', 'OpenBao'), ('lock', 'Internal TLS', 'Automatic')] %}
+                                            <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+                                                <dt class="flex items-center gap-2 text-content-secondary"><span class="text-kaori-primary">{{ icon(name) }}</span>{{ title }}</dt>
+                                                <dd class="text-xs font-semibold text-content-primary">{{ value }}</dd>
+                                            </div>
+                                        {% endfor %}
+                                        {% if w.global_qualification %}
+                                            <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+                                                <dt class="flex items-center gap-2 text-content-secondary"><span class="text-kaori-primary">{{ icon('database') }}</span>PostgreSQL TLS</dt>
+                                                <dd class="text-xs font-semibold">{{ 'DBA-provided CA' if w.profile == 'external' else 'Automatic' }}</dd>
+                                            </div>
+                                        {% endif %}
+                                    </dl>
+                                    <p class="mt-2 text-xs text-content-muted">Configured during installation.</p>
+                                </div>
+                                <div class="flex flex-col rounded-xl border border-brand-outline bg-kaori-soft p-4">
+                                    <div class="flex items-center gap-3">{{ icon_surface('key') }}<h3 class="text-base font-semibold">Recovery Custody</h3></div>
+                                    <ul class="mt-3 space-y-2 text-sm leading-5 text-content-secondary">
+                                        {% for instruction in ['Protect all five recovery shares independently.', 'Three distinct shares are required for verification.', 'Enter secrets only in the private terminal.', 'Do not record secrets or retain the initial root token.'] %}
+                                            <li class="flex items-start gap-2"><span class="mt-0.5 text-kaori-primary">{{ icon('check') }}</span><span>{{ instruction }}</span></li>
+                                        {% endfor %}
+                                    </ul>
+                                    <label class="mt-3 flex cursor-pointer items-start gap-2 border-t border-brand-outline pt-3 text-sm leading-5 text-content-primary">
+                                        <input class="mt-0.5 h-4 w-4 shrink-0 rounded border-outline-strong bg-surface-card accent-kaori-primary focus:ring-2 focus:ring-outline-focus" type="checkbox" name="custody" value="yes" required {% if w.custody %}checked{% endif %} />
+                                        <span>I have arranged independent recovery custody.</span>
+                                    </label>
+                                </div>
                             </div>
                         {% elif w.step == 4 %}
-                            <dl class="space-y-2 text-sm">
-                                <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{% if w.global_qualification %}Application instance{% else %}Development workspace{% endif %}</dt><dd class="font-semibold">{% if w.global_qualification %}{{ w.project.removeprefix('kaori-app-uat-') }}{% else %}{{ w.project }}{% endif %}</dd></div>
-                                {% if w.global_qualification %}
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Release</dt><dd class="font-semibold">{{ w.plan.release }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Administrator</dt><dd class="font-semibold">{{ w.plan.admin_email }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Configuration</dt><dd class="font-semibold">Automatic defaults</dd></div>
-                                {% else %}
-                                    <div class="flex justify-between gap-2"><dt class="text-content-muted">Application port</dt><dd class="font-semibold">{{ w.port }}</dd></div>
-                                {% endif %}
-                                <div class="flex justify-between gap-2"><dt class="text-content-muted">PostgreSQL</dt><dd class="font-semibold">{{ w.profile|capitalize }}</dd></div>
-                                {% if w.global_qualification and w.profile == 'external' %}
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Database endpoint</dt><dd class="break-all font-semibold">{{ w.external.db_host }}:{{ w.external.db_port }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Application database</dt><dd class="break-all font-semibold">{{ w.external.app_database }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Secret store database</dt><dd class="break-all font-semibold">{{ w.external.storage_database }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Runtime role</dt><dd class="break-all font-semibold">{{ w.external.runtime_user }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Migration role</dt><dd class="break-all font-semibold">{{ w.external.migration_user }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Secret store role</dt><dd class="break-all font-semibold">{{ w.external.storage_user }}</dd></div>
-                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">TLS verification</dt><dd class="font-semibold">verify-full</dd></div>
-                                {% endif %}
-                            </dl>
-                            {% if w.global_qualification %}
-                                <details class="rounded-lg border border-outline-default p-4 text-sm">
-                                    <summary class="cursor-pointer font-semibold">Installation details</summary>
-                                    <dl class="mt-3 space-y-2">
-                                        <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Internal instance identity</dt><dd class="break-all font-semibold">{{ w.project }}</dd></div>
-                                        {% for key, value in w.plan.items() if key not in ('hostname', 'release', 'admin_email', 'customer_env') %}
-                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{{ key | replace('_', ' ') | title }}</dt><dd class="break-all font-semibold">{{ value }}</dd></div>
+                            <p class="text-sm leading-5 text-content-secondary">Review your configuration and host readiness before continuing to the terminal.</p>
+                            {{ configuration_summary(w) }}
+                            {% if w.global_qualification and w.profile == 'external' %}
+                                <div class="rounded-xl border border-outline-default p-4">
+                                    <h3 class="text-base font-semibold">External PostgreSQL Connection</h3>
+                                    <dl class="mt-3 grid gap-3 sm:grid-cols-2 text-sm">
+                                        {% for title, value in [('Endpoint', w.external.db_host ~ ':' ~ w.external.db_port), ('Application database', w.external.app_database), ('Runtime role', w.external.runtime_user), ('Migration role', w.external.migration_user), ('Secret store database', w.external.storage_database), ('Secret store role', w.external.storage_user), ('TLS verification', 'verify-full'), ('CA certificate', w.external.ca_path)] %}
+                                            <div class="min-w-0"><dt class="text-xs text-content-muted">{{ title }}</dt><dd class="mt-1 break-all font-medium">{{ value }}</dd></div>
                                         {% endfor %}
+                                    </dl>
+                                </div>
+                            {% endif %}
+                            {% if w.global_qualification %}
+                                <details class="rounded-xl border border-outline-default p-4 text-sm" data-setup-advanced>
+                                    <summary class="cursor-pointer font-semibold">Installation Details (Advanced)</summary>
+                                    <p class="mt-2 text-xs text-content-muted">Immutable images, instance identity and internal configuration.</p>
+                                    <dl class="mt-3 space-y-3">
+                                        <div><dt class="text-xs text-content-muted">Internal instance identity</dt><dd class="mt-1 break-all">{{ w.project }}</dd></div>
+                                        <div><dt class="text-xs text-content-muted">Configuration</dt><dd class="mt-1">Automatic defaults</dd></div>
+                                        {% for key, title in [('image', 'Application image'), ('database_input', 'PostgreSQL image'), ('redis_image', 'Redis image'), ('provider_image', 'OpenBao image')] if w.plan[key] %}
+                                            <div class="min-w-0">
+                                                <dt class="text-xs text-content-muted">{{ title }}</dt>
+                                                <dd class="mt-1">
+                                                    <details>
+                                                        <summary class="cursor-pointer break-all text-xs font-medium">{{ w.plan[key].split('@')[0] }} · {{ w.plan[key].split('@')[-1][:19] }}…</summary>
+                                                        <p class="mt-2 break-all text-xs text-content-secondary">{{ w.plan[key] }}</p>
+                                                    </details>
+                                                </dd>
+                                            </div>
+                                        {% endfor %}
+                                        <div><dt class="text-xs text-content-muted">Internal TLS</dt><dd class="mt-1">{{ w.plan.tls_dir }}</dd></div>
                                     </dl>
                                 </details>
                             {% endif %}
-                            <div class="rounded-lg border border-outline-default">
-                                <h3 class="border-b border-outline-default px-4 py-3 text-sm font-semibold">Host prerequisites</h3>
-                                <ul class="divide-y divide-outline-subtle">
+                            {% set verified_checks = checks|selectattr('1')|list|length %}
+                            <div class="rounded-xl border border-outline-default bg-surface-card p-4" data-setup-readiness>
+                                <div class="flex flex-wrap items-center justify-between gap-3">
+                                    <div class="flex items-center gap-3">
+                                        {{ icon_surface('monitor') }}
+                                        <div><h3 class="text-base font-semibold">Host Readiness</h3><p class="mt-1 text-xs text-content-muted">Prerequisites for terminal execution.</p></div>
+                                    </div>
+                                    {% if checks %}
+                                        {{ labels.status_label(verified_checks ~ ' of ' ~ checks|length ~ ' verified', 'normal' if verified_checks == checks|length else 'warning') }}
+                                    {% else %}
+                                        {{ labels.status_label('Not verified', 'unknown') }}
+                                    {% endif %}
+                                </div>
+                                <ul class="mt-4 grid gap-3 sm:grid-cols-2">
                                     {% for label, ok in checks %}
-                                        <li class="flex items-center justify-between gap-3 px-4 py-2 text-sm">
-                                            <span>{{ label }}</span>
-                                            <strong class="{% if ok %}text-status-normal-text{% else %}text-status-warning-text{% endif %}">{% if ok %}Verified{% else %}Action required{% endif %}</strong>
+                                        <li class="flex min-w-0 items-start gap-2 text-xs leading-5">
+                                            <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full {% if ok %}bg-status-normal-soft text-status-normal-text{% else %}bg-status-warning-soft text-status-warning-text{% endif %}">{{ icon('check' if ok else 'alert', 'h-3 w-3') }}</span>
+                                            <span class="min-w-0">{{ label }}<span class="block {% if ok %}sr-only{% else %}font-semibold text-status-warning-text{% endif %}">{{ 'Verified' if ok else 'Action required' }}</span></span>
                                         </li>
                                     {% endfor %}
                                 </ul>
+                                <div class="mt-4 flex items-start gap-2 rounded-lg bg-kaori-soft p-3 text-xs leading-5 text-content-secondary">
+                                    <span class="mt-0.5 text-kaori-primary">{{ icon('info') }}</span>
+                                    <p>Host checks are not installation evidence. Confirm execution in the private terminal.</p>
+                                </div>
                             </div>
-                            <p class="text-xs text-content-muted">These are host checks, not installation evidence. The CLI independently validates the target and requires private terminal confirmation before any mutation.</p>
                         {% else %}
-                            <div class="rounded-lg border border-outline-default p-4" role="status">
-                                <p class="font-semibold">
-                                    {% if w.verified %}Application runtime verified{% else %}Installation not yet verified{% endif %}
-                                </p>
-                                <p class="mt-1 text-sm text-content-secondary">{{ w.phase }}</p>
-                                <p class="mt-1 text-sm text-content-muted">Verification: {{ w.verification }}</p>
-                                {% if w.verify_process is not none %}<p class="mt-1 text-sm">Doctor verification running. Refresh this page to view its result.</p>{% endif %}
-                                {% if w.verified %}
-                                    <p class="mt-2 text-sm">Application health checks completed. Complete first login and any outstanding independent recovery checks before acceptance.</p>
-                                    {% if w.global_qualification %}
-                                        <dl class="mt-3 space-y-2 text-sm">
-                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Private application IP</dt><dd class="font-semibold">{{ w.upstream.get('ip') or 'Unavailable' }}</dd></div>
-                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Port</dt><dd class="font-semibold">5000</dd></div>
-                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Docker network</dt><dd class="font-semibold">{{ w.project }}</dd></div>
+                            {% if w.verified %}
+                                <div class="flex items-start gap-3 rounded-xl border border-status-normal-border bg-status-normal-soft p-4" role="status" data-setup-runtime="verified">
+                                    <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-status-normal-text">{{ icon('check', 'h-6 w-6') }}</span>
+                                    <div><h3 class="text-base font-semibold text-status-normal-text">Application Runtime Verified</h3>
+                                        <p class="mt-1 text-sm text-content-secondary">Installation and readiness verification completed. Browser access and first login remain separate checks.</p>
+                                        <p class="mt-1 text-xs text-content-muted">{{ w.verification }}</p>
+                                    </div>
+                                </div>
+                                {{ configuration_summary(w) }}
+                                {% if w.global_qualification %}
+                                    <div class="rounded-xl border border-outline-default p-4">
+                                        <div class="flex items-center gap-3">{{ icon_surface('monitor') }}<h3 class="text-base font-semibold">Private Application Upstream</h3></div>
+                                        <dl class="mt-3 grid gap-3 sm:grid-cols-2">
+                                            {{ summary_item('monitor', 'IP address', w.upstream.get('ip') or 'Unavailable') }}
+                                            {{ summary_item('terminal', 'Port', 5000) }}
                                         </dl>
-                                        <p class="mt-2 text-sm">The private IP may change. Use the web service name for a proxy on the same network. Your infrastructure administrator manages DNS, external ingress and public TLS. Verify browser access and first login separately.</p>
-                                    {% else %}
-                                        <a class="{{ buttons.classes('primary') }} mt-4" href="http://localhost:{{ w.port }}">Open KAORI</a>
-                                    {% endif %}
+                                        <p class="mt-3 break-all text-xs text-content-muted">Docker network: {{ w.project }}</p>
+                                        <p class="mt-2 text-sm leading-5 text-content-secondary">The IP may change. Use the web service name for a proxy on the same network. Your infrastructure administrator manages DNS, external ingress and public TLS.</p>
+                                    </div>
                                 {% else %}
-                                    <p class="mt-2 text-sm">Follow the terminal prompts. No application readiness is inferred from a submitted form or a running container.</p>
+                                    <a class="{{ buttons.classes('primary') }}" href="http://localhost:{{ w.port }}">Open KAORI {{ icon('right') }}</a>
                                 {% endif %}
-                            </div>
+                            {% else %}
+                                <div class="rounded-xl border border-outline-default p-4" role="status" data-setup-runtime="unverified">
+                                    <div class="flex items-start gap-3">{{ icon_surface('terminal') }}
+                                        <div><h3 class="text-base font-semibold">Installation not yet verified</h3>
+                                            <p class="mt-1 text-sm text-content-secondary">{{ w.phase }}</p>
+                                            <p class="mt-1 text-xs text-content-muted">Verification: {{ w.verification }}</p>
+                                            {% if w.verify_process is not none %}<p class="mt-1 text-xs text-content-muted">Doctor verification running.</p>{% endif %}
+                                        </div>
+                                    </div>
+                                    <p class="mt-3 text-sm leading-5 text-content-secondary">Follow the private terminal instructions and refresh status. Do not retry a failed installation automatically.</p>
+                                </div>
+                            {% endif %}
                         {% endif %}
                         <div class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-default pt-4">
                             {% if w.step > 1 and w.step < 5 %}
-                                <button class="{{ buttons.classes() }}" name="action" value="back" formnovalidate>Back</button>
+                                <button class="{{ buttons.classes() }}" name="action" value="back" formnovalidate>{{ icon('left') }} Back</button>
                             {% else %}<span></span>{% endif %}
                             {% if w.step < 4 %}
-                                <button class="{{ buttons.classes('primary') }}" name="action" value="next">Next</button>
+                                <button class="{{ buttons.classes('primary') }}" name="action" value="next">Next {{ icon('right') }}</button>
                             {% elif w.step == 4 %}
-                                <button class="{{ buttons.classes('primary') }}" name="action" value="install" {% if not can_install %}disabled{% endif %}>Continue in terminal</button>
+                                <button class="{{ buttons.classes('primary') }}" name="action" value="install" {% if not can_install %}disabled{% endif %}>{{ icon('terminal') }} Continue in terminal</button>
                             {% elif not w.global_qualification and not w.verified and w.phase == 'Installation running' and w.verify_process is none %}
                                 <button class="{{ buttons.classes('primary') }}" name="action" value="verify">Verify readiness</button>
                             {% endif %}
-                            {% if w.step == 5 %}<a class="{{ buttons.classes() }}" href="/">Refresh status</a>{% endif %}
+                            {% if w.step == 5 %}<a class="{{ buttons.classes() }}" href="/">{{ icon('refresh') }} Refresh status</a>{% endif %}
                         </div>
                     </form>
                 </section>
-                <footer class="border-t border-outline-default bg-surface-muted px-4 py-3 text-center text-xs text-content-muted sm:px-6">Private local session · Secrets stay in the terminal</footer>
+                <footer class="border-t border-outline-default bg-surface-muted px-4 py-3 text-center text-xs text-content-muted sm:px-6"><span class="inline-flex flex-wrap items-center justify-center gap-2">{{ icon('lock') }} Private local session · Secrets stay in the terminal</span></footer>
             </div>
         </main>
     </body>
