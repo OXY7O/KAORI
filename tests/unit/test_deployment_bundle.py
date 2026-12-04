@@ -86,3 +86,19 @@ def test_path_validation():
     assert not bundle.safe_name('deploy/server/../../.env')
     assert not bundle.safe_name('app/private-code.py')
     assert bundle.safe_name('deploy/server/verify.sh')
+
+
+def test_pinned_release_plan(checkout, monkeypatch):
+    if bundle.os.geteuid() != 0:
+        pytest.skip('root-only isolated custody test')
+    plan = {'release': 'v1.2.3-rc.1', **{
+        key: f'registry.invalid/{key}@sha256:' + 'a' * 64 for key in bundle.PLAN_KEYS[1:]
+    }}
+    with tempfile.TemporaryDirectory(dir='/opt', prefix='kaori-test-') as raw:
+        monkeypatch.setattr(bundle, 'INSTALL_ROOT', Path(raw) / 'installers')
+        root = bundle.install(bundle.pack(checkout, plan))
+        assert bundle.plan_lines(root) == [run(checkout, 'rev-parse', 'HEAD'),
+                                          *(plan[key] for key in bundle.PLAN_KEYS)]
+    plan['image'] = 'registry.invalid/kaori:latest'
+    with pytest.raises(ValueError, match='Immutable release'):
+        bundle.pack(checkout, plan)

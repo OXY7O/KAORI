@@ -2142,6 +2142,29 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
         images = (*images, args.postgres_image)
     for image in images:
         require(DIGEST.fullmatch(image) is not None, 'Immutable local digest required')
+    # Only a verified maintainer-pinned bundle can acquire missing images.
+    # Checkout and unbound engineering paths retain the local-image boundary.
+    if os.path.lexists(ROOT / 'deployment-bundle.json'):
+        pinned = run(sys.executable, '-I', str(ROOT / 'scripts/setup/deployment_bundle.py'), 'plan').splitlines()
+        if pinned != ['unbound']:
+            require(len(pinned) == 6 and pinned[:3] == [args.source, args.release, args.image]
+                    and pinned[4:] == [args.redis_image, args.provider_image]
+                    and (external or pinned[3] == args.postgres_image), 'Installer release plan mismatch')
+            missing = []
+            for image in images:
+                try:
+                    run('docker', 'image', 'inspect', '--format', '{{.Id}}', image)
+                except RuntimeError:
+                    missing.append(image)
+            if missing:
+                print('Acquire missing immutable qualification images:')
+                for image in missing:
+                    print(image)
+                require(input(f'Confirm image acquisition for {args.target}: ') == args.target,
+                        'Image acquisition not confirmed')
+                for image in missing:
+                    run('docker', 'pull', image)
+    for image in images:
         run('docker', 'image', 'inspect', '--format', '{{.Id}}', image)
     require(run('docker', 'image', 'inspect', '--format',
                 '{{index .Config.Labels "org.opencontainers.image.revision"}}', args.image)

@@ -25,6 +25,7 @@ Fresh install: install --qualification --target kaori-app-uat-NAME (same identit
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
                --redis-image DIGEST --provider-image DIGEST [--tls-dir ABSOLUTE_PATH|auto]
                --hostname HOST --admin-email EMAIL
+               A pinned deployment bundle supplies release/image options automatically.
                Generates short-lived private internal PKI by default; isolated UAT only.
                Executes existing prepare/preflight/install/doctor.
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
@@ -130,6 +131,31 @@ while (($#)); do
   esac
 done
 [[ "$qualification" = true ]] || abort 'explicit --qualification required; live server activation is not admitted'
+# Read immutable release identity from the verified installer, never source a
+# customer-controlled shell file. Explicit conflicting options are refused.
+if [[ -e "$root/deployment-bundle.json" || -L "$root/deployment-bundle.json" ]]; then
+  [[ "$global_fresh" = true ]] || abort 'deployment bundle requires global qualification'
+  pinned_plan=$(python3 -I "$root/scripts/setup/deployment_bundle.py" plan) ||
+    abort 'deployment bundle release plan unavailable'
+  if [[ "$pinned_plan" != unbound ]]; then
+    mapfile -t pinned <<< "$pinned_plan"
+    [[ ${#pinned[@]} = 6 ]] || abort 'invalid pinned release plan'
+    pin_option() {
+      [[ ! -v "options[$1]" || "${options[$1]}" = "$2" ]] || abort 'immutable installer plan cannot be overridden'
+      options["$1"]="$2"
+    }
+    pin_option --source "${pinned[0]}"
+    pin_option --release "${pinned[1]}"
+    pin_option --image "${pinned[2]}"
+    if [[ "$command_name" = install ]]; then
+      pin_option --redis-image "${pinned[4]}"
+      pin_option --provider-image "${pinned[5]}"
+      if [[ ! -v 'options[--external-postgres-input-dir]' ]]; then
+        pin_option --postgres-image "${pinned[3]}"
+      fi
+    fi
+  fi
+fi
 target="${options[--target]:-}"
 image="${options[--image]:-}"
 sha="${options[--source]:-}"

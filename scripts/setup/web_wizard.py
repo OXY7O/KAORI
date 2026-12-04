@@ -67,6 +67,24 @@ def source_identity(root):
         return ''
 
 
+def bundle_release_plan(root):
+    if not os.path.lexists(root / 'deployment-bundle.json'):
+        return {}
+    try:
+        raw = subprocess.check_output(
+            [sys.executable, '-I', str(root / 'scripts/setup/deployment_bundle.py'), 'plan'],
+            cwd=root, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=5,
+        ).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError('Verified installer release plan unavailable.') from None
+    if raw == ['unbound']:
+        return {}
+    if len(raw) != 6:
+        raise ValueError('Invalid installer release plan.')
+    return dict(zip(('source', 'release', 'image', 'postgres_image', 'redis_image', 'provider_image'),
+                    raw, strict=True))
+
+
 def web_available(port):
     """Only decide when to start the existing doctor; never report Ready here."""
     connection = HTTPConnection('127.0.0.1', port, timeout=3)
@@ -96,6 +114,11 @@ class Wizard:
         self.global_qualification = global_qualification
         self.project = 'kaori-app-uat-wizard' if global_qualification else 'kaori-dev-fresh-wizard'
         self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='auto', admin_email='')
+        self.pinned = bundle_release_plan(root) if global_qualification else {}
+        if self.pinned:
+            if self.pinned['source'] != self.source:
+                raise ValueError('Installer source identity mismatch.')
+            self.plan.update({key: self.pinned[key] for key in ('image', 'release', 'redis_image', 'provider_image')})
         self.port = '5500'
         self.profile = 'bundled'
         self.dark = False
@@ -183,6 +206,10 @@ class Wizard:
                 or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
                 or plan['tls_dir'] != 'auto'):
             raise ValueError('Invalid global qualification plan.')
+        if self.pinned and (
+                any(plan[key] != self.pinned[key] for key in ('image', 'release', 'redis_image', 'provider_image'))
+                or (self.profile == 'bundled' and plan['database_input'] != self.pinned['postgres_image'])):
+            raise ValueError('Installer release identity cannot be changed.')
         if self.profile == 'bundled' and DIGEST.fullmatch(plan['database_input']):
             database_flag = '--postgres-image'
         elif self.profile == 'external' and self.private_path(plan['database_input']):
@@ -214,6 +241,9 @@ class Wizard:
             return
         if values['action'] != 'next' or set(values) != expected:
             raise ValueError('Invalid global qualification fields.')
+        if self.pinned and any(key in values and values[key] != self.pinned[key]
+                               for key in ('image', 'release', 'redis_image', 'provider_image')):
+            raise ValueError('Installer release identity cannot be changed.')
         if self.step == 1:
             if (not GLOBAL_PROJECT.fullmatch(values['project']) or len(values['project']) > 48
                     or not DIGEST.fullmatch(values['image']) or not RELEASE.fullmatch(values['release'])
@@ -222,6 +252,10 @@ class Wizard:
             self.project = values['project']
         elif self.step == 2:
             profile, value = values['profile'], values['database_input']
+            if self.pinned and profile == 'bundled':
+                if value not in ('', self.pinned['postgres_image']):
+                    raise ValueError('Bundled PostgreSQL uses the pinned installer image.')
+                value = values['database_input'] = self.pinned['postgres_image']
             if not ((profile == 'bundled' and DIGEST.fullmatch(value))
                     or (profile == 'external' and self.private_path(value))):
                 raise ValueError('Invalid database profile input.')

@@ -236,3 +236,26 @@ def test_global_wizard_blocks_missing_openssl(monkeypatch):
     with pytest.raises(ValueError):
         w.advance({'action': 'install'})
     assert w.step == 4 and not w.install_requested
+
+
+def test_pinned_bundle_wizard_uses_reviewed_images(monkeypatch):
+    image = 'registry.invalid/kaori@sha256:' + 'a' * 64
+    plan = dict(source='a' * 40, release='v1.2.3-rc.1', image=image,
+                postgres_image='registry.invalid/postgres@sha256:' + 'b' * 64,
+                redis_image='registry.invalid/redis@sha256:' + 'c' * 64,
+                provider_image='registry.invalid/openbao@sha256:' + 'd' * 64)
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: plan['source'])
+    monkeypatch.setattr(web_wizard, 'bundle_release_plan', lambda _root: plan)
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    assert w.plan['image'] == image
+    with pytest.raises(ValueError, match='cannot be changed'):
+        w.advance(dict(action='next', project='kaori-app-uat-example', image=plan['redis_image'],
+                       release=plan['release'], hostname='kaori.example.org'))
+    w.advance(dict(action='next', project='kaori-app-uat-example', image=image,
+                   release=plan['release'], hostname='kaori.example.org'))
+    w.advance(dict(action='next', profile='bundled', database_input=''))
+    w.advance(dict(action='next', redis_image=plan['redis_image'], provider_image=plan['provider_image'],
+                   admin_email='admin@example.org', custody='yes'))
+    args = w.command('install')
+    assert args[args.index('--postgres-image') + 1] == plan['postgres_image']
+    assert args[args.index('--image') + 1] == image

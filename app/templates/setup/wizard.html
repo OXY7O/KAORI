@@ -50,11 +50,11 @@
                             </label>
                             <label class="block">
                                 {{ fields.label_row('Application image digest') }}
-                                <input class="{{ fields.input_classes() }}" name="image" value="{{ w.plan.image }}" required />
+                                <input class="{{ fields.input_classes() }}" name="image" value="{{ w.plan.image }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
                             <label class="block">
                                 {{ fields.label_row('Release version') }}
-                                <input class="{{ fields.input_classes() }}" name="release" value="{{ w.plan.release }}" required />
+                                <input class="{{ fields.input_classes() }}" name="release" value="{{ w.plan.release }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
                             <label class="block">
                                 {{ fields.label_row('Application hostname') }}
@@ -87,8 +87,14 @@
                             </fieldset>
                             {% if w.global_qualification %}
                             <label class="block">
-                                {{ fields.label_row('Bundled image digest or absolute DBA input directory') }}
-                                <input class="{{ fields.input_classes() }}" name="database_input" value="{{ w.plan.database_input }}" required />
+                                {% if w.pinned %}
+                                    {{ fields.label_row('External PostgreSQL input directory') }}
+                                    <input class="{{ fields.input_classes() }}" name="database_input" value="{{ w.plan.database_input if w.profile == 'external' else '' }}" />
+                                    {{ fields.help('Leave blank for bundled PostgreSQL; the installer supplies its exact image.') }}
+                                {% else %}
+                                    {{ fields.label_row('Bundled image digest or absolute DBA input directory') }}
+                                    <input class="{{ fields.input_classes() }}" name="database_input" value="{{ w.plan.database_input }}" required />
+                                {% endif %}
                             </label>
                             {% endif %}
                             <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
@@ -105,11 +111,11 @@
                             {% if w.global_qualification %}
                             <label class="block">
                                 {{ fields.label_row('Redis image digest') }}
-                                <input class="{{ fields.input_classes() }}" name="redis_image" value="{{ w.plan.redis_image }}" required />
+                                <input class="{{ fields.input_classes() }}" name="redis_image" value="{{ w.plan.redis_image }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
                             <label class="block">
                                 {{ fields.label_row('OpenBao image digest') }}
-                                <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required />
+                                <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
                             <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
                                 <p class="font-semibold">Internal TLS</p>

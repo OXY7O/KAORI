@@ -19,12 +19,16 @@ ROOT = Path(__file__).resolve().parents[2] if globals().get('__file__') != '<std
 INSTALL_ROOT = Path('/opt/kaori/installers')
 MANIFEST = 'deployment-bundle.json'
 SHA = re.compile(r'[0-9a-f]{40}')
+DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
+RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
+PLAN_KEYS = ('release', 'image', 'postgres_image', 'redis_image', 'provider_image')
 PATHS = (
     'VERSION', 'kaori', 'compose.production.yml', 'deploy/env', 'deploy/server',
     'scripts/setup', 'scripts/devcontainer/fresh-common.sh',
     'scripts/devcontainer/cli-presentation.sh', 'scripts/verify_environment_contract.py',
     'app/templates/setup/wizard.html', 'app/templates/components/action_button.html',
-    'app/templates/components/form_field.html', 'app/static/css/output-IISM032483.css',
+    'app/templates/components/form_field.html', 'app/templates/components/table_label.html',
+    'app/static/css/output-IISM032483.css',
     'app/static/fonts/inter/inter-latin-wght-normal.woff2',
 )
 
@@ -64,6 +68,16 @@ def ensure_directory(path: Path) -> None:
         trusted_directory(parent)
 
 
+def validate_plan(plan: dict | None) -> None:
+    if plan is None:
+        return
+    require(isinstance(plan, dict) and set(plan) == set(PLAN_KEYS)
+            and all(isinstance(value, str) for value in plan.values()), 'Invalid pinned release plan')
+    require(RELEASE.fullmatch(plan['release']) is not None and all(
+        '/' in plan[key] and DIGEST.fullmatch(plan[key]) is not None for key in PLAN_KEYS[1:]
+    ), 'Immutable release and infrastructure image digests required')
+
+
 def parse_manifest(raw: bytes) -> dict:
     def unique(pairs):
         result = {}
@@ -73,7 +87,7 @@ def parse_manifest(raw: bytes) -> dict:
         return result
 
     value = json.loads(raw, object_pairs_hook=unique)
-    require(isinstance(value, dict) and set(value) == {'schema', 'source', 'files'}
+    require(isinstance(value, dict) and set(value) == {'schema', 'source', 'files', 'release_plan'}
             and value['schema'] == 1 and isinstance(value['source'], str)
             and SHA.fullmatch(value['source']) is not None and isinstance(value['files'], dict)
             and bool(value['files']), 'Invalid deployment manifest')
@@ -81,6 +95,7 @@ def parse_manifest(raw: bytes) -> dict:
         require(safe_name(name) and isinstance(entry, dict) and set(entry) == {'sha256', 'mode'}
                 and isinstance(entry['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', entry['sha256'])
                 is not None and entry['mode'] in (0o644, 0o755), 'Invalid deployment entry')
+    validate_plan(value['release_plan'])
     return value
 
 
@@ -118,7 +133,14 @@ def verify(root: Path, expected: str = '') -> str:
     return source
 
 
-def pack(root: Path) -> bytes:
+def plan_lines(root: Path) -> list[str]:
+    source = verify(root)
+    plan = parse_manifest(protected_file(root / MANIFEST, 0o644))['release_plan']
+    return ['unbound'] if plan is None else [source, *(plan[key] for key in PLAN_KEYS)]
+
+
+def pack(root: Path, plan: dict | None = None) -> bytes:
+    validate_plan(plan)
     def git(*args: str) -> bytes:
         return subprocess.check_output(['git', '-C', str(root), *args])
 
@@ -140,12 +162,14 @@ def pack(root: Path) -> bytes:
             data = handle.read()
             files[member.name] = {'sha256': digest(data), 'mode': 0o755 if member.mode & 0o111 else 0o644}
             bundle.writestr(member.name, data)
-        bundle.writestr(MANIFEST, json.dumps({'schema': 1, 'source': source, 'files': files}, sort_keys=True))
+        bundle.writestr(MANIFEST, json.dumps({
+            'schema': 1, 'source': source, 'files': files, 'release_plan': plan,
+        }, sort_keys=True))
     return output.getvalue()
 
 
-def build(root: Path, output: Path) -> None:
-    payload = base64.b64encode(pack(root)).decode('ascii')
+def build(root: Path, output: Path, plan: dict | None = None) -> None:
+    payload = base64.b64encode(pack(root, plan)).decode('ascii')
     code = Path(__file__).read_text(encoding='utf-8')
     # Embed the same installer implementation and deployment-only payload.
     script = ("#!/usr/bin/env bash\nset -Eeuo pipefail\nexec python3 -I - \"$@\" 3<&0 <<'KAORI_INSTALL_PY'\n"
@@ -201,15 +225,24 @@ def main() -> None:
         print('Isolated qualification only; no services started, no release activation.')
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('build', 'verify'))
+    parser.add_argument('action', choices=('build', 'verify', 'plan'))
     parser.add_argument('value', nargs='?', default='')
+    for key in PLAN_KEYS:
+        parser.add_argument('--' + key.replace('_', '-'))
     args = parser.parse_args()
+    plan = {key: getattr(args, key) for key in PLAN_KEYS}
+    supplied = any(value is not None for value in plan.values())
     assert ROOT is not None
     if args.action == 'build':
         require(bool(args.value), 'Specify a new installer output path')
-        build(ROOT, Path(args.value))
+        build(ROOT, Path(args.value), plan if supplied else None)
     else:
-        print(verify(ROOT, args.value))
+        require(not supplied, 'Plan overrides are not admitted during verification')
+        if args.action == 'plan':
+            require(not args.value, 'Plan takes no arguments')
+            print('\n'.join(plan_lines(ROOT)))
+        else:
+            print(verify(ROOT, args.value))
 
 
 if __name__ == '__main__':

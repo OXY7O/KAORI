@@ -20,10 +20,15 @@ The global candidate uses the existing protected terminal custody and network-on
 This is an engineering qualification artifact, not a published stable installer. On a clean exact candidate checkout, a maintainer builds a self-contained deployment-only installer (no application Python source, Git metadata, developer environment, generated secrets or image build):
 
 ```bash
-python3 -I scripts/setup/deployment_bundle.py build /tmp/kaori-install.sh
+python3 -I scripts/setup/deployment_bundle.py build /tmp/kaori-install.sh \
+  --release "$RELEASE" --image "$KAORI_IMAGE" \
+  --postgres-image "$POSTGRES_IMAGE" --redis-image "$REDIS_IMAGE" \
+  --provider-image "$OPENBAO_IMAGE"
 ```
 
-Transfer the installer and its SHA-256 through independently trusted channels. On a separate disposable supported Linux host with local rootful Docker/Compose, Python 3, OpenSSL and the required immutable images already present, compare the script's SHA-256 with the independently approved value **before execution**:
+The maintainer supplies reviewed immutable image references (registry/name@sha256:...) and exact release version from the approved candidate artifact evidence. A pinned installer supplies these values to CLI and Web Wizard; explicit conflicting overrides are refused. The host acquires missing selected images only after private administrator confirmation and checks the application revision against the bundle source. External PostgreSQL does not acquire the bundled database image. Omitting all pins is an unbound engineering package only, with manual exact local image inputs and no automatic acquisition.
+
+Transfer the installer and its SHA-256 through independently trusted channels. On a separate disposable supported Linux host with local rootful Docker/Compose, Python 3 and OpenSSL, compare the script's SHA-256 with the independently approved value **before execution**:
 
 ```bash
 sha256sum kaori-install.sh
@@ -32,7 +37,7 @@ sudo bash kaori-install.sh
 
 Type `QUALIFY` in the private terminal to stage the bundle into `/opt/kaori/installers/<source-sha>`. Existing or partial bundles are never overwritten. The installer creates only the deployment assets and required target parent directories, not application services. From a private non-root terminal with the existing pinned Jinja2 dependency and permitted Docker inspection access, run the exact wizard command printed by the installer; CLI usage is available through the printed `kaori setup --help` command. Both modes reuse the native qualification engine. The root-owned manifest is verified against all installed payload files and source identity; image revision, immutable digest, target and independent recovery checks remain mandatory.
 
-This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed installer publication, automatic release image acquisition, the customer configuration contract and integrated Docker/first-login UAT remain outstanding.
+This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed stable installer publication, the customer configuration contract, renewable production certificates and integrated Docker/first-login UAT remain outstanding. Pinned image acquisition is connected for qualification but actual registry and runtime execution remains unverified.
 
 ## Setup Wizard — local review candidate
 
