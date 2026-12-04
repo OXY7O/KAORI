@@ -13,7 +13,12 @@ authenticated root-generation attempt/update and self-lookup/revocation.
 No KV, auth administration, token creation or wildcard policy is admitted.
 The reviewed HCL explicitly disables legacy unauthenticated root generation.
 Before enrollment is admitted, the operator verifies anonymous denial on
-both attempt routes and scoped denial of root policy administration.
+both attempt routes and scoped denial of root policy administration. The pinned
+OpenBao 2.7.3 listener uses `handleDisabledPath` (HTTP 405) for disabled legacy
+routes. Local provider evidence confirmed authenticated idle status (200),
+anonymous authenticated-route denial (403), disabled legacy attempt (405),
+and scoped root-policy denial (403). The 405 allowance is restricted to the
+legacy attempt GET probe; other authorization and quorum gates are unchanged.
 
 Source references:
 - [OpenBao 2.7 root generation API](https://openbao.org/docs/api/system/generate-root-token/).

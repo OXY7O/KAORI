@@ -56,6 +56,34 @@ def test_quorum_status_requires_idle_three_share_attempt(scenario):
             recovery.require_idle(transport, 'synthetic')
 
 
+@pytest.mark.parametrize(('anonymous', 'legacy', 'policy', 'accepted'), [
+    (403, 405, 403, True),  # Actual pinned OpenBao 2.7.3 behavior.
+    (403, 403, 403, True),
+    (404, 404, 403, True),
+    (405, 405, 403, False),
+    (200, 405, 403, False),
+    (403, 200, 403, False),
+    (403, 500, 403, False),
+    (403, 405, 405, False),
+    (403, 405, 200, False),
+])
+def test_operator_boundary_accepts_only_legacy_disabled_route_405(anonymous, legacy, policy, accepted):
+    status = {'started': False, 'complete': False, 'progress': 0, 'required': 3, 'otp_length': 26}
+    transport = Mock()
+    transport._request.side_effect = [
+        (200, {'data': status}), (anonymous, {}), (legacy, {}), (policy, {}),
+    ]
+    if accepted:
+        assert recovery.verify_operator_boundary(transport, 'synthetic-token') == status
+        assert transport._request.call_count == 4
+    else:
+        with pytest.raises(recovery.RecoveryStageError):
+            recovery.verify_operator_boundary(transport, 'synthetic-token')
+    for call in transport._request.call_args_list:
+        assert call.kwargs.get('method', 'GET') == 'GET'
+        assert call.kwargs.get('payload') is None
+
+
 def test_revoke_requires_authoritative_denial():
     transport = Mock()
     transport._request.side_effect = [(204, {}), (200, {})]
