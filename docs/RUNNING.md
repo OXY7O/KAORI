@@ -1,7 +1,7 @@
 # Running KAORI
 
 This document is the canonical entry point for three supported Docker Compose runtime modes:
-1. **Local development (Dev Container):** checkout-bound native-first review candidate, protected startup delivery and VS Code debugging. The fixed `kaori-dev` profile remains existing-state legacy only. See [DEVELOPMENT.md](DEVELOPMENT.md).
+1. **Local development (Dev Container):** checkout-bound native-first review candidate, protected startup delivery and VS Code debugging. The obsolete selectable ENV profile has been removed; preserve historical installations on their original source. See [DEVELOPMENT.md](DEVELOPMENT.md).
 2. **Local standalone (no Dev Container):** `example/kaori/.env` + `example/kaori/compose.yml` (`kaori-laptop` project, admitted immutable RC image rather than live local source).
 3. **Governed server (UAT/production):** `/etc/kaori/{app,secrets,deploy}.env` + generated `/var/lib/kaori/deploy-state/release.env`, merged `compose.production.yml` + `deploy/server/compose.server.yml` (immutable release and backup/migrate/verify flow).
 
@@ -126,109 +126,17 @@ This is a local contributor qualification candidate, not the admitted universal 
 
 For a fresh unsynced Windows native, WSL, Linux native or macOS clone, open VS Code and choose **KAORI Development → Reopen in Container**. The portable host adapter opens a separate private terminal for first-run custody and administrator setup and reuses the same native lifecycle in a temporary trusted Linux Docker operator. The editor receives only the admitted workspace Compose model, not infrastructure credentials. Once the post-start gate passes, press F5 at localhost:5000. See [DEVELOPMENT.md](DEVELOPMENT.md#first-setup--native-dev-container-review-candidate) for platform requirements. Actual first login, reopen and rebuild require UAT; Linux native and macOS human UAT are deferred. Preserve original installed source and custody; no portable backup/restore or upgrade admission yet.
 
-### Existing ENV profile — legacy only
+### Database initialization and existing-state boundary
 
-Do not use the following steps for a new target. They describe the original matching kaori-dev installation and explicit legacy profile.
+The sole editor profile reuses the native initializer, three-role
+PostgreSQL bootstrap and worker-before-Beat admission. No manual ENV
+creation or legacy profile selection is required. Windows clones retain
+LF shell bytes through the repository attributes, including the
+extensionless root `kaori` CLI. Preserve historical targets and their
+original source; do not migrate, reset or operate them with this candidate.
+Portable upgrade and recovery orchestration require separate admission.
 
-Read the [environment configuration guide](operations/environment-configuration.md). The following describes the historical ENV-compatible DevContainer mode. For an existing admitted OpenBao runtime, keep `KAORI_DEV_RUNTIME_MODE=openbao` and the generated persistent runtime overlay; never reintroduce legacy credential values. The manual isolated [fresh-native lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md) remains an engineering diagnostic path, not the default contributor workflow. Native backup/restore and explicit upgrade require separate admission.
-
-`.env.example` is the canonical product configuration candidate also consumed by the current contributor initializer. This section describes the DevContainer adapter. The Docker-host
-`initializeCommand` automatically creates private root `.env` if it
-does not already exist and replaces the placeholder runtime
-`DATABASE_URL` with a generated `kaori_runtime` credential. You may
-instead copy it before first open to choose your own
-`ADMIN_EMAIL`/`ADMIN_USERNAME` and optional development settings:
-
-```bash
-# Optional — skip when the host should generate .env from its template.
-cp .env.example .env
-```
-
-The app `.env` contains non-secret `POSTGRES_DB=kaori`,
-`POSTGRES_USER=postgres` (the **image's bootstrap role**, not a Flask
-login), `POSTGRES_PORT=5432`, runtime
-`DATABASE_URL=postgresql://kaori_runtime:<generated-password>@db:5432/kaori`,
-`SECRET_KEY`, `INTEGRATION_CREDENTIAL_KEY`, `ADMIN_*`,
-Redis/Celery keys and other existing application/provider settings.
-It must **not** contain `POSTGRES_PASSWORD`,
-`KAORI_MIGRATOR_PASSWORD`, `KAORI_RUNTIME_PASSWORD`,
-`KAORI_DB_MIGRATION_URL`, `PGPASSWORD` or owner URLs.
-
-The first host initialization generates two additional **ignored
-repository-local** development files:
-
-- `secrets/devcontainer/postgres-bootstrap.env`, containing
-  `POSTGRES_PASSWORD` and `KAORI_RUNTIME_PASSWORD` for the `db`
-  service's initial PostgreSQL identity provisioning.
-- `secrets/devcontainer/postgres-migrate.env`, containing
-  `KAORI_MIGRATOR_PASSWORD` for `db` initdb and the explicit
-  one-shot `db-bootstrap`.
-
-`.devcontainer/examples/` holds tracked sample templates, not real
-passwords. `/secrets/` is ignored by Git **and Docker build context**.
-The initializer checks the actual PGDATA volume before migrating an
-existing local app URL: if the database is empty, it backs up `.env`
-under ignored `secrets/devcontainer/` and changes only the runtime
-connection plus missing development keys. A populated database with
-missing/mismatched credentials is a **hard stop**, not a reason to
-generate new passwords or clear Docker volumes. Because the full
-checkout is bind-mounted, these files are trusted-development
-credentials, **not production-grade secrets isolation**.
-
-See [Environment Configuration](deployment/ENVIRONMENT_CONFIGURATION.md)
-for exact file ownership, keys, and production boundaries.
-
-### 2. Open the Dev Container
-
-Open the existing Windows checkout directly in **VS Code Windows** and run
-**Dev Containers: Rebuild and Reopen in Container**. Docker Desktop must
-be running Linux containers; WSL Remote and Windows Python are unnecessary. The Dev Container compose stack starts PostgreSQL, Redis, the workspace, the canonical Celery workers, and Beat under the isolated **`kaori-dev`** Compose project. `shutdownAction` is `none`, so closing VS Code does not tear down the running development services. Docker restart policies bring them back after a Docker Desktop restart unless they were explicitly stopped.
-
-Do not use plain `docker compose down` for the Dev Container. Host-side development lifecycle commands must use both Compose files:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml ps
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml down --remove-orphans
-```
-
-Do not create or use a host `.venv`; the supported Python runtime is inside the container.
-
-### 3. Initialize or upgrade the database
-
-For a virgin development database, the `db-first-run` Compose service
-automatically invokes existing `db-bootstrap` after PostgreSQL role
-initialization. This is a one-shot, schema-empty-only operation. The web
-debugger (F5) can open the normal login page after bootstrap succeeds;
-workers and Beat wait for Alembic, immutable-ledger and admin admission.
-
-Existing or partially initialized databases are **never** automatically
-migrated or reset. If first bootstrap fails, examine the job logs and the
-**Database Setup Required** recovery command from the Windows host:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml logs db-first-run
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml run --rm db-bootstrap
-```
-
-For later development Alembic upgrades, operator action stays explicit:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml \
-  run --rm db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
-```
-
-No privileged migrator credentials are supplied to normal Flask/workers/Beat.
-The application always uses the restricted `kaori_runtime` `DATABASE_URL`.
-
-
-### 3a. Existing DevContainer databases and the historical role cutover
-
-For **new** PostgreSQL volumes use [the approved three-role fresh setup](operations/devcontainer-postgres-first-run.md).
-For older owner-initialized clusters, the [historical #1405 data-preserving cutover](operations/devcontainer-postgres-runtime-role.md) remains a distinct process.
-The old `KAORI_DEV_RUNTIME_DATABASE_URL` switch has been retired from
-active DevContainer Compose. Never destroy stored data to fix role grants;
-request a reviewed migration/back-up workstream.
-### 4. Build or watch frontend assets
+### Build or watch frontend assets
 
 For active UI development, **wait until the Dev Container has finished its post-create/post-start frontend bootstrap**, then start **Terminal → Run Task → KAORI: Watch Tailwind CSS**. This task deliberately does **not** run automatically on folder open: a fresh `kaori_node_modules` volume may still be installing Tailwind dependencies when the editor opens. Alternatively, run manually:
 
@@ -259,7 +167,7 @@ frontend build and verification, and checks CSS/vendor files inside the ZIP
 before reporting success. Node/npm and its locked dependencies are therefore
 required for creating a runtime ZIP, not for running the resulting package.
 
-### 5. Start the web application
+### Start the web application
 
 Preferred VS Code path: press `F5` and select **KAORI: Flask Debug**.
 

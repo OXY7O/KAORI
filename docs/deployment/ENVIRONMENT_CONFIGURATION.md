@@ -14,8 +14,8 @@ The two local modes have separate Compose project names and persistent volumes. 
 
 ## DevContainer PostgreSQL first run — legacy existing-state ENV (#1427)
 
-This section describes the original existing-state profile, not fresh native
-setup. The portable native candidate uses the [Development entrypoint](../DEVELOPMENT.md#first-setup--native-dev-container-review-candidate),
+This section records historical existing-state ENV contracts, not an available
+editor profile or fresh native setup. The selectable legacy profile has been removed. The portable native candidate uses the [Development entrypoint](../DEVELOPMENT.md#first-setup--native-dev-container-review-candidate),
 Docker-owned per-target private state and scoped credential delivery. It
 never places PostgreSQL roots in the application checkout.
 

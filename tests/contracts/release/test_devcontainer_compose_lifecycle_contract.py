@@ -56,8 +56,8 @@ def test_devcontainer_starts_every_canonical_worker_and_beat() -> None:
     }
 
     assert run_services == {'workspace'}
-    legacy = json.loads(read(ROOT / '.devcontainer/legacy/devcontainer.json'))
-    assert required_services <= set(legacy['runServices'])
+    assert list((ROOT / '.devcontainer').rglob('devcontainer.json')) == [DEVCONTAINER]
+    assert not (ROOT / '.devcontainer/legacy').exists()
     for service in required_services - {'db', 'redis'}:
         assert f'  {service}:\n' in compose
 

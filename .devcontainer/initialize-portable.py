@@ -27,7 +27,7 @@ PIPE_ENDPOINTS = {
     'npipe:////./pipe/dockerdesktoplinuxengine',
 }
 BOOTSTRAP_PATHS = (
-    '.devcontainer', 'scripts/devcontainer', 'scripts/setup/internal-pki.sh',
+    '.gitattributes', '.devcontainer', 'scripts/devcontainer', 'scripts/setup/internal-pki.sh',
     'kaori', 'Dockerfile', 'compose.yml', '.env.example',
 )
 
@@ -71,6 +71,23 @@ def version_tuple(version: str) -> tuple[int, int, int]:
     return int(match[1]), int(match[2]), int(match[3])
 
 
+def verify_shell_line_endings() -> None:
+    # Git's diff treats CRLF and LF as equivalent when normalization is
+    # enabled. Inspect actual worktree bytes before invoking Linux Bash.
+    result = subprocess.run(
+        ['git', 'ls-files', '-z', '--', 'kaori', '*.sh'],
+        cwd=ROOT, capture_output=True, check=False,
+    )
+    require(result.returncode == 0, 'tracked shell inventory unavailable')
+    paths = [os.fsdecode(path) for path in result.stdout.split(b'\0') if path]
+    require('kaori' in paths, 'canonical product CLI unavailable')
+    for name in paths:
+        path = ROOT / name
+        require(path.is_file() and not path.is_symlink(), 'tracked shell file unavailable')
+        require(b'\r' not in path.read_bytes(),
+                'Linux shell files require LF; use a fresh exact-source clone')
+
+
 def preflight() -> tuple[str, str, str, str]:
     require(sys.version_info >= (3, 10), 'host Python 3.10 or newer required')
     platform = sys.platform
@@ -91,6 +108,7 @@ def preflight() -> tuple[str, str, str, str]:
     for mode in ([], ['--cached']):
         result = subprocess.run(['git', 'diff', '--quiet', *mode, '--', *BOOTSTRAP_PATHS], cwd=ROOT, check=False)
         require(result.returncode == 0, 'commit bootstrap authority changes before opening the DevContainer')
+    verify_shell_line_endings()
     context = capture(['docker', 'context', 'show'])
     endpoint = capture(['docker', 'context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}'])
     socket_source = local_socket(platform, endpoint, Path.home())

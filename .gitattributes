@@ -8,3 +8,6 @@
 *.toml text eol=lf
 *.txt text eol=lf
 *.md text eol=lf
+
+# Extensionless Linux product CLI must remain executable from Windows clones.
+/kaori text eol=lf

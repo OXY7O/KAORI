@@ -5,7 +5,6 @@ No PostgreSQL/database or Docker daemon is contacted.
 
 from __future__ import annotations
 
-import json
 import os
 import runpy
 import stat
@@ -293,26 +292,17 @@ def test_untrusted_external_database_url_cannot_be_overwritten(
     assert not s['ADMIN_ENV'].exists()
 
 
-def test_native_windows_docker_command_checks_actual_db_volume() -> None:
-    spec = json.loads((ROOT / '.devcontainer/legacy/devcontainer.json').read_text())
-    cmd = spec['initializeCommand']
-    assert cmd[:3] == ['docker', 'run', '--rm']
-    assert 'python:3.12-alpine' in cmd
-    assert 'KAORI_DEV_DOCKER_INIT=1' in cmd
-    assert 'KAORI_DEV_EXISTING_ONLY=1' in cmd
-    assert any('kaori-dev_kaori_postgres_data' in value for value in cmd)
-    assert 'db-bootstrap' not in spec['runServices']
+def test_shared_database_compose_retains_guarded_role_contract() -> None:
+    # The shared native fragments still reuse this base. Removing the legacy
+    # editor profile does not remove PostgreSQL role/migration safeguards.
     compose = (ROOT / '.devcontainer/compose.devcontainer.yml').read_text()
     assert 'postgres-bootstrap.env' in compose
-    assert spec['dockerComposeFile'][-2:] == [
-        '../../secrets/devcontainer/compose.host-overrides.yml',
-        '../../secrets/devcontainer/compose.runtime-overrides.yml',
-    ]
     assert 'postgres-migrate.env' in compose
     assert 'external: true' in compose
     assert 'kaori-dev_kaori_postgres_data' in compose
     assert 'kaori_dev_pg_admin_credentials' not in compose
     assert 'kaori_dev_pg_migrator_credentials' not in compose
+    assert not (ROOT / '.devcontainer/legacy').exists()
 
 
 def test_live_secret_directory_ignored_by_git_and_docker_build() -> None:

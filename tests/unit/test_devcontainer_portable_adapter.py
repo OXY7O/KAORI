@@ -348,3 +348,43 @@ def test_resolver_challenges_candidates_and_cleans_marker(monkeypatch, tmp_path,
         assert resolve(name) == admitted
     assert calls == ([WINDOWS] if admitted == WINDOWS else [WINDOWS, SOURCE])
     assert not list(tmp_path.iterdir())
+
+
+
+@pytest.mark.parametrize('content', [b'#!/bin/bash\nset -euo pipefail\n',
+                                    b'#!/bin/bash\r\nset -euo pipefail\r\n'])
+def test_portable_preflight_checks_actual_shell_bytes(monkeypatch, tmp_path, content):
+    check = HOST['verify_shell_line_endings']
+    monkeypatch.setitem(check.__globals__, 'ROOT', tmp_path)
+    (tmp_path / 'kaori').write_bytes(content)
+
+    def fake_run(args, **kwargs):
+        assert args == ['git', 'ls-files', '-z', '--', 'kaori', '*.sh']
+        return subprocess.CompletedProcess(args, 0, b'kaori\0', b'')
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    if b'\r' in content:
+        with pytest.raises(RuntimeError, match='Linux shell files require LF'):
+            check()
+    else:
+        check()
+
+
+def test_git_checkout_retains_cli_lf_with_windows_autocrlf(tmp_path):
+    attrs = (ROOT / '.gitattributes').read_bytes()
+    (tmp_path / '.gitattributes').write_bytes(attrs)
+    content = b'#!/usr/bin/env bash\nset +x\nset +a\nset -euo pipefail\n'
+    (tmp_path / 'kaori').write_bytes(content)
+    (tmp_path / 'probe.sh').write_bytes(content)
+
+    def git(*args):
+        subprocess.run(['git', *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git('init')
+    git('config', 'core.autocrlf', 'true')
+    git('add', '.gitattributes', 'kaori', 'probe.sh')
+    (tmp_path / 'kaori').unlink()
+    (tmp_path / 'probe.sh').unlink()
+    git('checkout-index', '--force', '--all')
+    assert (tmp_path / 'kaori').read_bytes() == content
+    assert (tmp_path / 'probe.sh').read_bytes() == content
