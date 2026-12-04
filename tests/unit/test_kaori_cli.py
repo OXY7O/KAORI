@@ -57,7 +57,7 @@ def test_presentation_plain_output_has_no_ansi_or_unicode(monkeypatch):
     assert '\x1b' not in result.stdout
     assert result.stdout.isascii()
     assert '[#>---] 2/5 - Vault' in result.stdout
-    assert '[PASS] Ready' in result.stdout
+    assert '[Completed] Ready' in result.stdout
 
 
 def test_lifecycle_commands_reuse_target_guard():

@@ -31,18 +31,29 @@ cli_banner() {
 }
 
 cli_status() {
-  local status="$1" message="$2" glyph='' color=''
+  local status="$1" message="$2" glyph='' color='' label=''
   case "$status" in
-    PASS) glyph='✓'; color="$cli_green" ;;
-    FAIL) glyph='✗'; color="$cli_red" ;;
-    ACTION) glyph='!'; color="$cli_amber" ;;
-    INFO) glyph='·'; color="$cli_violet" ;;
+    PASS) glyph='✓'; color="$cli_green" label='Completed' ;;
+    FAIL) glyph='✗'; color="$cli_red" label='Failed' ;;
+    ACTION) glyph='!'; color="$cli_amber" label='Action required' ;;
+    INFO) glyph='·'; color="$cli_violet" label='Info' ;;
     *) return 2 ;;
   esac
+  if [[ "${KAORI_TECHNICAL_OUTPUT:-0}" = 1 ]]; then label="$status"; fi
   if [[ "$cli_unicode" = true ]]; then
-    printf '  %s%s [%s]%s %s\n' "$color" "$glyph" "$status" "$cli_reset" "$message"
+    printf '  %s%s [%s]%s %s\n' "$color" "$glyph" "$label" "$cli_reset" "$message"
   else
-    printf '  %s[%s]%s %s\n' "$color" "$status" "$cli_reset" "$message"
+    printf '  %s[%s]%s %s\n' "$color" "$label" "$cli_reset" "$message"
+  fi
+}
+
+# Preserve machine evidence on redirected/captured stdout and in explicit diagnostics.
+# No stream filtering: interactive password prompts keep their original terminal.
+cli_evidence() {
+  if [[ -t 1 && "${KAORI_TECHNICAL_OUTPUT:-0}" != 1 ]]; then
+    cli_status PASS "$1"
+  else
+    printf '%s\n' "$2"
   fi
 }
 

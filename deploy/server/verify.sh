@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+source "$ROOT_DIR/scripts/devcontainer/cli-presentation.sh"
 BASE_COMPOSE="${KAORI_BASE_COMPOSE:-$ROOT_DIR/compose.production.yml}"
 SERVER_COMPOSE="${KAORI_SERVER_COMPOSE:-$SCRIPT_DIR/compose.server.yml}"
 KAORI_DEPLOY_ENV_FILE="${KAORI_DEPLOY_ENV_FILE:-/etc/kaori/deploy.env}"
@@ -80,7 +81,7 @@ database_services=(postgres redis)
 if [[ "$external_runtime" = true ]]; then database_services=(redis); fi
 services=("${database_services[@]}" "${application_services[@]}")
 if [[ "$native_candidate" = true ]]; then services+=(secret-store); fi
-printf '⏳ UAT verification · checking web, ten workers, Beat, PostgreSQL and Redis container states\n'
+printf '⏳ Verifying web, ten workers, Beat, PostgreSQL and Redis container states\n'
 
 for service in "${services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
@@ -90,7 +91,7 @@ for service in "${services[@]}"; do
 done
 printf '✅ Runtime containers running\n'
 
-printf '⏳ UAT verification · checking database/cache health and private ports\n'
+printf '⏳ Verifying database/cache health and private ports\n'
 for service in "${database_services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
   health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$cid")"
@@ -112,7 +113,7 @@ printf '✅ KAORI web is Docker-network only\n'
 
 
 if [[ -n "$KAORI_EXPECTED_IMAGE" ]]; then
-  printf '⏳ UAT verification · confirming every application service uses accepted immutable digest\n'
+  printf '⏳ Verifying every application service uses accepted immutable digest\n'
   [[ "$KAORI_EXPECTED_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || fail 'KAORI_EXPECTED_IMAGE must be immutable'
   for service in "${application_services[@]}"; do
     cid="$("${compose[@]}" ps -q "$service")"
@@ -122,10 +123,10 @@ if [[ -n "$KAORI_EXPECTED_IMAGE" ]]; then
       [[ "$(docker inspect --format '{{.Image}}' "$cid")" = "$(docker image inspect --format '{{.Id}}' "$KAORI_EXPECTED_IMAGE")" ]] || fail "$service actual image ID differs"
     fi
   done
-  printf '🐳 Immutable application image PASS\n'
+  cli_evidence 'Application image verified' '🐳 Immutable application image PASS'
 fi
 
-printf '⏳ UAT verification · checking exact Beat count and ten target worker queues\n'
+printf '⏳ Verifying exact Beat count and ten target worker queues\n'
 beat_count="$("${compose[@]}" ps -q beat | sed '/^$/d' | wc -l | tr -d ' ')"
 if [[ "$before_beat" = true ]]; then
   [[ "$beat_count" = 0 ]] || fail "Beat must remain stopped before worker admission"
@@ -223,10 +224,10 @@ for index, (node, service) in enumerate(zip(expected, services, strict=True)):
         raise SystemExit(f"{service} queue differs from admitted configuration")
 ' "$destination_csv" "$service_csv" "$queue_csv" <<<"$queue_response" ||
   fail 'worker queue readiness admission failed'
-printf '✅ Worker queues and Beat PASS\n'
+cli_evidence 'Worker queues and scheduler verified' '✅ Worker queues and Beat PASS'
 # Verify actual database sessions and environment of each running service;
 # Compose parity alone is insufficient to establish runtime least privilege.
-printf '⏳ UAT verification · checking effective PostgreSQL access for every application service\n'
+printf '⏳ Verifying effective PostgreSQL access for every application service\n'
 for service in "${application_services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
   # Module execution includes the application root in sys.path, unlike
@@ -257,14 +258,14 @@ except Exception:
 ' >/dev/null || fail "$service failed authenticated Redis consumer qualification"
   fi
 done
-printf '🔒 Every application service has restricted PostgreSQL access PASS\n'
+cli_evidence 'Restricted database access verified' '🔒 Every application service has restricted PostgreSQL access PASS'
 
 
-printf '⏳ UAT verification · probing internal web readiness (not public-edge acceptance)\n'
+printf '⏳ Verifying internal web readiness (not public-edge acceptance)\n'
 "${compose[@]}" exec -T web python -c \
   "import urllib.request; request = urllib.request.Request('http://127.0.0.1:5000/health/ready', headers={'Host': 'localhost'}); urllib.request.urlopen(request, timeout=10).read()" \
   >/dev/null || fail 'internal web readiness failed inside the web container'
-printf '🩺 Internal web:5000 readiness PASS\n'
+cli_evidence 'Internal application readiness verified' '🩺 Internal web:5000 readiness PASS'
 
 if [[ "$restart_check" == 'true' ]]; then
   restart_before="$(docker inspect --format '{{.RestartCount}}' "$web_cid")"
@@ -273,4 +274,4 @@ if [[ "$restart_check" == 'true' ]]; then
   [[ "$restart_after" == "$restart_before" ]] || fail 'web container restarted during verification window'
 fi
 
-printf '\n✅ KAORI internal server verification PASS\n'
+cli_evidence 'Application health checks completed' '✅ KAORI internal server verification PASS'
