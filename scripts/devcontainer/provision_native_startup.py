@@ -48,6 +48,7 @@ REDIS_ROOT = Path('/run/kaori/redis-auth.input')
 EXTERNAL_AUTHORITY = Path('/run/kaori/external-postgres-authority')
 EXTERNAL_POSTGRES_TRUST = Path('/openbao/config/tls')
 EXTERNAL_AUTHORITY_SCHEMA = 'kaori.postgresql.external-install-authority.v1'
+EXTERNAL_RECOVERY_AUTHORITY_SCHEMA = 'kaori.postgresql.external-recovery-authority.v1'
 CHECKPOINT_SCOPE = 'checkpoint-identity'
 CHECKPOINT_DATA_PATH = 'kaori-config/data/deployment/checkpoint-identity'
 CHECKPOINT_SCHEMA = 'kaori.secrets.kv2.checkpoint_identity.v1'
@@ -280,13 +281,38 @@ def _read_external_authority(cluster_id: str, source: str) -> dict[str, object]:
     ca = read_authority_file(EXTERNAL_POSTGRES_TRUST, 'postgres-ca.pem')
     if raw is None or ca is None:
         raise RuntimeError('External PostgreSQL authority mount unavailable.')
+    return _qualify_external_authority(raw, ca, cluster_id, source)
+
+
+def _qualify_external_authority(
+    raw: bytes, ca: bytes, cluster_id: str, source: str, *, recovery: bool = False,
+) -> dict[str, object]:
+    """Validate exact identity evidence; recovery input alone is not committed authority."""
+    _server_target()
     try:
+        _require(0 < len(raw) <= 16384)
         value = json.loads(raw, object_pairs_hook=_unique_object)
-        _require(type(value) is dict and set(value) == {
+        fields = {
             'schema', 'target', 'openbao_cluster_id', 'system_identifier', 'identities', 'provider_binding',
             'application_image',
-        })
-        _require(value['schema'] == EXTERNAL_AUTHORITY_SCHEMA
+        }
+        if recovery:
+            fields.add('recovery_binding')
+        _require(type(value) is dict and set(value) == fields)
+        if recovery:
+            evidence = value['recovery_binding']
+            _require(type(evidence) is dict and set(evidence) == {
+                'source_project', 'checkpoint_sha256', 'dba_restore_sha256',
+                'instance_receipt_sha256', 'instance_volume_sha256', 'target_profile_sha256',
+            })
+            original = evidence['source_project']
+            _require(isinstance(original, str) and len(original) <= 63
+                     and bool(re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', original))
+                     and original != value['target'])
+            _require(all(isinstance(digest, str) and bool(re.fullmatch(r'[0-9a-f]{64}', digest))
+                         for key, digest in evidence.items() if key != 'source_project'))
+        schema = EXTERNAL_RECOVERY_AUTHORITY_SCHEMA if recovery else EXTERNAL_AUTHORITY_SCHEMA
+        _require(value['schema'] == schema
                  and value['target'] == os.environ['KAORI_SERVER_NATIVE_TARGET']
                  and len(value['target']) <= 63 and str(UUID(cluster_id)) == cluster_id
                  and value['openbao_cluster_id'] == cluster_id
@@ -324,6 +350,15 @@ def _read_external_authority(cluster_id: str, source: str) -> dict[str, object]:
                 'system_identifier': system_id, 'identities': tuple(tuple(item) for item in identities)}
     except Exception:
         raise RuntimeError('External PostgreSQL deployment authority is unqualified.') from None
+
+
+def _read_external_recovery_authority(cluster_id: str, source: str) -> dict[str, object]:
+    """Explicit restored-authority consumer; fresh install admission never uses it."""
+    raw = read_authority_file(EXTERNAL_AUTHORITY, 'postgresql.json')
+    ca = read_authority_file(EXTERNAL_POSTGRES_TRUST, 'postgres-ca.pem')
+    if raw is None or ca is None:
+        raise RuntimeError('External PostgreSQL recovery authority mount unavailable.')
+    return _qualify_external_authority(raw, ca, cluster_id, source, recovery=True)
 
 
 def _external_publication_scope(
@@ -498,7 +533,7 @@ def external_recovery_read_scopes(cluster_id: str, source: str) -> dict[str, tup
     from app.security.runtime_connection_material import external_database_identity, require_equivalent
     from scripts.server_database_boundary import _external_input_values, external_profile
 
-    authority = _read_external_authority(cluster_id, source)
+    authority = _read_external_recovery_authority(cluster_id, source)
     _require(not DB_ROOT.exists() and not DB_ROOT.is_symlink())
     runtime_url, migration_url, storage_url, system_id = _external_input_values()
     connections = external_profile(runtime_url, migration_url, storage_url)

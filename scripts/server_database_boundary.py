@@ -1291,12 +1291,18 @@ def external_recovery_database_admission(cluster_id: str, source: str) -> None:
     This does not establish backup lineage, bind a new host authority, restore
     databases or authorize application writers. The caller owns both fences.
     """
-    from app.security.runtime_connection_material import external_database_identity
-    from scripts.devcontainer.provision_native_startup import (
-        DB_ROOT, _read_external_authority, _server_redis_password,
-    )
+    from scripts.devcontainer.provision_native_startup import _read_external_authority
 
     authority = _read_external_authority(cluster_id, source)
+    _external_recovery_database_checks(cluster_id, authority)
+    print('EXTERNAL_POSTGRES_RECOVERY_DATABASE=PASS; read-only authority and schema checks')
+
+
+def _external_recovery_database_checks(cluster_id: str, authority: dict[str, object]) -> None:
+    """Shared live read-only checks; neither writes nor establishes restore lineage."""
+    from app.security.runtime_connection_material import external_database_identity
+    from scripts.devcontainer.provision_native_startup import DB_ROOT, _server_redis_password
+
     if DB_ROOT.exists() or DB_ROOT.is_symlink() or any(
         key.startswith('PG') and value for key, value in os.environ.items()
     ):
@@ -1353,8 +1359,28 @@ def external_recovery_database_admission(cluster_id: str, source: str) -> None:
     except psycopg2.Error:
         raise RuntimeError('External recovery database admission failed') from None
     external_recovery_provider_health(cluster_id)
-    # No URI, token, user credentials or KV values appear in the marker.
-    print('EXTERNAL_POSTGRES_RECOVERY_DATABASE=PASS; read-only authority and schema checks')
+    if _external_input_values() != (runtime_url, migration_url, storage_url, system_id) or _server_redis_password() != redis:
+        fail('External recovery independent inputs changed during admission')
+
+
+def external_recovery_candidate_admission(cluster_id: str, source: str, raw: bytes) -> str:
+    """Admit an unpublished host candidate only; return its exact non-secret digest."""
+    import hashlib
+
+    from scripts.devcontainer.provision_native_startup import (
+        EXTERNAL_AUTHORITY, EXTERNAL_POSTGRES_TRUST, _qualify_external_authority, read_authority_file,
+    )
+
+    if EXTERNAL_AUTHORITY.exists() or EXTERNAL_AUTHORITY.is_symlink():
+        fail('External recovery candidate refuses committed authority mount')
+    ca = read_authority_file(EXTERNAL_POSTGRES_TRUST, 'postgres-ca.pem')
+    if ca is None:
+        fail('External recovery candidate trust unavailable')
+    authority = _qualify_external_authority(raw, ca, cluster_id, source, recovery=True)
+    _external_recovery_database_checks(cluster_id, authority)
+    if read_authority_file(EXTERNAL_POSTGRES_TRUST, 'postgres-ca.pem') != ca:
+        fail('External recovery candidate trust changed during admission')
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _external_runtime_operator(cluster_id: str, source: str):
@@ -1458,6 +1484,13 @@ def external_registration(cluster_id: str, source: str, *, phase: str) -> None:
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-candidate-admission':
+        try:
+            digest = external_recovery_candidate_admission(sys.argv[2], sys.argv[3], sys.stdin.buffer.read(16385))
+            print('EXTERNAL_POSTGRES_RECOVERY_SQL_SHA256=' + digest)
+        except Exception:
+            raise RuntimeError('External recovery candidate admission failed; preserve DBA custody') from None
+        return
     if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-database-admission':
         try:
             external_recovery_database_admission(sys.argv[2], sys.argv[3])

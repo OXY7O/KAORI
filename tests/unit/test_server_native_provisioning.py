@@ -482,7 +482,7 @@ def test_external_recovery_scope_requires_exact_original_dsn(
         'system_identifier': receipt['system_identifier'],
         'identities': tuple(tuple(item) for item in receipt['identities']),
     }
-    monkeypatch.setattr(startup, '_read_external_authority', lambda *args: authority)
+    monkeypatch.setattr(startup, '_read_external_recovery_authority', lambda *args: authority)
     suffix = '?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem'
     urls = (
         'postgresql://app_login:synthetic-runtime@db.invalid/appdb' + suffix,
@@ -535,3 +535,46 @@ def test_external_recover_reuses_exact_version_engine_without_legacy_fallback():
     assert 'external_source=' not in source.split('def main()', 1)[1].split('if __name__', 1)[0] or (
         '--server-external-recover' not in source
     )
+
+
+@pytest.mark.parametrize('scenario', [
+    'valid', 'fresh-reader', 'install-schema', 'missing-lineage', 'extra-field',
+    'same-project', 'bad-digest', 'ca-drift',
+])
+def test_external_recovery_authority_is_distinct(external_authority_fixture, monkeypatch, scenario):
+    import json
+
+    receipt, ca = external_authority_fixture
+    target, cluster = receipt['target'], receipt['openbao_cluster_id']
+    source = receipt['provider_binding']['source']
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
+    monkeypatch.setenv('APP_BUILD_SHA', source)
+    monkeypatch.setenv('KAORI_IMAGE', receipt['application_image'])
+    receipt['schema'] = startup.EXTERNAL_RECOVERY_AUTHORITY_SCHEMA
+    receipt['recovery_binding'] = {
+        'source_project': 'kaori-app-original', 'checkpoint_sha256': 'a' * 64,
+        'dba_restore_sha256': 'b' * 64, 'instance_receipt_sha256': 'c' * 64,
+        'instance_volume_sha256': 'd' * 64, 'target_profile_sha256': 'e' * 64,
+    }
+    if scenario == 'install-schema':
+        receipt['schema'] = startup.EXTERNAL_AUTHORITY_SCHEMA
+    elif scenario == 'missing-lineage':
+        del receipt['recovery_binding']['dba_restore_sha256']
+    elif scenario == 'extra-field':
+        receipt['recovery_binding']['password'] = 'never-output'
+    elif scenario == 'same-project':
+        receipt['recovery_binding']['source_project'] = target
+    elif scenario == 'bad-digest':
+        receipt['recovery_binding']['checkpoint_sha256'] = 'bad'
+    elif scenario == 'ca-drift':
+        ca = b'different'
+    raw = json.dumps(receipt).encode()
+    monkeypatch.setattr(startup, 'read_authority_file',
+                        lambda directory, name: raw if name == 'postgresql.json' else ca)
+    if scenario == 'valid':
+        assert startup._read_external_recovery_authority(cluster, source)['target'] == target
+    else:
+        reader = startup._read_external_authority if scenario == 'fresh-reader' else startup._read_external_recovery_authority
+        with pytest.raises(RuntimeError):
+            reader(cluster, source)

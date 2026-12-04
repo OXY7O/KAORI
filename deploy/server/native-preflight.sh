@@ -281,12 +281,15 @@ if [[ "$external_postgres" = true ]]; then
   external_recovery=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
     --project-name "$project" --profile external-recovery-admission
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
+  external_recovery_candidate=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+    --project-name "$project" --profile external-recovery-candidate
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
   external_admin=("${external_operator[@]}" --profile external-first-admin
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-first-admin.yml")
   external_registration=("${external_admin[@]}" --profile external-registration
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-registration.yml")
   "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet &&
-    "${external_recovery[@]}" config --quiet &&
+    "${external_recovery[@]}" config --quiet && "${external_recovery_candidate[@]}" config --quiet &&
     "${external_admin[@]}" config --quiet && "${external_registration[@]}" config --quiet ||
     fail 'external infrastructure or operator Compose render failed'
   rendered_services=$("${compose[@]}" config --services | sort)
@@ -298,6 +301,11 @@ if [[ "$external_postgres" = true ]]; then
     fail 'external recovery model inventory unavailable'
   [[ "$recovery_services" = native-external-recovery-admission && -z "$recovery_volumes" ]] ||
     fail 'external recovery model contains unexpected services or volumes'
+  candidate_services=$("${external_recovery_candidate[@]}" config --services) &&
+    candidate_volumes=$("${external_recovery_candidate[@]}" config --volumes) ||
+    fail 'external recovery candidate model inventory unavailable'
+  [[ "$candidate_services" = native-external-recovery-candidate && -z "$candidate_volumes" ]] ||
+    fail 'external recovery candidate model contains unexpected services or volumes'
   admin_volumes=$("${external_admin[@]}" config --volumes)
   admin_services=$("${external_admin[@]}" config --services | sort)
   registration_services=$("${external_registration[@]}" config --services | sort)

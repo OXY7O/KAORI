@@ -86,6 +86,23 @@ services:
         source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
         target: /run/kaori/operator-ca.crt
 
+  native-external-recovery-candidate:
+    <<: *external-operator
+    profiles: [external-recovery-candidate]
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    # Exact cluster/source and bounded names-only host candidate via stdin.
+    command: ["external-recovery-candidate-admission"]
+    volumes:
+      - *external-runtime
+      - *external-migrator
+      - *external-storage
+      - *external-system-id
+      - *external-trust
+      - *redis-input
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
+        target: /run/kaori/operator-ca.crt
+
   native-external-startup-provision:
     <<: *external-operator
     entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]

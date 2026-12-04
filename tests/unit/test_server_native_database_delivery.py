@@ -697,3 +697,34 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
             assert call.kwargs['gssencmode'] == 'disable'
             conn.set_session.assert_called_once_with(readonly=True)
             conn.close.assert_called_once()
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'committed', 'no-ca', 'invalid', 'sql-failure', 'ca-drift'])
+def test_external_recovery_candidate_admission_before_publication(monkeypatch, tmp_path, scenario):
+    import hashlib
+    from scripts.devcontainer import provision_native_startup as native
+
+    cluster, source = '12345678-1234-4234-9234-123456789abc', 'a' * 40
+    raw = b'{"synthetic":"candidate"}'
+    authority_path = tmp_path / 'authority'
+    if scenario == 'committed':
+        authority_path.mkdir()
+    monkeypatch.setattr(native, 'EXTERNAL_AUTHORITY', authority_path)
+    ca = MagicMock(side_effect=[b'ca', b'other'] if scenario == 'ca-drift' else None,
+                   return_value=None if scenario == 'no-ca' else b'ca')
+    qualify = MagicMock(return_value={'target': 'kaori-app-test'},
+                        side_effect=RuntimeError('invalid candidate') if scenario == 'invalid' else None)
+    checks = MagicMock(side_effect=RuntimeError('sql rejected') if scenario == 'sql-failure' else None)
+    monkeypatch.setattr(native, 'read_authority_file', ca)
+    monkeypatch.setattr(native, '_qualify_external_authority', qualify)
+    monkeypatch.setattr(boundary, '_external_recovery_database_checks', checks)
+    if scenario == 'valid':
+        assert boundary.external_recovery_candidate_admission(cluster, source, raw) == hashlib.sha256(raw).hexdigest()
+        qualify.assert_called_once_with(raw, b'ca', cluster, source, recovery=True)
+        checks.assert_called_once_with(cluster, {'target': 'kaori-app-test'})
+        assert not authority_path.exists()
+    else:
+        with pytest.raises(RuntimeError):
+            boundary.external_recovery_candidate_admission(cluster, source, raw)
+        if scenario in ('committed', 'no-ca', 'invalid'):
+            checks.assert_not_called()
