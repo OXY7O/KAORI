@@ -367,6 +367,10 @@ if [[ -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
      "$KAORI_LOCAL_WEB_PORT" =~ ^[1-9][0-9]{3,4}$ ]] &&
     (( KAORI_LOCAL_WEB_PORT >= 1024 && KAORI_LOCAL_WEB_PORT <= 65535 )) ||
     fail 'Invalid local application port or target'
+  engine_version="$(docker version --format '{{.Server.Version}}')" ||
+    fail 'Docker Engine version unavailable'
+  [[ "$engine_version" =~ ^([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} >= 28 )) ||
+    fail 'Local HTTPS requires Docker Engine 28 or newer for loopback isolation'
   export KAORI_LOCAL_WEB_TLS_DIR="$config_root/local-web-tls"
   local_ca="$KAORI_DEPLOY_ROOT/local-ca.crt"
   [[ -d "$KAORI_LOCAL_WEB_TLS_DIR" && ! -L "$KAORI_LOCAL_WEB_TLS_DIR" &&

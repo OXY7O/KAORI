@@ -2247,6 +2247,9 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
         require(fresh_instance and authorized_target == args.target and args.hostname == args.target + '.invalid'
                 and not getattr(args, 'external_postgres_input_dir', None),
                 'Local HTTPS is restricted to a new guided Bundled PostgreSQL instance')
+        engine = re.match(r'^([0-9]+)\.', run('docker', 'version', '--format', '{{.Server.Version}}'))
+        require(engine is not None and int(engine.group(1)) >= 28,
+                'Local HTTPS requires Docker Engine 28 or newer for loopback isolation')
         require_local_port(local_port)
     require_source(args.source, 'Exact clean checkout or verified deployment bundle required')
     if os.path.lexists(ROOT / 'deployment-bundle.json'):

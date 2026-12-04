@@ -173,7 +173,8 @@ class Wizard:
                  and run_ok(['git', 'diff', '--cached', '--quiet'], self.root)),
                 ('Host administrator handoff available', bool(shutil.which('sudo'))),
                 ('OpenSSL available for internal PKI', bool(shutil.which('openssl'))),
-                *([('Local application port available', available_port(int(self.local_port)))]
+                *([('Local application port available', 1024 <= int(self.local_port) <= 65535
+                   and int(self.local_port) != self.wizard_port and available_port(int(self.local_port)))]
                   if self.local_port and re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port) else []),
                 ('Local Docker and Compose available', local_docker(self.root)
                  and run_ok(['docker', 'compose', 'version'], self.root)),
