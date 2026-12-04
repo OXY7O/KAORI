@@ -726,7 +726,10 @@ def main() -> None:
                 enroll(transport, cluster_id, initial_root, password)
             finally:
                 del initial_root, password
-            print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
+            if os.getenv('KAORI_TECHNICAL_OUTPUT') == '0':
+                print('Recovery operator configured. Recovery verification required before retiring initial authority.')
+            else:
+                print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
             return
         stage = 'provider identity and recovery input verification'
         _require_current_cluster(transport, cluster_id=cluster_id)
@@ -773,6 +776,9 @@ def main() -> None:
                              ), **({'negative_proof': True} if negative_proof else {}))
         finally:
             revoke(transport, token)
+        if install_proof and os.getenv('KAORI_TECHNICAL_OUTPUT') == '0':
+            print('Recovery verification completed.')
+            return
         print({
             'verify': 'NATIVE_OPERATOR_LOGIN=PASS',
             'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',

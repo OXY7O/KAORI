@@ -244,8 +244,10 @@ def test_installer_handoff_requires_exact_private_frame(scenario):
             recovery.installer_handoff(stream, target)
 
 
+@pytest.mark.parametrize('technical', ['0', '1'])
 @pytest.mark.parametrize('scenario', ['valid', 'wrong-target', 'regular-file'])
-def test_installer_entrypoint_enrolls_only_from_valid_pipe(monkeypatch, capsys, tmp_path, scenario):
+def test_installer_entrypoint_enrolls_only_from_valid_pipe(monkeypatch, capsys, tmp_path, scenario, technical):
+    monkeypatch.setenv('KAORI_TECHNICAL_OUTPUT', technical)
     from uuid import UUID
 
     target, cluster = 'kaori-app-isolated', str(UUID(int=2))
@@ -289,7 +291,8 @@ def test_installer_entrypoint_enrolls_only_from_valid_pipe(monkeypatch, capsys, 
     output = capsys.readouterr()
     assert root not in output.out + output.err
     assert password not in output.out + output.err
-    assert ('root retirement not admitted' in output.out) is (scenario == 'valid')
+    assert ('root retirement not admitted' in output.out) is (scenario == 'valid' and technical == '1')
+    assert ('Recovery operator configured.' in output.out) is (scenario == 'valid' and technical == '0')
 
 
 @pytest.mark.parametrize('scenario', ['valid', 'audit-drift', 'policy-drift', 'mount-drift', 'user-drift'])
@@ -355,7 +358,7 @@ def test_independent_recovery_helpers_reuse_locked_operator_without_activation()
 
 
 @pytest.mark.parametrize('scenario', [
-    'valid', 'target-drift', 'cluster-drift', 'extra-service', 'volume-present', 'inventory-failure',
+    'valid', 'guided', 'technical', 'target-drift', 'cluster-drift', 'extra-service', 'volume-present', 'inventory-failure',
 ])
 def test_independent_recovery_model_checks_locked_identity(tmp_path, scenario):
     import subprocess
@@ -400,11 +403,21 @@ docker() {
   esac
 }
 if [[ "$scenario" = target-drift ]]; then KAORI_NETWORK_NAME=other; fi
+fresh_install_authorized=false
+KAORI_TECHNICAL_OUTPUT=0
+if [[ "$scenario" = guided || "$scenario" = technical ]]; then fresh_install_authorized=true; fi
+if [[ "$scenario" = technical ]]; then KAORI_TECHNICAL_OUTPUT=1; fi
 independent_recovery_model
+if [[ "$scenario" = guided ]]; then
+  [[ "${recovery_operator[*]}" = 'env COMPOSE_IGNORE_ORPHANS=true COMPOSE_REMOVE_ORPHANS=false docker compose '* ]]
+  [[ "${recovery_presentation[*]}" = '-e KAORI_TECHNICAL_OUTPUT=0' ]]
+else
+  [[ "${recovery_operator[0]}" = docker && ${#recovery_presentation[@]} = 0 ]]
+fi
 echo MODEL_OK
 ''', 'fixture', str(source), str(tmp_path), scenario,
     ], capture_output=True, text=True, check=False)
-    if scenario == 'valid':
+    if scenario in ('valid', 'guided', 'technical'):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == 'MODEL_OK'
     else:
