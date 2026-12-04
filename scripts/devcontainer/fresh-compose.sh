@@ -17,6 +17,8 @@ done
 port=$(cat "$state/web-port")
 [[ -f "$root/.env" && ! -L "$root/.env" ]] || abort 'canonical local ENV missing'
 # Internal portable editor projection is sanitized inside the operator.
+# Never inherit the internal projection flag from the caller.
+unset KAORI_PORTABLE_EDITOR
 if [[ "$1" = editor-config ]]; then
   [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] || abort 'portable editor projection requires operator'
   export KAORI_PORTABLE_EDITOR=1
