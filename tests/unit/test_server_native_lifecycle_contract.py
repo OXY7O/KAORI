@@ -40,6 +40,54 @@ def test_native_confirmation_is_instance_bound(fresh, answer, expected):
         os.close(master)
 
 
+@pytest.mark.parametrize(('intent', 'authorized', 'answer', 'expected'), [
+    ('install-intent', 'true', 'incorrect', 0),
+    ('install-intent', 'false', 'incorrect', 1),
+    ('install-intent', 'false', 'CONFIRM example', 0),
+    ('', 'true', 'incorrect', 1),
+    ('', 'true', 'CONFIRM example', 0),
+])
+def test_delegated_consent_is_limited_to_marked_install_intent(intent, authorized, answer, expected):
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    function = 'confirm() {\n' + source.split('\nconfirm() {\n', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
+    script = (
+        'set -eu\nproject=kaori-app-uat-example\nfresh_install_uat=true\n'
+        f'fresh_install_authorized={authorized}\n'
+        'fail() { exit 1; }\n' + function + f'confirm "Test" "{intent}"\n'
+    )
+    master, slave = pty.openpty()
+    try:
+        os.write(master, (answer + '\n').encode())
+        result = subprocess.run(
+            ['bash', '-c', script], stdin=slave, stdout=slave,
+            stderr=subprocess.PIPE, check=False, timeout=5,
+        )
+        assert result.returncode == expected
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+@pytest.mark.parametrize(('action', 'expected'), [
+    ('--native-install-uat', 'private host administrator authorization required'),
+    ('--native-external-install-uat', 'private host administrator authorization required'),
+    ('--native-stop', 'Usage:'),
+    ('--native-restore', 'Usage:'),
+])
+def test_delegated_install_authority_rejects_noninteractive_or_unrelated_action(action, expected):
+    # Restore accepts a fifth argument, but that argument is a checkpoint;
+    # do not execute its preflight on a test host.
+    if action == '--native-restore':
+        args = [action, 'image', 'source', 'release', 'checkpoint', '--authorized-install-target=kaori-app-uat-example']
+    else:
+        args = [action, 'image', 'source', 'release', '--authorized-install-target=kaori-app-uat-example']
+    result = subprocess.run(
+        ['bash', str(SERVER / 'native-lifecycle.sh'), *args],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=5,
+    )
+    assert result.returncode != 0 and expected in result.stderr
+
+
 def test_native_install_keeps_pending_before_mutation_and_no_active_release():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]

@@ -1391,6 +1391,69 @@ def test_collect_shares_retries_format_and_duplicates_without_echo(capsys):
     assert prompt.call_count == 5
 
 
+@pytest.mark.parametrize(('action', 'target', 'accepted', 'confirmation_count'), [
+    ('verify-install-recovery', 'kaori-app-uat-example', True, 0),
+    ('verify-recovery', 'kaori-app-uat-example', True, 2),
+    ('verify-install-recovery', 'kaori-app-example', False, 0),
+])
+def test_install_recovery_keeps_provider_proof_and_authentication(monkeypatch, capsys, action, target, accepted, confirmation_count):
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    cluster = str(UUID(int=2))
+    tty = Mock()
+    tty.isatty.return_value = True
+    monkeypatch.setattr(recovery, 'sys', SimpleNamespace(argv=['operator', action, cluster], stdin=tty, stdout=tty, stderr=tty))
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
+    monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
+    monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
+    for key in (
+        'BAO_TOKEN', 'VAULT_TOKEN', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    transport = Mock()
+    confirms = Mock()
+    shares = (b'a' * 32, b'b' * 32, b'c' * 32)
+    collect = Mock(return_value=shares)
+    login = Mock(return_value='synthetic-token')
+    provider_identity = Mock()
+    boundary = Mock()
+    proof = Mock()
+    revoke_token = Mock()
+    for name, replacement in (
+        ('confirm_recovery_input', confirms), ('KV2HTTPTransport', Mock(return_value=transport)),
+        ('_require_current_cluster', provider_identity), ('collect_recovery_shares', collect),
+        ('hidden', Mock(return_value='synthetic-password')), ('operator_login', login),
+        ('verify_operator_boundary', boundary), ('prove_quorum', proof), ('revoke', revoke_token),
+    ):
+        monkeypatch.setattr(recovery, name, replacement)
+    if accepted:
+        recovery.main()
+        provider_identity.assert_called_once_with(transport, cluster_id=cluster)
+        collect.assert_called_once_with(recovery.hidden)
+        login.assert_called_once_with(transport, 'synthetic-password')
+        boundary.assert_called_once_with(transport, 'synthetic-token')
+        proof.assert_called_once_with(
+            transport, cluster, 'synthetic-token', recovery.hidden, prepared_shares=shares,
+            verify_identity=True, startup_references=None, certificate_fingerprints=None,
+        )
+        revoke_token.assert_called_once_with(transport, 'synthetic-token')
+    else:
+        with pytest.raises(SystemExit, match='ABORT: native recovery incomplete'):
+            recovery.main()
+        provider_identity.assert_not_called()
+        collect.assert_not_called()
+        login.assert_not_called()
+        proof.assert_not_called()
+    assert confirms.call_count == confirmation_count
+    output = capsys.readouterr()
+    assert 'synthetic-password' not in output.out + output.err
+    if action == 'verify-install-recovery':
+        assert 'kaori-app-uat-' not in output.out + output.err
+
+
 def test_collect_shares_interrupt_propagates():
     with pytest.raises(KeyboardInterrupt):
         recovery.collect_recovery_shares(Mock(side_effect=KeyboardInterrupt))
