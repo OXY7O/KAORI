@@ -209,8 +209,17 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
 
 def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
     qualification_operator(web)
-    subprocess.run(['bash', str(directory / INSTALLER)], stdin=sys.stdin, check=True)
-    installed_qualification_handoff(Path('/opt/kaori/installers') / plan['source'], plan['source'], web)
+    require(plan.get('purpose') == 'isolated-qualification'
+            and SHA.fullmatch(plan.get('source', '')) is not None,
+            'Verified qualification installer identity required')
+    # The signed installer owns the same verified staging/reuse and guided
+    # handoff as the independently approved local artifact. Staging without
+    # qualification refuses even an intact existing bundle, which prevents
+    # CLI and Web trials of distinct targets on the same host.
+    args = ['bash', str(directory / INSTALLER), '--qualification']
+    if web:
+        args.append('--web')
+    subprocess.run(args, stdin=sys.stdin, check=True)
 
 
 def main() -> None:
