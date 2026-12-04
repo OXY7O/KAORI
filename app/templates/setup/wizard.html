@@ -355,17 +355,34 @@
                                     <div class="rounded-xl border border-outline-default p-4" data-setup-access>
                                         <div class="flex items-center gap-3">{{ icon_surface('monitor') }}<h3 class="text-base font-semibold">Application Access</h3></div>
                                         {% if w.local_port %}
-                                            <p class="mt-3 text-xs text-content-muted">Local HTTPS address</p>
-                                            <p class="mt-1 break-all text-sm font-semibold text-content-primary">{{ w.application_url }}</p>
-                                            {% if w.open_application_url %}
-                                                <p class="mt-2 text-sm text-content-secondary">Host HTTPS readiness verified. Trust this instance's public CA in your browser or operating system before signing in.</p>
-                                                <div class="mt-3 flex flex-wrap gap-2">
-                                                    <a class="{{ buttons.classes() }}" href="/local-ca.crt">Download local CA</a>
-                                                    <a class="{{ buttons.classes('primary') }}" href="{{ w.open_application_url }}" target="_blank" rel="noopener noreferrer">Open KAORI {{ icon('right') }}</a>
+                                            <div class="mt-4 rounded-xl border border-outline-default bg-surface-muted p-3" data-setup-local-endpoint>
+                                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                                    <p class="text-xs text-content-muted">Application URL</p>
+                                                    {% if w.open_application_url %}
+                                                        {{ labels.status_label('Verified', 'normal') }}
+                                                    {% endif %}
                                                 </div>
-                                                <details class="mt-3">
-                                                    <summary class="cursor-pointer text-xs font-semibold">Certificate details</summary>
-                                                    <p class="mt-1 break-all text-xs text-content-muted">SHA-256: {{ w.local_access.get('fingerprint') }}</p>
+                                                {% if w.open_application_url %}
+                                                    <a class="mt-1 block break-all text-base font-semibold text-kaori-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus" href="{{ w.open_application_url }}" target="_blank" rel="noopener noreferrer">{{ w.application_url }}</a>
+                                                {% else %}
+                                                    <p class="mt-1 break-all text-base font-semibold text-content-primary">{{ w.application_url }}</p>
+                                                {% endif %}
+                                            </div>
+                                            {% if w.open_application_url %}
+                                                <div class="mt-4 flex items-start gap-2 text-sm leading-5 text-content-secondary">
+                                                    <span class="mt-0.5 text-kaori-primary">{{ icon('info') }}</span>
+                                                    <p>Trust the local CA before signing in.</p>
+                                                </div>
+                                                <div class="mt-3 flex flex-wrap gap-2">
+                                                    <a class="{{ buttons.classes('primary') }}" href="{{ w.open_application_url }}" target="_blank" rel="noopener noreferrer">Open KAORI {{ icon('right') }}</a>
+                                                    <a class="{{ buttons.classes() }}" href="/local-ca.crt">Download local CA</a>
+                                                </div>
+                                                <details class="mt-4 rounded-lg border border-outline-default bg-surface-muted p-3" data-setup-certificate>
+                                                    <summary class="cursor-pointer text-sm font-semibold text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">Certificate details</summary>
+                                                    <div class="mt-3 border-t border-outline-default pt-3">
+                                                        <p class="text-xs text-content-muted">SHA-256 fingerprint</p>
+                                                        <code class="mt-1 block break-all text-xs leading-5 text-content-secondary">{{ w.local_access.get('fingerprint') }}</code>
+                                                    </div>
                                                 </details>
                                             {% else %}
                                                 <p class="mt-2 text-sm text-content-secondary">Local access not verified. Check the selected loopback port and TLS, then refresh status. Do not reinstall the instance.</p>
