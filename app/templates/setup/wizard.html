@@ -146,16 +146,28 @@
                             </label>
                         {% elif w.step == 4 %}
                             <dl class="space-y-2 text-sm">
-                                <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Project</dt><dd class="font-semibold">{{ w.project }}</dd></div>
+                                <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{% if w.global_qualification %}Application instance{% else %}Development workspace{% endif %}</dt><dd class="font-semibold">{% if w.global_qualification %}{{ w.project.removeprefix('kaori-app-uat-') }}{% else %}{{ w.project }}{% endif %}</dd></div>
                                 {% if w.global_qualification %}
-                                    {% for key, value in w.plan.items() %}
-                                        <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{{ key | replace('_', ' ') | title }}</dt><dd class="break-all font-semibold">{{ value }}</dd></div>
-                                    {% endfor %}
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Release</dt><dd class="font-semibold">{{ w.plan.release }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Hostname</dt><dd class="font-semibold">{{ w.plan.hostname }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Administrator</dt><dd class="font-semibold">{{ w.plan.admin_email }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Configuration</dt><dd class="font-semibold">{% if w.plan.customer_env %}Advanced configuration{% else %}Automatic defaults{% endif %}</dd></div>
                                 {% else %}
                                     <div class="flex justify-between gap-2"><dt class="text-content-muted">Application port</dt><dd class="font-semibold">{{ w.port }}</dd></div>
                                 {% endif %}
                                 <div class="flex justify-between gap-2"><dt class="text-content-muted">PostgreSQL</dt><dd class="font-semibold">{{ w.profile|capitalize }}</dd></div>
                             </dl>
+                            {% if w.global_qualification %}
+                                <details class="rounded-lg border border-outline-default p-4 text-sm">
+                                    <summary class="cursor-pointer font-semibold">Installation details</summary>
+                                    <dl class="mt-3 space-y-2">
+                                        <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Internal instance identity</dt><dd class="break-all font-semibold">{{ w.project }}</dd></div>
+                                        {% for key, value in w.plan.items() if key not in ('hostname', 'release', 'admin_email', 'customer_env') %}
+                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{{ key | replace('_', ' ') | title }}</dt><dd class="break-all font-semibold">{{ value }}</dd></div>
+                                        {% endfor %}
+                                    </dl>
+                                </details>
+                            {% endif %}
                             <div class="rounded-lg border border-outline-default">
                                 <h3 class="border-b border-outline-default px-4 py-3 text-sm font-semibold">Host prerequisites</h3>
                                 <ul class="divide-y divide-outline-subtle">

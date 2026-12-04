@@ -182,7 +182,7 @@ def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
     assert 'Step 4 of 5' in browser('GET', headers=auth)[2]
     assert post({'action': 'install'})[0] == 303
     status, _, body = browser('GET', headers=auth)
-    assert status == 200 and 'Step 5 of 5' in body and 'Not ready' in body
+    assert status == 200 and 'Step 5 of 5' in body and 'Installation not yet verified' in body
     assert 'Open KAORI' not in body
     assert wizard.install_requested and not wizard.verified
     assert browser('GET', '/../../.env', headers=auth)[0] == 404

@@ -353,7 +353,7 @@ class Wizard:
                 self.phase = 'Installation could not start; inspect the terminal.'
         if self.install_process is not None and self.install_process.poll() is not None:
             self.verified = self.global_qualification and self.install_process.returncode == 0
-            self.phase = ('Global runtime verification completed' if self.verified else
+            self.phase = ('Application runtime verified' if self.verified else
                           'Installer exited; inspect the target. No automatic retry.')
             if self.global_qualification:
                 self.verification = 'Install and doctor passed' if self.verified else 'Install or doctor failed'

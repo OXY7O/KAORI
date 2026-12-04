@@ -60,6 +60,16 @@ def test_presentation_plain_output_has_no_ansi_or_unicode(monkeypatch):
     assert '[Completed] Ready' in result.stdout
 
 
+def test_presentation_preserves_technical_evidence_on_redirected_stdout(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
+    script = ROOT / 'scripts/devcontainer/cli-presentation.sh'
+    result = subprocess.run(
+        ['bash', '-c', 'set -eu; source "$1"; cli_evidence "Health verified" "HTTP_READINESS=PASS"; KAORI_TECHNICAL_OUTPUT=1 cli_status PASS Ready', 'test', str(script)],
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.splitlines() == ['HTTP_READINESS=PASS', '  [PASS] Ready']
+
+
 def test_lifecycle_commands_reuse_target_guard():
     script = (ROOT / 'kaori').read_text()
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
