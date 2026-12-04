@@ -186,3 +186,34 @@ def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
     assert 'Open KAORI' not in body
     assert wizard.install_requested and not wizard.verified
     assert browser('GET', '/../../.env', headers=auth)[0] == 404
+
+
+@pytest.mark.parametrize(('profile', 'database_input', 'flag'), [
+    ('bundled', 'registry.invalid/postgres@sha256:' + 'b' * 64, '--postgres-image'),
+    ('external', '/root/dba-input', '--external-postgres-input-dir'),
+])
+def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_input, flag):
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    image = 'registry.invalid/kaori@sha256:' + 'c' * 64
+    w.advance({'action': 'next', 'project': 'kaori-app-uat-example', 'image': image,
+               'release': 'v1.2.3', 'hostname': 'kaori.example.org'})
+    w.advance({'action': 'next', 'profile': profile, 'database_input': database_input})
+    w.advance({'action': 'next', 'redis_image': image, 'provider_image': image,
+               'tls_dir': '/root/tls', 'admin_email': 'admin@example.org', 'custody': 'yes'})
+    args = w.command('install')
+    assert args[:6] == ['sudo', '--', 'bash', str(ROOT / 'kaori'), 'install', '--qualification']
+    assert args[args.index(flag) + 1] == database_input
+    monkeypatch.setattr(w, 'checks', lambda: [('fixture', True)])
+    w.advance({'action': 'install'})
+    monkeypatch.setattr('builtins.input', lambda _prompt: 'INSTALL kaori-app-uat-example')
+    class Completed:
+        returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen', lambda *a, **kw: Completed())
+    w.poll()
+    assert w.verified
+    assert w.verification == 'Install and doctor passed'

@@ -244,3 +244,42 @@ def test_external_material_only_admitted_by_explicit_migration_context(native_en
     assert result.values['DATABASE_URL'] == material['DATABASE_URL']
     with pytest.raises(ValueError):
         read_native_startup_material(native_env, external_migration=('7450000000000000002', identity))
+
+
+
+def test_external_normal_runtime_requires_exact_authority_and_never_uses_other_credentials(monkeypatch):
+    from scripts import server_database_boundary as boundary
+
+    cluster = '12345678-1234-4234-9234-123456789abc'
+    source = 'a' * 40
+    identity = ('db.invalid', 5432, 'appdb', 'runtime_login', '/openbao/config/tls/postgres-ca.pem')
+    url = 'postgresql://runtime_login:synthetic@db.invalid/appdb'
+    calls = []
+
+    def operator(actual_cluster, actual_source):
+        assert (actual_cluster, actual_source) == (cluster, source)
+        return url, {'system_id': '7450000000000000001', 'runtime_identity': identity,
+                     'storage_database': 'secretdb'}
+
+    def connect(actual_url, **kwargs):
+        calls.append((actual_url, kwargs))
+        return object()
+
+    monkeypatch.setattr(boundary, '_external_runtime_operator', operator)
+    monkeypatch.setattr(boundary, 'external_runtime_connection', connect)
+    monkeypatch.setenv('APP_BUILD_SHA', source)
+    monkeypatch.setenv('KAORI_EXTERNAL_RUNTIME_CLUSTER_ID', cluster)
+    monkeypatch.delenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE', raising=False)
+    with pytest.raises(RuntimeError):
+        boundary.external_normal_runtime_connect(url)
+    monkeypatch.setenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE', 'external')
+    with pytest.raises(RuntimeError):
+        boundary.external_normal_runtime_connect(url + '?different=1')
+    monkeypatch.setenv('KAORI_EXTERNAL_RUNTIME_CLUSTER_ID', 'wrong')
+    with pytest.raises(RuntimeError):
+        boundary.external_normal_runtime_connect(url)
+    assert not calls
+    monkeypatch.setenv('KAORI_EXTERNAL_RUNTIME_CLUSTER_ID', cluster)
+    boundary.external_normal_runtime_connect(url)
+    assert calls == [(url, {'system_id': '7450000000000000001', 'runtime_identity': identity,
+                            'storage_database': 'secretdb'})]

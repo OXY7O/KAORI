@@ -360,7 +360,7 @@ def test_external_revalidation_is_read_only_and_under_existing_lock():
         assert forbidden not in phase
 
 
-def test_external_bootstrap_source_orders_root_retirement_and_remains_fenced():
+def test_external_bootstrap_source_orders_root_retirement_before_qualification():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     phase = source.split('bootstrap_external_candidate() {', 1)[1].split(
         '\n# Do not expose a mutating continuation', 1,
@@ -379,7 +379,7 @@ def test_external_bootstrap_source_orders_root_retirement_and_remains_fenced():
     assert [phase.index(step) for step in steps] == sorted(phase.index(step) for step in steps)
     assert 'record "$qualified"' not in phase and 'up -d' not in phase
     assert 'External bootstrap activation fenced pending independent recovery' in source
-    assert '\n  bootstrap_external_candidate\n' not in source
+    assert source.index('source "$SCRIPT_DIR/native-recovery.sh"') < source.index('    bootstrap_external_candidate\n')
 
 
 def test_bundled_install_orders_independent_recovery_and_retirement_before_writers():
@@ -541,3 +541,39 @@ def test_retired_server_registration_recovery_fails_before_preflight():
         assert result.stdout == ''
     source = (SERVER / 'native-lifecycle.sh').read_text()
     assert 'rotate-internal-openbao-registration' not in source
+
+
+
+def test_global_fresh_uat_reuses_native_engine_and_keeps_ordinary_install_fenced():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    dispatch = source.split('case "$action" in\n  --native-external-install-uat)', 1)[1].split(
+        '  --native-resume-install)', 1,
+    )[0]
+    order = ('qualify_external_infrastructure', 'bootstrap_external_candidate',
+             'select_external_runtime_model', 'up -d --no-deps --pull never --wait web',
+             'verify_before_beat', 'up -d --no-deps --pull never beat',
+             'verify_all', 'record "$qualified"', 'rm -- "$pending"')
+    assert [dispatch.index(step) for step in order] == sorted(dispatch.index(step) for step in order)
+    assert 'kaori-app-uat-' in source
+    assert '[[ "$fresh_install_uat" = true ]] ||' in source
+    overlay = (SERVER / 'secret-store/compose.external-postgres-runtime.yml').read_text()
+    assert 'env_file: !override' in overlay
+    assert 'KAORI_POSTGRES_DEPLOYMENT_PROFILE: external' in overlay
+    assert 'ports: !reset []' in overlay
+    for forbidden in ('postgres-admin.env', 'postgres-migrate.env', 'external-postgres-migrate.input',
+                      'external-postgres-storage.input', 'redis.env'):
+        assert forbidden not in overlay
+
+
+
+@pytest.mark.parametrize('profile', ['bundled', 'external'])
+def test_global_fresh_cli_rejects_missing_profile_inputs_before_mutation(profile):
+    target = 'kaori-app-uat-example'
+    args = ['bash', str(ROOT / 'kaori'), 'install', '--qualification', '--target', target,
+            '--image', 'registry.invalid/kaori@sha256:' + 'a' * 64, '--source', 'b' * 40,
+            '--release', 'v1.0.0']
+    if profile == 'external':
+        args += ['--external-postgres-input-dir', 'relative-path']
+    result = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert result.returncode != 0 and 'ABORT:' in result.stderr
+    assert 'NATIVE_HOST_PREPARED' not in result.stdout

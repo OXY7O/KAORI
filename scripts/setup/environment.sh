@@ -10,8 +10,9 @@ usage() {
   cat <<'EOF'
 KAORI | Environment setup
 Usage: ./kaori setup
-       ./kaori setup --web  # isolated local browser review candidate
-       ./kaori COMMAND --environment staging|production --qualification
+       ./kaori setup --web --qualification  # global fresh qualification
+       ./kaori setup --web  # isolated contributor review
+       ./kaori COMMAND --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
 Commands: prepare, prepare-recovery, preflight, install, start, stop, restart, doctor,
           backup, restore, resume, resume-install, upgrade, rollback, stop-failed-upgrade
@@ -20,6 +21,11 @@ Existing native candidate compatibility only (not normal fresh onboarding):
           archive-publish, archive-verify, archive-activate, ldap-publish, ldap-verify
 Fresh install uses Local storage; ordinary static credentials are configured
 in KAORI UI after qualification. Database S3 cutover is not yet admitted.
+Fresh install: install --qualification --target kaori-app-uat-NAME (same identity flags)
+               --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
+               --redis-image DIGEST --provider-image DIGEST --tls-dir ABSOLUTE_PATH
+               --hostname HOST --admin-email EMAIL
+               Executes existing prepare/preflight/install/doctor; isolated UAT only.
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
          --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
 Prepare-recovery: same prepare flags plus --checkpoint PATH --custody-dir PATH
@@ -39,9 +45,10 @@ private_terminal() {
 if [[ "${1:-}" = setup ]]; then
   shift
   if [[ "${1:-}" = --help && $# = 1 ]]; then usage; exit 0; fi
-  if [[ "${1:-}" = --web && $# = 1 ]]; then
+  if [[ "${1:-}" = --web && ( $# = 1 || ( $# = 2 && "$2" = --qualification ) ) ]]; then
     private_terminal
-    exec python3 "$root/scripts/setup/web_wizard.py"
+    shift
+    exec python3 "$root/scripts/setup/web_wizard.py" "$@"
   fi
   [[ $# = 0 ]] || abort 'setup takes no options; use explicit lifecycle command for automation'
   private_terminal
@@ -90,10 +97,17 @@ if [[ "${1:-}" = setup ]]; then
   exec bash "$root/kaori" install --environment "$environment" --qualification --target "$target" --image "$image" --source "$sha" --release "$release"
 fi
 command_name="${1:-}"
-[[ $# -ge 3 && "$2" = --environment ]] || abort 'explicit environment required'
-environment="$3"
-shift 3
-case "$environment" in staging|production) ;; *) abort 'unsupported server environment' ;; esac
+global_fresh=false
+if [[ "${2:-}" = --qualification ]]; then
+  global_fresh=true
+  environment=''
+  shift
+else
+  [[ $# -ge 3 && "$2" = --environment ]] || abort 'explicit qualification required'
+  environment="$3"
+  shift 3
+  case "$environment" in staging|production) ;; *) abort 'unsupported engineering environment' ;; esac
+fi
 case "$command_name" in
   registration-enroll|registration-cycle|registration-status|registration-schedule|registration-recover)
     abort 'legacy registration command retired; native identity recovery requires qualification (#5968)' ;;
@@ -107,7 +121,7 @@ while (($#)); do
     --qualification)
       [[ "$qualification" = false ]] || abort 'duplicate qualification flag'
       qualification=true; shift ;;
-    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir)
+    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
       options["$1"]="$2"; shift 2 ;;
     *) abort 'unknown server option' ;;
@@ -123,7 +137,34 @@ release="${options[--release]:-}"
    "$sha" =~ ^[0-9a-f]{40}$ && "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
   abort 'exact immutable image, source and release required'
 args=("$image" "$sha" "$release")
+external_profile=false
+prepare_fresh=false
+if [[ "$global_fresh" = true ]]; then
+  [[ "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+    abort 'global fresh qualification requires a dedicated kaori-app-uat-* target'
+  case "$command_name" in install|start|stop|restart|doctor|preflight) ;; *) abort 'fresh product qualification command not admitted' ;; esac
+  if [[ "$command_name" = install ]]; then
+    prepare_fresh=true
+    if [[ -v 'options[--external-postgres-input-dir]' ]]; then
+      [[ ! -v 'options[--postgres-image]' && "${options[--external-postgres-input-dir]}" = /* ]] ||
+        abort 'select one PostgreSQL profile and canonical DBA custody directory'
+      external_profile=true
+    else
+      [[ -n "${options[--postgres-image]:-}" ]] || abort 'bundled PostgreSQL image required'
+    fi
+  fi
+fi
 case "$command_name" in
+  install)
+    if [[ "$prepare_fresh" = true ]]; then
+      [[ ${#options[@]} = 10 && "${options[--tls-dir]:-}" = /* ]] ||
+        abort 'fresh qualification requires exact artifacts, approved internal TLS, hostname and administrator email'
+      for name in --redis-image --provider-image --hostname --admin-email; do
+        [[ -n "${options[$name]:-}" ]] || abort 'missing host preparation input'
+      done
+    else
+      [[ ${#options[@]} = 4 ]] || abort 'unexpected lifecycle option'
+    fi ;;
   prepare|prepare-recovery)
     expected=10
     if [[ "$command_name" = prepare-recovery ]]; then
@@ -153,11 +194,51 @@ selected="/etc/kaori/targets/$target/deploy.env"
 export KAORI_DEPLOY_ENV_FILE="$selected"
 if [[ "$command_name" != preflight && "$command_name" != doctor ]]; then private_terminal; fi
 cli_banner 'Governed server qualification'
-case "$environment" in staging) cli_field Environment Staging ;; production) cli_field Environment Production ;; esac
+if [[ "$global_fresh" = true ]]; then
+  cli_field Purpose 'Fresh product qualification'
+else
+  case "$environment" in staging) cli_field Environment Staging ;; production) cli_field Environment Production ;; esac
+fi
 cli_field Target "$target"
 cli_field Source "$sha"
 cli_field Release "$release"
 cli_status INFO 'Isolated candidate only; no active release or public ingress activation.'
+if [[ "$prepare_fresh" = true ]]; then
+  [[ "$(id -u)" = 0 ]] || abort 'global fresh qualification requires local host administrator'
+  # Use the existing host preparation and lifecycle; no second deployment engine.
+  if [[ "$external_profile" = true ]]; then
+    database_args=(--external-postgres-input-dir "${options[--external-postgres-input-dir]}")
+    preflight_args=(--external-infrastructure)
+    install_action=--native-external-install-uat
+    doctor_action=--native-external-doctor
+  else
+    database_args=(--postgres-image "${options[--postgres-image]}")
+    preflight_args=()
+    install_action=--native-install-uat
+    doctor_action=--native-doctor
+  fi
+  python3 "$root/deploy/server/prepare-native-host.py" --target "$target" --image "$image" --source "$sha" --release "$release" \
+    "${database_args[@]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
+    --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}"
+  bash "$root/deploy/server/native-preflight.sh" "${args[@]}" "${preflight_args[@]}"
+  bash "$root/deploy/server/deploy.sh" "$install_action" "${args[@]}"
+  exec bash "$root/deploy/server/deploy.sh" "$doctor_action" "${args[@]}"
+fi
+if [[ "$global_fresh" = true ]]; then
+  # Read only the adapter's root-owned canonical configuration; the lifecycle
+  # independently validates all target, path, image, profile and lock bindings.
+  [[ -f "$selected" && ! -L "$selected" && "$(stat -c %u:%a:%h "$selected")" = 0:600:1 ]] ||
+    abort 'private prepared target configuration required'
+  if grep -Fxq 'KAORI_POSTGRES_DEPLOYMENT_PROFILE=external' "$selected"; then
+    case "$command_name" in
+      preflight) exec bash "$root/deploy/server/native-preflight.sh" "${args[@]}" --external-infrastructure ;;
+      restart)
+        bash "$root/deploy/server/deploy.sh" --native-external-stop "${args[@]}"
+        exec bash "$root/deploy/server/deploy.sh" --native-external-start "${args[@]}" ;;
+      *) exec bash "$root/deploy/server/deploy.sh" "--native-external-$command_name" "${args[@]}" ;;
+    esac
+  fi
+fi
 if [[ "$command_name" = prepare || "$command_name" = prepare-recovery ]]; then
   recovery_args=()
   if [[ "$command_name" = prepare-recovery ]]; then

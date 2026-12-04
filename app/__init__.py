@@ -64,7 +64,19 @@ def create_app(
         raise ValueError('External registration requires separate production runtime authority.')
     if _external_registration_readonly and _external_registration is None:
         raise ValueError('Read-only registration requires explicit registration authority.')
-    external_runtime = _external_first_admin or _external_registration
+    external_normal_runtime = None
+    profile = os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE', 'bundled')
+    if profile not in ('bundled', 'external'):
+        raise ValueError('Unsupported PostgreSQL deployment profile.')
+    if profile == 'external':
+        if environment != 'production' or any(value is not None for value in (
+            _migration_database_url, _external_migration, _external_first_admin, _external_registration,
+        )):
+            raise ValueError('External normal runtime requires separate runtime-only authority.')
+        from scripts.server_database_boundary import external_normal_runtime_authority
+
+        _, external_normal_runtime = external_normal_runtime_authority()
+    external_runtime = _external_first_admin or _external_registration or external_normal_runtime
     external_material = (
         _external_migration[:2] if _external_migration is not None else
         external_runtime[:2] if external_runtime is not None else None
@@ -152,9 +164,13 @@ def create_app(
         runtime_url = str(app.config['SQLALCHEMY_DATABASE_URI'])
 
         def runtime_creator():
+            if external_normal_runtime is not None:
+                from scripts.server_database_boundary import external_normal_runtime_connect
+
+                return external_normal_runtime_connect(runtime_url)
             return external_runtime_connection(
                 runtime_url, system_id=system_id, runtime_identity=runtime_identity,
-                storage_database=storage_database, require_admin=_external_registration is not None,
+                storage_database=storage_database, require_admin=_external_first_admin is None,
                 **({'readonly': True} if _external_registration_readonly else {}),
             )
 

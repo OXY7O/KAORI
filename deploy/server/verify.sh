@@ -19,11 +19,21 @@ fail() {
 
 native_candidate=false
 before_beat=false
-if [[ "${1:-}" == '--native-candidate' || "${1:-}" == '--native-before-beat' ]]; then
-  if [[ "$1" = --native-before-beat ]]; then before_beat=true; fi
+external_runtime=false
+if [[ "${1:-}" == '--native-candidate' || "${1:-}" == '--native-before-beat' ||
+      "${1:-}" == '--external-native-candidate' || "${1:-}" == '--external-native-before-beat' ]]; then
+  case "$1" in --native-before-beat|--external-native-before-beat) before_beat=true;; esac
+  case "$1" in --external-*) external_runtime=true;; esac
   shift
   # Reuse the exact read-only native preflight and its Compose selection.
-  source "$SCRIPT_DIR/native-preflight.sh" "$@"
+  if [[ "$external_runtime" = true ]]; then
+    [[ $# = 4 ]] || fail 'External runtime verification requires exact cluster'
+    runtime_cluster="$4"
+    source "$SCRIPT_DIR/native-preflight.sh" "$1" "$2" "$3" --external-infrastructure
+    select_external_runtime_model "$runtime_cluster"
+  else
+    source "$SCRIPT_DIR/native-preflight.sh" "$@"
+  fi
   native_candidate=true
   KAORI_EXPECTED_IMAGE="$KAORI_IMAGE"
   restart_check=true
@@ -66,7 +76,9 @@ application_services=(
 if [[ "$before_beat" = true ]]; then
   application_services=("${application_services[@]:0:11}")
 fi
-services=(postgres redis "${application_services[@]}")
+database_services=(postgres redis)
+if [[ "$external_runtime" = true ]]; then database_services=(redis); fi
+services=("${database_services[@]}" "${application_services[@]}")
 if [[ "$native_candidate" = true ]]; then services+=(secret-store); fi
 printf '⏳ UAT verification · checking web, ten workers, Beat, PostgreSQL and Redis container states\n'
 
@@ -79,7 +91,7 @@ done
 printf '✅ Runtime containers running\n'
 
 printf '⏳ UAT verification · checking database/cache health and private ports\n'
-for service in postgres redis; do
+for service in "${database_services[@]}"; do
   cid="$("${compose[@]}" ps -q "$service")"
   health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$cid")"
   [[ "$health" == 'healthy' ]] || fail "$service is not healthy (health=$health)"
@@ -221,6 +233,29 @@ for service in "${application_services[@]}"; do
   # direct script execution from /app/scripts in the production image.
   docker exec -w /app "$cid" python -m scripts.server_database_boundary runtime >/dev/null ||
     fail "$service failed PostgreSQL runtime identity/immutable-ledger admission"
+  if [[ "$native_candidate" = true ]]; then
+    docker exec -w /app "$cid" python -c '
+from urllib.parse import urlsplit
+from redis import Redis
+from run import app
+try:
+    for name, index in (("REDIS_URL", 0), ("CELERY_BROKER_URL", 1),
+                        ("RATELIMIT_STORAGE_URI", 2), ("CELERY_RESULT_BACKEND", 3)):
+        value = app.config[name]
+        url = urlsplit(value)
+        if (url.scheme != "redis" or url.hostname != "redis" or url.port != 6379
+                or url.path != f"/{index}" or not url.password):
+            raise ValueError()
+        client = Redis.from_url(value, socket_connect_timeout=5, socket_timeout=5)
+        try:
+            if client.ping() is not True:
+                raise ValueError()
+        finally:
+            client.close()
+except Exception:
+    raise SystemExit("Native Redis consumer qualification failed") from None
+' >/dev/null || fail "$service failed authenticated Redis consumer qualification"
+  fi
 done
 printf '🔒 Every application service has restricted PostgreSQL access PASS\n'
 

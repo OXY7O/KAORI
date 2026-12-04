@@ -8,6 +8,14 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 [[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
+fresh_install_uat=false
+external_runtime_uat=false
+case "$action" in
+  --native-install-uat) fresh_install_uat=true; action=--native-install ;;
+  --native-external-install-uat) fresh_install_uat=true; external_runtime_uat=true ;;
+  --native-external-start|--native-external-stop|--native-external-doctor)
+    external_runtime_uat=true; action="--native-${action#--native-external-}" ;;
+esac
 if [[ "$action" = --native-registration-recover ]]; then
   printf '%s\n' 'ABORT: legacy registration command retired; native identity recovery requires qualification (#5968)' >&2
   exit 1
@@ -23,7 +31,7 @@ case "$action" in
 esac
 preflight_identity=("${identity[@]}")
 if [[ "$action" = --native-external-infrastructure || "$action" = --native-external-revalidate ||
-      "$action" = --native-external-bootstrap ]]; then
+      "$action" = --native-external-bootstrap || "$external_runtime_uat" = true ]]; then
   preflight_identity+=(--external-infrastructure)
 fi
 source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
@@ -70,6 +78,11 @@ workers=(worker registry-security-worker maintenance-worker runtime-worker valid
 app=(web "${workers[@]}" beat)
 infrastructure=(postgres redis secret-store)
 if [[ "$external_postgres" = true ]]; then infrastructure=(redis secret-store); fi
+if [[ "$fresh_install_uat" = true || "$external_runtime_uat" = true ]]; then
+  [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+    fail 'fresh UAT requires dedicated kaori-app-uat-* target'
+  [[ "$external_runtime_uat" = "$external_postgres" ]] || fail 'UAT profile differs'
+fi
 confirm() {
   [[ -t 0 && -t 1 ]] || fail 'private interactive terminal required'
   read -r -p "$1 [type $project]: " answer
@@ -197,8 +210,11 @@ wait_infra() {
   done
   "${compose[@]}" exec -T redis sh -ec '
     test "$(REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw ping 2>/dev/null)" = PONG
-    test "$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null)" != PONG
-  ' || fail 'authenticated Redis or anonymous denial failed'
+    unauth=$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null || true)
+    case "$unauth" in NOAUTH*) ;; *) exit 1 ;; esac
+    wrong=$(REDISCLI_AUTH=invalid-qualification-probe redis-cli --raw ping 2>/dev/null || true)
+    case "$wrong" in NOAUTH*|WRONGPASS*) ;; *) exit 1 ;; esac
+  ' || fail 'authenticated Redis positive/negative qualification failed'
 }
 verify_external_redis_binding() {
   local redis_cid
@@ -219,7 +235,7 @@ verify_external_redis_binding() {
 # Bounded External phase. Keep fd 8 across the database job, provider
 # observation and receipt handoff. Never initialize or publish secrets here.
 qualify_external_infrastructure() {
-  [[ "$external_postgres" = true && "$action" = --native-external-infrastructure ]] ||
+  [[ "$external_postgres" = true && ( "$action" = --native-external-infrastructure || "$action" = --native-external-install-uat ) ]] ||
     fail 'explicit external infrastructure phase required'
   local name observed application_uid authority rechecked config_root="/etc/kaori/targets/$project"
   for name in native-install-pending native-qualified native-upgrade-pending native-recovery-fence \
@@ -420,8 +436,10 @@ bootstrap_external_candidate() {
   independent_recovery_after_retirement "$retirement_result"
   "${external_admin[@]}" run --rm --no-deps --pull never -T native-external-first-admin external-runtime-verify "$cluster" "$sha"
   record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified" "$binding $cluster"
-  rm -- "$pending"
-  echo 'NATIVE_EXTERNAL_BOOTSTRAP=PASS; normal installation and runtime activation not admitted'
+  # Keep the pending binding until the runtime and all consumers converge.
+  [[ "$external_runtime_uat" = true && "$fresh_install_uat" = true ]] ||
+    fail 'External bootstrap activation fenced pending independent recovery and integrated qualification'
+  echo 'NATIVE_EXTERNAL_BOOTSTRAP=PASS; runtime verification pending'
 }
 
 # Do not expose a mutating continuation while independent native recovery
@@ -443,6 +461,23 @@ wait_registration_proxy() {
 }
 verify_registration() {
   start_native_proxy native-registration-proxy
+  if [[ "$external_postgres" = true ]]; then
+    local attempt ready=false
+    for attempt in {1..30}; do
+      if "${external_registration[@]}" run --rm --no-deps --pull never -T native-external-registration-proxy-job \
+        external-registration "$cluster" "$sha" observe >/dev/null 2>&1; then
+        ready=true; break
+      fi
+      sleep 2
+    done
+    [[ "$ready" = true ]] || fail 'External registration Proxy unavailable'
+    registration_result=$("${external_registration[@]}" run --rm --no-deps --pull never -T native-external-registration-proxy-job \
+      external-registration "$cluster" "$sha" verify) || fail 'External registration verification failed'
+    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || fail 'native registration required'
+    stop_native_proxy native-registration-proxy
+    printf '%s\n' "$registration_result"
+    return
+  fi
   wait_registration_proxy
   registration_result=$("${compose[@]}" run --rm --no-deps --pull never -T native-registration-proxy-job \
     flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster") || fail 'registration verification failed'
@@ -484,7 +519,12 @@ verify_container_identity() {
   # Named persistence must be the actual mounted storage, not merely an
   # independently existing volume bearing the same project label.
   local service_volume service_mount
-  for service in postgres redis "${app[@]}"; do
+  local -a persistent_services=(postgres redis) persistent_volumes=("$KAORI_INSTANCE_VOLUME" "${KAORI_POSTGRES_VOLUME:-}" "$KAORI_REDIS_VOLUME")
+  if [[ "$external_postgres" = true ]]; then
+    persistent_services=(redis)
+    persistent_volumes=("$KAORI_INSTANCE_VOLUME" "$KAORI_REDIS_VOLUME")
+  fi
+  for service in "${persistent_services[@]}" "${app[@]}"; do
     cid=$("${compose[@]}" ps -a -q "$service")
     case "$service" in
       postgres) service_volume="$KAORI_POSTGRES_VOLUME"; service_mount=/var/lib/postgresql/data ;;
@@ -495,7 +535,7 @@ verify_container_identity() {
       fail "persistent mount identity mismatch: $service"
   done
   local volume
-  for volume in "$KAORI_INSTANCE_VOLUME" "$KAORI_POSTGRES_VOLUME" "$KAORI_REDIS_VOLUME"; do
+  for volume in "${persistent_volumes[@]}"; do
     [[ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$volume")" = "$project" ]] ||
       fail 'volume ownership mismatch'
   done
@@ -522,8 +562,10 @@ verify_active_archive_consumers() {
 }
 verify_before_beat() {
   local attempt
+  local -a verify_args=(--native-before-beat "${identity[@]}")
+  if [[ "$external_postgres" = true ]]; then verify_args=(--external-native-before-beat "${identity[@]}" "$cluster"); fi
   for attempt in {1..12}; do
-    if bash "$SCRIPT_DIR/verify.sh" --native-before-beat "${identity[@]}"; then
+    if bash "$SCRIPT_DIR/verify.sh" "${verify_args[@]}"; then
       verify_active_report_consumers verify-active
       verify_active_archive_consumers verify-active
       verify_database_report_consumers
@@ -535,9 +577,16 @@ verify_before_beat() {
 }
 verify_all() {
   [[ "$observed_cluster" = "$cluster" && "$sealed" = false ]] || fail 'provider identity or seal mismatch'
-  "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
-  verify_registration
-  bash "$SCRIPT_DIR/verify.sh" --native-candidate "${identity[@]}"
+  if [[ "$external_postgres" = true ]]; then
+    wait_infra
+    verify_external_redis_binding
+    verify_registration
+    bash "$SCRIPT_DIR/verify.sh" --external-native-candidate "${identity[@]}" "$cluster"
+  else
+    "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+    verify_registration
+    bash "$SCRIPT_DIR/verify.sh" --native-candidate "${identity[@]}"
+  fi
   verify_active_report_consumers verify-runtime
   verify_active_archive_consumers verify-runtime
   verify_database_report_consumers
@@ -987,6 +1036,22 @@ if [[ "$report_database_profile" = true ]]; then
   esac
 fi
 case "$action" in
+  --native-external-install-uat)
+    [[ "$external_runtime_uat" = true && "$fresh_install_uat" = true && "$external_postgres" = true ]] ||
+      fail 'explicit External fresh UAT required'
+    confirm 'Run fresh External installation UAT only; no production admission'
+    qualify_external_infrastructure
+    bootstrap_external_candidate
+    select_external_runtime_model "$cluster"
+    "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
+    verify_before_beat
+    "${compose[@]}" up -d --no-deps --pull never beat
+    verify_container_identity
+    verify_all
+    record "$qualified" "$binding $cluster"
+    rm -- "$pending"
+    echo 'NATIVE_EXTERNAL_INSTALL=PASS; isolated UAT only; human login and scheduled execution still required'
+    ;;
   --native-resume-install) resume_pending_install ;;
   --native-report-publish) publish_native_report_candidate ;;
   --native-report-verify) verify_native_report_candidate ;;
@@ -1008,13 +1073,14 @@ case "$action" in
   --native-rollback) restore_native_checkpoint ;;
   --native-stop-failed-upgrade) stop_failed_native_upgrade ;;
   --native-install)
-    # The shared recovery implementation is in #5971. Keep this explicit
-    # candidate fence before any target mutation until integrated QA and
-    # human admission authorize the exact combined source.
-    fail 'Bundled install activation fenced pending independent recovery and integrated qualification'
+    # The ordinary action remains fenced. The explicit isolated UAT action
+    # executes the same lifecycle with independent proof before activation.
+    [[ "$fresh_install_uat" = true ]] ||
+      fail 'Bundled install activation fenced pending independent recovery and integrated qualification'
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
+    confirm 'Run fresh Bundled installation UAT only; no production admission'
     python3 "$ROOT_DIR/scripts/verify_environment_contract.py" --fresh-storage-env "$KAORI_APP_ENV_FILE" ||
       fail 'fresh application storage ENV not qualified'
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
@@ -1068,18 +1134,29 @@ case "$action" in
     ;;
   --native-start)
     require_qualified
+    if [[ "$external_postgres" = true ]]; then select_external_runtime_model "$cluster"; fi
     verify_container_identity
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'start requires fully stopped target'
     confirm 'Start the exact stopped qualified target without recreation'
     invalidate_latest_checkpoint
-    "${compose[@]}" start postgres redis
+    if [[ "$external_postgres" = true ]]; then
+      "${compose[@]}" start redis
+    else
+      "${compose[@]}" start postgres redis
+    fi
     wait_infra
     "${compose[@]}" start secret-store
     unseal
     [[ "$observed_cluster" = "$cluster" ]] || fail 'provider identity mismatch'
-    "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
-    verify_registration
-    "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+    if [[ "$external_postgres" = true ]]; then
+      verify_external_redis_binding
+      verify_registration
+      "${external_admin[@]}" run --rm --no-deps --pull never -T native-external-first-admin external-runtime-verify "$cluster" "$sha"
+    else
+      "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+      verify_registration
+      "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+    fi
     "${compose[@]}" start web "${workers[@]}"
     # Wait for actual web and worker startup before final verification.
     for _ in {1..30}; do
@@ -1094,15 +1171,22 @@ case "$action" in
     ;;
   --native-stop)
     require_qualified
+    if [[ "$external_postgres" = true ]]; then select_external_runtime_model "$cluster"; fi
     verify_container_identity
     confirm 'Stop qualified target; external writers fenced and broker ready to drain'
     drain
-    "${compose[@]}" stop secret-store postgres redis
+    "${compose[@]}" stop secret-store
+    if [[ "$external_postgres" = true ]]; then
+      "${compose[@]}" stop redis
+    else
+      "${compose[@]}" stop postgres redis
+    fi
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'target still has running containers'
     echo 'NATIVE_SERVER_STOP=PASS'
     ;;
   --native-doctor)
     require_qualified
+    if [[ "$external_postgres" = true ]]; then select_external_runtime_model "$cluster"; fi
     observe || fail 'provider status unavailable'
     # Doctor uses existing verification; no storage provisioning or app recreation.
     verify_container_identity

@@ -17,7 +17,7 @@ KAORI | Installation and lifecycle
 Usage: ./kaori COMMAND [OPTIONS]
 
   setup      Guided environment selection and installation handoff
-  install    Guided native-first installation (Development by default)
+  install    Guided native-first installation; --qualification selects global fresh UAT
   resume     Continue a verified installation or recovery boundary (no partial-write retry)
   start      Start an installed target; guided unseal when required
   stop       Stop a drained installed target, preserve all data
@@ -33,7 +33,11 @@ Usage: ./kaori COMMAND [OPTIONS]
   version    Display checkout product version
   help       Display this help
 
-Environment selection (first option after COMMAND):
+Global fresh product qualification (same runtime for local/server):
+  ./kaori install --qualification --target kaori-app-uat-NAME [exact artifact and preparation options]
+  See ./kaori setup --help. This is not a published customer installer.
+
+Engineering environment selection (first option after COMMAND):
   --environment development|staging|production
   Development is the default and retains the local Linux/WSL lifecycle.
   Staging and Production select governed server qualification only.
@@ -157,6 +161,9 @@ esac
 if [[ "${1:-}" = setup ]]; then
   shift
   exec bash "$root/scripts/setup/environment.sh" setup "$@"
+fi
+if [[ "${2:-}" = --qualification ]]; then
+  exec bash "$root/scripts/setup/environment.sh" "$@"
 fi
 if [[ "${2:-}" = --environment ]]; then
   [[ $# -ge 3 ]] || abort 'environment value required'

@@ -7,6 +7,14 @@ This document is the canonical entry point for three supported Docker Compose ru
 
 The files and Docker volumes for these modes are intentionally separate. A root development `.env` must never become the source of production credentials.
 
+## Global fresh installation — isolated qualification
+
+The current holding candidate exposes the existing production-equivalent native lifecycle through one fresh, environment-neutral CLI entrypoint. Both Bundled and DBA-managed External PostgreSQL select the same web, ten workers, Beat, authenticated Redis and internal OpenBao architecture. This is isolated qualification, not a supported stable customer distribution.
+
+Run only on a dedicated local rootful Docker qualification host, with exact locally present immutable image digests, a clean exact-source checkout, approved internal TLS and an unused `kaori-app-uat-*` target. Do not reuse an existing target or run on a live host. Use `./kaori setup --help` for the exact options. For Bundled supply `--postgres-image`; for External supply `--external-postgres-input-dir` instead, containing the DBA-prepared private inputs documented in [database preparation](../deploy/server/secret-store/DATABASE_PREPARATION.md). The command `./kaori install --qualification` delegates to the existing host preparation, preflight, independent recovery proof, native bootstrap, worker-before-Beat admission and doctor. Start, stop, restart and doctor use the same explicit qualification identity. Ordinary activation, restore, upgrade and official release remain fenced.
+
+The global candidate uses the existing protected terminal custody and network-only web contract. Customer-facing single-file configuration delivery, automated internal PKI, stable distribution, secure browser custody and actual full-cycle verification remain outstanding; a successful source render is not runtime acceptance.
+
 ## Setup Wizard — local review candidate
 
 From the holding branch, run `./kaori setup --web` in a private non-root Linux/WSL host terminal with the existing pinned Jinja2 dependency installed. Open the one-time loopback URL printed by the command. Do not forward the port or share the URL. The wizard runs before the application and does not require its database.
@@ -15,7 +23,7 @@ For visual/navigation review, use the current checkout. For actual installation,
 
 The isolated fresh-native path generates independent Redis service authentication, stores the four client URLs in the fifth protected OpenBao startup scope, and checks authenticated PING plus rejected anonymous/wrong-password PING before runtime admission. Redis remains private. New isolated checkpoints carry all five exact scope versions; recovery preparation starts PostgreSQL only, then delivers the original Redis credential before starting Redis. Older four-scope checkpoints must retain their exact original source; no automatic conversion or replay.
 
-This is a local contributor qualification candidate, not the admitted universal customer installer. External PostgreSQL remains fenced (#5966); independent operator/custody qualification (#5968), bundled Redis parity (#5967), stable product distribution and secure browser custody remain separate required deliverables. No live deployment or official admission is implied. Use the existing frontend build for current styles; the tracked compiled stylesheet is a review fallback.
+This is a local contributor qualification candidate, not the admitted universal customer installer. The contributor wizard still uses its isolated local adapter; the global qualification CLI above is a separate engineering entry to the same production-equivalent runtime for both database profiles. Actual qualification (#5966, #5968, #5967), stable product distribution and secure browser custody remain required. No live deployment or official admission is implied. Use the existing frontend build for current styles; the tracked compiled stylesheet is a review fallback.
 
 ## Mode 1 — Local development in VS Code Dev Container
 
@@ -256,3 +264,5 @@ When KAORI does not start or a page returns HTTP 500, investigate in this order:
 7. static quality and final release gates.
 
 Do not bypass a failing release verifier by weakening the verifier or skipping the owning test. Fix the runtime, contract, metadata, or documentation at its canonical ownership boundary.
+
+For browser-guided global fresh qualification, run `./kaori setup --web --qualification` from a non-root private host terminal. The loopback wizard gathers non-secret immutable artifact identities, database profile, protected DBA input location (if external), approved internal TLS location, and administrator email. Review the exact sudo command in the terminal and explicitly confirm the target. The same global CLI performs preparation, install and doctor; a successful CLI exit is required for Ready. No credentials, shares or tokens are accepted in browser fields. Customer HTTPS routing and first login still require verification.

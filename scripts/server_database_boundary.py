@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -1426,6 +1427,34 @@ def _external_runtime_operator(cluster_id: str, source: str, *, recovery: bool =
     return runtime, options
 
 
+def external_normal_runtime_authority() -> tuple[str, tuple[str, tuple[str, int, str, str, str], str]]:
+    """Runtime-only authority from the immutable host delivery, never DBA inputs."""
+    from uuid import UUID
+
+    if os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE') != 'external':
+        fail('Explicit External PostgreSQL runtime profile required')
+    cluster = os.getenv('KAORI_EXTERNAL_RUNTIME_CLUSTER_ID', '')
+    source = os.getenv('APP_BUILD_SHA', '')
+    try:
+        if str(UUID(cluster)) != cluster or not re.fullmatch(r'[0-9a-f]{40}', source):
+            fail('Exact external runtime identity required')
+        url, options = _external_runtime_operator(cluster, source)
+        return url, (options['system_id'], options['runtime_identity'], options['storage_database'])
+    except Exception:
+        raise RuntimeError('External PostgreSQL normal runtime authority is unqualified') from None
+
+
+def external_normal_runtime_connect(runtime_url: str):
+    """Guard schema, admin, TLS, identity and isolation before any runtime SQL."""
+    expected, (system_id, runtime_identity, storage_database) = external_normal_runtime_authority()
+    if not hmac.compare_digest(expected.encode('utf-8'), runtime_url.encode('utf-8')):
+        fail('External runtime connection material differs')
+    return external_runtime_connection(
+        runtime_url, system_id=system_id, runtime_identity=runtime_identity,
+        storage_database=storage_database,
+    )
+
+
 def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = False) -> None:
     """Run the existing first-admin command under explicit runtime-only custody."""
     runtime, options = _external_runtime_operator(cluster_id, source)
@@ -1603,6 +1632,12 @@ def main() -> None:
         return
     if mode not in {'bootstrap', 'cutover', 'migrator', 'grant', 'runtime'}:
         fail('Usage: server_database_boundary.py bootstrap|native-bootstrap|external-preflight|external-preinit-authority|cutover|migrator|grant|runtime')
+    if mode == 'runtime' and os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE') == 'external':
+        runtime_url, _ = external_normal_runtime_authority()
+        with closing(external_normal_runtime_connect(runtime_url)):
+            pass
+        print('PASS: restricted External PostgreSQL runtime and immutable evidence admitted')
+        return
     runtime_url = runtime_database_url()
     if mode == 'runtime':
         with closing(psycopg2.connect(runtime_url, connect_timeout=5)) as conn:

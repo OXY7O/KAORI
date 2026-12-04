@@ -14,7 +14,7 @@
                 <div>
                     <p class="text-sm font-semibold text-kaori-primary">KAORI</p>
                     <h1 class="mt-1 text-2xl font-semibold">Setup Wizard</h1>
-                    <p class="mt-1 text-sm text-content-muted">Isolated local qualification · Not an admitted product installation</p>
+                    <p class="mt-1 text-sm text-content-muted">{% if w.global_qualification %}Global fresh qualification{% else %}Isolated contributor review{% endif %} · Not an admitted product installation</p>
                 </div>
                 <form method="post">
                     <input type="hidden" name="csrf" value="{{ w.csrf }}" />
@@ -42,6 +42,25 @@
                     <form method="post" class="mt-5 space-y-5">
                         <input type="hidden" name="csrf" value="{{ w.csrf }}" />
                         {% if w.step == 1 %}
+                            {% if w.global_qualification %}
+                            <p class="text-sm text-content-secondary">Fresh product qualification. Use exact immutable images and a dedicated target.</p>
+                            <label class="block">
+                                {{ fields.label_row('Qualification target') }}
+                                <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project }}" required />
+                            </label>
+                            <label class="block">
+                                {{ fields.label_row('Application image digest') }}
+                                <input class="{{ fields.input_classes() }}" name="image" value="{{ w.plan.image }}" required />
+                            </label>
+                            <label class="block">
+                                {{ fields.label_row('Release version') }}
+                                <input class="{{ fields.input_classes() }}" name="release" value="{{ w.plan.release }}" required />
+                            </label>
+                            <label class="block">
+                                {{ fields.label_row('Application hostname') }}
+                                <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname }}" required />
+                            </label>
+                            {% else %}
                             <p class="text-sm text-content-secondary">Configure a disposable target using the existing native contributor lifecycle. Product installation from stable artifacts is not yet admitted.</p>
                             <label class="block">
                                 {{ fields.label_row('Isolated project') }}
@@ -53,6 +72,7 @@
                                 <input class="{{ fields.input_classes() }}" name="port" type="number" min="1024" max="65535" value="{{ w.port }}" required />
                                 {{ fields.help('Loopback port other than 5000 and the wizard port.') }}
                             </label>
+                            {% endif %}
                         {% elif w.step == 2 %}
                             <fieldset class="space-y-3">
                                 <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>
@@ -62,9 +82,15 @@
                                 </label>
                                 <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
                                     <input type="radio" name="profile" value="external" required {% if w.profile == 'external' %}checked{% endif %} />
-                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">Blocked: external runtime activation is not admitted (#5966).</span></span>
+                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">{% if w.global_qualification %}DBA-managed PostgreSQL; supply a protected input directory.{% else %}Use global qualification for external PostgreSQL.{% endif %}</span></span>
                                 </label>
                             </fieldset>
+                            {% if w.global_qualification %}
+                            <label class="block">
+                                {{ fields.label_row('Bundled image digest or absolute DBA input directory') }}
+                                <input class="{{ fields.input_classes() }}" name="database_input" value="{{ w.plan.database_input }}" required />
+                            </label>
+                            {% endif %}
                             <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
                                 <p class="font-semibold">Storage</p>
                                 <p class="mt-1 text-content-secondary">Local Report and Archive storage. Optional external storage is configured after installation.</p>
@@ -76,6 +102,24 @@
                                 <p>Keep all five recovery shares independently protected; three distinct shares are required. Never record the terminal, paste shares into the browser, or retain the initial root token.</p>
                                 <p class="text-status-warning-text">Independent operator and full product recovery qualification remain pending (#5968).</p>
                             </div>
+                            {% if w.global_qualification %}
+                            <label class="block">
+                                {{ fields.label_row('Redis image digest') }}
+                                <input class="{{ fields.input_classes() }}" name="redis_image" value="{{ w.plan.redis_image }}" required />
+                            </label>
+                            <label class="block">
+                                {{ fields.label_row('OpenBao image digest') }}
+                                <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required />
+                            </label>
+                            <label class="block">
+                                {{ fields.label_row('Approved internal TLS directory') }}
+                                <input class="{{ fields.input_classes() }}" name="tls_dir" value="{{ w.plan.tls_dir }}" required />
+                            </label>
+                            <label class="block">
+                                {{ fields.label_row('Administrator email') }}
+                                <input class="{{ fields.input_classes() }}" name="admin_email" value="{{ w.plan.admin_email }}" required />
+                            </label>
+                            {% endif %}
                             <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4 text-sm">
                                 <input type="checkbox" name="custody" value="yes" required {% if w.custody %}checked{% endif %} />
                                 <span>I have arranged independent recovery custody and will complete secret input in the private terminal.</span>
@@ -83,7 +127,13 @@
                         {% elif w.step == 4 %}
                             <dl class="space-y-2 text-sm">
                                 <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Project</dt><dd class="font-semibold">{{ w.project }}</dd></div>
-                                <div class="flex justify-between gap-2"><dt class="text-content-muted">Application port</dt><dd class="font-semibold">{{ w.port }}</dd></div>
+                                {% if w.global_qualification %}
+                                    {% for key, value in w.plan.items() %}
+                                        <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{{ key | replace('_', ' ') | title }}</dt><dd class="break-all font-semibold">{{ value }}</dd></div>
+                                    {% endfor %}
+                                {% else %}
+                                    <div class="flex justify-between gap-2"><dt class="text-content-muted">Application port</dt><dd class="font-semibold">{{ w.port }}</dd></div>
+                                {% endif %}
                                 <div class="flex justify-between gap-2"><dt class="text-content-muted">PostgreSQL</dt><dd class="font-semibold">{{ w.profile|capitalize }}</dd></div>
                             </dl>
                             <div class="rounded-lg border border-outline-default">
@@ -101,14 +151,18 @@
                         {% else %}
                             <div class="rounded-lg border border-outline-default p-4" role="status">
                                 <p class="font-semibold">
-                                    {% if w.verified %}Local runtime verified{% else %}Not ready{% endif %}
+                                    {% if w.verified %}{% if w.global_qualification %}Global{% else %}Local{% endif %} runtime verified{% else %}Not ready{% endif %}
                                 </p>
                                 <p class="mt-1 text-sm text-content-secondary">{{ w.phase }}</p>
                                 <p class="mt-1 text-sm text-content-muted">Verification: {{ w.verification }}</p>
                                 {% if w.verify_process is not none %}<p class="mt-1 text-sm">Doctor verification running. Refresh this page to view its result.</p>{% endif %}
                                 {% if w.verified %}
                                     <p class="mt-2 text-sm">The existing doctor command passed for this target. First login, independent recovery qualification and Human Acceptance remain separate.</p>
-                                    <a class="{{ buttons.classes('primary') }} mt-4" href="http://localhost:{{ w.port }}">Open KAORI</a>
+                                    {% if w.global_qualification %}
+                                        <p class="mt-2 text-sm">Verify customer-owned HTTPS routing and first login separately.</p>
+                                    {% else %}
+                                        <a class="{{ buttons.classes('primary') }} mt-4" href="http://localhost:{{ w.port }}">Open KAORI</a>
+                                    {% endif %}
                                 {% else %}
                                     <p class="mt-2 text-sm">Follow the terminal prompts. No application readiness is inferred from a submitted form or a running container.</p>
                                 {% endif %}
@@ -122,7 +176,7 @@
                                 <button class="{{ buttons.classes('primary') }}" name="action" value="next">Next</button>
                             {% elif w.step == 4 %}
                                 <button class="{{ buttons.classes('primary') }}" name="action" value="install" {% if not can_install %}disabled{% endif %}>Continue in terminal</button>
-                            {% elif not w.verified and w.phase == 'Installation running' and w.verify_process is none %}
+                            {% elif not w.global_qualification and not w.verified and w.phase == 'Installation running' and w.verify_process is none %}
                                 <button class="{{ buttons.classes('primary') }}" name="action" value="verify">Verify readiness</button>
                             {% endif %}
                         </div>

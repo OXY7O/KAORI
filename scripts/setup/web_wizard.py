@@ -8,6 +8,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -19,6 +20,10 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 ROOT = Path(__file__).resolve().parents[2]
 STEPS = ('Environment', 'Database & Storage', 'Security & Identity', 'Review & Install', 'Ready')
 PROJECT = re.compile(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}')
+GLOBAL_PROJECT = re.compile(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*')
+DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
+RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
+HOST = re.compile(r'[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?')
 COOKIE = 'kaori_setup'
 MAX_BODY = 4096
 
@@ -81,11 +86,13 @@ def available_port(port):
 
 
 class Wizard:
-    def __init__(self, root=ROOT):
+    def __init__(self, root=ROOT, *, global_qualification=False):
         self.root = root
         self.source = source_identity(root)
         self.step = 1
-        self.project = 'kaori-dev-fresh-wizard'
+        self.global_qualification = global_qualification
+        self.project = 'kaori-app-uat-wizard' if global_qualification else 'kaori-dev-fresh-wizard'
+        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='', admin_email='')
         self.port = '5500'
         self.profile = 'bundled'
         self.dark = False
@@ -109,6 +116,22 @@ class Wizard:
         )
 
     def checks(self):
+        if self.global_qualification:
+            try:
+                self.command('install')
+                valid = True
+            except ValueError:
+                valid = False
+            return [
+                ('Complete immutable installation plan', valid),
+                ('Independent custody acknowledged', self.custody),
+                ('Exact source unchanged', bool(self.source) and source_identity(self.root) == self.source),
+                ('Clean tracked source', run_ok(['git', 'diff', '--quiet'], self.root)
+                 and run_ok(['git', 'diff', '--cached', '--quiet'], self.root)),
+                ('Host administrator handoff available', bool(shutil.which('sudo'))),
+                ('Local Docker and Compose available', local_docker(self.root)
+                 and run_ok(['docker', 'compose', 'version'], self.root)),
+            ]
         state = Path.home() / '.kaori-dev/fresh' / self.project
         tools = all(shutil.which(name) for name in ('bash', 'git', 'docker', 'openssl', 'flock'))
         return [
@@ -130,6 +153,8 @@ class Wizard:
 
     def command(self, action):
         # No shell, no browser-supplied executable, no credentials in argv.
+        if self.global_qualification:
+            return self.global_command(action)
         if action not in ('install', 'doctor') or not PROJECT.fullmatch(self.project):
             raise ValueError('Invalid lifecycle action or target.')
         if not re.fullmatch(r'[1-9][0-9]{3,4}', self.port) or not 1024 <= int(self.port) <= 65535:
@@ -141,10 +166,75 @@ class Wizard:
             args += ['--port', self.port]
         return args
 
+    def global_command(self, action):
+        if (action != 'install' or not GLOBAL_PROJECT.fullmatch(self.project)
+                or len(self.project) > 48 or not re.fullmatch(r'[0-9a-f]{40}', self.source)):
+            raise ValueError('Invalid global qualification target.')
+        plan = self.plan
+        if (not all(DIGEST.fullmatch(plan[key]) for key in ('image', 'redis_image', 'provider_image'))
+                or not RELEASE.fullmatch(plan['release']) or not HOST.fullmatch(plan['hostname'])
+                or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
+                or not self.private_path(plan['tls_dir'])):
+            raise ValueError('Invalid global qualification plan.')
+        if self.profile == 'bundled' and DIGEST.fullmatch(plan['database_input']):
+            database_flag = '--postgres-image'
+        elif self.profile == 'external' and self.private_path(plan['database_input']):
+            database_flag = '--external-postgres-input-dir'
+        else:
+            raise ValueError('Invalid PostgreSQL profile input.')
+        return ['sudo', '--', 'bash', str(self.root / 'kaori'), 'install', '--qualification',
+                '--target', self.project, '--image', plan['image'], '--source', self.source,
+                '--release', plan['release'], database_flag, plan['database_input'],
+                '--redis-image', plan['redis_image'], '--provider-image', plan['provider_image'],
+                '--tls-dir', plan['tls_dir'], '--hostname', plan['hostname'],
+                '--admin-email', plan['admin_email']]
+
+    @staticmethod
+    def private_path(value):
+        return bool(value.startswith('/') and len(value) <= 1024
+                    and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+    def global_advance(self, values):
+        fields = {
+            1: {'project', 'image', 'release', 'hostname'},
+            2: {'profile', 'database_input'},
+            3: {'redis_image', 'provider_image', 'tls_dir', 'admin_email', 'custody'},
+        }
+        expected = fields[self.step] | {'action'}
+        if values['action'] == 'back' and self.step > 1 and set(values) <= expected:
+            self.step -= 1
+            self.custody = False
+            return
+        if values['action'] != 'next' or set(values) != expected:
+            raise ValueError('Invalid global qualification fields.')
+        if self.step == 1:
+            if (not GLOBAL_PROJECT.fullmatch(values['project']) or len(values['project']) > 48
+                    or not DIGEST.fullmatch(values['image']) or not RELEASE.fullmatch(values['release'])
+                    or not HOST.fullmatch(values['hostname'])):
+                raise ValueError('Invalid target or immutable artifact.')
+            self.project = values['project']
+        elif self.step == 2:
+            profile, value = values['profile'], values['database_input']
+            if not ((profile == 'bundled' and DIGEST.fullmatch(value))
+                    or (profile == 'external' and self.private_path(value))):
+                raise ValueError('Invalid database profile input.')
+            self.profile = profile
+        else:
+            if (values['custody'] != 'yes' or not self.private_path(values['tls_dir'])
+                    or not all(DIGEST.fullmatch(values[key]) for key in ('redis_image', 'provider_image'))
+                    or not re.fullmatch(r'[^@\s]+@[^@\s]+', values['admin_email'])):
+                raise ValueError('Invalid security plan.')
+            self.custody = True
+        self.plan.update({key: values[key] for key in fields[self.step] if key in self.plan})
+        self.step += 1
+
     def advance(self, values):
         action = values.get('action')
         if action == 'theme' and set(values) == {'action'}:
             self.dark = not self.dark
+            return
+        if self.global_qualification and self.step < 4:
+            self.global_advance(values)
             return
         if action == 'back' and 1 < self.step < 5:
             allowed = {2: {'action', 'profile'}, 3: {'action', 'custody'}, 4: {'action'}}
@@ -181,7 +271,7 @@ class Wizard:
             self.phase = 'Awaiting private terminal confirmation'
             self.install_requested = True
         elif self.step == 5 and action == 'verify' and set(values) == {'action'}:
-            if (self.phase != 'Installation running' or self.verify_process is not None
+            if (self.global_qualification or self.phase != 'Installation running' or self.verify_process is not None
                     or self.verify_requested or self.verified):
                 raise ValueError('Installation is not available for verification.')
             self.verify_requested = True
@@ -192,7 +282,11 @@ class Wizard:
         if self.install_requested:
             self.install_requested = False
             # HTTP merely requests a handoff. Only the private host terminal authorizes it.
-            print(f'\nReview isolated target: {self.project}; application port: {self.port}.')
+            if self.global_qualification:
+                print('\nReview the exact administrator command:')
+                print(shlex.join(self.command('install')))
+            else:
+                print(f'\nReview isolated target: {self.project}; application port: {self.port}.')
             print('Keep this terminal private; do not record recovery shares or passwords.')
             answer = input(f'Type INSTALL {self.project} to continue: ')
             if answer != f'INSTALL {self.project}' or not all(ok for _, ok in self.checks()):
@@ -204,8 +298,11 @@ class Wizard:
             except OSError:
                 self.phase = 'Installation could not start; inspect the terminal.'
         if self.install_process is not None and self.install_process.poll() is not None:
-            self.phase = 'Installer exited; inspect the target. No automatic retry.'
-            self.verified = False
+            self.verified = self.global_qualification and self.install_process.returncode == 0
+            self.phase = ('Global runtime verification completed' if self.verified else
+                          'Installer exited; inspect the target. No automatic retry.')
+            if self.global_qualification:
+                self.verification = 'Install and doctor passed' if self.verified else 'Install or doctor failed'
             self.install_process = None
         if self.verify_requested:
             self.verify_requested = False
@@ -357,13 +454,14 @@ class SetupHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    if len(sys.argv) != 1 or os.getuid() == 0 or not all(
+    if sys.argv[1:] not in ([], ['--qualification']) or os.getuid() == 0 or not all(
         stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)
     ):
         raise SystemExit('Setup Wizard requires a private, non-root host terminal.')
-    wizard = Wizard()
+    wizard = Wizard(global_qualification=sys.argv[1:] == ['--qualification'])
     with SetupServer(wizard) as server:
-        print('KAORI Setup Wizard — isolated local review candidate')
+        print('KAORI Setup Wizard — global qualification' if wizard.global_qualification else
+              'KAORI Setup Wizard — isolated local review candidate')
         print(f'Open once in your local browser: {wizard.origin}/open/{wizard.entry}')
         print('Do not share the URL or forward the wizard port. Ctrl+C stops the session.')
         try:

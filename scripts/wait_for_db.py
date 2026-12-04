@@ -41,7 +41,18 @@ def _database_url() -> str:
             if os.getenv('APP_ENV') == 'production':
                 from app.security.native_server_startup import read_native_startup_material
 
-                database_url = read_native_startup_material(os.environ).values['DATABASE_URL']
+                if os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE') == 'external':
+                    from scripts.server_database_boundary import external_normal_runtime_authority
+
+                    _, (system_id, identity, _) = external_normal_runtime_authority()
+                    database_url = read_native_startup_material(
+                        os.environ, external_migration=(system_id, identity),
+                    ).values['DATABASE_URL']
+                    # External authority binds the original native URI bytes.
+                    # SQLAlchemy's serialization may reorder query parameters.
+                    return database_url
+                else:
+                    database_url = read_native_startup_material(os.environ).values['DATABASE_URL']
             else:
                 from app.security.protected_startup_material import parse_version, read_protected_material
                 from app.security.runtime_connection_material import qualify_database_payload
@@ -70,8 +81,16 @@ def _expected_migration_heads() -> frozenset[str]:
     return heads
 
 
+def _connect_runtime(database_url: str):
+    if os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE') == 'external':
+        from scripts.server_database_boundary import external_normal_runtime_connect
+
+        return external_normal_runtime_connect(database_url)
+    return psycopg2.connect(database_url, connect_timeout=5)
+
+
 def _current_migration_heads(database_url: str) -> frozenset[str]:
-    connection = psycopg2.connect(database_url, connect_timeout=5)
+    connection = _connect_runtime(database_url)
     try:
         with connection.cursor() as cursor:
             cursor.execute("SELECT to_regclass('public.alembic_version')")
@@ -87,6 +106,12 @@ def _current_migration_heads(database_url: str) -> frozenset[str]:
 def _runtime_database_admitted(database_url: str, *, require_admin: bool = True) -> bool:
     """Fail closed for both DevContainer and governed server runtime sessions."""
     if os.getenv('APP_ENV') not in {'development', 'production'}:
+        return True
+    if os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE') == 'external':
+        if not require_admin:
+            raise RuntimeError('External normal runtime requires first administrator.')
+        connection = _connect_runtime(database_url)
+        connection.close()
         return True
     with psycopg2.connect(database_url, connect_timeout=5) as connection:
         with connection.cursor() as cursor:
@@ -138,7 +163,7 @@ def wait_for_database() -> None:
 
     for attempt in range(1, attempts + 1):
         try:
-            connection = psycopg2.connect(database_url, connect_timeout=5)
+            connection = _connect_runtime(database_url)
             connection.close()
             print('Database ready')
             return

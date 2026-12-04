@@ -326,6 +326,26 @@ if [[ "$external_postgres" = true ]]; then
      "$rendered_volumes" = kaori_vps_redis_data &&
      "$operator_services" = "$(printf '%s\n' native-external-migrate native-external-preinit native-external-startup-provision)" ]] ||
     fail 'external infrastructure model contains unexpected services or volumes'
+  select_external_runtime_model() {
+    local requested_cluster="$1" runtime_services runtime_volumes
+    [[ "$external_postgres" = true &&
+       "$requested_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+      fail 'exact External runtime cluster required'
+    export KAORI_EXTERNAL_RUNTIME_CLUSTER_ID="$requested_cluster"
+    compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+      --project-name "$project" --profile operator-bootstrap
+      -f "$ROOT_DIR/compose.production.yml"
+      -f "$SCRIPT_DIR/secret-store/compose.secret-store.yml"
+      -f "$SCRIPT_DIR/secret-store/compose.external-postgres-infra.yml"
+      -f "$SCRIPT_DIR/secret-store/compose.external-postgres-runtime.yml")
+    "${compose[@]}" config --quiet || fail 'External runtime Compose render failed'
+    runtime_services=$("${compose[@]}" config --services | sort) &&
+      runtime_volumes=$("${compose[@]}" config --volumes | sort) ||
+      fail 'External runtime inventory unavailable'
+    [[ "$runtime_services" = "$(printf '%s\n' analytics-worker beat forecasting-worker maintenance-worker redis registry-security-worker reports-worker resolver-execution-worker resolver-maintenance-worker runtime-worker secret-store validation-worker web worker)" &&
+       "$runtime_volumes" = "$(printf '%s\n' kaori_production_instance kaori_vps_redis_data)" ]] ||
+      fail 'External runtime model contains unexpected services or volumes'
+  }
   printf 'NATIVE_EXTERNAL_INFRA_PREFLIGHT=PASS; target=%s; source=%s; render only\n' "$project" "$sha"
   if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then exit 0; else return 0; fi
 fi
