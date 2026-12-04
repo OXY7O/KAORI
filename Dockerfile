@@ -46,6 +46,8 @@ FROM base AS development
 
 # Browser tests use the same non-user-specific Playwright cache as CI.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+# Keep Fontconfig/XDG caches inside the container, not in host-mounted source.
+ENV XDG_CACHE_HOME=/tmp/.cache
 
 # Development utilities intentionally follow Bookworm repository patch levels.
 # hadolint ignore=DL3008
@@ -73,6 +75,7 @@ RUN python -m playwright install --with-deps chromium \
 RUN useradd --create-home --uid 1000 --shell /bin/bash vscode \
     && echo "vscode ALL=(root) NOPASSWD:ALL" > /etc/sudoers.d/vscode \
     && chmod 0440 /etc/sudoers.d/vscode \
+    && install -d -o vscode -g vscode -m 0700 /tmp/.cache \
     && mkdir -p /workspace/kaori \
     && chown -R vscode:vscode /workspace
 
