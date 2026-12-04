@@ -354,7 +354,7 @@
                                         </div>
                                     </div>
                                     {% if w.confirmation_pending %}
-                                        <p class="mt-3 text-sm leading-5 text-content-secondary">In the private terminal, type exactly <code>{{ w.confirmation_text }}</code> and press Enter. Do not copy or execute the administrator command. Type <code>CANCEL</code> to return to Review &amp; Install. Refresh status after confirming or cancelling.</p>
+                                        <p class="mt-3 text-sm leading-5 text-content-secondary">In the private terminal, type exactly <code>{{ w.confirmation_text }}</code> and press Enter. This authorizes the reviewed configuration, required images and recovery setup. Type <code>CANCEL</code> to return to Review &amp; Install. Refresh status after confirming or cancelling.</p>
                                     {% elif w.install_process is not none %}
                                         <p class="mt-3 text-sm leading-5 text-content-secondary">Follow the private terminal instructions, then refresh status.</p>
                                     {% else %}

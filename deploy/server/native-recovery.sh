@@ -30,7 +30,12 @@ independent_recovery_model() {
 }
 independent_recovery_proof() (
   independent_recovery_model
-  "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator verify-recovery "$cluster" ||
+  local proof_action=verify-recovery
+  if [[ "${fresh_install_authorized:-false}" = true ]]; then
+    independent_retirement_binding >/dev/null || fail 'installation recovery binding unavailable'
+    proof_action=verify-install-recovery
+  fi
+  "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator "$proof_action" "$cluster" ||
     fail 'independent recovery proof incomplete; preserve custody'
 )
 independent_retirement_binding() {

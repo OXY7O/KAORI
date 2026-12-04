@@ -677,6 +677,9 @@ def main() -> None:
     try:
         require(len(sys.argv) in (3, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
+        install_proof = action == 'verify-install-recovery'
+        if install_proof:
+            action = 'verify-recovery'
         require(action in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery',
                            'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'))
         require(len(sys.argv) == (9 if action == 'recover-external-startup' else 8 if action == 'recover-startup'
@@ -705,8 +708,12 @@ def main() -> None:
                     'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD',
                 )))
         target = os.environ['KAORI_SERVER_NATIVE_TARGET']
-        if not installer:
-            confirm_recovery_input(target, 'Confirm the application instance for this recovery operation.')
+        if install_proof:
+            require(target.startswith('kaori-app-uat-'))
+            print(f'Installation recovery verification: {target.removeprefix("kaori-app-uat-")}', flush=True)
+        elif not installer:
+            instance = target.removeprefix('kaori-app-uat-')
+            confirm_recovery_input(instance, 'Confirm the application instance for this recovery operation.')
         stage = 'trusted provider transport setup'
         transport = KV2HTTPTransport(endpoint='https://secret-store:8200',
                                     provider_label=OpenBaoClient.provider_label,
@@ -738,10 +745,11 @@ def main() -> None:
         if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
             stage = 'independent recovery confirmation'
             confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
-            confirm_recovery_input(
-                confirmation,
-                'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.',
-            )
+            message = 'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.'
+            if install_proof:
+                print(message, flush=True)
+            else:
+                confirm_recovery_input(confirmation, message)
             stage = 'private recovery share input'
             prepared_shares = collect_recovery_shares(hidden)
         stage = 'independent operator authentication'

@@ -284,7 +284,13 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
         def poll(self):
             return self.returncode
 
-    monkeypatch.setattr(web_wizard.subprocess, 'Popen', lambda *a, **kw: Completed())
+    spawned = []
+
+    def spawn(command, **kwargs):
+        spawned.append(command)
+        return Completed()
+
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen', spawn)
     upstream_calls = []
 
     def observe(args, **kwargs):
@@ -294,7 +300,9 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
     monkeypatch.setattr(web_wizard.subprocess, 'check_output', observe)
     w.poll()
     assert w.confirmation_pending and w.install_process is None and not w.verified
+    assert not spawned
     w.poll()
+    assert spawned == [args + ['--install-confirmation', 'INSTALL example']]
     assert w.verified
     assert w.verification == 'Install and doctor completed'
     assert upstream_calls[0][-2:] == [w.project, '--json']
