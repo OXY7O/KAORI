@@ -4,6 +4,7 @@ set +x
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+source "$ROOT_DIR/scripts/devcontainer/cli-presentation.sh"
 fail() { printf 'ABORT: native server preflight: %s\n' "$*" >&2; exit 1; }
 [[ $# -eq 3 || ( $# -eq 4 && "$4" = --external-infrastructure ) ]] || fail 'usage: deploy.sh --native-preflight IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION'
 external_infrastructure_mode=false
@@ -350,7 +351,7 @@ if [[ "$external_postgres" = true ]]; then
        "$runtime_volumes" = "$(printf '%s\n' kaori_production_instance kaori_vps_redis_data)" ]] ||
       fail 'External runtime model contains unexpected services or volumes'
   }
-  printf 'NATIVE_EXTERNAL_INFRA_PREFLIGHT=PASS; target=%s; source=%s; render only\n' "$project" "$sha"
+  cli_evidence 'External database configuration verified' "NATIVE_EXTERNAL_INFRA_PREFLIGHT=PASS; target=$project; source=$sha; render only"
   if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then exit 0; else return 0; fi
 fi
 compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
@@ -367,4 +368,4 @@ if [[ "$archive_active" = true ]]; then
 fi
 "${compose[@]}" config --quiet ||
   fail 'native candidate Compose render failed'
-printf 'NATIVE_SERVER_PREFLIGHT=PASS; target=%s; source=%s; read-only configuration evidence only\n' "$project" "$sha"
+cli_evidence 'System configuration verified' "NATIVE_SERVER_PREFLIGHT=PASS; target=$project; source=$sha; read-only configuration evidence only"

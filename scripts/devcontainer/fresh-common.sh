@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared local fresh-target context (#5574); not a production installer.
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+source "$root/scripts/devcontainer/cli-presentation.sh"
 image='docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
 
 abort() {
@@ -174,7 +175,7 @@ verify_local_redis() {
     wrong=$(REDISCLI_AUTH=invalid-local-probe redis-cli --raw ping 2>/dev/null || true)
     case "$wrong" in NOAUTH*|WRONGPASS*) ;; *) exit 1 ;; esac
   ' || abort 'authenticated Redis positive/negative checks failed'
-  echo 'NATIVE_REDIS_AUTHENTICATION=PASS'
+  cli_evidence 'Redis authentication verified' 'NATIVE_REDIS_AUTHENTICATION=PASS'
 }
 
 prepare_frontend() {
@@ -195,7 +196,7 @@ prepare_frontend() {
   "${compose[@]}" exec -T -u vscode workspace test -s /workspace/kaori/app/static/vendor/manifest.json
   git -C "$root" diff --quiet -- app/static/css app/static/vendor app/static/fonts ||
     abort 'frontend preparation changed tracked source; inspect rather than reset'
-  echo 'FRONTEND_ASSETS=PASS'
+  cli_evidence 'Application assets prepared' 'FRONTEND_ASSETS=PASS'
 }
 
 # Observe worker replies before Beat is permitted to start.
@@ -210,5 +211,5 @@ verify_workers() {
   verify_worker_replies
   running_beat=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps --status running --services beat)
   [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
-  printf 'BEAT_CONTAINER=PASS\n'
+  cli_evidence 'Task scheduler verified' 'BEAT_CONTAINER=PASS'
 }

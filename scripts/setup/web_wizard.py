@@ -252,12 +252,16 @@ class Wizard:
                                for key in ('image', 'release', 'redis_image', 'provider_image')):
             raise ValueError('Installer release identity cannot be changed.')
         if self.step == 1:
-            if (not GLOBAL_PROJECT.fullmatch(values['project']) or len(values['project']) > 48
+            # Keep the isolated engine identity; the form accepts a short instance name.
+            name = values['project']
+            if not name.startswith('kaori-app-uat-'):
+                name = 'kaori-app-uat-' + name
+            if (not GLOBAL_PROJECT.fullmatch(name) or len(name) > 48
                     or not DIGEST.fullmatch(values['image']) or not RELEASE.fullmatch(values['release'])
                     or not HOST.fullmatch(values['hostname'])
                     or (values.get('customer_env') and not self.private_path(values['customer_env']))):
                 raise ValueError('Invalid target or immutable artifact.')
-            self.project = values['project']
+            self.project = name
             self.plan['customer_env'] = values.get('customer_env', '')
         elif self.step == 2:
             profile, value = values['profile'], values['database_input']
@@ -349,7 +353,7 @@ class Wizard:
                 self.phase = 'Installation could not start; inspect the terminal.'
         if self.install_process is not None and self.install_process.poll() is not None:
             self.verified = self.global_qualification and self.install_process.returncode == 0
-            self.phase = ('Global runtime verification completed' if self.verified else
+            self.phase = ('Application runtime verified' if self.verified else
                           'Installer exited; inspect the target. No automatic retry.')
             if self.global_qualification:
                 self.verification = 'Install and doctor passed' if self.verified else 'Install or doctor failed'
@@ -510,8 +514,8 @@ def main():
         raise SystemExit('Setup Wizard requires a private, non-root host terminal.')
     wizard = Wizard(global_qualification=sys.argv[1:] == ['--qualification'])
     with SetupServer(wizard) as server:
-        print('KAORI Setup Wizard — global qualification' if wizard.global_qualification else
-              'KAORI Setup Wizard — isolated local review candidate')
+        print('KAORI Setup Wizard — isolated server installation' if wizard.global_qualification else
+              'KAORI Setup Wizard — Development')
         print(f'Open once in your local browser: {wizard.origin}/open/{wizard.entry}')
         print('Do not share the URL or forward the wizard port. Ctrl+C stops the session.')
         try:

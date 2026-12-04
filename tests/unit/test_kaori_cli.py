@@ -57,7 +57,17 @@ def test_presentation_plain_output_has_no_ansi_or_unicode(monkeypatch):
     assert '\x1b' not in result.stdout
     assert result.stdout.isascii()
     assert '[#>---] 2/5 - Vault' in result.stdout
-    assert '[PASS] Ready' in result.stdout
+    assert '[Completed] Ready' in result.stdout
+
+
+def test_presentation_preserves_technical_evidence_on_redirected_stdout(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
+    script = ROOT / 'scripts/devcontainer/cli-presentation.sh'
+    result = subprocess.run(
+        ['bash', '-c', 'set -eu; source "$1"; cli_evidence "Health verified" "HTTP_READINESS=PASS"; KAORI_TECHNICAL_OUTPUT=1 cli_status PASS Ready', 'test', str(script)],
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.splitlines() == ['HTTP_READINESS=PASS', '  [PASS] Ready']
 
 
 def test_lifecycle_commands_reuse_target_guard():
@@ -149,7 +159,7 @@ def test_backup_restore_wiring_uses_existing_guarded_lifecycle():
     backup = source.split('if [[ "$command_name" = backup ]]; then', 1)[1].split('if [[ "$command_name" = restore ]]; then', 1)[0]
     assert 'life native-checkpoint' in backup
     assert 'latest-checkpoint' in backup
-    assert 'recoverability still requires local restore UAT' in backup
+    assert 'verify recoverability through a separate restore' in backup
     restore = source.split('cli_banner "Native independent restore"', 1)[1].split('if [[ "$command_name" = start', 1)[0]
     stages = (
         'life prepare-native-recovery "$port" "$checkpoint_path"',

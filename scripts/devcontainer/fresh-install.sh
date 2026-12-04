@@ -130,7 +130,7 @@ compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 if [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$mode" = native ]]; then
   stage application-image-build
   "${compose[@]}" build
-  echo 'PORTABLE_APPLICATION_IMAGES=PASS'
+  cli_evidence 'Development images prepared' 'PORTABLE_APPLICATION_IMAGES=PASS'
 fi
 stage database-redis-start
 if [[ "$mode" = native ]]; then
@@ -164,7 +164,7 @@ done
   fi
   echo "PASS: dedicated role cleartext connection rejected"
 '
-echo 'PASS: dedicated PostgreSQL schema and verify-full TLS'
+cli_evidence 'PostgreSQL schema and encrypted connection verified' 'PASS: dedicated PostgreSQL schema and verify-full TLS'
 if [[ "$mode" = native-recovery ]]; then
   # Restore writes this volume before Compose starts workspace. Record the
   # same project/logical-volume ownership expected by Compose.
@@ -201,5 +201,5 @@ done
 [[ "$uninitialized" = true ]] || abort 'fresh provider status could not be qualified'
 : > "$state/native-preinit"
 preinit_progress complete passed
-echo 'FRESH_NATIVE_PREINIT=PASS; application schema and workers not started.'
+cli_evidence 'Infrastructure prepared; application initialization is next' 'FRESH_NATIVE_PREINIT=PASS; application schema and workers not started.'
 echo 'Initialize/unseal natively, then lifecycle bootstrap PROJECT CLUSTER_ID. The approved audit device is declarative; bootstrap verifies it.'

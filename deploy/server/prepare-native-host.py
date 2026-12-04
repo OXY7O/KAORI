@@ -2461,7 +2461,10 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
         # their digest and the still-fenced source before any authority bind.
         write(state / 'deploy-state/external-postgres-dba-restore.json', restore_raw)
     (state / 'deploy-state/host-prepare-pending').unlink()
-    print('NATIVE_HOST_PREPARED=PASS; private material created; no services started')
+    if sys.stdout.isatty() and os.getenv('KAORI_TECHNICAL_OUTPUT') != '1':
+        print('Host preparation completed. Private configuration is ready; services have not started.')
+    else:
+        print('NATIVE_HOST_PREPARED=PASS; private material created; no services started')
     if external:
         print('EXTERNAL_POSTGRES=PREPARED_ONLY; normal lifecycle remains fenced pending integrated qualification')
     print(f'Target: {args.target}; retain independent recovery custody before install')

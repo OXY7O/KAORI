@@ -26,7 +26,7 @@ Fresh install: install --qualification --target kaori-app-uat-NAME (same identit
                --redis-image DIGEST --provider-image DIGEST [--tls-dir ABSOLUTE_PATH|auto]
                --hostname HOST --admin-email EMAIL [--customer-env ABSOLUTE_PATH]
                A pinned deployment bundle supplies release/image options automatically.
-               Generates short-lived private internal PKI by default; isolated UAT only.
+               Generates short-lived private internal PKI by default; isolated installation only.
                Executes existing prepare/preflight/install/doctor.
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
          --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
@@ -236,16 +236,20 @@ selected="/etc/kaori/targets/$target/deploy.env"
   abort 'ambient deployment target conflicts with explicit target'
 export KAORI_DEPLOY_ENV_FILE="$selected"
 case "$command_name" in preflight|doctor|version|upgrade-check) ;; *) private_terminal ;; esac
-cli_banner 'Governed server qualification'
+cli_banner 'Application setup'
 if [[ "$global_fresh" = true ]]; then
-  cli_field Purpose 'Fresh product qualification'
+  cli_field Purpose 'Fresh isolated installation'
 else
   case "$environment" in staging) cli_field Environment Staging ;; production) cli_field Environment Production ;; esac
 fi
-cli_field Target "$target"
-cli_field Source "$sha"
+if [[ "$global_fresh" = true ]]; then
+  cli_field Instance "${target#kaori-app-uat-}"
+else
+  cli_field Instance "$target"
+fi
 cli_field Release "$release"
-cli_status INFO 'Isolated candidate only; no active release or public ingress activation.'
+if [[ "${KAORI_TECHNICAL_OUTPUT:-0}" = 1 ]]; then cli_field Source "$sha"; fi
+cli_status INFO 'Isolated installation preview; existing releases and public routing remain unchanged.'
 if [[ "$prepare_fresh" = true ]]; then
   [[ "$(id -u)" = 0 ]] || abort 'global fresh qualification requires local host administrator'
   # Use the existing host preparation and lifecycle; no second deployment engine.

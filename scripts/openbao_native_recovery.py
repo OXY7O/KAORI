@@ -17,7 +17,7 @@ import stat
 import sys
 import warnings
 from collections.abc import Callable
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from getpass import GetPassWarning, getpass
 from io import StringIO
 from pathlib import Path
@@ -54,6 +54,20 @@ USER_SETTINGS = {
     'token_type': 'service', 'token_ttl': TTL, 'token_max_ttl': MAX_TTL,
     'token_explicit_max_ttl': MAX_TTL, 'token_period': 0, 'token_num_uses': 0,
 }
+
+
+class RecoveryStageError(SecretProviderError):
+    """Fixed stage label only; never carries provider response or secret input."""
+
+
+@contextmanager
+def recovery_stage(label: str):
+    try:
+        yield
+    except RecoveryStageError:
+        raise
+    except (Exception, KeyboardInterrupt):
+        raise RecoveryStageError(label) from None
 
 
 def require(condition: bool) -> None:
@@ -115,25 +129,36 @@ def operator_login(transport, password: str) -> str:
 
 def enroll(transport, cluster_id: str, initial_root: str, password: str) -> None:
     """Create exact operator identity once; never overwrite an existing mount."""
-    require(re.fullmatch(r'[!-~]{32,64}', password) is not None and password != initial_root)
-    _require_current_cluster(transport, cluster_id=cluster_id)
-    root_authority(transport, initial_root)
-    audits = _read_metadata(transport, initial_root, '/v1/sys/audit')
-    _verify_internal_audit(audits)
-    require(set(audits) == {'kaori-operator/'})
-    auth = _read_metadata(transport, initial_root, '/v1/sys/auth')
+    with recovery_stage('recovery operator input validation'):
+        require(re.fullmatch(r'[!-~]{32,64}', password) is not None and password != initial_root)
+    with recovery_stage('provider identity and initial authority verification'):
+        _require_current_cluster(transport, cluster_id=cluster_id)
+        root_authority(transport, initial_root)
+    with recovery_stage('audit configuration verification'):
+        audits = _read_metadata(transport, initial_root, '/v1/sys/audit')
+        _verify_internal_audit(audits)
+        require(set(audits) == {'kaori-operator/'})
     policy_path = '/v1/sys/policies/acl/' + POLICY
-    require(MOUNT + '/' not in auth and transport._request(policy_path, token=initial_root)[0] == 404)
-    write(transport, policy_path, token=initial_root, payload={'policy': POLICY_TEXT})
-    write(transport, '/v1/sys/auth/' + MOUNT, token=initial_root, payload={'type': 'userpass'})
-    write(transport, f'/v1/auth/{MOUNT}/users/{USER}', token=initial_root,
-          payload={'password': password, **USER_SETTINGS})
-    verify_enrolled_identity(transport, cluster_id, initial_root)
-    token = operator_login(transport, password)
+    with recovery_stage('existing recovery operator and policy check'):
+        auth = _read_metadata(transport, initial_root, '/v1/sys/auth')
+        require(MOUNT + '/' not in auth and transport._request(policy_path, token=initial_root)[0] == 404)
+    with recovery_stage('recovery policy creation'):
+        write(transport, policy_path, token=initial_root, payload={'policy': POLICY_TEXT})
+    with recovery_stage('recovery authentication mount creation'):
+        write(transport, '/v1/sys/auth/' + MOUNT, token=initial_root, payload={'type': 'userpass'})
+    with recovery_stage('recovery operator account creation'):
+        write(transport, f'/v1/auth/{MOUNT}/users/{USER}', token=initial_root,
+              payload={'password': password, **USER_SETTINGS})
+    with recovery_stage('recovery operator configuration readback'):
+        verify_enrolled_identity(transport, cluster_id, initial_root)
+    with recovery_stage('recovery operator authentication'):
+        token = operator_login(transport, password)
     try:
-        verify_operator_boundary(transport, token)
+        with recovery_stage('recovery access boundary verification'):
+            verify_operator_boundary(transport, token)
     finally:
-        revoke(transport, token)
+        with recovery_stage('temporary operator token retirement'):
+            revoke(transport, token)
 
 
 def verify_enrolled_identity(transport, cluster_id: str, root: str) -> None:
@@ -614,6 +639,7 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
 
 
 def main() -> None:
+    stage = 'recovery command validation'
     try:
         require(len(sys.argv) in (3, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
@@ -629,10 +655,12 @@ def main() -> None:
         fingerprints = sys.argv[3:] if action in ('recover-certificates', 'recover-certificates-negative') else None
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
+        stage = 'private terminal or installer pipe validation'
         if installer:
             require(stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode))
         else:
             require(sys.stdin.isatty() and sys.stdout.isatty())
+        stage = 'isolated recovery environment validation'
         require(os.getenv('APP_ENV') == 'production'
                 and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
                                  os.getenv('KAORI_SERVER_NATIVE_TARGET', '')) is not None
@@ -645,18 +673,22 @@ def main() -> None:
         target = os.environ['KAORI_SERVER_NATIVE_TARGET']
         if not installer:
             require(input(f'Confirm isolated target {target}: ') == target)
+        stage = 'trusted provider transport setup'
         transport = KV2HTTPTransport(endpoint='https://secret-store:8200',
                                     provider_label=OpenBaoClient.provider_label,
                                     allowed_origins_env=OpenBaoClient.allowed_origins_env,
                                     ca_bundle_env=OpenBaoClient.ca_bundle_env)
         if installer:
+            stage = 'private installer input validation'
             initial_root, password = installer_handoff(sys.stdin, target)
+            stage = 'independent operator enrollment'
             try:
                 enroll(transport, cluster_id, initial_root, password)
             finally:
                 del initial_root, password
             print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
             return
+        stage = 'provider identity and recovery input verification'
         _require_current_cluster(transport, cluster_id=cluster_id)
         if references is not None:
             if external_source is None:
@@ -667,6 +699,7 @@ def main() -> None:
             certificate_recovery_inputs(fingerprints)
             if negative_proof:
                 negative_certificate_inputs(fingerprints)
+        stage = 'independent operator authentication'
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
             require(password == hidden('Confirm independent operator password: '))
@@ -676,6 +709,7 @@ def main() -> None:
         token = operator_login(transport, password)
         del password
         try:
+            stage = 'independent recovery access verification'
             verify_operator_boundary(transport, token)
             if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
                 confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
@@ -696,8 +730,10 @@ def main() -> None:
             'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
             'recover-certificates-negative': 'NATIVE_RESTORED_CREDENTIAL_NEGATIVE_PROOF=PASS 2/2; proof tokens retired',
         }[action])
+    except RecoveryStageError as exc:
+        raise SystemExit(f'ABORT: native recovery incomplete at {exc}. Preserve target and independent custody. No automatic retry.') from None
     except (Exception, KeyboardInterrupt):
-        raise SystemExit('ABORT: native recovery incomplete; preserve target and independent custody. No automatic retry.') from None
+        raise SystemExit(f'ABORT: native recovery incomplete at {stage}. Preserve target and independent custody. No automatic retry.') from None
 
 
 if __name__ == '__main__':

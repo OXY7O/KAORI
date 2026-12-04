@@ -47,6 +47,7 @@ independent_recovery_before_retirement() (
   set +a
   unset recovery_password recovery_confirmation
   local recovery_password recovery_confirmation
+  local LC_ALL=C
   [[ -t 0 && -t 1 && -n "${bootstrap_root:-}" ]] || fail 'private installer authority required'
   independent_recovery_model
   assert_no_writers
@@ -57,13 +58,23 @@ independent_recovery_before_retirement() (
       fail 'independent enrollment already attempted; preserve custody'
   done
   confirm 'Enroll independent native recovery operator before initial root retirement'
-  read -r -s -p 'Independent OpenBao operator password (32-64 printable non-space ASCII characters): ' recovery_password </dev/tty ||
-    fail 'independent password input incomplete'
-  printf '\n' >/dev/tty
-  read -r -s -p 'Confirm independent OpenBao operator password: ' recovery_confirmation </dev/tty ||
-    fail 'independent password confirmation incomplete'
-  printf '\n' >/dev/tty
-  [[ "$recovery_password" = "$recovery_confirmation" ]] || fail 'independent password confirmation differs'
+  # Validate before committing the durable attempt receipt; no provider call on invalid input.
+  while :; do
+    read -r -s -p 'Independent OpenBao operator password (32-64 printable non-space ASCII characters): ' recovery_password </dev/tty ||
+      fail 'independent password input incomplete'
+    printf '\n' >/dev/tty
+    if [[ ! "$recovery_password" =~ ^[!-~]{32,64}$ || "$recovery_password" = "$bootstrap_root" ]]; then
+      printf '%s\n' 'Choose a distinct password of 32-64 printable non-space ASCII characters.' >&2
+      unset recovery_password
+      continue
+    fi
+    read -r -s -p 'Confirm independent OpenBao operator password: ' recovery_confirmation </dev/tty ||
+      fail 'independent password confirmation incomplete'
+    printf '\n' >/dev/tty
+    if [[ "$recovery_password" = "$recovery_confirmation" ]]; then break; fi
+    printf '%s\n' 'Passwords do not match. Enter the independent operator password again.' >&2
+    unset recovery_password recovery_confirmation
+  done
   record "$KAORI_STATE_DIR/native-operator-enrollment-attempted" "$retirement_binding"
   printf '%s\n' "$project" "$bootstrap_root" "$recovery_password" "$recovery_confirmation" |
     "${recovery_operator[@]}" run --rm --no-deps --pull never -T native-recovery-operator enroll-installer-stdin "$cluster" ||

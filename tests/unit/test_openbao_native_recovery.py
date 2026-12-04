@@ -1310,3 +1310,17 @@ def test_native_role_retirement_requires_same_invocation_proof(monkeypatch, scen
         with pytest.raises(ValueError):
             recovery.prove_native_role_retirement(*args)
     assert not live
+
+
+def test_recovery_stage_never_exposes_exception_contents():
+    with pytest.raises(recovery.RecoveryStageError, match='recovery policy creation') as error:
+        with recovery.recovery_stage('recovery policy creation'):
+            raise ValueError('synthetic confidential provider response')
+    assert 'synthetic confidential' not in str(error.value)
+
+
+def test_enrollment_failure_identifies_stage_without_echoing_input(monkeypatch):
+    monkeypatch.setattr(recovery, '_require_current_cluster', Mock(side_effect=ValueError('synthetic confidential input')))
+    with pytest.raises(recovery.RecoveryStageError, match='provider identity and initial authority verification') as error:
+        recovery.enroll(Mock(), 'synthetic-cluster', 'R' * 24, 'P' * 40)
+    assert 'synthetic confidential' not in str(error.value)

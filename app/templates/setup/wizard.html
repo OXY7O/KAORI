@@ -14,7 +14,7 @@
                 <div>
                     <p class="text-sm font-semibold text-kaori-primary">KAORI</p>
                     <h1 class="mt-1 text-2xl font-semibold">Setup Wizard</h1>
-                    <p class="mt-1 text-sm text-content-muted">{% if w.global_qualification %}Global fresh qualification{% else %}Isolated contributor review{% endif %} · Not an admitted product installation</p>
+                    <p class="mt-1 text-sm text-content-muted">{% if w.global_qualification %}Server installation{% else %}Development{% endif %} · Isolated preview</p>
                 </div>
                 <form method="post">
                     <input type="hidden" name="csrf" value="{{ w.csrf }}" />
@@ -43,15 +43,17 @@
                         <input type="hidden" name="csrf" value="{{ w.csrf }}" />
                         {% if w.step == 1 %}
                             {% if w.global_qualification %}
-                            <p class="text-sm text-content-secondary">Fresh product qualification. Use exact immutable images and a dedicated target.</p>
+                            <p class="text-sm text-content-secondary">Set the application name and hostname. The installer uses a dedicated instance and verified release assets.</p>
                             <label class="block">
-                                {{ fields.label_row('Qualification target') }}
-                                <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project }}" required />
+                                {{ fields.label_row('Application instance name') }}
+                                <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project.removeprefix('kaori-app-uat-') }}" required />
                             </label>
+                            {% if w.pinned %}<details class="rounded-lg border border-outline-default p-3"><summary class="cursor-pointer text-sm font-semibold">Application release details</summary>{% endif %}
                             <label class="block">
                                 {{ fields.label_row('Application image digest') }}
                                 <input class="{{ fields.input_classes() }}" name="image" value="{{ w.plan.image }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
+                            {% if w.pinned %}</details>{% endif %}
                             <label class="block">
                                 {{ fields.label_row('Release version') }}
                                 <input class="{{ fields.input_classes() }}" name="release" value="{{ w.plan.release }}" required {% if w.pinned %}readonly{% endif %} />
@@ -61,9 +63,9 @@
                                 <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname }}" required />
                             </label>
                             {% else %}
-                            <p class="text-sm text-content-secondary">Configure a disposable target using the existing native contributor lifecycle. Product installation from stable artifacts is not yet admitted.</p>
+                            <p class="text-sm text-content-secondary">Set up an isolated Development workspace and choose the application port.</p>
                             <label class="block">
-                                {{ fields.label_row('Isolated project') }}
+                                {{ fields.label_row('Development workspace') }}
                                 <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project }}" required pattern="kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}" />
                                 {{ fields.help('Use a unique project in a separate clean Linux or WSL checkout.') }}
                             </label>
@@ -74,22 +76,29 @@
                             </label>
                             {% endif %}
                             {% if w.global_qualification %}
-                            <label class="block">
-                                {{ fields.label_row('Customer ENV file (optional)') }}
-                                <input class="{{ fields.input_classes() }}" name="customer_env" value="{{ w.plan.customer_env }}" />
-                                {{ fields.help('Leave blank to generate the release defaults, or supply an absolute root-protected file path. Never paste credentials.') }}
-                            </label>
+                            <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
+                                <p class="font-semibold">Application configuration</p>
+                                <p class="mt-1 text-content-secondary">Recommended defaults are generated and validated automatically. Configure supported settings in KAORI after installation.</p>
+                                <details class="mt-3"{% if w.plan.customer_env %} open{% endif %}>
+                                    <summary class="cursor-pointer font-semibold">Advanced configuration</summary>
+                                    <label class="mt-3 block">
+                                        {{ fields.label_row('Private ENV file (optional)') }}
+                                        <input class="{{ fields.input_classes() }}" name="customer_env" value="{{ w.plan.customer_env }}" />
+                                        {{ fields.help('Only supply an absolute root-protected file prepared from the exact release template. Never paste credentials.') }}
+                                    </label>
+                                </details>
+                            </div>
                             {% endif %}
                         {% elif w.step == 2 %}
                             <fieldset class="space-y-3">
                                 <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>
                                 <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
                                     <input type="radio" name="profile" value="bundled" required {% if w.profile == 'bundled' %}checked{% endif %} />
-                                    <span><span class="block text-sm font-semibold">Bundled PostgreSQL</span><span class="text-xs text-content-muted">Existing isolated native adapter; two databases and separate service roles.</span></span>
+                                    <span><span class="block text-sm font-semibold">Bundled PostgreSQL</span><span class="text-xs text-content-muted">Managed by the installer with separate databases and service roles.</span></span>
                                 </label>
                                 <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
                                     <input type="radio" name="profile" value="external" required {% if w.profile == 'external' %}checked{% endif %} />
-                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">{% if w.global_qualification %}DBA-managed PostgreSQL; supply a protected input directory.{% else %}Use global qualification for external PostgreSQL.{% endif %}</span></span>
+                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">{% if w.global_qualification %}DBA-managed PostgreSQL; supply a protected input directory.{% else %}Use the server installer for external PostgreSQL.{% endif %}</span></span>
                                 </label>
                             </fieldset>
                             {% if w.global_qualification %}
@@ -110,12 +119,13 @@
                             </div>
                         {% elif w.step == 3 %}
                             <div class="space-y-3 text-sm text-content-secondary">
-                                <p><strong class="text-content-primary">Redis:</strong> bundled service; existing candidate authentication contract.</p>
-                                <p><strong class="text-content-primary">OpenBao:</strong> mandatory internal secret store. Native initialization, unseal and first administrator input remain in the private terminal.</p>
+                                <p><strong class="text-content-primary">Redis:</strong> Bundled service with authenticated access.</p>
+                                <p><strong class="text-content-primary">OpenBao:</strong> Internal secret store. Complete secure setup and administrator input in the private terminal.</p>
                                 <p>Keep all five recovery shares independently protected; three distinct shares are required. Never record the terminal, paste shares into the browser, or retain the initial root token.</p>
-                                <p class="text-status-warning-text">Independent operator and full product recovery qualification remain pending (#5968).</p>
+                                <p class="text-status-warning-text">Independent recovery access must be verified before this preview can be accepted.</p>
                             </div>
                             {% if w.global_qualification %}
+                            {% if w.pinned %}<details class="rounded-lg border border-outline-default p-3"><summary class="cursor-pointer text-sm font-semibold">Infrastructure release details</summary>{% endif %}
                             <label class="block">
                                 {{ fields.label_row('Redis image digest') }}
                                 <input class="{{ fields.input_classes() }}" name="redis_image" value="{{ w.plan.redis_image }}" required {% if w.pinned %}readonly{% endif %} />
@@ -124,9 +134,10 @@
                                 {{ fields.label_row('OpenBao image digest') }}
                                 <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
+                            {% if w.pinned %}</details>{% endif %}
                             <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
                                 <p class="font-semibold">Internal TLS</p>
-                                <p class="mt-1 text-content-secondary">The installer creates short-lived qualification certificates automatically. External PostgreSQL retains its independent DBA-provided CA.</p>
+                                <p class="mt-1 text-content-secondary">The installer creates short-lived private certificates automatically. External PostgreSQL retains its independent DBA-provided CA.</p>
                             </div>
                             <label class="block">
                                 {{ fields.label_row('Administrator email') }}
@@ -139,23 +150,35 @@
                             </label>
                         {% elif w.step == 4 %}
                             <dl class="space-y-2 text-sm">
-                                <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Project</dt><dd class="font-semibold">{{ w.project }}</dd></div>
+                                <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{% if w.global_qualification %}Application instance{% else %}Development workspace{% endif %}</dt><dd class="font-semibold">{% if w.global_qualification %}{{ w.project.removeprefix('kaori-app-uat-') }}{% else %}{{ w.project }}{% endif %}</dd></div>
                                 {% if w.global_qualification %}
-                                    {% for key, value in w.plan.items() %}
-                                        <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{{ key | replace('_', ' ') | title }}</dt><dd class="break-all font-semibold">{{ value }}</dd></div>
-                                    {% endfor %}
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Release</dt><dd class="font-semibold">{{ w.plan.release }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Hostname</dt><dd class="font-semibold">{{ w.plan.hostname }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Administrator</dt><dd class="font-semibold">{{ w.plan.admin_email }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Configuration</dt><dd class="font-semibold">{% if w.plan.customer_env %}Advanced configuration{% else %}Automatic defaults{% endif %}</dd></div>
                                 {% else %}
                                     <div class="flex justify-between gap-2"><dt class="text-content-muted">Application port</dt><dd class="font-semibold">{{ w.port }}</dd></div>
                                 {% endif %}
                                 <div class="flex justify-between gap-2"><dt class="text-content-muted">PostgreSQL</dt><dd class="font-semibold">{{ w.profile|capitalize }}</dd></div>
                             </dl>
+                            {% if w.global_qualification %}
+                                <details class="rounded-lg border border-outline-default p-4 text-sm">
+                                    <summary class="cursor-pointer font-semibold">Installation details</summary>
+                                    <dl class="mt-3 space-y-2">
+                                        <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Internal instance identity</dt><dd class="break-all font-semibold">{{ w.project }}</dd></div>
+                                        {% for key, value in w.plan.items() if key not in ('hostname', 'release', 'admin_email', 'customer_env') %}
+                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{{ key | replace('_', ' ') | title }}</dt><dd class="break-all font-semibold">{{ value }}</dd></div>
+                                        {% endfor %}
+                                    </dl>
+                                </details>
+                            {% endif %}
                             <div class="rounded-lg border border-outline-default">
                                 <h3 class="border-b border-outline-default px-4 py-3 text-sm font-semibold">Host prerequisites</h3>
                                 <ul class="divide-y divide-outline-subtle">
                                     {% for label, ok in checks %}
                                         <li class="flex items-center justify-between gap-3 px-4 py-2 text-sm">
                                             <span>{{ label }}</span>
-                                            <strong class="{% if ok %}text-status-normal-text{% else %}text-status-warning-text{% endif %}">{% if ok %}PASS{% else %}BLOCKED{% endif %}</strong>
+                                            <strong class="{% if ok %}text-status-normal-text{% else %}text-status-warning-text{% endif %}">{% if ok %}Verified{% else %}Action required{% endif %}</strong>
                                         </li>
                                     {% endfor %}
                                 </ul>
@@ -164,13 +187,13 @@
                         {% else %}
                             <div class="rounded-lg border border-outline-default p-4" role="status">
                                 <p class="font-semibold">
-                                    {% if w.verified %}{% if w.global_qualification %}Global{% else %}Local{% endif %} runtime verified{% else %}Not ready{% endif %}
+                                    {% if w.verified %}Application runtime verified{% else %}Installation not yet verified{% endif %}
                                 </p>
                                 <p class="mt-1 text-sm text-content-secondary">{{ w.phase }}</p>
                                 <p class="mt-1 text-sm text-content-muted">Verification: {{ w.verification }}</p>
                                 {% if w.verify_process is not none %}<p class="mt-1 text-sm">Doctor verification running. Refresh this page to view its result.</p>{% endif %}
                                 {% if w.verified %}
-                                    <p class="mt-2 text-sm">The existing doctor command passed for this target. First login, independent recovery qualification and Human Acceptance remain separate.</p>
+                                    <p class="mt-2 text-sm">Application health checks completed. Complete first login and any outstanding independent recovery checks before acceptance.</p>
                                     {% if w.global_qualification %}
                                         <p class="mt-2 text-sm">Verify customer-owned HTTPS routing and first login separately.</p>
                                     {% else %}
@@ -197,7 +220,7 @@
                     {% if w.step == 5 %}<a class="{{ buttons.classes() }} mt-3" href="/">Refresh status</a>{% endif %}
                 </section>
             </div>
-            <footer class="mt-5 text-xs text-content-muted">Private loopback session · No browser secret storage · Official CI/CD and deployment remain on hold</footer>
+            <footer class="mt-5 text-xs text-content-muted">Private local session · Secrets stay in the terminal · Isolated installation only</footer>
         </main>
     </body>
 </html>

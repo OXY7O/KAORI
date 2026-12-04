@@ -506,12 +506,12 @@ case "$action" in
     "${compose[@]}" ps -a
     verify_registration
     require_native_registration_admission
-    printf 'SECRET_STORE_STATUS=PASS\n'
-    printf 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate\n'
+    cli_evidence 'Secret storage verified' 'SECRET_STORE_STATUS=PASS'
+    cli_evidence 'Service identity verified; credential lifetime requires separate validation' 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate'
     verify_local_redis
     verify_workers
     curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
-    printf 'HTTP_READINESS=PASS\n'
+    cli_evidence 'Application HTTP readiness verified' 'HTTP_READINESS=PASS'
     printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; registration observation is not integrated lifetime admission\n'
     ;;
   bootstrap)
@@ -592,7 +592,7 @@ except Exception:
       verify_registration
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"
-      echo "FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT."
+      cli_evidence 'Database and administrator prepared; complete service startup and first login' 'FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT.'
       exit 0
     fi
     [[ $# -eq 1 && "$(cat "$state/install-mode")" = native &&
@@ -660,7 +660,7 @@ except Exception:
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --no-recreate beat
     fi
-    echo 'WORKERS_STARTED: actual UI, queue and provider UAT still required.'
+    cli_evidence 'Workers and scheduler started; verify application access and scheduled execution' 'WORKERS_STARTED: actual UI, queue and provider UAT still required.'
     ;;
   web|editor)
     [[ $# -eq 0 ]] || abort 'web/editor takes no additional arguments'
@@ -691,10 +691,10 @@ with socket.socket() as listener:
       workspace_name=$(docker_local inspect --format '{{.Name}}' "$workspace_id")
       [[ "$workspace_name" =~ ^/[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || abort 'workspace name unavailable'
       echo "EDITOR_WORKSPACE=${workspace_name#/}"
-      echo 'EDITOR_HANDOFF=PASS; no Flask process launched; F5 and doctor required'
+      cli_evidence 'Development workspace ready; press F5 and verify application health' 'EDITOR_HANDOFF=PASS; no Flask process launched; F5 and doctor required'
       exit 0
     fi
-    echo 'WEB_ADMISSION=PASS; local development server only.'
+    cli_evidence 'Starting the local Development server' 'WEB_ADMISSION=PASS; local development server only.'
     # Only doctor can acquire a shared target lock. Convert while still
     # holding the global lock; all other lifecycle actions remain exclusive.
     flock -s 9 || abort 'cannot establish shared web lifecycle lock'
