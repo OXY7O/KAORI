@@ -187,6 +187,10 @@
                                     <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Database endpoint</dt><dd class="break-all font-semibold">{{ w.external.db_host }}:{{ w.external.db_port }}</dd></div>
                                     <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Application database</dt><dd class="break-all font-semibold">{{ w.external.app_database }}</dd></div>
                                     <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Secret store database</dt><dd class="break-all font-semibold">{{ w.external.storage_database }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Runtime role</dt><dd class="break-all font-semibold">{{ w.external.runtime_user }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Migration role</dt><dd class="break-all font-semibold">{{ w.external.migration_user }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Secret store role</dt><dd class="break-all font-semibold">{{ w.external.storage_user }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">TLS verification</dt><dd class="font-semibold">verify-full</dd></div>
                                 {% endif %}
                             </dl>
                             {% if w.global_qualification %}

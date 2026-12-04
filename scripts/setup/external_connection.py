@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from getpass import getpass
+from getpass import GetPassWarning, getpass
 import ipaddress
 import json
 import os
@@ -14,7 +14,6 @@ import sys
 import tempfile
 from urllib.parse import quote, urlencode
 import warnings
-from getpass import GetPassWarning
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULTS = dict(db_host='', db_port='5432', app_database='kaori',
@@ -26,7 +25,9 @@ NAMES = ('app_database', 'runtime_user', 'migration_user', 'storage_database', '
 
 
 def validate_connection(values: dict) -> dict:
-    if set(values) != set(DEFAULTS) or not all(isinstance(v, str) for v in values.values()):
+    if not isinstance(values, dict) or set(values) != set(DEFAULTS) or not all(
+        isinstance(v, str) for v in values.values()
+    ):
         raise ValueError('Incomplete database connection.')
     host = values['db_host']
     if len(host) > 253 or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', host):
@@ -119,7 +120,15 @@ def main() -> int:
         ]:
             raise ValueError('Installer identity mismatch.')
     connection = validate_connection(json.loads(args.connection))
-    ca = approved_ca(Path(connection['ca_path']))
+    try:
+        ca = approved_ca(Path(connection['ca_path']))
+        subprocess.run(
+            ['openssl', 'crl2pkcs7', '-nocrl', '-certfile', str(Path(connection['ca_path']))],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, timeout=10,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise SystemExit('Installation not started: DBA CA certificate is missing, untrusted or invalid.') from None
     print('External PostgreSQL — independent DBA credentials', flush=True)
     print('Supply the actual cluster system identifier from your DBA (pg_control_system).')
     while True:

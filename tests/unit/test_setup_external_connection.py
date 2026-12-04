@@ -30,3 +30,15 @@ def test_custody_uses_distinct_roles_and_verified_tls():
         assert parse_qs(uri.query) == {'sslmode': ['verify-full'], 'sslrootcert': [CA]}
     with pytest.raises(ValueError):
         custody_values(CONNECTION, ('same', 'same', 'different'), '123456')
+
+
+@pytest.mark.parametrize('system_id', ['0', '18446744073709551616'])
+def test_invalid_system_identifier(system_id):
+    with pytest.raises(ValueError):
+        custody_values(CONNECTION, ('one', 'two', 'three'), system_id)
+
+
+def test_ipv4_endpoint():
+    connection = dict(CONNECTION, db_host='192.168.10.20')
+    values = custody_values(connection, ('one', 'two', 'three'), '123456')
+    assert urlsplit(values['external-postgres-runtime.input']).hostname == '192.168.10.20'
