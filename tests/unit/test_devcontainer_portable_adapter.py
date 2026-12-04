@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import runpy
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -183,3 +185,44 @@ def test_editor_projection_fails_closed(model, defect):
         model['networks']['default']['name'] = 'foreign'
     with pytest.raises(ValueError):
         TRANSPORT['workspace_model'](model, PROJECT, SOURCE, WINDOWS)
+
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='operator uses Linux Bash')
+@pytest.mark.parametrize(('initial', 'contents', 'find_error', 'final', 'expected', 'changes'), [
+    ('1000:1000:700', 'existing', False, '1000:1000:700', 0, ''),
+    ('1000:1000:755', '', False, '1000:1000:700', 0, 'chmod\n'),
+    ('0:0:755', '', False, '1000:1000:700', 0, 'chown\nchmod\n'),
+    ('1000:1000:755', 'existing', False, '1000:1000:700', 1, ''),
+    ('0:0:755', 'existing', False, '1000:1000:700', 1, ''),
+    ('2000:2000:755', '', False, '1000:1000:700', 1, ''),
+    ('1000:1000:755', '', True, '1000:1000:700', 1, ''),
+    ('1000:1000:755', '', False, '1000:1000:755', 1, 'chmod\n'),
+])
+def test_portable_state_root_admission(tmp_path, initial, contents, find_error, final, expected, changes):
+    source = (ROOT / '.devcontainer/portable-operator.sh').read_text(encoding='utf-8')
+    guard = 'admit_private_state() {' + source.split('admit_private_state() {', 1)[1].split('\nparent=', 1)[0]
+    # Execute the exact shell guard; mock metadata and mutations so the
+    # policy cases also run under non-root development/CI identities.
+    directory = tmp_path / 'state'
+    directory.mkdir()
+    log = tmp_path / 'changes'
+    log.touch()
+    script = r'''
+set -euo pipefail
+directory="$1"; initial="$2"; fixture_contents="$3"; find_error="$4"; final="$5"; log="$6"
+abort() { echo "ABORT: $*" >&2; exit 1; }
+stat() { if grep -q '^chmod$' "$log"; then printf '%s\n' "$final"; else printf '%s\n' "$initial"; fi; }
+find() { [[ "$find_error" = 0 ]] || return 1; printf '%s' "$fixture_contents"; }
+chown() { [[ "$*" = "1000:1000 $directory" ]] || return 1; echo chown >> "$log"; }
+setpriv() {
+    [[ "$*" = "--reuid=1000 --regid=1000 --clear-groups --no-new-privs chmod 0700 $directory" ]] || return 1
+    echo chmod >> "$log"
+}
+''' + '\n' + guard + '\nadmit_private_state "$directory"\n'
+    result = subprocess.run(
+        ['bash', '-c', script, 'fixture', str(directory), initial, contents, str(int(find_error)), final, str(log)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == expected, result.stderr
+    assert log.read_text(encoding='utf-8') == changes

@@ -13,14 +13,31 @@ action="$3"
   abort 'target binding mismatch'
 case "$action" in observe|install|start) ;; *) abort 'unsupported operation' ;; esac
 [[ -S /var/run/docker.sock ]] || abort 'local Linux daemon socket unavailable'
-parent=/home/vscode/.kaori-dev/fresh
-[[ -d "$parent" && ! -L "$parent" ]] || abort 'private state volume unavailable'
-if [[ "$(stat -c %u:%g:%a "$parent")" != 1000:1000:700 ]]; then
-  [[ "$(stat -c %u:%g "$parent")" = 0:0 && -z "$(find "$parent" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
+# Normalize only empty, known-owner volume roots. Docker Desktop may
+# already assign the intended UID/GID with a public initial mode.
+admit_private_state() {
+  local directory="$1" observed owner contents
+  [[ -d "$directory" && ! -L "$directory" ]] || abort 'private state volume unavailable'
+  observed=$(stat -c %u:%g:%a "$directory") || abort 'private state metadata unavailable'
+  [[ "$observed" != 1000:1000:700 ]] || return 0
+  owner="${observed%:*}"
+  [[ "$owner" = 0:0 || "$owner" = 1000:1000 ]] ||
     abort 'unexpected existing private state ownership'
-  chown 1000:1000 "$parent"
-  chmod 0700 "$parent"
-fi
+  contents=$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit) ||
+    abort 'private state contents unavailable'
+  [[ -z "$contents" ]] || abort 'unexpected existing private state ownership'
+  if [[ "$owner" = 0:0 ]]; then
+    chown 1000:1000 "$directory" || abort 'private state ownership initialization failed'
+  fi
+  # The operator intentionally lacks CAP_FOWNER. Change the mode as the
+  # actual owner, using the existing SETUID/SETGID capabilities.
+  setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs \
+    chmod 0700 "$directory" || abort 'private state permission initialization failed'
+  [[ "$(stat -c %u:%g:%a "$directory")" = 1000:1000:700 ]] ||
+    abort 'private state ownership verification failed'
+}
+parent=/home/vscode/.kaori-dev/fresh
+admit_private_state "$parent"
 # Inspect only mount metadata for the exact temporary operator, not ENV.
 # Docker Desktop supplies the daemon-visible checkout source.
 name="kaori-portable-operator-$(printf '%s' "$identity" | cut -c1-16)"
