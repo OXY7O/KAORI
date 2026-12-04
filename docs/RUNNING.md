@@ -94,9 +94,12 @@ files. Capacity defaults use the approved production template. The installer
 projects storage paths into the server container and retains fixed internal
 ports, service ownership, proxy topology, protected secrets and release identity.
 
-CLI and Web Wizard may optionally select a root-owned, mode-0600 copy of the
-exact release template (CLI: `--customer-env /root/customer.env`; wizard:
-Customer ENV file). Set `KAORI_PUBLIC_BASE_URL=https://<approved-host>`,
+The guided CLI generates and validates the approved release defaults without
+an ENV selection prompt. Enter a short instance name; the isolated adapter
+retains its internal target prefix. The advanced explicit lifecycle CLI option
+`--customer-env /root/customer.env` and the Web Wizard's collapsed Advanced
+configuration may optionally select a root-owned, mode-0600 copy of the
+exact release template. Set `KAORI_PUBLIC_BASE_URL=https://<approved-host>`,
 `TRUSTED_HOSTS=<approved-host>,localhost`, `ADMIN_EMAIL=<approved-email>` and
 `PROXY_FIX_ENABLED=true` to match the reviewed host inputs. Other fixed adapter
 settings and fresh capability fences must remain unchanged. Invalid assignments,

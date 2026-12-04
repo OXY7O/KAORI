@@ -198,6 +198,11 @@ def numbered_choice(title: str, options: tuple[str, ...]) -> int:
                                f'Choose a number from 1 to {len(options)}.'))
 
 
+def instance_target(value: str) -> str:
+    prefix = 'kaori-app-uat-'
+    return value if value.startswith(prefix) else prefix + value
+
+
 def unused_target(value: str) -> bool:
     # Mirror the existing qualification and host-preparation name limits.
     # The authoritative adapter repeats all filesystem and Docker checks
@@ -254,10 +259,11 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
         subprocess.run(['sudo', '-H', '-u', operator, '--', 'bash', str(root / 'kaori'),
                         'setup', '--web', '--qualification'], stdin=sys.stdin, check=True)
         return
-    target = validated_input(
-        'Unused qualification target (kaori-app-uat-name): ', unused_target,
-        'Use an unused kaori-app-uat-* name, lowercase letters, digits and single hyphens, at most 48 characters.',
+    name = validated_input(
+        'Application instance name: ', lambda value: unused_target(instance_target(value)),
+        'Choose an unused name with lowercase letters, digits and single hyphens (up to 34 characters).',
     )
+    target = instance_target(name)
     hostname = validated_input(
         'Application HTTPS hostname: ', valid_hostname,
         'Enter a non-placeholder lowercase hostname with a domain, without a URL scheme or port.',
@@ -273,13 +279,7 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
             'Use an existing canonical absolute root-owned private directory (0700).',
         )
         args += ['--external-postgres-input-dir', custody]
-    configuration = numbered_choice('Customer configuration', ('Generate defaults', 'Use a private ENV file'))
-    if configuration == 2:
-        customer_env = validated_input(
-            'Private customer ENV path: ', lambda value: private_input_path(value, directory=False),
-            'Use an existing canonical absolute root-owned private regular file.',
-        )
-        args += ['--customer-env', customer_env]
+    print('Application configuration: defaults will be generated and validated.')
     subprocess.run(args, stdin=sys.stdin, check=True)
 
 

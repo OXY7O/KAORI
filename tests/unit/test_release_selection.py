@@ -145,21 +145,22 @@ def test_qualification_handoff_preserves_original_private_terminal(tmp_path, mon
     assert calls == []
 
 
-def test_installed_cli_handoff_retains_external_customer_input(monkeypatch):
+def test_installed_cli_handoff_external_database_uses_default_configuration(monkeypatch):
     from pathlib import Path
 
     monkeypatch.setattr(release, 'qualification_operator', lambda _web: '')
     monkeypatch.setattr(release, 'private_input_path', lambda value, **kwargs: value.startswith('/root/'))
     monkeypatch.setattr(release.os.path, 'lexists', lambda _path: False)
     answers = iter(('kaori-app-uat-example', 'kaori.example.org', 'admin@example.org',
-                    '2', '/root/dba', '2', '/root/customer.env'))
+                    '2', '/root/dba'))
     monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
     calls = []
     monkeypatch.setattr(release.subprocess, 'run', lambda args, **kwargs: calls.append(args))
     monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw:
                         '\n'.join((SOURCE, TAG, IMAGE + '@' + DIGEST, 'postgres', 'redis', 'provider')))
     release.installed_qualification_handoff(Path('/opt/kaori/installers') / SOURCE, SOURCE, False)
-    assert calls[0][-4:] == ['--external-postgres-input-dir', '/root/dba', '--customer-env', '/root/customer.env']
+    assert calls[0][-2:] == ['--external-postgres-input-dir', '/root/dba']
+    assert '--customer-env' not in calls[0]
 
 
 def test_upgrade_discovery_never_claims_compatibility_or_downgrades():
@@ -194,10 +195,10 @@ def test_invalid_cli_fields_repeat_immediately_and_never_reach_engine(monkeypatc
     monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw:
                         '\n'.join((SOURCE, TAG, IMAGE + '@' + DIGEST, 'postgres', 'redis', 'provider')))
     answers = iter((
-        'kaori-app-uat-W1', 'kaori-app-uat-used', 'kaori-app-uat-w1',
+        'W1', 'used', 'w1',
         'https://kaori.test', 'example.com', 'kaori.test',
         'not-an-email', 'admin@example.com', 'admin@example.org',
-        'bundled', '3', '1', '0', '1',
+        'bundled', '3', '1',
     ))
     prompts, calls = [], []
 
@@ -211,13 +212,15 @@ def test_invalid_cli_fields_repeat_immediately_and_never_reach_engine(monkeypatc
     assert prompts[:3] == [prompts[0]] * 3
     assert prompts[3:6] == [prompts[3]] * 3
     assert prompts[6:9] == [prompts[6]] * 3
-    assert prompts[9:] == ['Select option: '] * 5
+    assert prompts[9:] == ['Select option: '] * 3
     assert len(calls) == 1
     assert calls[0][-6:] == ['--target', 'kaori-app-uat-w1', '--hostname', 'kaori.test',
                              '--admin-email', 'admin@example.org']
     output = capsys.readouterr()
-    assert output.err.count('ERROR:') == 9
-    assert 'kaori-app-uat-W1' not in output.err and 'not-an-email' not in output.err
+    assert output.err.count('ERROR:') == 8
+    assert 'W1' not in output.err and 'not-an-email' not in output.err
+    assert 'Customer configuration' not in output.out and '--customer-env' not in calls[0]
+    assert 'defaults will be generated' in output.out
     assert '1. Bundled PostgreSQL' in output.out and '2. DBA-managed External PostgreSQL' in output.out
 
 
