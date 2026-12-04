@@ -72,7 +72,7 @@ sudo bash install.sh --qualification --version vX.Y.Z
 sudo bash install.sh --qualification --web --version vX.Y.Z
 ```
 
-The verified installer stages the existing deployment bundle and hands off to the native qualification CLI or non-root Web Setup Wizard. The installed engine still enforces target isolation, immutable identity and independent custody. Without `--qualification` it refuses product activation. This does not admit stable customer installation or upgrade; actual registry/signature/runtime execution is still required.
+The verified installer enters its existing explicit qualification handoff, including byte-identical verified bundle reuse for a distinct unused target. Both CLI and Web use the same staging, custody and target checks; a partial or differing bundle is refused. The installed engine still enforces target isolation, immutable identity and independent custody. Without `--qualification` it refuses product activation. This does not admit stable customer installation or upgrade; actual registry/signature/runtime execution is still required.
 
 After an actual pinned qualification installation, inspect its committed candidate identity (host administrator, explicit target):
 

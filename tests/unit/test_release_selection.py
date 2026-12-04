@@ -113,7 +113,8 @@ def test_launcher_syntax_and_help(tmp_path):
     assert '--version' in result and '--qualification' in result and '--check' in result
 
 
-def test_qualification_handoff_preserves_original_private_terminal(tmp_path, monkeypatch):
+@pytest.mark.parametrize('web', [False, True])
+def test_qualification_handoff_preserves_original_private_terminal(tmp_path, monkeypatch, web):
     import sys
 
     class Terminal:
@@ -125,16 +126,38 @@ def test_qualification_handoff_preserves_original_private_terminal(tmp_path, mon
     monkeypatch.setattr(sys, 'stdout', terminal)
     monkeypatch.setattr(sys, 'stderr', terminal)
     monkeypatch.setattr(release.os, 'geteuid', lambda: 0)
-    answers = iter(('kaori-app-uat-example', 'kaori.example.org', 'admin@example.org', 'external', '/root/dba', '/root/customer.env'))
-    monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
+    if web:
+        from types import SimpleNamespace
+
+        monkeypatch.setenv('SUDO_USER', 'operator')
+        monkeypatch.setattr(release.pwd, 'getpwnam', lambda _name: SimpleNamespace(pw_uid=1000))
     calls = []
     monkeypatch.setattr(release.subprocess, 'run', lambda args, **kwargs: calls.append((args, kwargs)))
+    plan = dict(source=SOURCE, purpose='isolated-qualification')
+    release.qualification_handoff(tmp_path, plan, web)
+    expected = ['bash', str(tmp_path / release.INSTALLER), '--qualification']
+    if web:
+        expected.append('--web')
+    assert calls == [(expected, {'stdin': terminal, 'check': True})]
+    calls.clear()
+    with pytest.raises(ValueError, match='Verified qualification installer identity'):
+        release.qualification_handoff(tmp_path, {**plan, 'purpose': 'product'}, web)
+    assert calls == []
+
+
+def test_installed_cli_handoff_retains_external_customer_input(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(release, 'qualification_operator', lambda _web: '')
+    answers = iter(('kaori-app-uat-example', 'kaori.example.org', 'admin@example.org',
+                    'external', '/root/dba', '/root/customer.env'))
+    monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
+    calls = []
+    monkeypatch.setattr(release.subprocess, 'run', lambda args, **kwargs: calls.append(args))
     monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw:
                         '\n'.join((SOURCE, TAG, IMAGE + '@' + DIGEST, 'postgres', 'redis', 'provider')))
-    release.qualification_handoff(tmp_path, {'source': SOURCE}, False)
-    assert calls[0][1]['stdin'] is terminal
-    assert calls[-1][1]['stdin'] is terminal
-    assert calls[-1][0][-4:] == ['--external-postgres-input-dir', '/root/dba', '--customer-env', '/root/customer.env']
+    release.installed_qualification_handoff(Path('/opt/kaori/installers') / SOURCE, SOURCE, False)
+    assert calls[0][-4:] == ['--external-postgres-input-dir', '/root/dba', '--customer-env', '/root/customer.env']
 
 
 def test_upgrade_discovery_never_claims_compatibility_or_downgrades():
