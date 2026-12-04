@@ -300,7 +300,7 @@ if [[ "$prepare_fresh" = true ]]; then
   cli_field Instance "${target#kaori-app-uat-}"
   cli_field Release "$release"
   cli_status PASS 'Internal application health verified.'
-  if ! python3 -I "$root/scripts/setup/private_upstream.py" "$target"; then
+  if ! python3 -I "$root/scripts/setup/private_upstream.py" "$target" --hostname "${options[--hostname]}"; then
     cli_status ACTION 'Private upstream details unavailable. Inspect the application network.'
   fi
   exit 0

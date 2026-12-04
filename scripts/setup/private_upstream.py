@@ -39,20 +39,28 @@ def observe(target: str) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != '--json'):
-        raise SystemExit('Usage: private_upstream.py TARGET [--json]')
-    upstream = observe(sys.argv[1])
-    if len(sys.argv) == 3:
+    args = sys.argv[1:]
+    if len(args) not in (1, 2, 3) or (len(args) == 2 and args[1] != '--json') or (len(args) == 3 and args[1] != '--hostname'):
+        raise SystemExit('Usage: private_upstream.py TARGET [--json | --hostname HOST]')
+    upstream = observe(args[0])
+    if len(args) == 2:
         print(json.dumps(upstream))
         return
-    print('Private application upstream (Docker network only)')
+    hostname = args[2] if len(args) == 3 else ''
+    if (hostname and not hostname.endswith('.invalid') and len(hostname) <= 253
+            and '.' in hostname and not re.fullmatch(r'[0-9.]+', hostname)
+            and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', part) for part in hostname.split('.'))):
+        print(f'Open KAORI: https://{hostname}/')
+        print('  Configured address; DNS, HTTPS ingress and first login are not verified.')
+    else:
+        print('Application access: HTTPS ingress not configured. No browser URL is available.')
+    print('Reverse proxy upstream (not a browser address)')
     print('  IP address: ' + (upstream['ip'] or 'Unavailable; inspect the application network.'))
     print(f"  Port: {upstream['port']}")
     if os.environ.get('KAORI_TECHNICAL_OUTPUT') == '1':
         print('  Network: ' + upstream['network'])
-    print('  IP may change; use the web service name for a proxy on the same network.')
-    print('  DNS, external ingress and public TLS are managed by your infrastructure administrator.')
-    print('  Browser access and first login require separate verification.')
+    print('  Use web:5000 on the same network; container IP may change.')
+    print('  Configure DNS, reverse proxy and trusted HTTPS before first login. Localhost:5000 is not published.')
 
 
 if __name__ == '__main__':

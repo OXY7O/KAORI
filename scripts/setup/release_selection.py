@@ -274,7 +274,14 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
     target = instance_target(name)
     # A reserved non-resolving name preserves strict Host validation without
     # requiring ownership of DNS at installation time.
-    hostname = target + '.invalid'
+    hostname = validated_input(
+        'HTTPS application hostname (Enter to configure ingress later): ',
+        lambda value: not value or (valid_hostname(value) and len(value) <= 253
+                                    and not value.endswith('.invalid') and not re.fullmatch(r'[0-9.]+', value)
+                                    and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', part)
+                                            for part in value.split('.'))),
+        'Enter a DNS hostname without scheme, port or path, or leave blank.',
+    ) or target + '.invalid'
     email = validated_input('Administrator email: ', valid_admin_email,
                             'Enter a valid non-placeholder administrator email address.')
     profile = numbered_choice('PostgreSQL profile', ('Bundled PostgreSQL', 'DBA-managed External PostgreSQL'))
