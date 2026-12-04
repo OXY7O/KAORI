@@ -72,9 +72,7 @@ run_native_ldap_candidate() {
         fail 'LDAP reader verification failed'
       proof=$(printf '%s\n' "$result" | grep -Ex "LDAP_NATIVE_VERIFY_CANDIDATE=PASS; provider=$ldap_id; revision=[1-9][0-9]*; store=[1-9][0-9]*; version=1; not activated") ||
         fail 'LDAP reader evidence missing'
-      [[ "$proof" != *
-}
-\n'* ]] || fail 'duplicate LDAP proof'
+      [[ "$proof" != *$'\n'* ]] || fail 'duplicate LDAP proof'
       if [[ -z "$expected_proof" ]]; then expected_proof="$proof"; fi
       [[ "$proof" = "$expected_proof" ]] || fail 'LDAP committed scope changed between reader probes'
       printf '%s\n' "$proof"
