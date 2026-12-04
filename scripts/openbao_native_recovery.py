@@ -562,7 +562,7 @@ def prove_quorum(
     transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
     *, verify_identity: bool = False, startup_references: list[str] | None = None,
     certificate_fingerprints: list[str] | None = None, external_source: str | None = None,
-    negative_proof: bool = False,
+    negative_proof: bool = False, prepared_shares: tuple[bytes, ...] | None = None,
 ) -> None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
@@ -584,7 +584,9 @@ def prove_quorum(
     import secrets
     import string
 
-    shares = collect_recovery_shares(prompt)
+    shares = collect_recovery_shares(prompt) if prepared_shares is None else prepared_shares
+    require(len(shares) == 3 and len(set(shares)) == 3
+            and all(isinstance(share, bytes) and 16 <= len(share) <= 128 for share in shares))
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
     started = data(transport, ATTEMPT, token=operator_token, method='POST', payload={'otp': otp})
     nonce = started.get('nonce')
@@ -739,7 +741,7 @@ def main() -> None:
                 'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.',
             )
             stage = 'private recovery share input'
-            prepared_shares = iter(collect_recovery_shares(hidden))
+            prepared_shares = collect_recovery_shares(hidden)
         stage = 'independent operator authentication'
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
@@ -755,7 +757,7 @@ def main() -> None:
             if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
                 stage = 'three-share recovery proof'
                 require(prepared_shares is not None)
-                prove_quorum(transport, cluster_id, token, lambda _prompt: next(prepared_shares).hex(),
+                prove_quorum(transport, cluster_id, token, hidden, prepared_shares=prepared_shares,
                              verify_identity=action != 'rehearse', startup_references=references,
                              certificate_fingerprints=fingerprints, **(
                                  {'external_source': external_source} if external_source is not None else {}

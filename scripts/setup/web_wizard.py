@@ -545,7 +545,7 @@ def main():
         raise SystemExit('Setup Wizard requires a private, non-root host terminal.')
     wizard = Wizard(global_qualification=sys.argv[1:] == ['--qualification'])
     with SetupServer(wizard) as server:
-        print('KAORI Setup Wizard — isolated server installation' if wizard.global_qualification else
+        print('KAORI Setup Wizard — Server installation' if wizard.global_qualification else
               'KAORI Setup Wizard — Development')
         print(f'Open once in your local browser: {wizard.origin}/open/{wizard.entry}')
         print('Do not share the URL or forward the wizard port. Ctrl+C stops the session.')

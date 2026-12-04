@@ -91,7 +91,7 @@ def test_revoke_requires_authoritative_denial():
         recovery.revoke(transport, 'synthetic')
 
 
-@pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'early-complete', 'nonce-drift', 'legacy-open',
+@pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'provider-rejected', 'early-complete', 'nonce-drift', 'legacy-open',
      'identity-success', 'identity-failure', 'material-success', 'material-failure', 'cert-success', 'cert-failure'])
 def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenario):
     from uuid import UUID
@@ -128,6 +128,8 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
                                   'nonce': nonce if state['started'] else ''}}
         if path == recovery.UPDATE:
             updates.append(payload)
+            if scenario == 'provider-rejected':
+                return 400, {}
             state['progress'] += 1
             progress = state['progress']
             complete = progress == 3
@@ -189,6 +191,8 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     else:
         cert.assert_not_called()
     assert not state['started']
+    if scenario == 'provider-rejected':
+        assert len(updates) == 1
 
 
 def test_independent_operator_compose_only_mounts_public_ca():
