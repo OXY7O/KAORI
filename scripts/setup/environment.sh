@@ -25,6 +25,7 @@ Fresh install: install --qualification --target kaori-app-uat-NAME (same identit
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
                --redis-image DIGEST --provider-image DIGEST [--tls-dir ABSOLUTE_PATH|auto]
                --hostname HOST --admin-email EMAIL [--customer-env ABSOLUTE_PATH]
+               [--local-port PORT]  # local HTTPS, Bundled PostgreSQL only
                A pinned deployment bundle supplies release/image options automatically.
                Generates short-lived private internal PKI by default; isolated installation only.
                Executes existing prepare/preflight/install/doctor.
@@ -128,7 +129,7 @@ while (($#)); do
     --install-confirmation)
       [[ $# -ge 2 && -z "$install_confirmation" && -n "$2" ]] || abort 'invalid installation confirmation'
       install_confirmation="$2"; shift 2 ;;
-    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir|--version|--customer-env)
+    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir|--version|--customer-env|--local-port)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
       options["$1"]="$2"; shift 2 ;;
     *) abort 'unknown server option' ;;
@@ -204,6 +205,14 @@ case "$command_name" in
         [[ "${options[--customer-env]}" = /* ]] || abort 'absolute private customer ENV path required'
         expected=11
       fi
+      if [[ -v 'options[--local-port]' ]]; then
+        local_port="${options[--local-port]}"
+        [[ "$external_profile" = false && "${options[--hostname]:-}" = "$target.invalid" &&
+           "$local_port" =~ ^[1-9][0-9]{3,4}$ ]] &&
+          (( local_port >= 1024 && local_port <= 65535 )) ||
+          abort 'Local HTTPS requires a fresh Bundled instance and port 1024–65535'
+        expected=$((expected + 1))
+      fi
       [[ ${#options[@]} = "$expected" && ( "${options[--tls-dir]:-}" = auto || "${options[--tls-dir]:-}" = /* ) ]] ||
         abort 'fresh qualification requires exact artifacts, internal TLS mode, hostname and administrator email'
       for name in --redis-image --provider-image --hostname --admin-email; do
@@ -259,7 +268,9 @@ cli_status INFO 'Installing a separate application instance. Existing deployment
 if [[ "$prepare_fresh" = true ]]; then
   [[ "$(id -u)" = 0 ]] || abort 'Installation requires a local host administrator'
   expected_confirmation="INSTALL ${target#kaori-app-uat-}"
-  if [[ "${options[--hostname]}" = *.invalid ]]; then
+  if [[ -v 'options[--local-port]' ]]; then
+    cli_field Access "https://localhost:${options[--local-port]}/"
+  elif [[ "${options[--hostname]}" = *.invalid ]]; then
     cli_field Access 'HTTPS ingress not configured'
   else
     cli_field Access "https://${options[--hostname]}/"
@@ -293,6 +304,7 @@ if [[ "$prepare_fresh" = true ]]; then
   fi
   customer_args=()
   if [[ -v 'options[--customer-env]' ]]; then customer_args=(--customer-env "${options[--customer-env]}"); fi
+  if [[ -v 'options[--local-port]' ]]; then customer_args+=(--local-port "${options[--local-port]}"); fi
   python3 "$root/deploy/server/prepare-native-host.py" --target "$target" --image "$image" --source "$sha" --release "$release" \
     --authorized-install-target "$target" "${database_args[@]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
     --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}" "${customer_args[@]}"
@@ -305,7 +317,9 @@ if [[ "$prepare_fresh" = true ]]; then
   cli_field Instance "${target#kaori-app-uat-}"
   cli_field Release "$release"
   cli_status PASS 'Internal application health verified.'
-  if ! python3 -I "$root/scripts/setup/private_upstream.py" "$target" --hostname "${options[--hostname]}"; then
+  access_args=(--hostname "${options[--hostname]}")
+  if [[ -v 'options[--local-port]' ]]; then access_args=(--local-port "${options[--local-port]}"); fi
+  if ! python3 -I "$root/scripts/setup/private_upstream.py" "$target" "${access_args[@]}"; then
     cli_status ACTION 'Private upstream details unavailable. Inspect the application network.'
   fi
   exit 0

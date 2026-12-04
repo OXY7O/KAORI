@@ -1,8 +1,13 @@
 """Read-only private Web upstream handoff, not public reachability evidence."""
+from hashlib import sha256
+from http.client import HTTPSConnection, HTTPException
 import ipaddress
 import json
 import os
+from pathlib import Path
 import re
+import ssl
+import stat
 import subprocess
 import sys
 
@@ -38,10 +43,52 @@ def observe(target: str) -> dict:
     return result
 
 
+def local_access(target: str, port: str) -> dict:
+    if (not re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', target) or len(target) > 48
+            or not re.fullmatch(r'[1-9][0-9]{3,4}', port) or not 1024 <= int(port) <= 65535):
+        raise ValueError('Invalid local access identity.')
+    ca = Path('/opt/kaori/targets') / target / 'local-ca.crt'
+    result = {'ready': False, 'ca_path': '', 'fingerprint': ''}
+    connection = None
+    try:
+        info = ca.lstat()
+        if (ca.resolve() != ca or not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o022 or not 0 < info.st_size <= 16384):
+            return result
+        pem = ca.read_text(encoding='ascii')
+        result.update(ca_path=str(ca), fingerprint=sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest())
+        context = ssl.create_default_context(cafile=str(ca))
+        connection = HTTPSConnection('127.0.0.1', int(port), context=context, timeout=3)
+        connection.request('GET', '/health/ready', headers={'Host': f'localhost:{port}'})
+        response = connection.getresponse()
+        if response.status == 200:
+            data = json.loads(response.read(4096))
+            result['ready'] = (isinstance(data, dict) and data.get('status') == 'ready'
+                               and data.get('database') == 'ok' and data.get('redis') == 'ok')
+    except (OSError, ValueError, HTTPException):
+        pass
+    finally:
+        if connection is not None:
+            connection.close()
+    return result
+
+
 def main() -> None:
     args = sys.argv[1:]
+    if len(args) == 3 and args[1] in ('--local-port', '--local-json'):
+        result = local_access(args[0], args[2])
+        if args[1] == '--local-json':
+            print(json.dumps(result))
+        elif result['ready']:
+            print(f'Open KAORI: https://localhost:{args[2]}/')
+            print('  Local HTTPS readiness verified. Trust this instance CA in your browser/OS before first login.')
+            print(f"  Public CA: {result['ca_path']}")
+            print(f"  SHA-256: {result['fingerprint']}")
+        else:
+            print('Local application access not verified. Preserve the instance and inspect the loopback port and TLS.')
+        return
     if len(args) not in (1, 2, 3) or (len(args) == 2 and args[1] != '--json') or (len(args) == 3 and args[1] != '--hostname'):
-        raise SystemExit('Usage: private_upstream.py TARGET [--json | --hostname HOST]')
+        raise SystemExit('Usage: private_upstream.py TARGET [--json | --hostname HOST | --local-port PORT | --local-json PORT]')
     upstream = observe(args[0])
     if len(args) == 2:
         print(json.dumps(upstream))

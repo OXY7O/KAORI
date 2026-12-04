@@ -139,6 +139,8 @@ class Wizard:
         self.verified = False
         self.verification = 'Not run'
         self.upstream = {}
+        self.local_port = ''
+        self.local_access = {}
         self.finished = False
         self.entry = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
@@ -169,6 +171,8 @@ class Wizard:
                  and run_ok(['git', 'diff', '--cached', '--quiet'], self.root)),
                 ('Host administrator handoff available', bool(shutil.which('sudo'))),
                 ('OpenSSL available for internal PKI', bool(shutil.which('openssl'))),
+                *([('Local application port available', available_port(int(self.local_port)))]
+                  if self.local_port and re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port) else []),
                 ('Local Docker and Compose available', local_docker(self.root)
                  and run_ok(['docker', 'compose', 'version'], self.root)),
             ]
@@ -217,6 +221,12 @@ class Wizard:
                 or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
                 or plan['tls_dir'] != 'auto'):
             raise ValueError('Invalid global qualification plan.')
+        if self.local_port and (
+            self.profile != 'bundled' or plan['hostname'] != self.project + '.invalid'
+            or not re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port)
+            or not 1024 <= int(self.local_port) <= 65535 or int(self.local_port) == self.wizard_port
+        ):
+            raise ValueError('Local HTTPS requires a distinct Bundled application port.')
         if self.pinned and (
                 any(plan[key] != self.pinned[key] for key in ('image', 'release', 'redis_image', 'provider_image'))
                 or (self.profile == 'bundled' and plan['database_input'] != self.pinned['postgres_image'])):
@@ -238,6 +248,8 @@ class Wizard:
                 '--redis-image', plan['redis_image'], '--provider-image', plan['provider_image'],
                 '--tls-dir', plan['tls_dir'], '--hostname', plan['hostname'],
                 '--admin-email', plan['admin_email']]
+        if self.local_port:
+            args += ['--local-port', self.local_port]
         return args
 
     def global_advance(self, values):
@@ -259,8 +271,8 @@ class Wizard:
             self.step -= 1
             self.custody = False
             return
-        if self.step == 1 and 'hostname' in values:
-            expected.add('hostname')
+        if self.step == 1:
+            expected.update(set(values) & {'hostname', 'local_port'})
         if values['action'] != 'next' or set(values) != expected:
             raise ValueError('Invalid installation fields.')
         if self.pinned and any(key in values and values[key] != self.pinned[key]
@@ -279,12 +291,20 @@ class Wizard:
             hostname = values.get('hostname', '').strip()
             if hostname and not valid_application_hostname(hostname):
                 raise ValueError('Enter a valid HTTPS DNS hostname or leave it blank.')
+            local_port = values.get('local_port', '').strip()
+            if local_port and (hostname or not re.fullmatch(r'[1-9][0-9]{3,4}', local_port)
+                               or not 1024 <= int(local_port) <= 65535
+                               or int(local_port) == self.wizard_port):
+                raise ValueError('Choose either a local HTTPS port (1024–65535) or a hostname.')
             self.project = name
+            self.local_port = local_port
             self.plan['hostname'] = hostname or name + '.invalid'
         elif self.step == 2:
             if values['profile'] != self.profile:
                 raise ValueError('Select the database profile before continuing.')
             if self.profile == 'external':
+                if self.local_port:
+                    raise ValueError('Local HTTPS currently requires Bundled PostgreSQL. Go back and clear the local port for External.')
                 self.external = validate_connection({key: values[key] for key in DEFAULTS})
                 self.plan['database_input'] = ''
             else:
@@ -362,9 +382,30 @@ class Wizard:
     @property
     def application_url(self):
         hostname = self.plan['hostname']
+        if self.global_qualification and self.local_port:
+            return f'https://localhost:{self.local_port}/'
         if self.global_qualification and valid_application_hostname(hostname):
             return 'https://' + hostname + '/'
         return ''
+
+    @property
+    def open_application_url(self):
+        if not self.verified or (self.local_port and not self.local_access.get('ready')):
+            return ''
+        return self.application_url
+
+    def refresh_local_access(self):
+        if not self.verified or not self.local_port:
+            return
+        try:
+            result = json.loads(subprocess.check_output(
+                [sys.executable, '-I', str(self.root / 'scripts/setup/private_upstream.py'),
+                 self.project, '--local-json', self.local_port], cwd=self.root, stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, text=True, timeout=8,
+            ))
+            self.local_access = result if isinstance(result, dict) else {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            self.local_access = {}
 
     @property
     def can_finish(self):
@@ -443,6 +484,7 @@ class Wizard:
                         ))
                     except (OSError, subprocess.SubprocessError, ValueError):
                         self.upstream = {}
+                    self.refresh_local_access()
             if self.global_qualification:
                 print('\nInstallation completed. Refresh the Setup Wizard for the result.' if self.verified else '\nInstallation stopped. Refresh the Setup Wizard for the result; preserve the instance.', flush=True)
                 print('Select Finish in the browser, or type EXIT and press Enter to close setup without stopping services.', flush=True)
@@ -556,6 +598,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.FORBIDDEN)
             return
         if self.path == '/':
+            w.refresh_local_access()
             self.render()
             return
         static = w.root / 'app/static'
@@ -609,7 +652,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                 '{% if url %}<p><a href="{{ url }}" rel="noopener noreferrer">Open KAORI</a> '
                 '— configured HTTPS address; verify first login.</p>{% endif %}'
                 '<p>You may close this tab.</p></main></html>'
-            ).render(url=w.application_url if w.verified else '').encode('utf-8')
+            ).render(url=w.open_application_url).encode('utf-8')
             self.reply(HTTPStatus.OK, body, 'text/html; charset=utf-8',
                        Set_Cookie=f'{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
             return
