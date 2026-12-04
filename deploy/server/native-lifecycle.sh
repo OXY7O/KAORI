@@ -6,6 +6,13 @@ unset bootstrap_root init_json parsed material
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+authorized_install_target=''
+if [[ $# -eq 5 && ( "$1" = --native-install-uat || "$1" = --native-external-install-uat ) && "$5" = --authorized-install-target=* ]]; then
+  authorized_install_target="${5#*=}"
+  [[ -n "$authorized_install_target" && "$(id -u)" = 0 && -t 0 && -t 1 && -t 2 ]] ||
+    { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
+  set -- "${@:1:4}"
+fi
 [[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
@@ -42,6 +49,14 @@ command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 an
    "$(stat -c %a "$KAORI_STATE_DIR")" = 700 &&
    "$(stat -c %u "$KAORI_STATE_DIR")" = "$(id -u)" ]] ||
   fail 'qualification state must be private and operator owned'
+# Only an explicit private root authorization for this fresh target is accepted.
+fresh_install_authorized=false
+if [[ -n "$authorized_install_target" ]]; then
+  [[ "$fresh_install_uat" = true && "$authorized_install_target" = "$project" &&
+     "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+    fail 'Installation authorization target differs'
+  fresh_install_authorized=true
+fi
 # Candidate scripts and exact immutable image must come from the same checkout.
 if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
   [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
@@ -97,6 +112,9 @@ if [[ "$fresh_install_uat" = true || "$external_runtime_uat" = true ]]; then
 fi
 confirm() {
   [[ -t 0 && -t 1 ]] || fail 'private interactive terminal required'
+  if [[ "${fresh_install_authorized:-false}" = true ]]; then
+    return 0
+  fi
   local expected="$project" answer
   # Fresh qualification has already validated the dedicated prefix; its short
   # instance name maps to exactly one internal target. Other lifecycle actions
@@ -397,8 +415,10 @@ bootstrap_external_candidate() {
   revalidate_external_infrastructure
   confirm 'External bootstrap qualification only; confirm independent recovery custody and DBA single-writer fencing'
   printf 'Independent recovery-share custody required. Never record this terminal.\n'
-  read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
-  [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+  if [[ "$fresh_install_authorized" != true ]]; then
+    read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
+    [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+  fi
   record "$pending" "$binding"
   trap 'echo "External bootstrap incomplete; preserve target and pending receipt. Independent recovery required; no automatic replay." >&2' ERR
   initialize_native_provider || fail 'native initial bootstrap interrupted; use independent recovery custody'
@@ -1115,8 +1135,10 @@ case "$action" in
     wait_provider
     [[ "$initialized" = false && "$sealed" = true ]] || fail 'expected virgin uninitialized provider'
     printf 'Independent recovery-share custody required. Never record this terminal.\n'
-    read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
-    [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+    if [[ "$fresh_install_authorized" != true ]]; then
+      read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
+      [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+    fi
     initialize_native_provider || fail 'native initial bootstrap interrupted; use independent recovery custody'
     observe && [[ "$initialized" = true && "$sealed" = false &&
       "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail 'native initialization or unseal not verified'

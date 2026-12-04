@@ -361,8 +361,15 @@ class Wizard:
             self.install_requested = False
             # HTTP merely requests a handoff. Only the private host terminal authorizes it.
             if self.global_qualification:
-                print('\nAdministrator command (review only; do not copy or execute):')
-                print(shlex.join(self.command('install')))
+                print(f'\nApplication instance: {self.project.removeprefix("kaori-app-uat-")}')
+                print(f'Release: {self.plan["release"]}')
+                print(f'Database profile: {self.profile.title()}')
+                print('Authorize the reviewed plan, required images, private configuration and recovery setup.')
+                if self.profile == 'external':
+                    print('Confirm DBA-approved private single-writer database routing and independent custody.')
+                if os.getenv('KAORI_TECHNICAL_OUTPUT') == '1':
+                    print('Administrator command (review only; do not execute):')
+                    print(shlex.join([*self.command('install'), '--install-confirmation', self.confirmation_text]))
             else:
                 print(f'\nReview isolated target: {self.project}; application port: {self.port}.')
             print('\nKeep this terminal private; do not record recovery shares or passwords.')
@@ -387,7 +394,10 @@ class Wizard:
                 print(f'{self.phase} Refresh the Setup Wizard and resolve the blocked checks.', flush=True)
                 return
             try:
-                self.install_process = subprocess.Popen(self.command('install'), cwd=self.root)
+                command = self.command('install')
+                if self.global_qualification:
+                    command += ['--install-confirmation', answer]
+                self.install_process = subprocess.Popen(command, cwd=self.root)
                 self.phase = 'Installation running'
             except OSError:
                 self.phase = 'Installation could not start; inspect the terminal.'

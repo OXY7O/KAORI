@@ -2191,6 +2191,13 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
             re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?', args.release) is not None,
             'Exact source and release required')
     require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(), 'Private terminal required')
+    authorized_target = getattr(args, 'authorized_install_target', None)
+    if authorized_target is not None:
+        require(os.geteuid() == 0 and authorized_target == args.target
+                and args.target.startswith('kaori-app-uat-') and not args.checkpoint
+                and not args.custody_dir and external_recovery is None,
+                'Installation authorization is not valid for this target or action')
+    instance = args.target.removeprefix('kaori-app-uat-')
     local_docker()
     require_source(args.source, 'Exact clean checkout or verified deployment bundle required')
     if os.path.lexists(ROOT / 'deployment-bundle.json'):
@@ -2232,11 +2239,14 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
                 except RuntimeError:
                     missing.append(image)
             if missing:
-                print('Acquire missing immutable qualification images:')
-                for image in missing:
-                    print(image)
-                require(input(f'Confirm image acquisition for {args.target}: ') == args.target,
-                        'Image acquisition not confirmed')
+                print('Acquiring required installation images.')
+                if os.getenv('KAORI_TECHNICAL_OUTPUT') == '1':
+                    for image in missing:
+                        print(image)
+                if authorized_target is None:
+                    expected = f'ACQUIRE {instance}'
+                    print(f'Type exactly: {expected}')
+                    require(input('Confirmation: ') == expected, 'Image acquisition not confirmed')
                 for image in missing:
                     run('docker', 'pull', image)
     for image in images:
@@ -2311,7 +2321,10 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
         require(all(unquote(urlsplit(external_materials[0][name]).password or '') != redis
                     for name in EXTERNAL_DB_FILES), 'PostgreSQL and Redis credentials must be independent')
     native = selectors()
-    require(input(f'Confirm virgin isolated target {args.target}: ') == args.target, 'Target not confirmed')
+    if authorized_target is None:
+        expected = f'CONFIRM {instance}'
+        print(f'Prepare application instance: {instance}\nType exactly: {expected}')
+        require(input('Confirmation: ') == expected, 'Target not confirmed')
     if external_recovery is not None:
         require(external_preparation_inputs(Path(external_dir), args.target) == external_materials
                 and external_recovery_preparation_inputs(
@@ -2465,9 +2478,14 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
         print('Host preparation completed. Private configuration is ready; services have not started.')
     else:
         print('NATIVE_HOST_PREPARED=PASS; private material created; no services started')
-    if external:
-        print('EXTERNAL_POSTGRES=PREPARED_ONLY; normal lifecycle remains fenced pending integrated qualification')
-    print(f'Target: {args.target}; retain independent recovery custody before install')
+    if sys.stdout.isatty() and os.getenv('KAORI_TECHNICAL_OUTPUT') != '1':
+        if external:
+            print('External database configuration prepared.')
+        print(f'Instance: {instance}; prepare independent recovery custody.')
+    else:
+        if external:
+            print('EXTERNAL_POSTGRES=PREPARED_ONLY; normal lifecycle remains fenced pending integrated qualification')
+        print(f'Target: {args.target}; retain independent recovery custody before install')
 
 
 def main() -> None:
@@ -2631,6 +2649,7 @@ def main() -> None:
     parser.add_argument('--checkpoint')
     parser.add_argument('--custody-dir')
     parser.add_argument('--customer-env')
+    parser.add_argument('--authorized-install-target', help=argparse.SUPPRESS)
     try:
         prepare(parser.parse_args())
     except RuntimeError as error:

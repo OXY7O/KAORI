@@ -119,11 +119,15 @@ case "$command_name" in
 esac
 declare -A options=()
 qualification=false
+install_confirmation=''
 while (($#)); do
   case "$1" in
     --qualification)
       [[ "$qualification" = false ]] || abort 'duplicate qualification flag'
       qualification=true; shift ;;
+    --install-confirmation)
+      [[ $# -ge 2 && -z "$install_confirmation" && -n "$2" ]] || abort 'invalid installation confirmation'
+      install_confirmation="$2"; shift 2 ;;
     --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir|--version|--customer-env)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
       options["$1"]="$2"; shift 2 ;;
@@ -230,6 +234,8 @@ case "$command_name" in
     args+=("${options[--next-image]}" "${options[--to]}" "${options[--next-release]}") ;;
   *) [[ ${#options[@]} = 4 ]] || abort 'unexpected lifecycle option' ;;
 esac
+# Only the root fresh installation orchestrator consumes guided confirmation.
+[[ -z "$install_confirmation" || "$prepare_fresh" = true ]] || abort 'installation confirmation is not valid for this action'
 # Derive the authority path from the explicit target, not ambient configuration.
 selected="/etc/kaori/targets/$target/deploy.env"
 [[ -z "${KAORI_DEPLOY_ENV_FILE:-}" || "$KAORI_DEPLOY_ENV_FILE" = "$selected" ]] ||
@@ -238,7 +244,7 @@ export KAORI_DEPLOY_ENV_FILE="$selected"
 case "$command_name" in preflight|doctor|version|upgrade-check) ;; *) private_terminal ;; esac
 cli_banner 'Application setup'
 if [[ "$global_fresh" = true ]]; then
-  cli_field Purpose 'Fresh isolated installation'
+  cli_field Purpose 'Application installation'
 else
   case "$environment" in staging) cli_field Environment Staging ;; production) cli_field Environment Production ;; esac
 fi
@@ -251,7 +257,19 @@ cli_field Release "$release"
 if [[ "${KAORI_TECHNICAL_OUTPUT:-0}" = 1 ]]; then cli_field Source "$sha"; fi
 cli_status INFO 'Installing a separate application instance. Existing deployments and public routing remain unchanged.'
 if [[ "$prepare_fresh" = true ]]; then
-  [[ "$(id -u)" = 0 ]] || abort 'global fresh qualification requires local host administrator'
+  [[ "$(id -u)" = 0 ]] || abort 'Installation requires a local host administrator'
+  expected_confirmation="INSTALL ${target#kaori-app-uat-}"
+  if [[ -z "$install_confirmation" ]]; then
+    cli_status INFO 'Authorize the reviewed installation, required immutable images, private configuration and recovery setup.'
+    if [[ "$external_profile" = true ]]; then
+      cli_status INFO 'Confirm DBA-approved private single-writer database routing and independent custody.'
+    fi
+    printf 'Type exactly: %s\n' "$expected_confirmation"
+    read -r -p 'Confirmation: ' install_confirmation || abort 'Installation cancelled'
+  fi
+  [[ "$install_confirmation" = "$expected_confirmation" ]] || abort 'Installation confirmation did not match'
+  # Forward explicit authorization only to the same fresh target. Lower
+  # layer source, artifact, target, custody and runtime checks remain mandatory.
   # Use the existing host preparation and lifecycle; no second deployment engine.
   if [[ "$external_profile" = true ]]; then
     database_args=(--external-postgres-input-dir "${options[--external-postgres-input-dir]}")
@@ -267,10 +285,10 @@ if [[ "$prepare_fresh" = true ]]; then
   customer_args=()
   if [[ -v 'options[--customer-env]' ]]; then customer_args=(--customer-env "${options[--customer-env]}"); fi
   python3 "$root/deploy/server/prepare-native-host.py" --target "$target" --image "$image" --source "$sha" --release "$release" \
-    "${database_args[@]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
+    --authorized-install-target "$target" "${database_args[@]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
     --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}" "${customer_args[@]}"
   bash "$root/deploy/server/native-preflight.sh" "${args[@]}" "${preflight_args[@]}"
-  bash "$root/deploy/server/deploy.sh" "$install_action" "${args[@]}"
+  bash "$root/deploy/server/deploy.sh" "$install_action" "${args[@]}" "--authorized-install-target=$target"
   bash "$root/deploy/server/deploy.sh" "$doctor_action" "${args[@]}"
   cli_banner 'Installation completed'
   cli_field Instance "${target#kaori-app-uat-}"
