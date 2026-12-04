@@ -1,12 +1,7 @@
 {
   "name": "KAORI Development",
   "dockerComposeFile": [
-    "../compose.yml",
-    "compose.devcontainer.yml",
-    "../secrets/devcontainer/compose.host-overrides.yml",
-    "../secrets/devcontainer/compose.vscode-secret-store.yml",
-    "../secrets/devcontainer/compose.vscode-infrastructure.yml",
-    "../secrets/devcontainer/compose.vscode-native.yml"
+    "../secrets/devcontainer/compose.vscode-workspace.json"
   ],
   "service": "workspace",
   "runServices": [
@@ -45,8 +40,8 @@
     }
   },
   "initializeCommand": [
-    "bash",
-    "${localWorkspaceFolder}/.devcontainer/initialize-native.sh"
+    "python",
+    "${localWorkspaceFolder}/.devcontainer/initialize-portable.py"
   ],
   "postCreateCommand": "bash .devcontainer/post-create.sh",
   "postStartCommand": "bash .devcontainer/post-start.sh",

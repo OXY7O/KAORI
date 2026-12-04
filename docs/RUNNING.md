@@ -124,7 +124,7 @@ This is a local contributor qualification candidate, not the admitted universal 
 
 ### Native-first default — review candidate
 
-For a fresh Linux/WSL clone, open VS Code and choose **KAORI Development → Reopen in Container**. The host adapter opens a private terminal for first-run custody and administrator setup, reuses native lifecycle and binds the project to the checkout. Once the post-start gate passes, press F5 at localhost:5000. See [DEVELOPMENT.md](DEVELOPMENT.md#first-setup--native-dev-container-review-candidate). Actual first login, reopen and rebuild require UAT.
+For a fresh unsynced Windows native, WSL, Linux native or macOS clone, open VS Code and choose **KAORI Development → Reopen in Container**. The portable host adapter opens a separate private terminal for first-run custody and administrator setup and reuses the same native lifecycle in a temporary trusted Linux Docker operator. The editor receives only the admitted workspace Compose model, not infrastructure credentials. Once the post-start gate passes, press F5 at localhost:5000. See [DEVELOPMENT.md](DEVELOPMENT.md#first-setup--native-dev-container-review-candidate) for platform requirements. Actual first login, reopen and rebuild require UAT; Linux native and macOS human UAT are deferred. Preserve original installed source and custody; no portable backup/restore or upgrade admission yet.
 
 ### Existing ENV profile — legacy only
 

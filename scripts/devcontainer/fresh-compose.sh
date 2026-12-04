@@ -16,12 +16,18 @@ for directory in "$state/frontend" "$state/frontend/vendor" "$state/frontend/fon
 done
 port=$(cat "$state/web-port")
 [[ -f "$root/.env" && ! -L "$root/.env" ]] || abort 'canonical local ENV missing'
+# Internal portable editor projection is sanitized inside the operator.
+if [[ "$1" = editor-config ]]; then
+  [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] || abort 'portable editor projection requires operator'
+  export KAORI_PORTABLE_EDITOR=1
+  set -- config --no-env-resolution --format json
+fi
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
   ps|exec|logs|config|up|stop|restart|run|start) ;;
   *) abort 'use a target-scoped command; no global flags or destructive teardown' ;;
 esac
-if [[ "$1" = config && ( $# -ne 2 || "$2" != --quiet ) ]]; then
+if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && ( $# -ne 2 || "$2" != --quiet ) ]]; then
   abort 'config is allowed only with --quiet; resolved ENV contains credentials'
 fi
 # Global target flags are excluded by the command allowlist. Only inspect

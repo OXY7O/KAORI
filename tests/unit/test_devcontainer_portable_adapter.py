@@ -1,0 +1,185 @@
+"""Portable adapter tests: actual fragments and synthetic models, no daemon."""
+from __future__ import annotations
+
+import copy
+import json
+import runpy
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+HOST = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+TRANSPORT = runpy.run_path(str(ROOT / 'scripts/devcontainer/portable_docker.py'))
+PROJECT = 'kaori-dev-fresh-vscode-' + 'a' * 16
+SOURCE = '/run/desktop/mnt/host/c/Users/Developer/KAORI Project'
+WINDOWS = r'C:\Users\Developer\KAORI Project'
+VOLUME = TRANSPORT['VOLUME']
+KEY = TRANSPORT['VOLUME_KEY']
+
+
+@pytest.mark.parametrize(('platform', 'endpoint', 'expected'), [
+    ('win32', 'npipe:////./pipe/dockerDesktopLinuxEngine', '/var/run/docker.sock'),
+    ('win32', 'npipe:////./pipe/docker_engine', '/var/run/docker.sock'),
+    ('darwin', 'unix:///Users/test/.docker/run/docker.sock', '/var/run/docker.sock'),
+    ('darwin', 'unix:///var/run/docker.sock', '/var/run/docker.sock'),
+    ('linux', 'unix:///var/run/docker.sock', '/var/run/docker.sock'),
+])
+def test_local_platform_endpoint(platform, endpoint, expected):
+    assert HOST['local_socket'](platform, endpoint, Path('/Users/test')) == expected
+
+
+@pytest.mark.parametrize(('platform', 'endpoint'), [
+    ('win32', 'tcp://127.0.0.1:2375'),
+    ('win32', 'npipe:////./pipe/foreign'),
+    ('darwin', 'ssh://remote'),
+    ('darwin', 'unix:///tmp/foreign.sock'),
+    ('linux', 'unix:///tmp/foreign.sock'),
+    ('linux', 'tcp://127.0.0.1:2375'),
+])
+def test_remote_or_unreviewed_endpoint_denied(platform, endpoint):
+    with pytest.raises(RuntimeError):
+        HOST['local_socket'](platform, endpoint, Path('/Users/test'))
+
+
+def test_checkout_identity_and_version():
+    identity = HOST['checkout_identity']
+    assert identity('win32', WINDOWS) == identity('win32', WINDOWS.lower())
+    assert identity('linux', '/home/dev/KAORI', 'Ubuntu') != identity('linux', '/home/dev/KAORI', 'Debian')
+    assert identity('linux', '/home/dev/KAORI') != identity('linux', '/home/dev/KAORI', 'Ubuntu')
+    assert identity('darwin', '/Users/dev/KAORI') != identity('linux', '/Users/dev/KAORI')
+    assert HOST['version_tuple']('29.7.2-desktop.1') == (29, 7, 2)
+
+
+def test_temporary_operator_not_application_workspace():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'observe')
+    assert '--rm' in args
+    assert '--privileged' not in args
+    assert '--tty' not in args
+    assert '--network' in args and args[args.index('--network') + 1] == 'none'
+    assert 'type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock' in args
+    assert 'type=volume,source=' + VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy' in args
+    private = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'install')
+    assert '--tty' in private and '--interactive' in private
+
+
+@pytest.mark.parametrize('name', [
+    'compose.yml', '.devcontainer/compose.devcontainer.yml',
+    '.devcontainer/compose.secret-store.yml', '.devcontainer/compose.fresh-openbao.yml',
+    '.devcontainer/compose.fresh-native.yml',
+])
+def test_translate_actual_canonical_fragments(name):
+    original = (ROOT / name).read_text(encoding='utf-8')
+    translated = TRANSPORT['translate_fragment'](original, PROJECT, SOURCE)
+    assert 'source: ' + json.dumps(SOURCE) in translated if '- .:/workspace/kaori' in original else True
+    assert 'volume-subpath=' not in translated  # Compose uses volume.subpath, not CLI syntax.
+    if name.endswith('compose.fresh-native.yml'):
+        assert 'subpath: ' + PROJECT + '/startup/flask-signing.json' in translated
+        assert 'subpath: ' + PROJECT + '/proxy-identities/registration' in translated
+        assert 'subpath: ' + PROJECT + '/postgres-credentials/postgres-bootstrap.env' in translated
+        assert 'source: ' + KEY in translated
+        assert 'env_file: !override' in translated
+        assert '/postgres-credentials/postgres-migrate.env' in translated
+    if name.endswith('compose.secret-store.yml'):
+        assert 'subpath: ' + PROJECT + '/config' in translated
+        assert 'subpath: ' + PROJECT + '/audit' in translated
+    if name.endswith('compose.fresh-openbao.yml'):
+        assert 'subpath: ' + PROJECT + '/frontend/vendor' in translated
+        assert 'subpath: ' + PROJECT + '/pg-tls' in translated
+
+
+@pytest.mark.parametrize('text', [
+    '      - type: bind\n        source: /foreign\n        target: /run/foreign\n        bind:\n          create_host_path: false\n',
+    '      - /var/run/docker.sock:/var/run/docker.sock\n',
+    '      - ../foreign:/foreign\n',
+])
+def test_unreviewed_bind_denied(text):
+    with pytest.raises(ValueError):
+        TRANSPORT['translate_fragment'](text, PROJECT, SOURCE)
+
+
+def test_raw_operator_mount_translation():
+    transform = TRANSPORT['translate_mount']
+    state = str(TRANSPORT['PARENT'] / PROJECT)
+    assert transform('type=bind,source=' + state + '/redis,target=/material,readonly', PROJECT, SOURCE) == (
+        'type=volume,source=' + VOLUME + ',volume-nocopy,volume-subpath=' + PROJECT + '/redis,target=/material,readonly'
+    )
+    assert transform('type=bind,source=/workspace/kaori,target=/workspace', PROJECT, SOURCE) == (
+        'type=bind,source=' + SOURCE + ',target=/workspace'
+    )
+    with pytest.raises(ValueError):
+        transform('type=bind,source=' + state + '/../foreign,target=/material', PROJECT, SOURCE)
+    with pytest.raises(ValueError):
+        transform('type=bind,source=/var/run/docker.sock,target=/socket', PROJECT, SOURCE)
+
+
+@pytest.fixture
+def model():
+    private = [
+        {'type': 'volume', 'source': KEY, 'target': target, 'read_only': True,
+         'volume': {'subpath': PROJECT + '/' + relative, 'nocopy': True}}
+        for target, relative in TRANSPORT['WORKSPACE_PRIVATE'].items()
+    ]
+    return {
+        'name': PROJECT,
+        'services': {
+            'db': {'environment': {'POSTGRES_PASSWORD': 'synthetic-private-must-not-leave-operator'}},
+            'workspace': {
+                'environment': {'KAORI_DEV_VSCODE_NATIVE': '1', 'SECRET_KEY': '', 'APP_ENV': 'development'},
+                'env_file': [{'path': '/workspace/kaori/.env', 'required': True}],
+                'build': {'context': '/workspace/kaori', 'dockerfile': 'Dockerfile', 'target': 'development-editor'},
+                'depends_on': {'db': {'condition': 'service_healthy'}},
+                'networks': {'default': None},
+                'volumes': [
+                    {'type': 'bind', 'source': SOURCE, 'target': '/workspace/kaori'},
+                    {'type': 'volume', 'source': 'kaori_instance_data', 'target': '/workspace/kaori/instance'},
+                    {'type': 'volume', 'source': 'kaori_node_modules', 'target': '/workspace/kaori/node_modules'},
+                    *private,
+                ],
+            },
+        },
+        'volumes': {
+            KEY: {'name': VOLUME},
+            'kaori_instance_data': {'name': PROJECT + '_kaori_instance_data'},
+            'kaori_node_modules': {'name': PROJECT + '_kaori_node_modules'},
+        },
+        'networks': {'default': {'name': PROJECT + '_default'}},
+    }
+
+
+@pytest.mark.parametrize('root', [WINDOWS, '/home/dev/KAORI', '/Users/dev/KAORI Project'])
+def test_editor_only_projects_workspace_and_external_resources(model, root):
+    result = TRANSPORT['workspace_model'](copy.deepcopy(model), PROJECT, SOURCE, root)
+    assert set(result['services']) == {'workspace'}
+    assert 'synthetic-private-must-not-leave-operator' not in json.dumps(result)
+    workspace = result['services']['workspace']
+    assert workspace['build']['context'] == root
+    assert workspace['volumes'][0]['source'] == root
+    assert 'depends_on' not in workspace
+    assert all(volume['external'] for volume in result['volumes'].values())
+    assert result['networks']['default']['external'] is True
+
+
+@pytest.mark.parametrize('defect', ['secret', 'extra-env', 'extra-file', 'socket', 'wrong-scope', 'writable', 'missing', 'privileged', 'foreign-network'])
+def test_editor_projection_fails_closed(model, defect):
+    workspace = model['services']['workspace']
+    if defect == 'secret':
+        workspace['environment']['SECRET_KEY'] = 'synthetic-private'
+    elif defect == 'extra-env':
+        workspace['environment']['POSTGRES_PASSWORD'] = 'synthetic-private'
+    elif defect == 'extra-file':
+        workspace['env_file'].append({'path': '/foreign/private.env'})
+    elif defect == 'socket':
+        workspace['volumes'].append({'type': 'bind', 'source': '/var/run/docker.sock', 'target': '/socket'})
+    elif defect == 'wrong-scope':
+        workspace['volumes'][3]['volume']['subpath'] = PROJECT + '/postgres-credentials'
+    elif defect == 'writable':
+        workspace['volumes'][3]['read_only'] = False
+    elif defect == 'missing':
+        workspace['volumes'].pop()
+    elif defect == 'privileged':
+        workspace['privileged'] = True
+    elif defect == 'foreign-network':
+        model['networks']['default']['name'] = 'foreign'
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](model, PROJECT, SOURCE, WINDOWS)

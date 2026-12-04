@@ -11,7 +11,15 @@ source "$root/scripts/devcontainer/preinit-progress.sh"
   abort 'native DevContainer requires Linux/WSL and UID/GID 1000'
 [[ "$root" =~ ^/[a-zA-Z0-9_./-]+$ && "$HOME" =~ ^/[a-zA-Z0-9_./-]+$ ]] ||
   abort 'native DevContainer requires canonical Linux paths without spaces or special characters'
-project="kaori-dev-fresh-vscode-$(printf '%s' "$root" | sha256sum | cut -c1-16)"
+if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+  [[ "$root" = /workspace/kaori && "$HOME" = /home/vscode &&
+     "$KAORI_PORTABLE_PROJECT" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ &&
+     -S /var/run/docker.sock && -n "${KAORI_PORTABLE_SOURCE:-}" ]] ||
+    abort 'invalid portable operator context'
+  project="$KAORI_PORTABLE_PROJECT"
+else
+  project="kaori-dev-fresh-vscode-$(printf '%s' "$root" | sha256sum | cut -c1-16)"
+fi
 fresh_context "$project"
 port=5000
 check_port "$port"
@@ -34,6 +42,16 @@ for directory in "$HOME/.kaori-dev" "$parent"; do
   mkdir -p -m 0700 "$directory"
   [[ "$(stat -c %u:%a "$directory")" = "$(id -u):700" ]] || abort 'host state directory must be private'
 done
+
+if [[ "${1:-}" = --portable-action ]]; then
+  [[ -n "${KAORI_PORTABLE_PROJECT:-}" && $# = 2 && -t 0 && -t 1 && -t 2 &&
+     ( "$2" = install || "$2" = start ) ]] || abort 'portable private terminal required'
+  if [[ "$2" = install ]]; then
+    exec bash "$root/kaori" install --project "$project" --port "$port" --editor
+  else
+    exec bash "$root/kaori" start --project "$project" --editor
+  fi
+fi
 
 if [[ "${1:-}" = --private-terminal ]]; then
   [[ $# = 3 && -t 0 && -t 1 && -t 2 && ( "$2" = install || "$2" = start ) ]] ||
@@ -60,6 +78,10 @@ flock -n 9 || abort 'another DevContainer initialization is active'
 
 launch_private() {
   local action="$1" result_dir launcher_pid result
+  if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+    # Only a status code leaves the non-interactive operator.
+    if [[ "$action" = install ]]; then exit 42; else exit 43; fi
+  fi
   result_dir=$(mktemp -d "$parent/.vscode-handoff.XXXXXXXX")
   if [[ -n "${WSL_DISTRO_NAME:-}" ]] && command -v wt.exe >/dev/null; then
     [[ "$WSL_DISTRO_NAME" =~ ^[a-zA-Z0-9_.-]+$ ]] || abort 'unsupported WSL distribution name'
@@ -155,6 +177,11 @@ else
   fi
 fi
 check_installed
+if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" editor-config
+  printf 'KAORI_NATIVE_HOST_READY=PASS; VS Code will open the bound native workspace.\n'
+  exit 0
+fi
 python3 -I "$root/.devcontainer/render-native-compose.py" "$root" "$state" "$project" "$image"
 docker_local compose --project-directory "$root" --env-file "$root/.env" --project-name "$project" \
   -f "$root/compose.yml" -f "$root/.devcontainer/compose.devcontainer.yml" \
