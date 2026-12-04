@@ -447,6 +447,8 @@ def test_global_review_and_ready_preserve_private_upstream(monkeypatch, dark):
     page = render()
     assert 'data-setup-advanced' in page and '<details open' not in page
     assert image in page and '1 of 1 verified' in page
+    assert 'Internal instance identity' not in page
+    assert 'Release artifacts' in page
     w.step = 5
     assert 'Private Application Upstream' not in render()
     w.verified = True

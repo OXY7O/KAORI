@@ -197,7 +197,8 @@ unseal() {
   [[ "$initialized" = true ]] || fail 'provider must already be initialized'
   for ((attempt=0; attempt<5; attempt++)); do
     [[ "$sealed" = true ]] || break
-    native operator unseal
+    printf 'Enter the next distinct original unseal share in the private terminal.\n'
+    native operator unseal || fail 'OpenBao rejected the unseal operation; preserve original custody and inspect provider status before retrying'
     observe || fail 'unseal status unavailable'
   done
   [[ "$initialized" = true && "$sealed" = false &&
@@ -1053,7 +1054,7 @@ case "$action" in
   --native-external-install-uat)
     [[ "$external_runtime_uat" = true && "$fresh_install_uat" = true && "$external_postgres" = true ]] ||
       fail 'explicit External fresh UAT required'
-    confirm 'Run fresh External installation UAT only; no production admission'
+    confirm 'Install a new application instance using external PostgreSQL; existing deployments remain unchanged'
     qualify_external_infrastructure
     bootstrap_external_candidate
     select_external_runtime_model "$cluster"
@@ -1094,7 +1095,7 @@ case "$action" in
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
-    confirm 'Run fresh Bundled installation UAT only; no production admission'
+    confirm 'Install a new application instance with bundled PostgreSQL; existing deployments remain unchanged'
     python3 "$ROOT_DIR/scripts/verify_environment_contract.py" --fresh-storage-env "$KAORI_APP_ENV_FILE" ||
       fail 'fresh application storage ENV not qualified'
     confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'

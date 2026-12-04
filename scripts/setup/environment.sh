@@ -249,7 +249,7 @@ else
 fi
 cli_field Release "$release"
 if [[ "${KAORI_TECHNICAL_OUTPUT:-0}" = 1 ]]; then cli_field Source "$sha"; fi
-cli_status INFO 'Isolated installation preview; existing releases and public routing remain unchanged.'
+cli_status INFO 'Installing a separate application instance. Existing deployments and public routing remain unchanged.'
 if [[ "$prepare_fresh" = true ]]; then
   [[ "$(id -u)" = 0 ]] || abort 'global fresh qualification requires local host administrator'
   # Use the existing host preparation and lifecycle; no second deployment engine.

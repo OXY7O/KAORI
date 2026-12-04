@@ -48,7 +48,8 @@ def main() -> None:
     print('Private application upstream (Docker network only)')
     print('  IP address: ' + (upstream['ip'] or 'Unavailable; inspect the application network.'))
     print(f"  Port: {upstream['port']}")
-    print('  Network: ' + upstream['network'])
+    if os.environ.get('KAORI_TECHNICAL_OUTPUT') == '1':
+        print('  Network: ' + upstream['network'])
     print('  IP may change; use the web service name for a proxy on the same network.')
     print('  DNS, external ingress and public TLS are managed by your infrastructure administrator.')
     print('  Browser access and first login require separate verification.')
