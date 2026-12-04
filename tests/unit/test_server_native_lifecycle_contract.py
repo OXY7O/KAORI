@@ -1,4 +1,6 @@
 """Native server orchestration boundaries."""
+import os
+import pty
 import subprocess
 from pathlib import Path
 
@@ -6,6 +8,36 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / 'deploy/server'
+
+
+@pytest.mark.parametrize(('fresh', 'answer', 'expected'), [
+    ('true', 'CONFIRM example', 0),
+    ('true', 'kaori-app-uat-example', 1),
+    ('true', 'CONFIRM other', 1),
+    ('false', 'kaori-app-uat-example', 0),
+    ('false', 'CONFIRM example', 1),
+])
+def test_native_confirmation_is_instance_bound(fresh, answer, expected):
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    function = 'confirm() {\n' + source.split('\nconfirm() {\n', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
+    script = (
+        'set -eu\n'
+        'project=kaori-app-uat-example\n'
+        f'fresh_install_uat={fresh}\n'
+        'fail() { exit 1; }\n'
+        + function + 'confirm "Test confirmation"\n'
+    )
+    master, slave = pty.openpty()
+    try:
+        os.write(master, (answer + '\n').encode())
+        result = subprocess.run(
+            ['bash', '-c', script], stdin=slave, stdout=slave,
+            stderr=subprocess.PIPE, check=False, timeout=5,
+        )
+        assert result.returncode == expected
+    finally:
+        os.close(slave)
+        os.close(master)
 
 
 def test_native_install_keeps_pending_before_mutation_and_no_active_release():
