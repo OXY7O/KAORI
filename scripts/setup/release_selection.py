@@ -6,10 +6,12 @@ import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -178,6 +180,67 @@ def qualification_operator(web: bool) -> str:
     return operator
 
 
+def validated_input(prompt: str, valid: Callable[[str], bool], error: str) -> str:
+    """Report only fixed field guidance, never rejected input or secret values."""
+    while True:
+        value = input(prompt).strip()
+        if valid(value):
+            return value
+        print(f'ERROR: {error}', file=sys.stderr)
+
+
+def numbered_choice(title: str, options: tuple[str, ...]) -> int:
+    print(title)
+    for number, label in enumerate(options, 1):
+        print(f'  {number}. {label}')
+    choices = {str(number) for number in range(1, len(options) + 1)}
+    return int(validated_input('Select option: ', choices.__contains__,
+                               f'Choose a number from 1 to {len(options)}.'))
+
+
+def unused_target(value: str) -> bool:
+    # Mirror the existing qualification and host-preparation name limits.
+    # The authoritative adapter repeats all filesystem and Docker checks
+    # under its own mutation boundary.
+    return (len(value) <= 48
+            and re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', value) is not None
+            and not any(os.path.lexists(Path(parent) / value) for parent in
+                        ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets')))
+
+
+def valid_hostname(value: str) -> bool:
+    return (re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', value) is not None
+            and '.' in value and '..' not in value
+            and not any(item in value for item in ('example.com', 'change-me')))
+
+
+def valid_admin_email(value: str) -> bool:
+    return (re.fullmatch(r'[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', value) is not None
+            and not value.endswith('@example.com'))
+
+
+def private_input_path(value: str, *, directory: bool) -> bool:
+    # Only inspect path metadata here; the host adapter validates contents,
+    # independent custody and actual provider privileges.
+    path = Path(value)
+    try:
+        if not path.is_absolute() or str(path) != value or path.resolve() != path:
+            return False
+        for parent in path.parents:
+            info = parent.stat()
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                return False
+        info = path.lstat()
+        if info.st_uid != 0:
+            return False
+        if directory:
+            return stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and not info.st_mode & 0o077 and 0 < info.st_size <= 1048576)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
     operator = qualification_operator(web)
     require(SHA.fullmatch(source) is not None and root == Path('/opt/kaori/installers') / source,
@@ -191,18 +254,31 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
         subprocess.run(['sudo', '-H', '-u', operator, '--', 'bash', str(root / 'kaori'),
                         'setup', '--web', '--qualification'], stdin=sys.stdin, check=True)
         return
-    target = input('Unused qualification target (kaori-app-uat-NAME): ').strip()
-    hostname = input('Application HTTPS hostname: ').strip()
-    email = input('Administrator email: ').strip()
-    profile = input('PostgreSQL profile [bundled/external]: ').strip().lower()
-    require(profile in ('bundled', 'external'), 'Select a supported PostgreSQL profile')
+    target = validated_input(
+        'Unused qualification target (kaori-app-uat-name): ', unused_target,
+        'Use an unused kaori-app-uat-* name, lowercase letters, digits and single hyphens, at most 48 characters.',
+    )
+    hostname = validated_input(
+        'Application HTTPS hostname: ', valid_hostname,
+        'Enter a non-placeholder lowercase hostname with a domain, without a URL scheme or port.',
+    )
+    email = validated_input('Administrator email: ', valid_admin_email,
+                            'Enter a valid non-placeholder administrator email address.')
+    profile = numbered_choice('PostgreSQL profile', ('Bundled PostgreSQL', 'DBA-managed External PostgreSQL'))
     args = ['bash', str(root / 'kaori'), 'install', '--qualification', '--target', target,
             '--hostname', hostname, '--admin-email', email]
-    if profile == 'external':
-        args += ['--external-postgres-input-dir', input('Protected DBA input directory: ').strip()]
-    customer_env = input('Private customer ENV path [generate defaults]: ').strip()
-    if customer_env:
-        require(customer_env.startswith('/'), 'Absolute private customer ENV path required')
+    if profile == 2:
+        custody = validated_input(
+            'Protected DBA input directory: ', lambda value: private_input_path(value, directory=True),
+            'Use an existing canonical absolute root-owned private directory (0700).',
+        )
+        args += ['--external-postgres-input-dir', custody]
+    configuration = numbered_choice('Customer configuration', ('Generate defaults', 'Use a private ENV file'))
+    if configuration == 2:
+        customer_env = validated_input(
+            'Private customer ENV path: ', lambda value: private_input_path(value, directory=False),
+            'Use an existing canonical absolute root-owned private regular file.',
+        )
         args += ['--customer-env', customer_env]
     subprocess.run(args, stdin=sys.stdin, check=True)
 
