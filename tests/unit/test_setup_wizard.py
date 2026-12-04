@@ -198,7 +198,7 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
     w = web_wizard.Wizard(ROOT, global_qualification=True)
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
     w.advance({'action': 'next', 'project': 'example', 'image': image,
-               'release': 'v1.2.3', 'hostname': 'kaori.example.org'})
+               'release': 'v1.2.3'})
     w.advance({'action': 'next', 'profile': profile, 'database_input': database_input})
     w.advance({'action': 'next', 'redis_image': image, 'provider_image': image,
                'admin_email': 'admin@example.org', 'custody': 'yes'})
@@ -206,6 +206,7 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
     assert args[:6] == ['sudo', '--', 'bash', str(ROOT / 'kaori'), 'install', '--qualification']
     assert args[args.index('--target') + 1] == 'kaori-app-uat-example'
     assert '--customer-env' not in args
+    assert args[args.index('--hostname') + 1] == 'kaori-app-uat-example.invalid'
     assert args[args.index(flag) + 1] == database_input
     assert args[args.index('--tls-dir') + 1] == 'auto'
     monkeypatch.setattr(w, 'checks', lambda: [('fixture', True)])
@@ -245,7 +246,7 @@ def test_global_wizard_blocks_missing_openssl(monkeypatch):
     w = web_wizard.Wizard(ROOT, global_qualification=True)
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
     w.advance({'action': 'next', 'project': 'kaori-app-uat-example', 'image': image,
-               'release': 'v1.2.3', 'hostname': 'kaori.example.org'})
+               'release': 'v1.2.3'})
     w.advance({'action': 'next', 'profile': 'bundled', 'database_input': image})
     w.advance({'action': 'next', 'redis_image': image, 'provider_image': image,
                'admin_email': 'admin@example.org', 'custody': 'yes'})
@@ -267,9 +268,9 @@ def test_pinned_bundle_wizard_uses_reviewed_images(monkeypatch):
     assert w.plan['image'] == image
     with pytest.raises(ValueError, match='cannot be changed'):
         w.advance(dict(action='next', project='kaori-app-uat-example', image=plan['redis_image'],
-                       release=plan['release'], hostname='kaori.example.org'))
+                       release=plan['release']))
     w.advance(dict(action='next', project='kaori-app-uat-example', image=image,
-                   release=plan['release'], hostname='kaori.example.org'))
+                   release=plan['release']))
     w.advance(dict(action='next', profile='bundled', database_input=''))
     w.advance(dict(action='next', redis_image=plan['redis_image'], provider_image=plan['provider_image'],
                    admin_email='admin@example.org', custody='yes'))
@@ -278,17 +279,24 @@ def test_pinned_bundle_wizard_uses_reviewed_images(monkeypatch):
     assert args[args.index('--image') + 1] == image
 
 
-def test_global_wizard_passes_optional_customer_env_path(monkeypatch):
+def test_global_wizard_default_first_rejects_hostname_and_env_fields(monkeypatch):
     monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
     w = web_wizard.Wizard(ROOT, global_qualification=True)
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
-    first = dict(action='next', project='kaori-app-uat-example', image=image, release='v1.2.3',
-                 hostname='kaori.example.org', customer_env='relative.env')
-    with pytest.raises(ValueError):
-        w.advance(first)
-    w.advance({**first, 'customer_env': '/root/customer.env'})
+    first = dict(action='next', project='kaori-app-uat-example', image=image, release='v1.2.3')
+    for field in ('hostname', 'customer_env'):
+        with pytest.raises(ValueError):
+            w.advance({**first, field: 'unexpected'})
+        assert w.step == 1
+    page = w.templates.get_template('setup/wizard.html').render(
+        w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
+    )
+    assert 'name="hostname"' not in page
+    assert 'name="customer_env"' not in page
+    w.advance(first)
     w.advance(dict(action='next', profile='bundled', database_input=image))
     w.advance(dict(action='next', redis_image=image, provider_image=image,
                    admin_email='admin@example.org', custody='yes'))
     args = w.command('install')
-    assert args[-2:] == ['--customer-env', '/root/customer.env']
+    assert args[args.index('--hostname') + 1] == 'kaori-app-uat-example.invalid'
+    assert '--customer-env' not in args
