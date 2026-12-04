@@ -111,10 +111,10 @@
                                 {{ fields.label_row('OpenBao image digest') }}
                                 <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required />
                             </label>
-                            <label class="block">
-                                {{ fields.label_row('Approved internal TLS directory') }}
-                                <input class="{{ fields.input_classes() }}" name="tls_dir" value="{{ w.plan.tls_dir }}" required />
-                            </label>
+                            <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
+                                <p class="font-semibold">Internal TLS</p>
+                                <p class="mt-1 text-content-secondary">The installer creates short-lived qualification certificates automatically. External PostgreSQL retains its independent DBA-provided CA.</p>
+                            </div>
                             <label class="block">
                                 {{ fields.label_row('Administrator email') }}
                                 <input class="{{ fields.input_classes() }}" name="admin_email" value="{{ w.plan.admin_email }}" required />

@@ -64,44 +64,10 @@ if [[ "$mode" = native ]]; then
   chmod 0600 "$state/postgres-runtime.input"
 fi
 
-# Local disposable CA and separate leaf identities. No CA key is mounted
-# into a service; no existing trust material or secret is overwritten.
-mkdir -m 0700 "$state/ca" "$state/pg-tls" "$state/config" "$state/config/tls" "$state/audit"
-openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 30 \
-  -subj "/CN=$project local UAT CA" \
-  -addext 'basicConstraints=critical,CA:TRUE' \
-  -addext 'keyUsage=critical,keyCertSign,cRLSign' \
-  -keyout "$state/ca/ca.key" -out "$state/ca/ca.crt" >/dev/null 2>&1
-issue_leaf() {
-  local dns="$1" dir="$2"
-  openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$dns" \
-    -keyout "$dir/server.key" -out "$state/ca/$dns.csr" >/dev/null 2>&1
-  printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' \
-    "$dns" > "$state/ca/$dns.ext"
-  openssl x509 -req -sha256 -days 14 -in "$state/ca/$dns.csr" \
-    -CA "$state/ca/ca.crt" -CAkey "$state/ca/ca.key" -CAcreateserial \
-    -extfile "$state/ca/$dns.ext" -out "$dir/server.crt" >/dev/null 2>&1
-  cp "$state/ca/ca.crt" "$dir/ca.crt"
-  chmod 0600 "$dir/server.key"
-}
-issue_leaf db "$state/pg-tls"
-issue_leaf secret-store "$state/config/tls"
-# Reuse the existing independent host-local DEV PKI.
-mkdir -m 0700 "$state/proxy-identities"
-for scope in registration checkpoint; do
-  dir="$state/proxy-identities/$scope"
-  mkdir -m 0700 "$dir"
-  openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$project-$scope" \
-    -keyout "$dir/client.key" -out "$state/ca/$scope.csr" >/dev/null 2>&1
-  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth\n' > "$state/ca/$scope.ext"
-  openssl x509 -req -sha256 -days 14 -in "$state/ca/$scope.csr" \
-    -CA "$state/ca/ca.crt" -CAkey "$state/ca/ca.key" -CAcreateserial \
-    -extfile "$state/ca/$scope.ext" -out "$dir/client.crt" >/dev/null 2>&1
-  openssl verify -purpose sslclient -CAfile "$state/ca/ca.crt" "$dir/client.crt" >/dev/null
-  cp "$state/ca/ca.crt" "$dir/ca.crt"
-  chmod 0600 "$dir/client.key"
-  chmod 0644 "$dir/client.crt" "$dir/ca.crt"
-done
+# Shared disposable CA and distinct service identities, outside runtime mounts.
+mkdir -m 0700 "$state/config" "$state/audit"
+bash "$root/scripts/setup/internal-pki.sh" "$project" "$state/ca" \
+  "$state/pg-tls" db "$state/config/tls" "$state/proxy-identities"
 cp "$state/ca/ca.crt" "$state/config/tls/client-ca.crt"
 cp "$state/ca/ca.crt" "$state/config/tls/postgres-ca.pem"
 cp "$state/ca/ca.crt" "$state/public-ca.crt"

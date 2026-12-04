@@ -91,6 +91,32 @@ def verify_client_tls(directory: Path) -> dict[str, bytes]:
     return files
 
 
+def read_internal_tls(
+    tls: Path, external: bool, proxy_root: Path | None = None,
+) -> tuple[dict[str, bytes], dict[str, bytes], dict[str, dict[str, bytes]]]:
+    pg_tls = {} if external else verify_tls(tls / 'postgres', 'postgres')
+    bao_tls = verify_tls(tls / 'openbao', 'secret-store')
+    proxy_root = tls if proxy_root is None else proxy_root
+    proxy_tls = {scope: verify_client_tls(proxy_root / scope) for scope in ('registration', 'checkpoint')}
+    require(proxy_tls['registration']['client.crt'] != proxy_tls['checkpoint']['client.crt']
+            and proxy_tls['registration']['client.key'] != proxy_tls['checkpoint']['client.key'],
+            'Independent registration and checkpoint identities required')
+    return pg_tls, bao_tls, proxy_tls
+
+
+def generate_internal_tls(
+    state: Path, target: str, external: bool,
+) -> tuple[dict[str, bytes], dict[str, bytes], dict[str, dict[str, bytes]]]:
+    # Root-only CA custody is outside all service mounts. Temporary leaf
+    # inputs disappear after the same existing certificate verification.
+    with tempfile.TemporaryDirectory(prefix='tls-input-', dir=state) as raw:
+        tls = Path(raw)
+        run('bash', str(ROOT / 'scripts/setup/internal-pki.sh'), target,
+            str(state / 'internal-pki'), '-' if external else str(tls / 'postgres'),
+            '-' if external else 'postgres', str(tls / 'openbao'), str(tls / 'proxy-identities'))
+        return read_internal_tls(tls, external, tls / 'proxy-identities')
+
+
 def image_user(image: str, user: str | None = None) -> tuple[int, int]:
     # Inspect the actual pinned local image. No pulls, network or mounted data.
     prefix = ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none',
@@ -2117,13 +2143,17 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     # Explicit named provider identity must exist in the reviewed image.
     bao_owner = image_user(args.provider_image, 'openbao')
     tls = Path(args.tls_dir)
-    pg_tls = {} if external else verify_tls(tls / 'postgres', 'postgres')
+    automatic_tls = args.tls_dir == 'auto'
+    require(not automatic_tls or (
+        args.target.startswith('kaori-app-uat-') and not args.checkpoint
+        and not args.custody_dir and external_recovery is None
+    ), 'Automatic PKI is limited to virgin isolated qualification targets')
+    pg_tls: dict[str, bytes] = {}
+    bao_tls: dict[str, bytes] = {}
+    proxy_tls: dict[str, dict[str, bytes]] = {}
+    if not automatic_tls:
+        pg_tls, bao_tls, proxy_tls = read_internal_tls(tls, external)
     external_materials = external_preparation_inputs(Path(external_dir), args.target) if external else None
-    bao_tls = verify_tls(tls / 'openbao', 'secret-store')
-    proxy_tls = {scope: verify_client_tls(tls / scope) for scope in ('registration', 'checkpoint')}
-    require(proxy_tls['registration']['client.crt'] != proxy_tls['checkpoint']['client.crt']
-            and proxy_tls['registration']['client.key'] != proxy_tls['checkpoint']['client.key'],
-            'Independent registration and checkpoint identities required')
     cfg = Path('/etc/kaori/targets') / args.target
     state = Path('/var/lib/kaori/targets') / args.target
     release_root = Path('/opt/kaori/targets') / args.target
@@ -2187,6 +2217,8 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     directory(release_root, 0o755)
     directory(state / 'deploy-state')
     write(state / 'deploy-state/host-prepare-pending', args.source + '\n')
+    if automatic_tls:
+        pg_tls, bao_tls, proxy_tls = generate_internal_tls(state, args.target, external)
     directory(state / 'backups')
     directory(state / 'native-startup', owner=app_owner)
     directory(state / 'secret-store-audit', owner=bao_owner)

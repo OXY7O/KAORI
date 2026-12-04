@@ -92,7 +92,7 @@ class Wizard:
         self.step = 1
         self.global_qualification = global_qualification
         self.project = 'kaori-app-uat-wizard' if global_qualification else 'kaori-dev-fresh-wizard'
-        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='', admin_email='')
+        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='auto', admin_email='')
         self.port = '5500'
         self.profile = 'bundled'
         self.dark = False
@@ -174,7 +174,7 @@ class Wizard:
         if (not all(DIGEST.fullmatch(plan[key]) for key in ('image', 'redis_image', 'provider_image'))
                 or not RELEASE.fullmatch(plan['release']) or not HOST.fullmatch(plan['hostname'])
                 or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
-                or not self.private_path(plan['tls_dir'])):
+                or plan['tls_dir'] != 'auto'):
             raise ValueError('Invalid global qualification plan.')
         if self.profile == 'bundled' and DIGEST.fullmatch(plan['database_input']):
             database_flag = '--postgres-image'
@@ -198,7 +198,7 @@ class Wizard:
         fields = {
             1: {'project', 'image', 'release', 'hostname'},
             2: {'profile', 'database_input'},
-            3: {'redis_image', 'provider_image', 'tls_dir', 'admin_email', 'custody'},
+            3: {'redis_image', 'provider_image', 'admin_email', 'custody'},
         }
         expected = fields[self.step] | {'action'}
         if values['action'] == 'back' and self.step > 1 and set(values) <= expected:
@@ -220,7 +220,7 @@ class Wizard:
                 raise ValueError('Invalid database profile input.')
             self.profile = profile
         else:
-            if (values['custody'] != 'yes' or not self.private_path(values['tls_dir'])
+            if (values['custody'] != 'yes'
                     or not all(DIGEST.fullmatch(values[key]) for key in ('redis_image', 'provider_image'))
                     or not re.fullmatch(r'[^@\s]+@[^@\s]+', values['admin_email'])):
                 raise ValueError('Invalid security plan.')

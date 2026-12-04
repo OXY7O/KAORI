@@ -200,10 +200,11 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
                'release': 'v1.2.3', 'hostname': 'kaori.example.org'})
     w.advance({'action': 'next', 'profile': profile, 'database_input': database_input})
     w.advance({'action': 'next', 'redis_image': image, 'provider_image': image,
-               'tls_dir': '/root/tls', 'admin_email': 'admin@example.org', 'custody': 'yes'})
+               'admin_email': 'admin@example.org', 'custody': 'yes'})
     args = w.command('install')
     assert args[:6] == ['sudo', '--', 'bash', str(ROOT / 'kaori'), 'install', '--qualification']
     assert args[args.index(flag) + 1] == database_input
+    assert args[args.index('--tls-dir') + 1] == 'auto'
     monkeypatch.setattr(w, 'checks', lambda: [('fixture', True)])
     w.advance({'action': 'install'})
     monkeypatch.setattr('builtins.input', lambda _prompt: 'INSTALL kaori-app-uat-example')

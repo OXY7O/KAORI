@@ -23,9 +23,10 @@ Fresh install uses Local storage; ordinary static credentials are configured
 in KAORI UI after qualification. Database S3 cutover is not yet admitted.
 Fresh install: install --qualification --target kaori-app-uat-NAME (same identity flags)
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
-               --redis-image DIGEST --provider-image DIGEST --tls-dir ABSOLUTE_PATH
+               --redis-image DIGEST --provider-image DIGEST [--tls-dir ABSOLUTE_PATH|auto]
                --hostname HOST --admin-email EMAIL
-               Executes existing prepare/preflight/install/doctor; isolated UAT only.
+               Generates short-lived private internal PKI by default; isolated UAT only.
+               Executes existing prepare/preflight/install/doctor.
 Prepare: --postgres-image DIGEST --redis-image DIGEST --provider-image DIGEST
          --tls-dir ABSOLUTE_PATH --hostname HOST --admin-email EMAIL
 Prepare-recovery: same prepare flags plus --checkpoint PATH --custody-dir PATH
@@ -145,6 +146,7 @@ if [[ "$global_fresh" = true ]]; then
   case "$command_name" in install|start|stop|restart|doctor|preflight) ;; *) abort 'fresh product qualification command not admitted' ;; esac
   if [[ "$command_name" = install ]]; then
     prepare_fresh=true
+    if [[ ! -v 'options[--tls-dir]' ]]; then options[--tls-dir]=auto; fi
     if [[ -v 'options[--external-postgres-input-dir]' ]]; then
       [[ ! -v 'options[--postgres-image]' && "${options[--external-postgres-input-dir]}" = /* ]] ||
         abort 'select one PostgreSQL profile and canonical DBA custody directory'
@@ -157,8 +159,8 @@ fi
 case "$command_name" in
   install)
     if [[ "$prepare_fresh" = true ]]; then
-      [[ ${#options[@]} = 10 && "${options[--tls-dir]:-}" = /* ]] ||
-        abort 'fresh qualification requires exact artifacts, approved internal TLS, hostname and administrator email'
+      [[ ${#options[@]} = 10 && ( "${options[--tls-dir]:-}" = auto || "${options[--tls-dir]:-}" = /* ) ]] ||
+        abort 'fresh qualification requires exact artifacts, internal TLS mode, hostname and administrator email'
       for name in --redis-image --provider-image --hostname --admin-email; do
         [[ -n "${options[$name]:-}" ]] || abort 'missing host preparation input'
       done

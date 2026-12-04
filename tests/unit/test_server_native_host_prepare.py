@@ -1240,3 +1240,45 @@ def test_external_runtime_candidate_requires_exact_completed_continuity(scenario
     else:
         with pytest.raises(RuntimeError):
             prepare.external_runtime_candidate_digest(*args)
+
+
+@pytest.mark.parametrize(('project', 'database_dns'), [
+    ('kaori-dev-fresh-pki', 'db'),
+    ('kaori-app-uat-pki', 'postgres'),
+    ('kaori-app-uat-pki', '-'),
+])
+def test_shared_fresh_pki_real_certificates(tmp_path, project, database_dns):
+    import shutil
+    import subprocess
+
+    if not shutil.which('openssl'):
+        pytest.skip('host OpenSSL unavailable')
+    ca = tmp_path / 'ca'
+    pg = tmp_path / 'postgres'
+    bao = tmp_path / 'openbao'
+    proxy = tmp_path / 'proxy'
+    args = ['bash', str(ROOT / 'scripts/setup/internal-pki.sh'), project, str(ca),
+            '-' if database_dns == '-' else str(pg), database_dns, str(bao), str(proxy)]
+    subprocess.run(args, check=True)
+
+    def verify(*options):
+        return subprocess.run(['openssl', 'verify', *options, '-CAfile', str(ca / 'ca.crt'),
+                               str(bao / 'server.crt')], capture_output=True, check=False).returncode
+
+    assert verify('-purpose', 'sslserver', '-verify_hostname', 'secret-store') == 0
+    assert verify('-purpose', 'sslserver', '-verify_hostname', 'wrong') != 0
+    assert verify('-purpose', 'sslclient') != 0
+    assert (ca / 'ca.key').stat().st_mode & 0o777 == 0o600
+    for scope in ('registration', 'checkpoint'):
+        subprocess.run(['openssl', 'verify', '-purpose', 'sslclient', '-CAfile', str(ca / 'ca.crt'),
+                        str(proxy / scope / 'client.crt')], check=True)
+        assert (proxy / scope / 'client.key').stat().st_mode & 0o777 == 0o600
+    assert (proxy / 'registration/client.key').read_bytes() != (proxy / 'checkpoint/client.key').read_bytes()
+    if database_dns == '-':
+        assert not pg.exists()
+    else:
+        subprocess.run(['openssl', 'verify', '-purpose', 'sslserver', '-verify_hostname', database_dns,
+                        '-CAfile', str(ca / 'ca.crt'), str(pg / 'server.crt')], check=True)
+    original = (ca / 'ca.crt').read_bytes()
+    assert subprocess.run(args, capture_output=True, check=False).returncode != 0
+    assert (ca / 'ca.crt').read_bytes() == original
