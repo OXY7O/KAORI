@@ -943,3 +943,123 @@ def test_external_instance_permission_probe_uses_pinned_nonroot_identity(monkeyp
     assert command[-2:] == ['100', '101']
     assert '--read-only' in command and '--network' in command
     assert 'os.access' in command[-3] and 'path.lstat()' in command[-3]
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'attempt-drift', 'restored-drift', 'missing-volume'])
+def test_external_recovery_authority_binds_exact_instance_receipts(scenario):
+    import hashlib
+    import json
+
+    witness = {
+        'lineage': {
+            'target_database': {'target': 'kaori-app-target', 'system_identifier': '7450000000000000001',
+                                'identities': [['db.invalid', 5432, 'appdb', 'runtime', '/ca']]},
+            'openbao_cluster_id': '12345678-1234-4234-9234-123456789abc',
+            'source_project': 'kaori-app-original', 'checkpoint_sha256': 'a' * 64,
+            'dba_restore_sha256': 'b' * 64,
+        },
+        'provider_binding': {'target': 'kaori-app-target'},
+        'application_image': 'image',
+        'target_profile_sha256': 'c' * 64,
+        'instance_volume_sha256': 'd' * 64,
+    }
+    attempt = prepare._external_instance_attempt_bytes({
+        key: value for key, value in witness.items() if key != 'instance_volume_sha256'
+    })
+    restored = prepare._external_instance_attempt_bytes(witness)
+    if scenario == 'attempt-drift':
+        attempt += b' '
+    elif scenario == 'restored-drift':
+        restored += b' '
+    elif scenario == 'missing-volume':
+        del witness['instance_volume_sha256']
+    if scenario == 'valid':
+        authority = json.loads(prepare.external_recovery_authority_candidate(witness, attempt, restored))
+        assert authority['schema'] == prepare.EXTERNAL_RECOVERY_AUTHORITY_SCHEMA
+        assert authority['recovery_binding']['instance_receipt_sha256'] == hashlib.sha256(restored).hexdigest()
+        assert authority['recovery_binding']['dba_restore_sha256'] == 'b' * 64
+        assert authority['recovery_binding']['instance_volume_sha256'] == 'd' * 64
+    else:
+        with pytest.raises((RuntimeError, KeyError)):
+            prepare.external_recovery_authority_candidate(witness, attempt, restored)
+
+
+@pytest.mark.parametrize('scenario', [
+    'candidate', 'publish', 'wrong-digest', 'existing-pending', 'existing-delivery', 'receipt-drift',
+])
+def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp_path, monkeypatch, scenario):
+    import hashlib
+    import json
+
+    cfg, state, original = (tmp_path / name for name in ('cfg', 'state', 'original'))
+    for path in (cfg, state, original):
+        path.mkdir()
+    target = 'kaori-app-target'
+    delivery = cfg / 'external-postgres-authority'
+    pending = state / 'external-postgres-recovery-authority-pending.json'
+    witness = {
+        'lineage': {
+            'target_database': {'target': target, 'system_identifier': '7450000000000000001',
+                                'identities': [['db.invalid', 5432, 'appdb', 'runtime', '/ca']]},
+            'openbao_cluster_id': '12345678-1234-4234-9234-123456789abc',
+            'source_project': 'kaori-app-original', 'checkpoint_sha256': 'a' * 64,
+            'dba_restore_sha256': 'b' * 64,
+        },
+        'provider_binding': {'target': target}, 'application_image': 'image',
+        'target_profile_sha256': 'c' * 64, 'instance_volume_sha256': 'd' * 64,
+    }
+    attempt = prepare._external_instance_attempt_bytes({
+        key: value for key, value in witness.items() if key != 'instance_volume_sha256'
+    })
+    restored = prepare._external_instance_attempt_bytes(witness)
+    raw = prepare.external_recovery_authority_candidate(witness, attempt, restored)
+    (state / 'external-postgres-instance-restore-attempted.json').write_bytes(attempt)
+    (state / 'external-postgres-instance-restored.json').write_bytes(
+        restored + b' ' if scenario == 'receipt-drift' else restored,
+    )
+    if scenario == 'existing-pending':
+        pending.write_bytes(b'existing')
+    if scenario == 'existing-delivery':
+        delivery.mkdir()
+        (delivery / 'postgresql.json').write_bytes(b'existing')
+    monkeypatch.setattr(prepare, 'local_docker', lambda: None)
+    monkeypatch.setattr(prepare, '_external_authority_state',
+                        lambda project: (cfg, state if project == target else original))
+    monkeypatch.setattr(prepare, '_borrow_recovery_lock', lambda *args: None)
+    monkeypatch.setattr(prepare, 'source_file', lambda path, private=False: path.read_bytes())
+    monkeypatch.setattr(prepare, 'verify_external_instance_restore_candidate', lambda **kwargs: witness)
+
+    def write(path, content, mode=0o600):
+        with path.open('xb') as handle:
+            handle.write(content.encode() if isinstance(content, str) else content)
+        path.chmod(mode)
+
+    monkeypatch.setattr(prepare, 'write', write)
+    monkeypatch.setattr(prepare, 'directory', lambda path, mode: path.mkdir(mode=mode))
+    digest = hashlib.sha256(raw).hexdigest()
+    args = dict(phase='candidate' if scenario == 'candidate' else 'publish',
+                source_project='kaori-app-original', target=target, source='a' * 40,
+                application_image='image', provider_image='provider', redis_image='redis',
+                checkpoint_sha256='a' * 64, lifecycle_lock_fd=8, source_lock_fd=9,
+                sql_evidence=b'' if scenario == 'candidate' else (
+                    'EXTERNAL_POSTGRES_RECOVERY_SQL_SHA256=' + ('0' * 64 if scenario == 'wrong-digest' else digest)
+                ).encode('ascii'))
+    if scenario == 'candidate':
+        assert prepare.external_recovery_authority_phase(**args) == raw
+        assert not pending.exists() and not delivery.exists()
+    elif scenario == 'publish':
+        assert prepare.external_recovery_authority_phase(**args) == b''
+        assert json.loads(pending.read_bytes()) == {'authority_sha256': digest}
+        assert (delivery / 'postgresql.json').read_bytes() == raw
+        assert (delivery / 'postgresql.json').stat().st_mode & 0o777 == 0o444
+    else:
+        with pytest.raises((RuntimeError, OSError)):
+            prepare.external_recovery_authority_phase(**args)
+        if scenario == 'existing-pending':
+            assert pending.read_bytes() == b'existing'
+        else:
+            assert not pending.exists()
+        if scenario == 'existing-delivery':
+            assert (delivery / 'postgresql.json').read_bytes() == b'existing'
+        else:
+            assert not delivery.exists()

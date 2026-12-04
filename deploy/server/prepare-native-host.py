@@ -326,6 +326,7 @@ def record_external_provider_binding(proof: dict[str, str], *, phase: str) -> No
 
 
 EXTERNAL_AUTHORITY_SCHEMA = 'kaori.postgresql.external-install-authority.v1'
+EXTERNAL_RECOVERY_AUTHORITY_SCHEMA = 'kaori.postgresql.external-recovery-authority.v1'
 
 
 def _unique_json(raw: bytes) -> object:
@@ -886,6 +887,92 @@ def external_instance_restore_phase(
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def external_recovery_authority_candidate(witness: dict, attempt: bytes, restored: bytes) -> bytes:
+    """Bind exact instance receipts to the live, names-only recovery witness."""
+    current = witness.copy()
+    volume_digest = current.pop('instance_volume_sha256', None)
+    require(isinstance(volume_digest, str) and re.fullmatch(r'[0-9a-f]{64}', volume_digest) is not None,
+            'External recovery volume identity missing')
+    require(attempt == _external_instance_attempt_bytes(current)
+            and restored == _external_instance_attempt_bytes(witness),
+            'External recovery instance receipt differs')
+    lineage = current['lineage']
+    authority = {
+        'schema': EXTERNAL_RECOVERY_AUTHORITY_SCHEMA,
+        **lineage['target_database'],
+        'openbao_cluster_id': lineage['openbao_cluster_id'],
+        'provider_binding': current['provider_binding'],
+        'application_image': current['application_image'],
+        'recovery_binding': {
+            'source_project': lineage['source_project'],
+            'checkpoint_sha256': lineage['checkpoint_sha256'],
+            'dba_restore_sha256': lineage['dba_restore_sha256'],
+            'instance_receipt_sha256': hashlib.sha256(restored).hexdigest(),
+            'instance_volume_sha256': volume_digest,
+            'target_profile_sha256': current['target_profile_sha256'],
+        },
+    }
+    return json.dumps(authority, sort_keys=True).encode('ascii')
+
+
+def external_recovery_authority_phase(
+    *, phase: str, source_project: str, target: str, source: str,
+    application_image: str, provider_image: str, redis_image: str,
+    checkpoint_sha256: str, lifecycle_lock_fd: int, source_lock_fd: int,
+    sql_evidence: bytes = b'',
+) -> bytes:
+    """Unpublished candidate or exclusive recovery authority; never install authority."""
+    require(phase in ('candidate', 'publish') and lifecycle_lock_fd == 8 and source_lock_fd == 9
+            and source_project != target, 'Unqualified External recovery authority phase')
+    local_docker()
+    cfg, state = _external_authority_state(target)
+    _, original_state = _external_authority_state(source_project)
+    pending = state / 'external-postgres-recovery-authority-pending.json'
+    delivery = cfg / 'external-postgres-authority'
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        require(not os.path.lexists(pending) and not os.path.lexists(delivery),
+                'External recovery authority already attempted; preserve target')
+        witness = verify_external_instance_restore_candidate(
+            source_project=source_project, target=target, source=source,
+            application_image=application_image, provider_image=provider_image, redis_image=redis_image,
+            checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd,
+            source_lock_fd=source_lock_fd,
+        )
+        attempt_path = state / 'external-postgres-instance-restore-attempted.json'
+        restored_path = state / 'external-postgres-instance-restored.json'
+        attempt, restored = source_file(attempt_path, private=True), source_file(restored_path, private=True)
+        raw = external_recovery_authority_candidate(witness, attempt, restored)
+        require(len(raw) <= 16384, 'External recovery authority exceeds bounded delivery')
+        if phase == 'candidate':
+            require(not sql_evidence, 'Unexpected External recovery SQL evidence')
+            return raw
+        digest = hashlib.sha256(raw).hexdigest()
+        require(sql_evidence == ('EXTERNAL_POSTGRES_RECOVERY_SQL_SHA256=' + digest).encode('ascii'),
+                'External recovery SQL admission does not bind current authority')
+        require(source_file(attempt_path, private=True) == attempt
+                and source_file(restored_path, private=True) == restored,
+                'External recovery instance receipts changed before publication')
+        # Record the exact admitted digest before creating the immutable mount.
+        write(pending, json.dumps({'authority_sha256': digest}, sort_keys=True) + '\n')
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        directory(delivery, mode=0o755)
+        write(delivery / 'postgresql.json', raw, mode=0o444)
+        for path in (delivery, cfg):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        # Retain the attempt/digest as protected evidence. No runtime receipt.
+        return b''
 
 
 def commit_external_paired_checkpoint(
@@ -1852,6 +1939,24 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-recovery-authority-phase':
+        try:
+            parser = argparse.ArgumentParser(description='Admit External recovery authority')
+            parser.add_argument('--external-recovery-authority-phase', choices=('candidate', 'publish'), required=True)
+            for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
+                         'redis-image', 'checkpoint-sha256'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            parser.add_argument('--source-lock-fd', type=int, choices=(9,), required=True)
+            args = vars(parser.parse_args())
+            args['phase'] = args.pop('external_recovery_authority_phase')
+            evidence = sys.stdin.buffer.read(16385) if args['phase'] == 'publish' else b''
+            result = external_recovery_authority_phase(**args, sql_evidence=evidence)
+            if result:
+                sys.stdout.buffer.write(result)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: External recovery authority incomplete; preserve target.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-instance-restore-phase':
         # Internal phase of the fenced recovery continuation, never public deploy dispatch.
         try:

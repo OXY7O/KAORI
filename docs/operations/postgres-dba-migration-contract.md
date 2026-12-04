@@ -644,3 +644,39 @@ are source-candidate decisions pending integrated QA. The receipt proves
 only the instance phase, not target SQL admission, credential recovery,
 authority publication or application readiness. Provider preparation and
 actual DBA fencing remain prerequisites; public dispatch remains closed.
+
+
+### External target SQL and recovery authority candidate
+
+After the exclusive instance restore receipt, a separate internal
+recovery authority candidate re-reads the restored volume and exact
+source/target witness while borrowing both lifecycle locks. It binds
+the original DBA restore digest, paired checkpoint, instance receipt
+digest, volume metadata digest, target profile and provider identity.
+The names-only candidate uses a distinct recovery authority schema.
+The existing fresh install reader rejects this schema.
+
+A dedicated operator-only Compose profile mounts the three original
+DB inputs, independent system ID, Redis input and approved trust,
+but no committed authority directory. It receives the bounded candidate
+on stdin and reuses the existing live read-only recovery SQL checks:
+TLS, system ID, role and ownership fences, exact release schema,
+initialized storage ACL, application writer exclusion, correlated
+provider sessions and current OpenBao cluster. Independent inputs and
+trust are rechecked; only the candidate SHA-256 is emitted after success.
+The locked host adapter then re-derives the exact candidate, including
+the restored volume read-back, and requires the same SQL digest before
+creating the protected attempt and root-owned read-only authority.
+No overwrite or automatic replay is allowed. The pending digest is
+preserved; a partial publication requires manual reconciliation.
+No installation authority, root generation, migration or runtime
+admission is produced.
+
+The distinct recovery schema and internal receipt are candidate decisions
+pending integrated qualification. The explicit protected recovery reader
+can consume this schema; normal startup, fresh publication, registration,
+and post-restart recovery integration remain fenced or pending. The SQL
+admission is point-in-time evidence, not a substitute for DBA-maintained
+single-writer exclusion or re-admission immediately before privileged
+recovery. No database operation or publication was executed by this
+source change.

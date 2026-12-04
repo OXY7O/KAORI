@@ -680,6 +680,39 @@ restore_external_instance_candidate() {
   echo 'EXTERNAL_INSTANCE_RESTORE=RECORDED; authority and runtime admission pending'
 }
 
+# Internal continuation only; no public recovery dispatch. The existing
+# paired DBA restore and committed instance read-back precede SQL admission.
+admit_external_recovery_authority_candidate() {
+  local original_project="$1" checkpoint_digest="$2" original_state candidate sql_evidence
+  local -a host_phase
+  [[ "$external_postgres" = true && "$original_project" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     "$original_project" != "$project" && ${#original_project} -le 63 &&
+     "$checkpoint_digest" =~ ^[0-9a-f]{64}$ ]] || fail 'External recovery authority identity differs'
+  original_state="/var/lib/kaori/targets/$original_project/deploy-state"
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$original_state/native-lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || fail 'External recovery authority locks unavailable'
+  verify_external_redis_binding
+  observe && [[ "$initialized" = true && "$sealed" = false &&
+     "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'External restored provider unavailable'
+  cluster="$observed_cluster"
+  host_phase=(--source-project "$original_project" --target "$project" --source "$sha"
+    --application-image "$image" --provider-image "$KAORI_SECRET_STORE_IMAGE"
+    --redis-image "$KAORI_REDIS_IMAGE" --checkpoint-sha256 "$checkpoint_digest"
+    --lifecycle-lock-fd 8 --source-lock-fd 9)
+  candidate=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-recovery-authority-phase candidate "${host_phase[@]}") ||
+    fail 'External recovery authority candidate unavailable'
+  sql_evidence=$(printf '%s' "$candidate" | "${external_recovery_candidate[@]}" run --rm --no-deps --pull never -T \
+    native-external-recovery-candidate external-recovery-candidate-admission "$cluster" "$sha") ||
+    fail 'External restored SQL admission rejected'
+  verify_external_redis_binding
+  printf '%s' "$sql_evidence" | python3 "$SCRIPT_DIR/prepare-native-host.py" \
+    --external-recovery-authority-phase publish "${host_phase[@]}" ||
+    fail 'External recovery authority publication incomplete; preserve target'
+  echo 'EXTERNAL_RECOVERY_AUTHORITY=RECORDED; independent quorum and runtime admission pending'
+}
+
 source "$SCRIPT_DIR/native-upgrade.sh"
 source "$SCRIPT_DIR/native-resume-install.sh"
 # Database-selected candidate is intentionally one bounded trial. Do not

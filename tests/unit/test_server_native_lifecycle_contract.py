@@ -451,7 +451,7 @@ def test_external_checkpoint_capture_candidate_preserves_stop_fence_and_uses_exi
 def test_external_instance_restore_uses_shared_writer_and_receipts_without_public_dispatch():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     restore = source.split('restore_external_instance_candidate() {', 1)[1].split(
-        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+        'admit_external_recovery_authority_candidate() {', 1,
     )[0]
     steps = ('flock -n 8 && flock -n 9', 'private_checkpoint_file', 'confirm ',
              '--external-instance-restore-phase attempt', 'prepare_native_restore_instance_volume',
@@ -462,3 +462,17 @@ def test_external_instance_restore_uses_shared_writer_and_receipts_without_publi
     assert restore.count('verify_external_redis_binding') == 2
     assert 'pg_restore' not in restore and 'operator init' not in restore
     assert source.count('restore_external_instance_candidate') == 1
+
+
+def test_external_recovery_authority_requires_sql_before_publication():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    authority = source.split('admit_external_recovery_authority_candidate() {', 1)[1].split(
+        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+    )[0]
+    steps = ('flock -n 8 && flock -n 9', '--external-recovery-authority-phase candidate',
+             'external-recovery-candidate-admission', '--external-recovery-authority-phase publish',
+             'EXTERNAL_RECOVERY_AUTHORITY=RECORDED')
+    positions = [authority.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert source.count('admit_external_recovery_authority_candidate') == 1
+    assert 'operator init' not in authority and 'pg_restore' not in authority
