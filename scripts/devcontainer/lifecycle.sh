@@ -6,7 +6,7 @@ unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|doctor|bootstrap|start|stop|resume|web|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|doctor|bootstrap|start|stop|resume|web|editor|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
 case "$action" in
   fresh|prepare-recovery|backup|restore) abort 'legacy ENV lifecycle retired; use the native product lifecycle' ;;
@@ -649,8 +649,8 @@ except Exception:
     fi
     echo 'WORKERS_STARTED: actual UI, queue and provider UAT still required.'
     ;;
-  web)
-    [[ $# -eq 0 ]] || abort 'web takes no additional arguments'
+  web|editor)
+    [[ $# -eq 0 ]] || abort 'web/editor takes no additional arguments'
     require_same_source
     verify_registration
     require_native_registration_admission
@@ -663,6 +663,24 @@ except Exception:
         abort "worker $worker is not running; complete resume first"
     done
     prepare_frontend
+    verify_workers
+    if [[ "$action" = editor ]]; then
+      # The exact same admitted workspace is used by VS Code's existing F5
+      # launch configuration. Never spawn a competing Flask process or expose
+      # Docker authority inside the application container.
+      "${compose[@]}" exec -T -u vscode workspace python -c '
+import socket
+with socket.socket() as listener:
+    listener.bind(("0.0.0.0", 5000))
+' || abort 'workspace web port is already in use; stop the existing debugger/server first'
+      workspace_id=$("${compose[@]}" ps --status running -q workspace)
+      [[ "$workspace_id" =~ ^[0-9a-f]{64}$ ]] || abort 'exact running workspace unavailable'
+      workspace_name=$(docker_local inspect --format '{{.Name}}' "$workspace_id")
+      [[ "$workspace_name" =~ ^/[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || abort 'workspace name unavailable'
+      echo "EDITOR_WORKSPACE=${workspace_name#/}"
+      echo 'EDITOR_HANDOFF=PASS; no Flask process launched; F5 and doctor required'
+      exit 0
+    fi
     echo 'WEB_ADMISSION=PASS; local development server only.'
     # Only doctor can acquire a shared target lock. Convert while still
     # holding the global lock; all other lifecycle actions remain exclusive.

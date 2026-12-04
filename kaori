@@ -70,6 +70,8 @@ Options for local lifecycle:
   --check          Read-only migration preflight (migrate only)
   --project NAME   kaori-dev-fresh-* (default: kaori-dev-fresh-local)
   --port PORT      Local web port (install default: 5500; explicit for restore)
+  --editor         Hand off admitted native workspace to VS Code; do not start Flask
+                   (install/resume/start/restart, isolated local candidate only)
   --checkpoint PATH  Canonical absolute native checkpoint directory (restore only)
   --to SHA        Exact reviewed descendant source SHA (upgrade only)
   --service NAME   Required for logs (one runtime service)
@@ -228,10 +230,15 @@ checkpoint_path=''
 upgrade_sha=''
 log_service=''
 log_tail=100
+editor=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --project) [[ $# -ge 2 && "$2" != --* && "$project_explicit" = false ]] || abort 'supply one project'; project_name="$2"; project_explicit=true; shift 2 ;;
     --port) [[ ( "$command_name" = install || "$command_name" = restore ) && $# -ge 2 && "$2" != --* && "$port_explicit" = false ]] || abort 'port is install/restore-only'; port="$2"; port_explicit=true; shift 2 ;;
+    --editor)
+      case "$command_name" in install|resume|start|restart) ;; *) abort 'editor is for native workspace activation only' ;; esac
+      [[ "$editor" = false ]] || abort 'duplicate editor option'
+      editor=true; shift ;;
     --to) [[ "$command_name" = upgrade && $# -ge 2 && "$2" =~ ^[0-9a-f]{40}$ && -z "$upgrade_sha" ]] || abort 'upgrade requires one exact target SHA'; upgrade_sha="$2"; shift 2 ;;
     --checkpoint) [[ "$command_name" = restore && $# -ge 2 && "$2" = /* && -z "$checkpoint_path" ]] || abort 'supply one absolute restore checkpoint path'; checkpoint_path="$2"; shift 2 ;;
     --service) [[ "$command_name" = logs && $# -ge 2 && "$2" != --* && -z "$log_service" ]] || abort 'one service is required for logs'; log_service="$2"; shift 2 ;;
@@ -362,6 +369,7 @@ fi
 # recheck receipts, source identity, peer exclusion and storage under locks.
 if [[ "$command_name" = resume && -d "$state" && ! -L "$state" &&
       ( -e "$state/native-restore-pending" || "$(cat "$state/install-mode")" = native-recovery ) ]]; then
+  [[ "$editor" = false ]] || abort 'complete recovery admission before editor handoff'
   [[ "$project_explicit" = true && "$(cat "$state/checkout")" = "$root" &&
      "$(cat "$state/install-mode")" = native-recovery &&
      "$(cat "$state/prepared-source")" = "$(git -C "$root" rev-parse HEAD)" &&
@@ -524,7 +532,13 @@ if [[ "$existing_install" = false ]]; then
 else
   cli_status INFO "Existing administrator and application state preserved"
 fi
-cli_status INFO "Foreground development server; Ctrl+C stops web"
-cli_status INFO "Web readiness and browser acceptance remain to be verified"
-printf '\n'
-life web
+if [[ "$editor" = true ]]; then
+  life editor
+  cli_status ACTION "Attach VS Code to the reported running workspace, open /workspace/kaori and press F5."
+  cli_status INFO "Stop the debugger before stop/restart or checkpoint; actual web readiness and browser acceptance remain to be verified."
+else
+  cli_status INFO "Foreground development server; Ctrl+C stops web"
+  cli_status INFO "Web readiness and browser acceptance remain to be verified"
+  printf '\n'
+  life web
+fi

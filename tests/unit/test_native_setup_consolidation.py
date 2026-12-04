@@ -207,3 +207,17 @@ def test_source_less_version_and_update_check_use_native_qualification_receipt()
     assert 'require_qualified' in version_case
     assert 'INSTALLED_RELEASE=v%s' in version_case
     assert 'compose' not in version_case
+
+
+def test_native_editor_handoff_reuses_admission_without_foreground_flask():
+    cli = (ROOT / 'kaori').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'life editor' in cli
+    assert 'complete recovery admission before editor handoff' in cli
+    stage = lifecycle.split('  web|editor)\n', 1)[1].split('  config-apply|config-rollback)', 1)[0]
+    editor = stage.split('if [[ "$action" = editor ]]; then', 1)[1].split('    fi\n', 1)[0]
+    assert stage.index('require_same_source') < stage.index('verify_workers') < stage.index('EDITOR_HANDOFF=PASS')
+    assert 'listener.bind(("0.0.0.0", 5000))' in editor
+    assert 'ps --status running -q workspace' in editor
+    assert 'exit 0' in editor and 'flask --app' not in editor
+    assert stage.index('EDITOR_HANDOFF=PASS') < stage.index('exec -u vscode workspace flask')

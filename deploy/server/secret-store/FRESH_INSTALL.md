@@ -17,6 +17,33 @@ Two explicit modes exist. The original `fresh` path remains ENV-compatible for e
 
 Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin Linux/WSL checkout in a private, non-recorded interactive terminal. The fresh CLI initializes OpenBao, presents only the five recovery shares on a private terminal for independent custody, and unseals using three shares in memory. The initial root token is passed only through stdin to the startup provisioner and registration bootstrap; it is never displayed or saved. The installer selects the independently provisioned native certificate Proxy, revokes the initial root token after canonical registration, and verifies registration again before starting workers. Native identity and recovery qualification remain pending. Interrupted initial authority handoff requires independent recovery, not a normal token prompt. Existing legacy installations are not silently migrated. Progress and a non-secret summary are displayed; the local web process remains foreground. Use `./kaori status` for inspection, `./kaori doctor` in a second terminal for native status, worker ping, Beat container and HTTP readiness, and `./kaori resume` for an installed boundary. An interrupted initialization with lost transient authority requires independent recovery. Status uses target-scoped Compose inspection. Doctor holds the global lifecycle lock and a shared target lock, verifies the private native registration Proxy using the existing operator job, and stops its owned Proxy before checking workers and HTTP readiness. Foreground web holds a shared target lock; all other lifecycle actions require exclusive access. Doctor refuses pending transactions or existing operator services. Doctor verifies ten unique worker pong replies. Beat container presence is not scheduler execution proof. A failed or interrupted bootstrap attempt must be reviewed; it is never silently rerun. No source switching, automatic reset, unattended trust initialization, or production support. Actual CLI install/UAT is pending.
 
+### VS Code native editor handoff — preliminary contributor UAT
+
+From a separate clean Linux/WSL filesystem checkout, with a private interactive
+terminal and host UID/GID 1000, run:
+
+```bash
+./kaori install --project kaori-dev-fresh-editor01 --port 5500 --editor
+```
+
+The same guarded native bootstrap and worker admission run, but the CLI exits
+after reporting the exact running `EDITOR_WORKSPACE` and `EDITOR_HANDOFF=PASS`.
+There is no competing Flask process. Select **Dev Containers: Attach to Running
+Container** in VS Code, select the reported workspace, open `/workspace/kaori`,
+ensure the Python/debugpy extensions are available, and select the existing
+**KAORI: Flask Debug** configuration (F5). Open `http://localhost:5500` and run
+`./kaori doctor --project kaori-dev-fresh-editor01` from the original host
+checkout while F5 is serving. Perform first login and change the initial password.
+
+Stop the VS Code debugger before invoking lifecycle stop, restart, checkpoint
+or upgrade. Restart may be tested with
+`./kaori restart --project kaori-dev-fresh-editor01 --editor`; use the original
+recovery shares if sealed and reattach/F5. Keep the exact tracked source clean
+for these qualification commands; this is not the admitted ordinary contributor
+Reopen in Container path and does not prove native default or rebuild behavior.
+Do not use a Windows-drive checkout or the fixed primary project for this test.
+No Docker socket is added to the application workspace.
+
 ### Legacy manual diagnostic procedure (not zero-token install acceptance)
 
 The following lower-level procedure is retained for explicit operator troubleshooting only. It is not a supported fresh installation path; use the guided native Proxy CLI above. Actual native certificate custody and recovery remain unqualified.

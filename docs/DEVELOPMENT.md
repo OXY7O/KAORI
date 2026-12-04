@@ -16,6 +16,8 @@ See the [environment configuration guide](operations/environment-configuration.m
 - Git.
 - Docker Desktop with a working Docker CLI on the host; host-side Python is not needed.
 
+For preliminary native contributor debugging, the [guided editor handoff](../deploy/server/secret-store/FRESH_INSTALL.md#vs-code-native-editor-handoff--preliminary-contributor-uat) reuses the isolated native bootstrap and existing F5 configuration without launching a competing Flask process. This is a Linux/WSL qualification path, not the replacement of the ordinary Dev Container default.
+
 ## Windows VS Code DevContainer host — supported workflow
 
 KAORI supports the existing workflow: **open the repository directly in
