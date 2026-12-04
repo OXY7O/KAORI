@@ -1,6 +1,6 @@
 # KAORI Deployment
 
-**Canonical governed server mode:** split `/etc/kaori/app.env`, `/etc/kaori/secrets.env`, and `/etc/kaori/deploy.env`, plus pipeline-generated `/var/lib/kaori/deploy-state/release.env`. The base `compose.production.yml` is always merged with `deploy/server/compose.server.yml`. The root `.env.production.example` is **deprecated** and must never be copied to create a runtime environment.
+**Canonical governed server mode:** split `/etc/kaori/app.env`, `/etc/kaori/secrets.env`, and `/etc/kaori/deploy.env`, plus pipeline-generated `/var/lib/kaori/deploy-state/release.env`. The base `compose.production.yml` is always merged with `deploy/server/compose.server.yml`. The root `.env.production.example` is a **product installation candidate**; the shared product engine is not yet admitted. Do not use it in place of the current governed adapter inputs.
 
 For the other two modes, use [`docs/RUNNING.md`](RUNNING.md): root `.env` + Dev Container for live development, or `example/kaori/.env` + its own Compose stack for a disposable admitted-RC laptop run.
 

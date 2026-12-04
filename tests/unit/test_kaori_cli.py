@@ -219,7 +219,6 @@ def config_profile(tmp_path, monkeypatch):
     for name in ('configuration.sh', 'fresh-common.sh'):
         (scripts / name).write_text((ROOT / 'scripts/devcontainer' / name).read_text())
     (root / '.env.example').write_text(
-        'APP_ENV=development\nKAORI_DEV_RUNTIME_MODE=env\n'
         'KAORI_PUBLIC_BASE_URL=http://localhost:5000\nREPORT_STORAGE_STATUS_CACHE_SECONDS=15\n'
         'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\n'
     )
@@ -241,7 +240,7 @@ def config_profile(tmp_path, monkeypatch):
         (state / name).write_text(value + '\n')
     env = root / '.env'
     env.write_text(
-        'APP_ENV=development\nKAORI_DEV_RUNTIME_MODE=openbao\n'
+        'KAORI_DEV_RUNTIME_MODE=openbao\n'
         'KAORI_PUBLIC_BASE_URL=http://localhost:5500\nREPORT_STORAGE_STATUS_CACHE_SECONDS=30\n'
         'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\n'
         'FLASK_OPENBAO_VERSION=1\nINTEGRATION_OPENBAO_VERSION=1\n'
@@ -278,7 +277,8 @@ def test_default_native_config_profile_validation(config_profile):
     ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=301'),
     ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nSECRET_KEY=private-test-value'),
     ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nREPORT_STORAGE_STATUS_CACHE_SECONDS=31'),
-    ('APP_ENV=development', 'export APP_ENV=development'),
+    ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'export AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false'),
+    ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\nAPP_ENV=development'),
 ])
 def test_config_profile_refuses_unsupported_changes(config_profile, old, new):
     env, _, _, validate = config_profile

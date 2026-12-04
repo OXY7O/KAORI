@@ -87,8 +87,8 @@ read_profile() {
 }
 declare -A expected=() actual=()
 read_profile "$root/.env.example" expected
-[[ ${expected[$key]+present} && "${expected[APP_ENV]:-}" = development ]] ||
-  abort 'reviewed template does not define the supported Development profile'
+[[ ${expected[$key]+present} && ! ${expected[APP_ENV]+present} ]] ||
+  abort 'reviewed product template must not select a runtime environment'
 [[ -f "$state/web-port" && ! -L "$state/web-port" ]] || abort 'missing port receipt'
 port=$(cat "$state/web-port")
 check_port "$port"
@@ -155,6 +155,11 @@ if [[ "$operation" = verify-baseline || "$operation" = verify-candidate || "$ope
     runtime_expected="$baseline"
   fi
   expected[$key]="$runtime_expected"
+  expected[APP_ENV]=development
+  expected[REDIS_URL]=redis://redis:6379/0
+  expected[CELERY_BROKER_URL]=redis://redis:6379/1
+  expected[CELERY_RESULT_BACKEND]=redis://redis:6379/3
+  expected[RATELIMIT_STORAGE_URI]=redis://redis:6379/2
   expected[KAORI_CONFIG_ENV_MODE]=process
   expected[FLASK_SKIP_DOTENV]=1
   expected[POSTGRES_HOST]=db

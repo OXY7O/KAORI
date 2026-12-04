@@ -51,12 +51,37 @@ def test_production_environment_keeps_release_identity_deployment_managed() -> N
     for variable in ('KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'):
         assert f'\n{variable}=' not in normalized
 
-    deprecated = read('.env.production.example')
-    assert 'DEPRECATED' in deprecated
-    assert 'deploy/env/app.env.example' in deprecated
-    assert 'deploy/env/secrets.env.example' in deprecated
-    assert 'deploy/env/deploy.env.example' in deprecated
-    assert '/var/lib/kaori/deploy-state/release.env' in deprecated
+    for relative in ('.env.example', '.env.production.example'):
+        for variable in ('KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'):
+            assert f'\n{variable}=' not in read(relative)
+
+
+def test_canonical_product_template_parity() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    contract['verify_product_template_parity']()
+
+
+@pytest.mark.parametrize('key,value', [
+    ('PROXY_FIX_ENABLED', 'true'),
+    ('AUTH_LOCKOUT_ENFORCEMENT_ALLOWED', 'true'),
+    ('KAORI_PUBLIC_BASE_URL', 'https://other.example.invalid'),
+])
+def test_product_template_rejects_non_capacity_drift(monkeypatch, key, value):
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    validate = contract['verify_product_template_parity']
+    original = validate.__globals__['read']
+
+    def changed(path):
+        source = original(path)
+        if path != '.env.production.example':
+            return source
+        return '\n'.join(
+            f'{key}={value}' if line.startswith(f'{key}=') else line for line in source.splitlines()
+        ) + '\n'
+
+    monkeypatch.setitem(validate.__globals__, 'read', changed)
+    with pytest.raises(AssertionError, match='outside reviewed capacity'):
+        validate()
 
 
 def test_environment_contract_uses_canonical_storage_and_public_url_names() -> None:
@@ -215,7 +240,7 @@ def test_environment_documentation_explains_split_and_minimal_rc_authorities() -
     assert 'intentionally minimal' in documentation
     assert 'safe application defaults' in documentation
     assert '.env.production.example' in documentation
-    assert 'deprecated and inactive' in documentation
+    assert 'product installation candidate' in documentation
 
 
 def test_testing_environment_overrides_remain_test_harness_only() -> None:

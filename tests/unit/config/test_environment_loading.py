@@ -14,7 +14,7 @@ def _process_env(monkeypatch: pytest.MonkeyPatch, values: dict[str, str]) -> Non
     monkeypatch.setattr(environment, 'os', SimpleNamespace(getenv=values.get, environ=values))
 
 
-def test_default_dotenv_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_single_dotenv_process_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     values = {'APP_ENV': 'test', 'SYNTHETIC_OS': 'process', 'SYNTHETIC_EMPTY': ''}
     _process_env(monkeypatch, values)
     monkeypatch.setattr(environment, 'BASE_DIR', tmp_path)
@@ -33,7 +33,7 @@ def test_default_dotenv_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         'APP_ENV': 'test',
         'SYNTHETIC_OS': 'process',
         'SYNTHETIC_EMPTY': '',
-        'SYNTHETIC_LAYER': 'layer',
+        'SYNTHETIC_LAYER': 'base',
         'SYNTHETIC_BASE': 'base',
     }
 
@@ -142,3 +142,16 @@ def test_generated_report_retention_ignores_retired_aliases(
     config = runpy.run_path(str(source))['Config']
     assert config.GENERATED_REPORT_RETENTION_DAYS == 120
     assert config.GENERATED_REPORT_ARCHIVE_RETENTION_DAYS == 400
+
+
+def test_runtime_environment_never_selects_another_dotenv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    values = {'APP_ENV': 'production'}
+    _process_env(monkeypatch, values)
+    monkeypatch.setattr(environment, 'BASE_DIR', tmp_path)
+    loader = Mock(return_value={'SYNTHETIC': 'canonical'})
+    monkeypatch.setattr(environment, 'dotenv_values', loader)
+
+    environment._load_environment_files()
+
+    loader.assert_called_once_with(tmp_path / '.env')
+    assert values['SYNTHETIC'] == 'canonical'

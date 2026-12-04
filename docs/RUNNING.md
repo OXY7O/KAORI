@@ -13,7 +13,7 @@ The files and Docker volumes for these modes are intentionally separate. A root 
 
 Read the [environment configuration guide](operations/environment-configuration.md). The following automatic first run is the simple ENV-compatible DevContainer mode. For an existing admitted OpenBao runtime, keep `KAORI_DEV_RUNTIME_MODE=openbao` and the generated persistent runtime overlay; never reintroduce legacy credential values. For a genuinely new bundled native installation, use the isolated [fresh-native lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md) review candidate (#5629), not the primary fixed project. Native backup/restore and explicit upgrade require separate admission.
 
-`.env.example` is the **Development application template**. This section describes its DevContainer adapter. The Docker-host
+`.env.example` is the canonical product configuration candidate also consumed by the current contributor initializer. This section describes the DevContainer adapter. The Docker-host
 `initializeCommand` automatically creates private root `.env` if it
 does not already exist and replaces the placeholder runtime
 `DATABASE_URL` with a generated `kaori_runtime` credential. You may
@@ -177,7 +177,7 @@ If a worker definition or Python dependency changed, rebuild the Dev Container i
 
 ## Mode 2 — Governed server Docker Compose (UAT and production)
 
-The deprecated `.env.production.example` is **not** an active environment template and must not be copied into a runtime file. Production uses three independent, host-owned configuration authorities plus generated release identity:
+The root `.env.production.example` is a **product installation candidate**, not an admitted governed server configuration. Production uses three independent, host-owned configuration authorities plus generated release identity:
 
 ```text
 deploy/env/app.env.example      -> /etc/kaori/app.env
