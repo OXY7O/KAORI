@@ -108,18 +108,11 @@
                             <div class="rounded-xl border border-outline-default p-4 space-y-3">
                                 <div class="flex items-center gap-3">{{ icon_surface('monitor') }}<h3 class="text-sm font-semibold">Application Access</h3></div>
                                 <label class="block">
-                                    {{ fields.label_row('Local HTTPS port') }}
-                                    <input class="{{ fields.input_classes() }}" name="local_port" value="{{ w.local_port }}" type="number" min="1024" max="65535" placeholder="5501" />
-                                    {{ fields.help('Open KAORI on this computer. Choose a different port for each instance. Local HTTPS currently supports Bundled PostgreSQL.') }}
+                                    {{ fields.label_row('Application port') }}
+                                    <input class="{{ fields.input_classes() }}" name="local_port" value="{{ w.local_port }}" type="number" min="1024" max="65535" placeholder="5501" required />
+                                    {{ fields.help('Use a unique port for each application instance.') }}
                                 </label>
-                                <details class="border-t border-outline-default pt-3">
-                                    <summary class="cursor-pointer text-sm font-semibold">Use an existing HTTPS endpoint instead</summary>
-                                    <label class="mt-3 block">
-                                        {{ fields.label_row('HTTPS application hostname (optional)') }}
-                                        <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname if w.plan.hostname and not w.plan.hostname.endswith('.invalid') else '' }}" placeholder="kaori.company.net" maxlength="253" />
-                                        {{ fields.help('Clear the local port to use your own HTTPS infrastructure.') }}
-                                    </label>
-                                </details>
+                                <p class="text-xs text-content-muted">External DNS, proxies and load balancers are user-managed.</p>
                             </div>
                             {% if w.pinned %}
                                 <input type="hidden" name="image" value="{{ w.plan.image }}" />
