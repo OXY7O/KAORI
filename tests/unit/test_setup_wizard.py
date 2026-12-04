@@ -300,3 +300,19 @@ def test_global_wizard_default_first_rejects_hostname_and_env_fields(monkeypatch
     args = w.command('install')
     assert args[args.index('--hostname') + 1] == 'kaori-app-uat-example.invalid'
     assert '--customer-env' not in args
+
+@pytest.mark.parametrize('step', range(1, 6))
+@pytest.mark.parametrize('dark', [False, True])
+def test_wizard_uses_one_shared_shell_for_all_stages(wizard, step, dark):
+    wizard.step = step
+    wizard.dark = dark
+    page = wizard.templates.get_template('setup/wizard.html').render(
+        w=wizard, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
+    )
+    assert page.count('data-setup-shell') == 1
+    assert page.count('aria-current="step"') == 1
+    shell = page[page.index('data-setup-shell'):]
+    assert shell.index('<header') < shell.index('<nav') < shell.index('<section') < shell.index('<footer')
+    assert 'max-w-5xl' not in page and 'md:col-span-2' not in page
+    assert f'Step {step} of 5' in page
+    assert ('Switch to light mode' if dark else 'Switch to dark mode') in page
