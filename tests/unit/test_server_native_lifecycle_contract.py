@@ -481,7 +481,7 @@ def test_external_recovery_authority_requires_sql_before_publication():
 def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     recovery = source.split('recover_external_startup_candidate() (', 1)[1].split(
-        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+        'recover_external_certificates_candidate() (', 1,
     )[0]
     steps = ('flock -n 8 && flock -n 9', '--external-material-phase recheck',
              'external-committed-recovery-admission', '--external-material-phase attempt',
@@ -491,4 +491,21 @@ def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences
     assert positions == sorted(positions)
     assert recovery.count('external-committed-recovery-admission') == 2
     assert source.count('recover_external_startup_candidate') == 1
+    assert 'operator init' not in recovery and 'pg_restore' not in recovery
+
+
+def test_external_certificate_recovery_stays_fenced_after_positive_proxy_verification():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    recovery = source.split('recover_external_certificates_candidate() (', 1)[1].split(
+        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+    )[0]
+    steps = ('--external-certificate-phase plan', 'external-committed-recovery-admission',
+             '--external-certificate-phase attempt', 'recover-certificates "$cluster"',
+             '--external-certificate-phase complete', 'external-recovery-registration-verify "$cluster"',
+             '--server-external-recovery-proxy-compare', '--external-certificate-phase proxy-verified',
+             'pending previous credential denial and restart continuity')
+    positions = [recovery.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert recovery.count('external-committed-recovery-admission') == 2
+    assert source.count('recover_external_certificates_candidate') == 1
     assert 'operator init' not in recovery and 'pg_restore' not in recovery

@@ -74,12 +74,17 @@ def _metadata(session: requests.Session, path: str, version: int) -> None:
 
 
 def compare_material(cluster_id: str, scopes: dict, versions: dict[str, int], expected: dict,
-                     *, external_source: str | None = None) -> None:
+                     *, external_source: str | None = None, recovery: bool = False) -> None:
     """Only the canonical startup scopes passed by the operator checkpoint job."""
-    from scripts.devcontainer.provision_native_startup import _read_external_authority, _startup_read_scopes
+    from scripts.devcontainer.provision_native_startup import (
+        _read_external_authority, _read_external_recovery_authority, _startup_read_scopes,
+    )
 
+    if recovery and external_source is None:
+        raise _deny()
     if external_source is not None:
-        authority = _read_external_authority(cluster_id, external_source)
+        authority = (_read_external_recovery_authority(cluster_id, external_source) if recovery
+                     else _read_external_authority(cluster_id, external_source))
         allowed = _startup_read_scopes(server=True, external_authority=authority)
     else:
         allowed = _startup_read_scopes(server='redis-clients' in scopes)

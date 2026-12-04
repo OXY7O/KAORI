@@ -689,8 +689,10 @@ def compare_native(cluster_id: str, references: list[str], *, server: bool = Fal
 
 
 def compare_proxy(cluster_id: str, references: list[str], *, server: bool = False,
-                  external_source: str | None = None) -> None:
+                  external_source: str | None = None, recovery: bool = False) -> None:
     from app.integrations.secrets_management.secrets_pki.providers.openbao.native_checkpoint import compare_material
+
+    _require(not recovery or external_source is not None)
 
     if server:
         _server_target()
@@ -703,7 +705,8 @@ def compare_proxy(cluster_id: str, references: list[str], *, server: bool = Fals
     authority = None
     if external_source is not None:
         _require(server and not DB_ROOT.exists() and not DB_ROOT.is_symlink())
-        authority = _read_external_authority(cluster_id, external_source)
+        authority = (_read_external_recovery_authority(cluster_id, external_source) if recovery
+                     else _read_external_authority(cluster_id, external_source))
     scopes = (
         _startup_read_scopes(server=server) if authority is None
         else _startup_read_scopes(server=True, external_authority=authority)
@@ -713,7 +716,8 @@ def compare_proxy(cluster_id: str, references: list[str], *, server: bool = Fals
     if authority is None:
         compare_material(cluster_id, scopes, versions, expected)
     else:
-        compare_material(cluster_id, scopes, versions, expected, external_source=external_source)
+        compare_material(cluster_id, scopes, versions, expected, external_source=external_source,
+                         **({'recovery': True} if recovery else {}))
     print(f'NATIVE_STARTUP_EQUIVALENCE=PASS {len(scopes)}/{len(scopes)}; native Proxy; no material displayed')
 
 
@@ -798,6 +802,10 @@ def main() -> None:
             root = sys.stdin.readline(4098).removesuffix('\n')
             _require(1 <= len(root) <= 4096 and all(33 <= ord(c) <= 126 for c in root) and not sys.stdin.read(1))
             provision(sys.argv[2] if server else sys.argv[1], root, server=server, native_proxy=True)
+            return
+        if len(sys.argv) >= 2 and sys.argv[1] == '--server-external-recovery-proxy-compare':
+            _require(len(sys.argv) == 9)
+            compare_proxy(sys.argv[2], sys.argv[4:], server=True, external_source=sys.argv[3], recovery=True)
             return
         if len(sys.argv) >= 2 and sys.argv[1] == '--server-external-proxy-compare':
             _require(len(sys.argv) == 9)

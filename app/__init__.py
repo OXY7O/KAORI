@@ -42,6 +42,7 @@ def create_app(
     _external_migration: tuple[str, tuple[str, int, str, str, str], tuple[str, int, str, str, str], str] | None = None,
     _external_first_admin: tuple[str, tuple[str, int, str, str, str], str] | None = None,
     _external_registration: tuple[str, tuple[str, int, str, str, str], str] | None = None,
+    _external_registration_readonly: bool = False,
 ) -> Flask:
     """Create one fully initialized KAORI Flask application."""
     app = Flask(__name__)
@@ -61,6 +62,8 @@ def create_app(
         or _external_migration is not None or _external_first_admin is not None
     ):
         raise ValueError('External registration requires separate production runtime authority.')
+    if _external_registration_readonly and _external_registration is None:
+        raise ValueError('Read-only registration requires explicit registration authority.')
     external_runtime = _external_first_admin or _external_registration
     external_material = (
         _external_migration[:2] if _external_migration is not None else
@@ -152,6 +155,7 @@ def create_app(
             return external_runtime_connection(
                 runtime_url, system_id=system_id, runtime_identity=runtime_identity,
                 storage_database=storage_database, require_admin=_external_registration is not None,
+                **({'readonly': True} if _external_registration_readonly else {}),
             )
 
         app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {

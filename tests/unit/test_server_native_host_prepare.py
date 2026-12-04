@@ -1068,10 +1068,96 @@ def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp
 def test_external_material_recovery_receipts_bind_committed_authority():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     phase = source.split('def external_material_recovery_phase(', 1)[1].split(
-        'def commit_external_paired_checkpoint(', 1,
+        'def external_certificate_recovery_phase(', 1,
     )[0]
     assert 'committed=True' in phase
     assert phase.index('verify_committed_external_recovery_authority') < phase.index('write(attempt, receipt)')
     assert phase.index('source_file(attempt, private=True) == receipt') < phase.index('write(completed, receipt)')
     assert 'not os.path.lexists(completed)' in phase
     assert 'os.fsync(fd)' in phase
+
+
+def test_external_certificate_receipt_requires_completed_material_and_distinct_leaves():
+    source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
+    phase = source.split('def external_certificate_recovery_phase(', 1)[1].split(
+        'def commit_external_paired_checkpoint(', 1,
+    )[0]
+    assert phase.index("phase='verify'") < phase.index('write(attempt, receipt)')
+    assert 'len(set(original + replacement)) == 4' in phase
+    assert 'material_receipt_sha256' in phase
+    assert phase.index('source_file(attempt, private=True) == receipt') < phase.index('write(complete, receipt)')
+    assert phase.index('source_file(complete, private=True) == receipt') < phase.index('write(proxy, receipt)')
+    assert 'os.fsync(fd)' in phase
+
+
+@pytest.mark.parametrize('scenario', ['plan', 'attempt', 'complete', 'proxy-verified', 'same-leaf',
+                                     'missing-material', 'wrong-checkpoint', 'missing-attempt', 'missing-complete'])
+def test_external_certificate_recovery_phase_receipt_boundary(tmp_path, monkeypatch, scenario):
+    import hashlib
+    import json
+
+    cfg, state, original_state = (tmp_path / name for name in ('cfg', 'state', 'source'))
+    for path in (cfg, state, original_state):
+        path.mkdir()
+    previous = ['a' * 64, 'b' * 64]
+    replacement = ['c' * 64, 'd' * 64]
+    checkpoint = json.dumps({'certificate_fingerprints': previous}).encode()
+    (original_state / 'external-postgres-paired-checkpoint.json').write_bytes(checkpoint)
+    material = b'qualified material receipt'
+    (state / 'external-postgres-material-recovered.json').write_bytes(material)
+    digest = 'e' * 64
+    receipt = (json.dumps({
+        'authority_sha256': digest, 'material_receipt_sha256': hashlib.sha256(material).hexdigest(),
+        'original_fingerprints': previous, 'replacement_fingerprints': replacement,
+    }, sort_keys=True) + '\n').encode()
+    attempt = state / 'external-postgres-certificates-attempted.json'
+    complete = state / 'external-postgres-certificates-replaced.json'
+    proxy = state / 'external-postgres-proxy-verified.json'
+    if scenario in ('complete', 'proxy-verified', 'missing-complete'):
+        attempt.write_bytes(receipt)
+    if scenario == 'proxy-verified':
+        complete.write_bytes(receipt)
+    monkeypatch.setattr(prepare, '_external_authority_state',
+                        lambda project: (cfg, state if project == 'kaori-app-target' else original_state))
+    monkeypatch.setattr(prepare, '_borrow_recovery_lock', lambda *args: None)
+
+    def material_phase(**kwargs):
+        assert kwargs['phase'] == 'verify'
+        if scenario == 'missing-material':
+            raise RuntimeError('material not qualified')
+        return digest
+
+    monkeypatch.setattr(prepare, 'external_material_recovery_phase', material_phase)
+    monkeypatch.setattr(prepare, 'source_file', lambda path, private=False: path.read_bytes())
+    monkeypatch.setattr(prepare, '_unique_json', json.loads)
+    monkeypatch.setattr(prepare, '_recovery_host_prepared', lambda *args: {'provider_user': '100:100'})
+    monkeypatch.setattr(prepare, '_provider_public_file', lambda *args, **kwargs: b'public leaf')
+    monkeypatch.setattr(prepare, 'run', lambda *args: 'SHA256=' + (
+        replacement[0] if '/checkpoint/' in args[3] else replacement[1]
+    ))
+
+    def write(path, content):
+        with path.open('xb') as handle:
+            handle.write(content)
+
+    monkeypatch.setattr(prepare, 'write', write)
+    phase = scenario if scenario in ('plan', 'attempt', 'complete', 'proxy-verified') else (
+        'complete' if scenario == 'missing-attempt' else 'proxy-verified' if scenario == 'missing-complete' else 'attempt'
+    )
+    args = dict(phase=phase, source_project='kaori-app-original', target='kaori-app-target',
+                source='f' * 40, application_image='app', provider_image='provider', redis_image='redis',
+                checkpoint_sha256='0' * 64 if scenario == 'wrong-checkpoint' else hashlib.sha256(checkpoint).hexdigest(),
+                lifecycle_lock_fd=8, source_lock_fd=9,
+                replacement=[previous[0], replacement[1]] if scenario == 'same-leaf' else replacement)
+    if scenario in ('plan', 'attempt', 'complete', 'proxy-verified'):
+        assert prepare.external_certificate_recovery_phase(**args) == ' '.join(previous + replacement)
+        assert attempt.exists() == (scenario != 'plan')
+        assert complete.exists() == (scenario in ('complete', 'proxy-verified'))
+        assert proxy.exists() == (scenario == 'proxy-verified')
+        for path in (attempt, complete, proxy):
+            if path.exists():
+                assert path.read_bytes() == receipt
+    else:
+        with pytest.raises((RuntimeError, OSError)):
+            prepare.external_certificate_recovery_phase(**args)
+        assert not proxy.exists() and not complete.exists()

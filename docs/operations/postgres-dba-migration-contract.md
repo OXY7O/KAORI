@@ -701,3 +701,33 @@ and attempts are preserved; no automatic replay. The continuation is
 undispatched and explicitly stops before certificate and registration
 qualification or runtime activation. No actual quorum, SQL, restore or
 provider operation was executed by this implementation.
+
+
+### External certificate and positive Proxy recovery candidate
+
+The internal certificate continuation rechecks the completed material
+receipt, exact committed authority, paired checkpoint and source fence
+under both lifecycle locks. Original fingerprint order comes from the
+admitted checkpoint. Replacement leaves and private key pairing are
+checked by the existing native fingerprint helper; four distinct
+fingerprints are required. The exclusive attempt precedes the existing
+independent quorum certificate role replacement (CA and public leaves
+only). The existing provider engine verifies both role pins and retires
+the exact auth-mount lease prefixes. No old private key is mounted.
+A separate completion receipt precedes read-only restored registration
+verification and exact startup comparison using the native Proxies.
+The recovery-only registration reader rejects installation authority;
+its application DB connections are read-only and instance mount is
+read-only. Fresh enrollment and registration remain separate.
+After Proxy cleanup, SQL and host authority are rechecked before a
+positive-only Proxy receipt. Receipts are bound to authority and material
+receipt digests and both fingerprint pairs. No replay, runtime dispatch
+or credential-negative proof is claimed. Actual old-leaf/token denial
+and restart continuity remain mandatory gates; public restore stays
+fenced. No real provider, certificate, registration or database operation
+was executed by this source change.
+
+The recovery registration profile inventory is checked before the
+certificate attempt. Positive read-only registration verification and
+checkpoint comparison use bounded readiness attempts; certificate
+replacement itself is never replayed automatically.

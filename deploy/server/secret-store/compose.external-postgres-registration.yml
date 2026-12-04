@@ -65,6 +65,24 @@ services:
     command: ["external-registration"]
     volumes: *registration-volumes
 
+  native-external-recovery-registration-verify:
+    <<: *registration
+    profiles: [external-recovery-registration]
+    network_mode: service:native-registration-proxy
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    command: ["external-recovery-registration-verify"]
+    volumes:
+      - *authority
+      - *trust
+      - *provider-ca
+      - <<: *authority
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/startup
+      - <<: *authority
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/registration/client.crt
+        target: /run/kaori/registration-public/client.crt
+      - kaori_production_instance:/app/instance:ro
+
   native-external-startup-proxy-compare:
     <<: *registration
     # Comparison uses only the checkpoint proxy and protected material.

@@ -1001,7 +1001,7 @@ def external_material_recovery_phase(
     lifecycle_lock_fd: int, source_lock_fd: int,
 ) -> str:
     """Internal host recheck and create-only material attempt/completion receipts."""
-    require(phase in ('recheck', 'attempt', 'complete') and lifecycle_lock_fd == 8 and source_lock_fd == 9
+    require(phase in ('recheck', 'attempt', 'complete', 'verify') and lifecycle_lock_fd == 8 and source_lock_fd == 9
             and source_project != target, 'Unqualified External material phase')
     cfg, state = _external_authority_state(target)
     _, original_state = _external_authority_state(source_project)
@@ -1022,7 +1022,8 @@ def external_material_recovery_phase(
             return digest
         attempt = state / 'external-postgres-material-recovery-attempted.json'
         completed = state / 'external-postgres-material-recovered.json'
-        require(not os.path.lexists(completed), 'External material recovery already committed')
+        if phase != 'verify':
+            require(not os.path.lexists(completed), 'External material recovery already committed')
         startup = state.parent / 'native-startup'
         canonical(startup)
         info = startup.lstat()
@@ -1061,6 +1062,9 @@ def external_material_recovery_phase(
                         'External startup envelope differs')
             require(verify_committed_external_recovery_authority(cfg, state, raw) == digest,
                     'External recovery authority changed')
+            if phase == 'verify':
+                require(source_file(completed, private=True) == receipt, 'External material completion differs')
+                return digest
             write(completed, receipt)
         fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -1068,6 +1072,69 @@ def external_material_recovery_phase(
         finally:
             os.close(fd)
         return digest
+
+
+def external_certificate_recovery_phase(
+    *, phase: str, source_project: str, target: str, source: str,
+    application_image: str, provider_image: str, redis_image: str, checkpoint_sha256: str,
+    lifecycle_lock_fd: int, source_lock_fd: int, replacement: list[str],
+) -> str:
+    """Bind the original and replacement leaves to completed material recovery."""
+    require(phase in ('plan', 'attempt', 'complete', 'proxy-verified') and lifecycle_lock_fd == 8
+            and source_lock_fd == 9 and source_project != target, 'Unqualified External certificate phase')
+    cfg, state = _external_authority_state(target)
+    _, original_state = _external_authority_state(source_project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        digest = external_material_recovery_phase(
+            phase='verify', source_project=source_project, target=target, source=source,
+            application_image=application_image, provider_image=provider_image, redis_image=redis_image,
+            checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd,
+        )
+        checkpoint = source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True)
+        require(hashlib.sha256(checkpoint).hexdigest() == checkpoint_sha256, 'External checkpoint differs')
+        value = _unique_json(checkpoint)
+        require(isinstance(value, dict), 'External checkpoint shape differs')
+        original = value.get('certificate_fingerprints')
+        require(isinstance(original, list) and len(original) == 2 and len(replacement) == 2
+                and all(isinstance(item, str) and re.fullmatch(r'[0-9a-f]{64}', item)
+                        for item in original + replacement)
+                and len(set(original + replacement)) == 4, 'External certificate plan differs')
+        prepared = _recovery_host_prepared(cfg, state, target, source, application_image, provider_image)
+        for scope, expected in zip(('checkpoint', 'registration'), replacement, strict=True):
+            leaf = cfg / 'proxy-identities' / scope / 'client.crt'
+            _provider_public_file(leaf, owner=int(prepared['provider_user'].split(':')[0]), mode=0o644)
+            observed = run('openssl', 'x509', '-in', str(leaf), '-noout', '-fingerprint', '-sha256')
+            require(observed.partition('=')[2].replace(':', '').lower() == expected,
+                    'External replacement certificate differs')
+        material = source_file(state / 'external-postgres-material-recovered.json', private=True)
+        binding = {'authority_sha256': digest, 'material_receipt_sha256': hashlib.sha256(material).hexdigest(),
+                   'original_fingerprints': original, 'replacement_fingerprints': replacement}
+        receipt = (json.dumps(binding, sort_keys=True) + '\n').encode('ascii')
+        attempt = state / 'external-postgres-certificates-attempted.json'
+        complete = state / 'external-postgres-certificates-replaced.json'
+        proxy = state / 'external-postgres-proxy-verified.json'
+        require(not os.path.lexists(proxy), 'External Proxy admission already committed')
+        if phase in ('plan', 'attempt'):
+            require(not os.path.lexists(attempt) and not os.path.lexists(complete),
+                    'External certificate recovery already attempted')
+            if phase == 'plan':
+                return ' '.join(original + replacement)
+            write(attempt, receipt)
+        else:
+            require(source_file(attempt, private=True) == receipt, 'External certificate attempt differs')
+            if phase == 'complete':
+                write(complete, receipt)
+            else:
+                require(source_file(complete, private=True) == receipt, 'External certificate completion differs')
+                write(proxy, receipt)
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return ' '.join(original + replacement)
 
 
 def commit_external_paired_checkpoint(
@@ -2035,10 +2102,27 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-certificate-phase':
+        try:
+            parser = argparse.ArgumentParser(description='External certificate recovery evidence')
+            parser.add_argument('--external-certificate-phase', choices=('plan', 'attempt', 'complete', 'proxy-verified'),
+                                required=True)
+            for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
+                         'redis-image', 'checkpoint-sha256'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--replacement', nargs=2, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            parser.add_argument('--source-lock-fd', type=int, choices=(9,), required=True)
+            args = vars(parser.parse_args())
+            args['phase'] = args.pop('external_certificate_phase')
+            print(external_certificate_recovery_phase(**args))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: External certificate recovery incomplete; preserve target.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-material-phase':
         try:
             parser = argparse.ArgumentParser(description='Verify External recovery and material receipts')
-            parser.add_argument('--external-material-phase', choices=('recheck', 'attempt', 'complete'), required=True)
+            parser.add_argument('--external-material-phase', choices=('recheck', 'attempt', 'complete', 'verify'), required=True)
             for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
                          'redis-image', 'checkpoint-sha256'):
                 parser.add_argument('--' + name, required=True)

@@ -760,6 +760,100 @@ recover_external_startup_candidate() (
   fail 'External recovery runtime fenced pending certificate and registration qualification'
 )
 
+# Source-only continuation. No public dispatch or negative-proof claim.
+recover_external_certificates_candidate() (
+  set +x
+  set +a
+  local original_project="$1" checkpoint_digest="$2" original_state plan observed replacement registration_result
+  local -a host_phase fingerprints refs=(FLASK_OPENBAO_VERSION=1 INTEGRATION_OPENBAO_VERSION=1
+    RESOLVER_OPENBAO_VERSION=1 DATABASE_OPENBAO_VERSION=1 REDIS_OPENBAO_VERSION=1)
+  [[ "$external_postgres" = true && "$original_project" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     "$original_project" != "$project" && ${#original_project} -le 63 &&
+     "$checkpoint_digest" =~ ^[0-9a-f]{64}$ && -t 0 && -t 1 ]] ||
+    fail 'External certificate recovery requires private isolated target'
+  original_state="/var/lib/kaori/targets/$original_project/deploy-state"
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$original_state/native-lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || fail 'External certificate recovery locks unavailable'
+  observe && [[ "$initialized" = true && "$sealed" = false &&
+     "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'External restored provider unavailable'
+  cluster="$observed_cluster"
+  independent_recovery_model
+  assert_no_writers
+  verify_external_redis_binding
+  replacement=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
+    fail 'External replacement certificate custody differs'
+  read -r -a fingerprints <<< "$replacement"
+  [[ ${#fingerprints[@]} = 2 ]] || fail 'External replacement fingerprints differ'
+  host_phase=(--source-project "$original_project" --target "$project" --source "$sha"
+    --application-image "$image" --provider-image "$KAORI_SECRET_STORE_IMAGE"
+    --redis-image "$KAORI_REDIS_IMAGE" --checkpoint-sha256 "$checkpoint_digest"
+    --lifecycle-lock-fd 8 --source-lock-fd 9 --replacement "${fingerprints[@]}")
+  plan=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-certificate-phase plan "${host_phase[@]}") ||
+    fail 'External certificate recovery plan unavailable'
+  read -r -a fingerprints <<< "$plan"
+  [[ ${#fingerprints[@]} = 4 ]] || fail 'External certificate plan differs'
+  recovery_operator+=(-f "$SCRIPT_DIR/secret-store/compose.native-recovery-certificates.yml")
+  local services volumes
+  "${recovery_operator[@]}" config --quiet || fail 'certificate recovery model unavailable'
+  services=$("${recovery_operator[@]}" config --services) &&
+    volumes=$("${recovery_operator[@]}" config --volumes) || fail 'certificate model inventory unavailable'
+  [[ "$services" = native-recovery-operator && -z "$volumes" ]] || fail 'certificate model differs'
+  local -a recovery_registration_model=("${external_registration[@]}" --profile external-recovery-registration)
+  "${recovery_registration_model[@]}" config --quiet || fail 'External recovery registration model unavailable'
+  services=$("${recovery_registration_model[@]}" config --services | sort) &&
+    volumes=$("${recovery_registration_model[@]}" config --volumes) || fail 'External recovery registration inventory unavailable'
+  [[ "$services" = "$(printf '%s\n' native-checkpoint-proxy native-external-first-admin native-external-migrate native-external-preinit native-external-recovery-registration-verify native-external-registration-enroll native-external-registration-proxy-job native-external-startup-provision native-external-startup-proxy-compare native-registration-proxy)" &&
+     "$volumes" = kaori_production_instance ]] || fail 'External recovery registration model differs'
+  "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
+    external-committed-recovery-admission "$cluster" "$sha" || fail 'External certificate SQL re-admission failed'
+  confirm 'Replace original native certificate roles using independent quorum; preserve source and DBA custody'
+  observed=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-certificate-phase attempt "${host_phase[@]}") ||
+    fail 'External certificate attempt not admitted'
+  [[ "$observed" = "$plan" ]] || fail 'External certificate plan changed'
+  "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator \
+    recover-certificates "$cluster" "${fingerprints[@]}" || fail 'External certificate replacement incomplete; preserve attempt'
+  [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$replacement" ]] ||
+    fail 'External replacement custody changed'
+  observed=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-certificate-phase complete "${host_phase[@]}") ||
+    fail 'External certificate evidence incomplete'
+  [[ "$observed" = "$plan" ]] || fail 'External certificate plan changed'
+  start_native_proxy native-registration-proxy || fail 'External registration Proxy unavailable'
+  local registration_matched=false i
+  for i in {1..30}; do
+    if registration_result=$("${recovery_registration_model[@]}" run --rm --no-deps --pull never -T \
+      native-external-recovery-registration-verify external-recovery-registration-verify "$cluster" "$sha") &&
+      grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result"; then
+      registration_matched=true
+      break
+    fi
+    sleep 2
+  done
+  [[ "$registration_matched" = true ]] || fail 'External restored registration verification failed'
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || fail 'Native registration required'
+  stop_native_proxy native-registration-proxy || fail 'External registration Proxy cleanup failed'
+  start_native_proxy native-checkpoint-proxy || fail 'External checkpoint Proxy unavailable'
+  local matched=false
+  for i in {1..30}; do
+    if "${external_registration[@]}" run --rm --no-deps --pull never -T native-external-startup-proxy-compare \
+      --server-external-recovery-proxy-compare "$cluster" "$sha" "${refs[@]}"; then matched=true; break; fi
+    sleep 2
+  done
+  [[ "$matched" = true ]] || fail 'External restored material comparison failed'
+  stop_native_proxy native-checkpoint-proxy || fail 'External checkpoint Proxy cleanup failed'
+  verify_external_redis_binding
+  "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
+    external-committed-recovery-admission "$cluster" "$sha" || fail 'External post-Proxy SQL re-admission failed'
+  [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$replacement" ]] ||
+    fail 'External replacement custody changed'
+  observed=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-certificate-phase proxy-verified "${host_phase[@]}") ||
+    fail 'External Proxy evidence incomplete'
+  [[ "$observed" = "$plan" ]] || fail 'External certificate plan changed'
+  echo 'EXTERNAL_CERTIFICATE_PROXY=RECORDED; positive verification only'
+  fail 'External recovery runtime fenced pending previous credential denial and restart continuity'
+)
+
 source "$SCRIPT_DIR/native-upgrade.sh"
 source "$SCRIPT_DIR/native-resume-install.sh"
 # Database-selected candidate is intentionally one bounded trial. Do not

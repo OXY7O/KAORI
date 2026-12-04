@@ -1063,7 +1063,7 @@ def external_runtime_grants(cursor, *, database: str, runtime_user: str) -> None
 
 def external_runtime_connection(runtime_url: str, *, system_id: str,
                                 runtime_identity: tuple[str, int, str, str, str],
-                                storage_database: str, require_admin: bool = True):
+                                storage_database: str, require_admin: bool = True, readonly: bool = False):
     """Guard each actual runtime connection before returning it to an operator."""
     from app.security.runtime_connection_material import external_database_identity, parse_external_database_url
 
@@ -1078,6 +1078,8 @@ def external_runtime_connection(runtime_url: str, *, system_id: str,
             **values, connect_timeout=5,
             options='-c search_path=pg_catalog -c lock_timeout=5000',
         )
+        if readonly:
+            conn.set_session(readonly=True)
         with conn.cursor() as cursor:
             external_role_guard(cursor, values, storage_database, migrator=False)
             external_cluster_guard(cursor, system_id)
@@ -1393,11 +1395,11 @@ def external_recovery_candidate_admission(cluster_id: str, source: str, raw: byt
     return hashlib.sha256(raw).hexdigest()
 
 
-def _external_runtime_operator(cluster_id: str, source: str):
+def _external_runtime_operator(cluster_id: str, source: str, *, recovery: bool = False):
     """Common explicit operator authority; no raw DBA credentials."""
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.runtime_connection_material import qualify_external_database_payload
-    from scripts.devcontainer.provision_native_startup import _read_external_authority
+    from scripts.devcontainer.provision_native_startup import _read_external_authority, _read_external_recovery_authority
 
     if (
         os.getenv('APP_ENV') != 'production' or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
@@ -1410,7 +1412,8 @@ def _external_runtime_operator(cluster_id: str, source: str):
         or any(path.exists() or path.is_symlink() for path in (*_EXTERNAL_INPUTS, _EXTERNAL_SYSTEM_ID))
     ):
         fail('External runtime operator custody is unqualified')
-    authority = _read_external_authority(cluster_id, source)
+    authority = (_read_external_recovery_authority(cluster_id, source) if recovery
+                 else _read_external_authority(cluster_id, source))
     system_id = authority['system_identifier']
     runtime_identity, _, storage_identity = authority['identities']
     payload = read_protected_material(
@@ -1491,9 +1494,35 @@ def external_registration(cluster_id: str, source: str, *, phase: str) -> None:
             db.engine.dispose()
 
 
+def external_recovery_registration_verify(cluster_id: str, source: str) -> None:
+    """Verify the restored canonical registration; never enroll or rotate."""
+    runtime, options = _external_runtime_operator(cluster_id, source, recovery=True)
+    external_runtime_admission(runtime, **options, require_admin=True)
+    from app import create_app
+    from app.commands.secret_store import verify_internal_openbao_registration
+
+    app = create_app('production', _external_registration=(
+        options['system_id'], options['runtime_identity'], options['storage_database'],
+    ), _external_registration_readonly=True)
+    with app.app_context():
+        from app.extensions import db
+
+        try:
+            verify_internal_openbao_registration.main(args=['--cluster-id', cluster_id], standalone_mode=False)
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+
+
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-registration-verify':
+        try:
+            external_recovery_registration_verify(sys.argv[2], sys.argv[3])
+        except Exception:
+            raise RuntimeError('External recovery registration verification failed; preserve target') from None
+        return
     if len(sys.argv) == 4 and sys.argv[1] == 'external-committed-recovery-admission':
         try:
             external_committed_recovery_database_admission(sys.argv[2], sys.argv[3])
