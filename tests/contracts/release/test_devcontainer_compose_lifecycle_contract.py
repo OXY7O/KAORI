@@ -138,6 +138,17 @@ def test_devcontainer_frontend_bootstrap_repairs_generated_output_permissions() 
     assert source.rindex('repair_frontend_output_permissions') < source.index('npm run prepare-frontend')
 
 
+def test_development_image_owns_private_fontconfig_cache() -> None:
+    source = read(DOCKERFILE)
+    development = source.split('FROM base AS development\n', 1)[1].split('FROM node:', 1)[0]
+    assert 'ENV XDG_CACHE_HOME=/tmp/.cache' in development
+    assert development.index('useradd --create-home --uid 1000') < development.index(
+        'install -d -o vscode -g vscode -m 0700 /tmp/.cache'
+    ) < development.index('USER vscode')
+    assert 'FROM development AS development-editor' in source
+    assert 'XDG_CACHE_HOME' not in source.split('FROM base AS production', 1)[1]
+
+
 def test_development_image_keeps_recursive_dev_requirements_available() -> None:
     dockerfile = read(DOCKERFILE)
     dev_requirements = read(DEV_REQUIREMENTS)

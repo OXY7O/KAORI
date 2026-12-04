@@ -5,6 +5,10 @@ For the canonical start/stop sequence, production startup boundary, and runtime 
 KAORI development uses VS Code Dev Containers and Docker Compose. Python, Flask,
 PostgreSQL, Redis, Node.js, Tailwind, and development linters run inside Linux
 containers. A host `.venv` is not required.
+Development images provide a container-local `XDG_CACHE_HOME=/tmp/.cache`
+owned by the non-root `vscode` identity (0700). Fontconfig cache writes do not
+require changes to checkout permissions or protected startup material. Verify
+actual rendering and the absence of cache errors on a rebuilt candidate.
 
 See the [environment configuration guide](operations/environment-configuration.md) before editing `.env`. The default fresh Development review candidate reuses the [native-first OpenBao lifecycle](../deploy/server/secret-store/FRESH_INSTALL.md); existing legacy deployments retain their original profile. Native fresh provisioning is a review candidate; native paired recovery and explicit upgrade remain gated. Do not regenerate signing/encryption material or assume provider IDs on a new target.
 
