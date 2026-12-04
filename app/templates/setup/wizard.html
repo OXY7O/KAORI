@@ -19,8 +19,14 @@
                     </div>
                     <form method="post">
                         <input type="hidden" name="csrf" value="{{ w.csrf }}" />
-                        <button class="{{ buttons.classes() }}" name="action" value="theme" aria-label="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}">
-                            {% if w.dark %}Light mode{% else %}Dark mode{% endif %}
+                        <button class="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-primary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus" name="action" value="theme" aria-label="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}" title="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}">
+                            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                {% if w.dark %}
+                                    <circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" />
+                                {% else %}
+                                    <path d="M20.985 12.486a9 9 0 1 1-9.473-9.473c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.003.803.402Z" />
+                                {% endif %}
+                            </svg>
                         </button>
                     </form>
                 </header>
@@ -29,7 +35,7 @@
                         {% for name in steps %}
                             <li class="flex min-w-0 flex-col items-center gap-2 text-center {% if loop.index == w.step %}text-kaori-primary{% else %}text-content-muted{% endif %}"
                                 {% if loop.index == w.step %}aria-current="step"{% endif %} aria-label="{{ name }}">
-                                <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-semibold {% if loop.index == w.step %}border-transparent bg-kaori-primary text-white{% elif loop.index < w.step %}border-brand-outline bg-kaori-soft text-kaori-primary{% else %}border-outline-default bg-surface-card{% endif %}">{% if loop.index < w.step %}✓{% else %}{{ loop.index }}{% endif %}</span>
+                                <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-semibold {% if loop.index == w.step %}border-transparent bg-kaori-primary text-white{% elif loop.index < w.step %}border-transparent bg-kaori-primary text-white{% else %}border-outline-default bg-surface-card{% endif %}">{% if loop.index < w.step %}✓{% else %}{{ loop.index }}{% endif %}</span>
                                 <span class="hidden text-xs font-semibold leading-4 sm:block">{{ name }}</span>
                             </li>
                         {% endfor %}
@@ -83,31 +89,53 @@
                             </label>
                             {% endif %}
                         {% elif w.step == 2 %}
-                            <fieldset class="space-y-3">
-                                <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>
-                                <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
-                                    <input type="radio" name="profile" value="bundled" required {% if w.profile == 'bundled' %}checked{% endif %} />
-                                    <span><span class="block text-sm font-semibold">Bundled PostgreSQL</span><span class="text-xs text-content-muted">Managed by the installer with separate databases and service roles.</span></span>
-                                </label>
-                                <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
-                                    <input type="radio" name="profile" value="external" required {% if w.profile == 'external' %}checked{% endif %} />
-                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">{% if w.global_qualification %}DBA-managed PostgreSQL; supply a protected input directory.{% else %}Use the server installer for external PostgreSQL.{% endif %}</span></span>
-                                </label>
-                            </fieldset>
                             {% if w.global_qualification %}
-                            {% if w.pinned %}<details class="rounded-lg border border-outline-default p-4"{% if w.profile == 'external' %} open{% endif %}>
-                                <summary class="cursor-pointer text-sm font-semibold">External PostgreSQL connection setup</summary>{% endif %}
-                            <label class="block">
-                                {% if w.pinned %}
-                                    {{ fields.label_row('External PostgreSQL input directory') }}
-                                    <input class="{{ fields.input_classes() }}" name="database_input" value="{{ w.plan.database_input if w.profile == 'external' else '' }}" />
-                                    {{ fields.help('Leave blank for bundled PostgreSQL; the installer supplies its exact image.') }}
+                                <fieldset class="space-y-3">
+                                    <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>
+                                    {% for profile, label, description in [('bundled', 'Bundled PostgreSQL', 'Automatically provisioned and configured by KAORI.'), ('external', 'External PostgreSQL', 'Connect to an existing DBA-managed PostgreSQL server.')] %}
+                                        <button type="submit" name="action" value="select-{{ profile }}" formnovalidate aria-pressed="{{ 'true' if w.profile == profile else 'false' }}" class="flex w-full items-start gap-3 rounded-lg border p-4 text-left {% if w.profile == profile %}border-kaori-primary bg-kaori-soft{% else %}border-outline-default bg-surface-card{% endif %}">
+                                            <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-xs {% if w.profile == profile %}border-transparent bg-kaori-primary text-white{% else %}border-outline-default{% endif %}" aria-hidden="true">{% if w.profile == profile %}✓{% endif %}</span>
+                                            <span><span class="block text-sm font-semibold">{{ label }}</span><span class="text-xs text-content-muted">{{ description }}</span></span>
+                                        </button>
+                                    {% endfor %}
+                                </fieldset>
+                                <input type="hidden" name="profile" value="{{ w.profile }}" />
+                                {% if w.profile == 'external' %}
+                                    <div class="space-y-4 rounded-lg border border-outline-default p-4">
+                                        <h3 class="text-sm font-semibold">Server connection</h3>
+                                        {% for key, label in [('db_host', 'Hostname or IPv4 address'), ('db_port', 'Port')] %}
+                                            <label class="block">{{ fields.label_row(label) }}<input class="{{ fields.input_classes() }}" name="{{ key }}" value="{{ w.external[key] }}" required {% if key == 'db_port' %}type="number" min="1" max="65535"{% endif %} /></label>
+                                        {% endfor %}
+                                        <h3 class="border-t border-outline-default pt-4 text-sm font-semibold">Application database</h3>
+                                        {% for key, label in [('app_database', 'Database name'), ('runtime_user', 'Runtime username'), ('migration_user', 'Migration username')] %}
+                                            <label class="block">{{ fields.label_row(label) }}<input class="{{ fields.input_classes() }}" name="{{ key }}" value="{{ w.external[key] }}" required /></label>
+                                        {% endfor %}
+                                        <h3 class="border-t border-outline-default pt-4 text-sm font-semibold">Secret store database</h3>
+                                        {% for key, label in [('storage_database', 'Database name'), ('storage_user', 'Storage username')] %}
+                                            <label class="block">{{ fields.label_row(label) }}<input class="{{ fields.input_classes() }}" name="{{ key }}" value="{{ w.external[key] }}" required /></label>
+                                        {% endfor %}
+                                        <h3 class="border-t border-outline-default pt-4 text-sm font-semibold">Connection security</h3>
+                                        <p class="text-sm text-content-secondary">TLS verification: verify-full</p>
+                                        <label class="block">{{ fields.label_row('DBA-approved CA certificate path') }}<input class="{{ fields.input_classes() }}" name="ca_path" value="{{ w.external.ca_path }}" required />{{ fields.help('Absolute path to a root-owned public CA certificate on this host. The certificate must match the database hostname or IP.') }}</label>
+                                        <p class="rounded-lg bg-surface-muted p-3 text-sm text-content-secondary">Enter the three database passwords and DBA-verified cluster system identifier in the private terminal. Prepare the databases and roles with your DBA before installation.</p>
+                                    </div>
+                                {% elif w.pinned %}
+                                    <input type="hidden" name="database_input" value="" />
                                 {% else %}
-                                    {{ fields.label_row('Bundled image digest or absolute DBA input directory') }}
-                                    <input class="{{ fields.input_classes() }}" name="database_input" value="{{ w.plan.database_input }}" required />
+                                    <label class="block">{{ fields.label_row('Bundled PostgreSQL image digest') }}<input class="{{ fields.input_classes() }}" name="database_input" value="{{ w.plan.database_input }}" required /></label>
                                 {% endif %}
-                            </label>
-                            {% if w.pinned %}</details>{% endif %}
+                            {% else %}
+                                <fieldset class="space-y-3">
+                                    <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>
+                                    <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
+                                        <input type="radio" name="profile" value="bundled" required {% if w.profile == 'bundled' %}checked{% endif %} />
+                                        <span><span class="block text-sm font-semibold">Bundled PostgreSQL</span><span class="text-xs text-content-muted">Managed by the installer.</span></span>
+                                    </label>
+                                    <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
+                                        <input type="radio" name="profile" value="external" required {% if w.profile == 'external' %}checked{% endif %} />
+                                        <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-content-muted">Use the server installer for external PostgreSQL.</span></span>
+                                    </label>
+                                </fieldset>
                             {% endif %}
                             <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
                                 <p class="font-semibold">Storage</p>
@@ -155,6 +183,11 @@
                                     <div class="flex justify-between gap-2"><dt class="text-content-muted">Application port</dt><dd class="font-semibold">{{ w.port }}</dd></div>
                                 {% endif %}
                                 <div class="flex justify-between gap-2"><dt class="text-content-muted">PostgreSQL</dt><dd class="font-semibold">{{ w.profile|capitalize }}</dd></div>
+                                {% if w.global_qualification and w.profile == 'external' %}
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Database endpoint</dt><dd class="break-all font-semibold">{{ w.external.db_host }}:{{ w.external.db_port }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Application database</dt><dd class="break-all font-semibold">{{ w.external.app_database }}</dd></div>
+                                    <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Secret store database</dt><dd class="break-all font-semibold">{{ w.external.storage_database }}</dd></div>
+                                {% endif %}
                             </dl>
                             {% if w.global_qualification %}
                                 <details class="rounded-lg border border-outline-default p-4 text-sm">
