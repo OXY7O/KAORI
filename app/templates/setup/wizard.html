@@ -117,7 +117,7 @@
                                     <label class="mt-3 block">
                                         {{ fields.label_row('HTTPS application hostname (optional)') }}
                                         <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname if w.plan.hostname and not w.plan.hostname.endswith('.invalid') else '' }}" placeholder="kaori.company.net" maxlength="253" />
-                                        {{ fields.help('Clear the local port when using an infrastructure-managed endpoint or External PostgreSQL. DNS, ingress and TLS remain your responsibility.') }}
+                                        {{ fields.help('Clear the local port to use your own HTTPS infrastructure.') }}
                                     </label>
                                 </details>
                             </div>
