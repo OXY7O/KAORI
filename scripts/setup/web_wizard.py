@@ -24,7 +24,6 @@ PROJECT = re.compile(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}')
 GLOBAL_PROJECT = re.compile(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*')
 DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
 RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
-HOST = re.compile(r'[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?')
 COOKIE = 'kaori_setup'
 MAX_BODY = 4096
 
@@ -114,7 +113,7 @@ class Wizard:
         self.step = 1
         self.global_qualification = global_qualification
         self.project = 'kaori-app-uat-wizard' if global_qualification else 'kaori-dev-fresh-wizard'
-        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='auto', admin_email='', customer_env='')
+        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='auto', admin_email='')
         self.pinned = bundle_release_plan(root) if global_qualification else {}
         if self.pinned:
             if self.pinned['source'] != self.source:
@@ -204,7 +203,7 @@ class Wizard:
             raise ValueError('Invalid global qualification target.')
         plan = self.plan
         if (not all(DIGEST.fullmatch(plan[key]) for key in ('image', 'redis_image', 'provider_image'))
-                or not RELEASE.fullmatch(plan['release']) or not HOST.fullmatch(plan['hostname'])
+                or not RELEASE.fullmatch(plan['release']) or plan['hostname'] != self.project + '.invalid'
                 or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
                 or plan['tls_dir'] != 'auto'):
             raise ValueError('Invalid global qualification plan.')
@@ -218,16 +217,12 @@ class Wizard:
             database_flag = '--external-postgres-input-dir'
         else:
             raise ValueError('Invalid PostgreSQL profile input.')
-        if plan['customer_env'] and not self.private_path(plan['customer_env']):
-            raise ValueError('Invalid private customer ENV path.')
         args = ['sudo', '--', 'bash', str(self.root / 'kaori'), 'install', '--qualification',
                 '--target', self.project, '--image', plan['image'], '--source', self.source,
                 '--release', plan['release'], database_flag, plan['database_input'],
                 '--redis-image', plan['redis_image'], '--provider-image', plan['provider_image'],
                 '--tls-dir', plan['tls_dir'], '--hostname', plan['hostname'],
                 '--admin-email', plan['admin_email']]
-        if plan['customer_env']:
-            args += ['--customer-env', plan['customer_env']]
         return args
 
     @staticmethod
@@ -237,12 +232,10 @@ class Wizard:
 
     def global_advance(self, values):
         fields = {
-            1: {'project', 'image', 'release', 'hostname'},
+            1: {'project', 'image', 'release'},
             2: {'profile', 'database_input'},
             3: {'redis_image', 'provider_image', 'admin_email', 'custody'},
         }
-        if self.step == 1 and 'customer_env' in values:
-            fields[1].add('customer_env')
         expected = fields[self.step] | {'action'}
         if values['action'] == 'back' and self.step > 1 and set(values) <= expected:
             self.step -= 1
@@ -260,11 +253,11 @@ class Wizard:
                 name = 'kaori-app-uat-' + name
             if (not GLOBAL_PROJECT.fullmatch(name) or len(name) > 48
                     or not DIGEST.fullmatch(values['image']) or not RELEASE.fullmatch(values['release'])
-                    or not HOST.fullmatch(values['hostname'])
-                    or (values.get('customer_env') and not self.private_path(values['customer_env']))):
+                    or any(os.path.lexists(Path(parent) / name) for parent in
+                           ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets'))):
                 raise ValueError('Invalid target or immutable artifact.')
             self.project = name
-            self.plan['customer_env'] = values.get('customer_env', '')
+            self.plan['hostname'] = name + '.invalid'
         elif self.step == 2:
             profile, value = values['profile'], values['database_input']
             if self.pinned and profile == 'bundled':

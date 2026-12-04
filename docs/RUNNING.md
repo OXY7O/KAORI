@@ -42,7 +42,7 @@ sudo bash kaori-install.sh --qualification
 sudo bash kaori-install.sh --qualification --web
 ```
 
-These options do not need a published stable GitHub Release. The CLI asks for a fresh instance name, HTTPS hostname and administrator email, then presents numbered PostgreSQL choices and generates validated configuration defaults. Invalid field input is reported immediately and the same field is repeated; existing target directories and invalid private input paths are refused. The native engine still owns full Docker, custody, configuration and provider admission. Typed custody and installation confirmations remain explicit;  the Web path must be invoked via sudo from a non-root operator with the existing pinned Jinja2 dependency and local Docker inspection access. Both invoke the same native qualification engine. Use a separate unused target for each profile. An existing byte-identical, intact bundle may be reused for guided qualification; a differing or partial bundle is refused without overwrite. A rebuild of the same source can produce a different image digest. Retain the original pinned image and installer together; if unavailable, use a separately reviewed source candidate or an independent qualification host. Never move or delete a bundle referenced by retained target state just to permit a rebuild. This is not a release-signature bypass for the public installer: local artifacts must be independently approved and their installer SHA-256 verified first.
+These options do not need a published stable GitHub Release. The CLI asks for a fresh instance name and administrator email, then presents numbered PostgreSQL choices and generates validated configuration defaults. Invalid field input is reported immediately and the same field is repeated; existing target directories and invalid private input paths are refused. The native engine still owns full Docker, custody, configuration and provider admission. Typed custody and installation confirmations remain explicit;  the Web path must be invoked via sudo from a non-root operator with the existing pinned Jinja2 dependency and local Docker inspection access. Both invoke the same native qualification engine. Use a separate unused target for each profile. An existing byte-identical, intact bundle may be reused for guided qualification; a differing or partial bundle is refused without overwrite. A rebuild of the same source can produce a different image digest. Retain the original pinned image and installer together; if unavailable, use a separately reviewed source candidate or an independent qualification host. Never move or delete a bundle referenced by retained target state just to permit a rebuild. This is not a release-signature bypass for the public installer: local artifacts must be independently approved and their installer SHA-256 verified first.
 
 Type `QUALIFY` in the private terminal to stage the bundle into `/opt/kaori/installers/<source-sha>`. Existing or partial bundles are never overwritten. Without qualification options the installer creates only the deployment assets and required target parent directories, not application services. From a private non-root terminal with the existing pinned Jinja2 dependency and permitted Docker inspection access, run the exact wizard command printed by the installer; CLI usage is available through the printed `kaori setup --help` command. Both modes reuse the native qualification engine. The root-owned manifest is verified against all installed payload files and source identity; image revision, immutable digest, target and independent recovery checks remain mandatory.
 
@@ -99,8 +99,12 @@ an ENV selection prompt. After successful install and doctor, the CLI and
 global Setup Wizard show the observed private Web IP, port 5000 and target
 Docker network, not a configured public URL. The address is dynamic; prefer
 the Web service name on the same network for a customer-managed proxy.
-The intended hostname remains required for host validation and application
-URL generation, not DNS provisioning. The deployment owner manages external
+Guided CLI and Wizard generate a reserved non-resolving hostname
+(`<internal-target>.invalid`) for strict host validation and application URL
+generation. They do not ask for DNS or a customer ENV file. The explicit
+engineering CLI retains hostname and private ENV inputs for reviewed deployments.
+A customer hostname must be configured through an approved configuration
+procedure before browser login via that hostname; that lifecycle is not yet qualified. The deployment owner manages external
 ingress, DNS, public certificates and renewal. Internal provider/database TLS
 remains within the native security boundary. Browser reachability and first
 login are separate acceptance evidence; a missing IP observation is not an
@@ -109,8 +113,7 @@ retains its internal target prefix. Interactive CLI progress uses descriptive
 completion messages; redirected evidence retains machine-readable markers.
 Set `KAORI_TECHNICAL_OUTPUT=1` for the original diagnostic labels in a private
 terminal. Do not share recovery material, passwords, or unfiltered provider logs. The advanced explicit lifecycle CLI option
-`--customer-env /root/customer.env` and the Web Wizard's collapsed Advanced
-configuration may optionally select a root-owned, mode-0600 copy of the
+`--customer-env /root/customer.env` may optionally select a root-owned, mode-0600 copy of the
 exact release template. Set `KAORI_PUBLIC_BASE_URL=https://<approved-host>`,
 `TRUSTED_HOSTS=<approved-host>,localhost`, `ADMIN_EMAIL=<approved-email>` and
 `PROXY_FIX_ENABLED=true` to match the reviewed host inputs. Other fixed adapter
