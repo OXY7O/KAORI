@@ -81,7 +81,6 @@ def observe(scope='report'):
 @pytest.mark.parametrize(
     ('scope', 'role'),
     [
-        ('registration', 'kaori-automation-approle/role/kaori-registration'),
         ('report', 'kaori-report-approle/role/kaori-report-runtime'),
         ('archive', 'kaori-archive-approle/role/kaori-archive-runtime'),
         ('ldap-1', 'kaori-identity-approle/role/kaori-identity-ldap-1'),
@@ -138,10 +137,11 @@ def test_invalid_native_expiry_is_denied(native, field, value):
         observe()
 
 
-def test_unknown_role_never_contacts_provider(native):
+@pytest.mark.parametrize('scope', ['unapproved', 'registration'])
+def test_unknown_role_never_contacts_provider(native, scope):
     transport, _, _ = native
     with pytest.raises(SecretProviderError):
-        observe('unapproved')
+        observe(scope)
     transport._request.assert_not_called()
 
 

@@ -121,5 +121,17 @@ def test_external_health_rejects_bundled_origin_even_when_allowlisted(local_cont
 
 def test_external_registration_rejects_internal_jwt_mount(local_context):
     values = replace(_VALUES, auth_mount=service.REGISTRATION_JWT_MOUNT, role_id=service.REGISTRATION_JWT_ROLE)
-    with pytest.raises(ValueError, match='Internal registration workload identity'):
+    with pytest.raises(ValueError, match='Legacy internal registration JWT mount is retired'):
         service._require_connection(values)
+
+
+@pytest.mark.parametrize('mount', ['approle', service.REGISTRATION_JWT_MOUNT])
+def test_internal_direct_authentication_is_retired(local_context, monkeypatch, mount):
+    values = replace(_VALUES, ownership='internal', auth_mount=mount)
+    transport = lambda **kwargs: pytest.fail('Retired internal authentication reached transport.')
+    monkeypatch.setattr(service, 'KV2HTTPTransport', transport)
+    monkeypatch.setattr(service, 'OpenBaoClient', transport)
+    with pytest.raises(ValueError, match='direct authentication is retired'):
+        service.authenticate_connection(values)
+    with pytest.raises(ValueError, match='installer authority'):
+        service.register_connection(values, actor_id=None)

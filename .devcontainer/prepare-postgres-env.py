@@ -19,7 +19,7 @@ import base64
 import os
 import secrets
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 ROOT = Path('/workspace')
 APP_ENV = ROOT / '.env'
@@ -27,7 +27,6 @@ PG_DATA = Path('/pgdata')
 SECRET_DIR = ROOT / 'secrets' / 'devcontainer'
 ADMIN_ENV = SECRET_DIR / 'postgres-bootstrap.env'
 MIGRATOR_ENV = SECRET_DIR / 'postgres-migrate.env'
-BACKUP_ENV = SECRET_DIR / 'application-env-before-three-role.bak'
 HOST_OVERRIDES = SECRET_DIR / 'compose.host-overrides.yml'
 RUNTIME_OVERRIDES = SECRET_DIR / 'compose.runtime-overrides.yml'
 CANONICAL_OPENBAO = ROOT / '.devcontainer' / 'compose.openbao.yml'
@@ -38,7 +37,6 @@ RETIRED_NATIVE_KEYS = (
     'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
     'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
 )
-RUNTIME_ROLE = 'kaori_runtime'
 PLACEHOLDER = 'postgresql://kaori_runtime:generated-by-devcontainer-initialize-command@db:5432/kaori'
 
 
@@ -93,7 +91,7 @@ def create_private(path: Path, value: str) -> None:
 
 
 def secure_existing_app_env() -> None:
-    """Restrict a legacy local .env before reading or persisting credentials.
+    """Restrict an existing local .env before reading or persisting credentials.
 
     On native Windows bind mounts, the host NTFS ACL remains authoritative;
     an ineffective chmod must fail closed rather than claim secure storage.
@@ -117,21 +115,6 @@ def check_pgdata() -> bool:
     return False
 
 
-def valid_local_url(url: str) -> bool:
-    try:
-        parsed = urlsplit(url)
-        return (
-            parsed.scheme.startswith('postgresql')
-            and parsed.hostname == 'db'
-            and (parsed.port or 5432) == 5432
-            and parsed.path == '/kaori'
-            and parsed.username in ('postgres', 'kaori', RUNTIME_ROLE)
-            and bool(parsed.password)
-        )
-    except ValueError:
-        return False
-
-
 def main() -> None:
     if os.getenv('KAORI_DEV_DOCKER_INIT') != '1':
         abort('cross-platform Docker initializeCommand is required')
@@ -149,7 +132,6 @@ def main() -> None:
             abort('local PostgreSQL secrets directory path must be a directory')
     check_regular_file(ADMIN_ENV)
     check_regular_file(MIGRATOR_ENV)
-    check_regular_file(BACKUP_ENV)
     check_regular_file(HOST_OVERRIDES)
     check_regular_file(RUNTIME_OVERRIDES)
 
@@ -180,7 +162,7 @@ def main() -> None:
         abort('only development APP_ENV may use bundled PostgreSQL provisioning')
     if values.get('POSTGRES_DB', 'kaori') != 'kaori':
         abort('expected local PostgreSQL DB name kaori')
-    if values.get('POSTGRES_USER', 'postgres') not in ('postgres', 'kaori'):
+    if values.get('POSTGRES_USER', 'postgres') != 'postgres':
         abort('unexpected local PostgreSQL bootstrap username')
     for key in (
         'KAORI_MIGRATOR_PASSWORD',
@@ -201,8 +183,8 @@ def main() -> None:
         abort('database credentials exist but application .env is absent; recover it')
 
     configured_url = values.get('DATABASE_URL', '')
-    if configured_url and configured_url != PLACEHOLDER and not valid_local_url(configured_url):
-        abort('DATABASE_URL points outside the approved local DevContainer database')
+    if not credentials_exist and configured_url not in ('', PLACEHOLDER):
+        abort('configured DATABASE_URL has no matching local credential files; use a fresh target')
 
     if credentials_exist:
         a = env_values(ADMIN_ENV.read_text(encoding='utf-8'))
@@ -218,15 +200,8 @@ def main() -> None:
         if (not native or configured_url) and configured_url != expected_url:
             abort('runtime DATABASE_URL mismatches existing secrets; no silent rotation')
     else:
-        # No first-volume secrets is safe only when PostgreSQL data volume is empty.
-        # A previous (legacy) .env is preserved byte-for-byte BEFORE modifying
-        # DATABASE_URL; all unrelated configuration stays as provided.
-        if APP_ENV.exists() and configured_url and configured_url != PLACEHOLDER:
-            SECRET_DIR.mkdir(parents=True, exist_ok=True)
-            if BACKUP_ENV.exists():
-                abort('existing migration backup is present; manual review required')
-            create_private(BACKUP_ENV, source)
-            print('KAORI: backed up existing app env before fresh-volume URL reconciliation')
+        # Only initialize a virgin target without an existing database URL.
+        # Do not import, archive or rewrite pre-release credentials.
         admin_pw = secrets.token_urlsafe(36)
         runtime_pw = secrets.token_urlsafe(36)
         migrate_pw = secrets.token_urlsafe(36)

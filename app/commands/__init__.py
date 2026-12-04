@@ -12,7 +12,7 @@ from app.commands.automation_remote_review import automation_remote_review_check
 from app.commands.identity_credentials import ldap_credentials_store
 from app.commands.integrations import refresh_integration_runtime_command
 from app.commands.internal_pki import import_internal_pki, prepare_internal_pki
-from app.commands.openbao import collect_openbao_inventory, register_internal_openbao
+from app.commands.openbao import collect_openbao_inventory
 from app.commands.rbac import seed_rbac
 from app.commands.report_credentials import report_credentials_store
 from app.commands.reports import run_report_schedules
@@ -20,8 +20,6 @@ from app.commands.retention import archive_retention
 from app.commands.secret_store import (
     bootstrap_secret_store,
     qualify_openbao,
-    registration_workload_candidate,
-    rotate_internal_openbao_registration,
     secret_store_status,
     verify_internal_openbao_registration,
     verify_secret_store,
@@ -48,10 +46,7 @@ def register_commands(app: Flask) -> None:
     app.cli.add_command(verify_secret_store)
     app.cli.add_command(bootstrap_secret_store)
     app.cli.add_command(verify_internal_openbao_registration)
-    app.cli.add_command(rotate_internal_openbao_registration)
-    app.cli.add_command(registration_workload_candidate)
     app.cli.add_command(qualify_openbao)
-    app.cli.add_command(register_internal_openbao)
     app.cli.add_command(collect_openbao_inventory)
     app.cli.add_command(automation_localhost_probe)
     app.cli.add_command(automation_inventory_store)

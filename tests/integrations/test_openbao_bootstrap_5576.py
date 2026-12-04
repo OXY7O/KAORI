@@ -32,14 +32,16 @@ def test_existing_conflict_rejected_before_provider_write(monkeypatch):
     transport._request.assert_not_called()
 
 
-def test_matching_existing_registration_does_not_issue_secret_id(monkeypatch):
+def test_matching_existing_native_registration_does_not_issue_secret_id(monkeypatch):
     transport = Mock()
     monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
     monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root']})
-    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock())
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock(auth_mount=bootstrap.REGISTRATION_AUTH_MOUNT))
+    monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
+    monkeypatch.setattr(bootstrap, 'verify_native_registration_values', Mock())
     monkeypatch.setattr(bootstrap, '_plan', lambda *args: [])
     monkeypatch.setattr(bootstrap, 'verify_registered_internal', lambda _: 12)
-    assert bootstrap.apply_bootstrap('fixture', 'token') == (12, 0)
+    assert bootstrap.apply_bootstrap('fixture', 'token', native_proxy=True) == (12, 0)
     transport._request.assert_not_called()
 
 
@@ -47,62 +49,13 @@ def test_existing_registration_missing_objects_fails_closed(monkeypatch):
     transport = Mock()
     monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
     monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root']})
-    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock())
+    monkeypatch.setattr(bootstrap, '_registered', lambda _: Mock(auth_mount=bootstrap.REGISTRATION_AUTH_MOUNT))
+    monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
+    monkeypatch.setattr(bootstrap, 'verify_native_registration_values', Mock())
     monkeypatch.setattr(bootstrap, '_plan', lambda *args: [('/v1/sys/mounts/kaori-config', {})])
     with pytest.raises(SecretProviderError):
-        bootstrap.apply_bootstrap('fixture', 'token')
+        bootstrap.apply_bootstrap('fixture', 'token', native_proxy=True)
     transport._request.assert_not_called()
-
-
-def test_registration_rotation_commits_before_old_native_retirement(monkeypatch):
-    from app.integrations.secrets_management.secrets_pki.providers.openbao.service import OpenBaoConnectionInput
-
-    row = Mock(integration_instance_id=12, auth_mount=bootstrap.REGISTRATION_MOUNT)
-    previous = OpenBaoConnectionInput(
-        'Internal', 'internal', bootstrap.ENDPOINT, 'fixture',
-        bootstrap.REGISTRATION_MOUNT, 'fixture-role', 'old-secret',
-    )
-    transport = Mock()
-    transport._request.return_value = (200, {'data': {'secret_id': 'new-secret'}})
-    monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
-    monkeypatch.setattr(bootstrap, '_data', lambda *args: {'policies': ['root'], 'role_id': 'fixture-role'})
-    monkeypatch.setattr(bootstrap, '_plan', lambda *args: [])
-    monkeypatch.setattr(bootstrap, '_registered', lambda *args, **kwargs: row)
-    monkeypatch.setattr(bootstrap, 'connection_values', lambda _: previous)
-    monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
-    monkeypatch.setattr(bootstrap, '_verify_registration_policy', Mock())
-    monkeypatch.setattr(bootstrap, 'verify_connection', Mock())
-    monkeypatch.setattr(bootstrap, 'stage_operational_activity', Mock())
-    session = Mock()
-    monkeypatch.setattr(bootstrap, 'db', Mock(session=session))
-
-    def retire(*args, **kwargs):
-        session.commit.assert_called_once()
-        assert row.secret_id == 'new-secret'
-        assert args[-1] == 'old-secret'
-        return True
-
-    monkeypatch.setattr(bootstrap, '_retire_registration_secret', retire)
-    assert bootstrap.rotate_registration('fixture', 'root-fixture') == (12, True)
-
-
-def test_registration_recovery_requires_explicit_server_boundary(monkeypatch):
-    monkeypatch.setattr(bootstrap, 'local_provider_enabled', lambda: False)
-    monkeypatch.setattr(bootstrap, 'internal_provider_enabled', lambda: False)
-    transport = Mock()
-    monkeypatch.setattr(bootstrap, '_transport', transport)
-    with pytest.raises(SecretProviderError):
-        bootstrap.rotate_registration('fixture', 'root-fixture', server_recovery=True)
-    transport.assert_not_called()
-
-
-@pytest.mark.parametrize(('destroy_code', 'lookup_code', 'retired'), [(204, 0, True), (404, 404, True), (404, 403, False), (403, 0, False)])
-def test_registration_retirement_requires_native_destroy_or_exact_absence(monkeypatch, destroy_code, lookup_code, retired):
-    transport = Mock()
-    transport._request.side_effect = [(destroy_code, {}), (lookup_code, {})]
-    monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
-    assert bootstrap._retire_registration_secret(transport, 'root-fixture', '/v1/auth/fixture/role/fixture', 'old-secret', cluster_id='fixture') is retired
-    assert transport._request.call_count == (2 if destroy_code == 404 else 1)
 
 
 def test_native_registration_candidate_does_not_generate_or_persist_signer(monkeypatch):
@@ -156,16 +109,18 @@ def test_native_registration_has_no_direct_authentication_fallback():
         service.register_connection(values, actor_id=1)
 
 
-def test_native_bootstrap_disallows_dual_authentication(monkeypatch):
+def test_bootstrap_requires_explicit_native_proxy(monkeypatch):
     transport = Mock()
     monkeypatch.setattr(bootstrap, '_transport', transport)
     with pytest.raises(SecretProviderError):
-        bootstrap.apply_bootstrap('fixture', 'root-fixture', native_workload=True, native_proxy=True)
+        bootstrap.apply_bootstrap('fixture', 'root-fixture')
     transport.assert_not_called()
 
 
-def test_native_and_legacy_registration_roles_are_distinct():
-    assert bootstrap.REGISTRATION_ROLE == 'kaori-registration'
+def test_bootstrap_does_not_provision_legacy_registration():
+    assert 'kaori-automation-approle' not in bootstrap.AUTH_MOUNTS
+    assert 'kaori-registration' not in bootstrap.POLICIES
+    assert all(role != 'kaori-registration' for _, role in bootstrap.ROLES)
     assert bootstrap.REGISTRATION_PROXY_ROLE == 'registration'
 
 

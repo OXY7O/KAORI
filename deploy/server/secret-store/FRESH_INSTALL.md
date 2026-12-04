@@ -15,11 +15,11 @@ Two explicit modes exist. The original `fresh` path remains ENV-compatible for e
 
 ### Guided CLI candidate (#5636)
 
-Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin Linux/WSL checkout in a private, non-recorded interactive terminal. The fresh CLI initializes OpenBao, presents only the five recovery shares on a private terminal for independent custody, and unseals using three shares in memory. The initial root token is passed only through stdin to the startup provisioner and registration bootstrap; it is never displayed or saved. The installer enrolls a separate scoped JWT registration reader, revokes the initial root token and verifies registration again before starting workers. Interrupted initial authority handoff requires independent recovery, not a normal token prompt. Existing legacy installations are not silently migrated. Progress and a non-secret summary are displayed; the local web process remains foreground. Use `./kaori status` for inspection, `./kaori doctor` in a second terminal for native status, worker ping, Beat container and HTTP readiness, and `./kaori resume` for an installed boundary. An interrupted initialization with lost transient authority requires independent recovery. Read-only status/doctor use target-scoped Compose inspection rather than the writer lock held by foreground web. Doctor verifies ten unique worker pong replies. Beat container presence is not scheduler execution proof. A failed or interrupted bootstrap attempt must be reviewed; it is never silently rerun. No source switching, automatic reset, unattended trust initialization, or production support. Actual CLI install/UAT is pending.
+Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin Linux/WSL checkout in a private, non-recorded interactive terminal. The fresh CLI initializes OpenBao, presents only the five recovery shares on a private terminal for independent custody, and unseals using three shares in memory. The initial root token is passed only through stdin to the startup provisioner and registration bootstrap; it is never displayed or saved. The installer selects the independently provisioned native certificate Proxy, revokes the initial root token after canonical registration, and verifies registration again before starting workers. Native identity and recovery qualification remain pending. Interrupted initial authority handoff requires independent recovery, not a normal token prompt. Existing legacy installations are not silently migrated. Progress and a non-secret summary are displayed; the local web process remains foreground. Use `./kaori status` for inspection, `./kaori doctor` in a second terminal for native status, worker ping, Beat container and HTTP readiness, and `./kaori resume` for an installed boundary. An interrupted initialization with lost transient authority requires independent recovery. Status uses target-scoped Compose inspection. Doctor holds the global lifecycle lock and a shared target lock, verifies the private native registration Proxy using the existing operator job, and stops its owned Proxy before checking workers and HTTP readiness. Foreground web holds a shared target lock; all other lifecycle actions require exclusive access. Doctor refuses pending transactions or existing operator services. Doctor verifies ten unique worker pong replies. Beat container presence is not scheduler execution proof. A failed or interrupted bootstrap attempt must be reviewed; it is never silently rerun. No source switching, automatic reset, unattended trust initialization, or production support. Actual CLI install/UAT is pending.
 
 ### Legacy manual diagnostic procedure (not zero-token install acceptance)
 
-The following lower-level procedure is retained for explicit operator troubleshooting only. It does not enroll the new native JWT registration reader or retire initial root authority automatically; use the guided CLI above for the zero-token candidate.
+The following lower-level procedure is retained for explicit operator troubleshooting only. It is not a supported fresh installation path; use the guided native Proxy CLI above. Actual native certificate custody and recovery remain unqualified.
 
 Use the same isolated Linux/WSL checkout and distinct project/port described below. Select `fresh-native` rather than `fresh`; do not reuse a populated DB, copied ENV, credentials or provider IDs.
 
@@ -141,6 +141,14 @@ would select the original fixed `kaori-dev` project/volume.
 
 On failure the target stays intact for diagnosis; no reset or auto-cleanup.
 Use the target-scoped wrapper for ps/logs/exec and named service restart.
+The CLI, lifecycle adapter, configuration inspector and Compose wrapper share a read-only native target
+identity guard: the target state directory must be operator-owned mode 0700;
+checkout, install-mode and web-port receipts must be regular, single-link,
+operator-owned mode 0600 files. The checkout must match exactly, the mode
+must be native or native-recovery, and the port must be an admitted alternate
+loopback port. Refusal precedes Compose dispatch; identity validation does not
+establish runtime readiness or authorize recovery. The primary VS Code
+DevContainer is not enrolled by this change.
 Review any partial first-run before reattempting. The fresh installer is
 not a repair tool and refuses repeat execution. Start a new isolated target
 with another checkout/project/port to repeat a genuine fresh UAT.
@@ -212,7 +220,7 @@ Compose flags or all-project aggregation. Logs require a private terminal
 and may contain sensitive data; do not record or share raw output. No
 redaction guarantee is implied. The foreground Flask process writes to
 its original terminal rather than the Compose workspace container log.
-Like status/doctor, logs do not acquire the lifecycle writer lock.
+Like status, logs do not acquire the lifecycle writer lock. Doctor uses the guarded diagnostic lifecycle.
 
 
 ### Native paired backup and restore CLI (#5640)
@@ -293,13 +301,16 @@ NEW_PROJECT` at the exact prepared source stops that partial target without
 deleting volumes or resetting its receipts. Review the failure separately;
 do not retry restore against an already prepared/mutated target.
 
-### Fresh native workload authentication candidate (#5690)
+### Native registration authority (#5959, #5961)
 
-The new isolated installer path uses the existing encrypted registration credential column for the RSA signing identity, discriminated by the exact committed JWT auth mount and role. It does not store an OpenBao token or SecretID for this registration. OpenBao issues a fresh five-minute nonrenewable batch token for each connection verification. Legacy AppRole registration and explicit recovery paths remain separately supported and are not a fallback after JWT failure. No registration scheduler is installed by the fresh path. Report, Archive and LDAP activation remain separately fenced until independent native identity delivery and functional admission are implemented and qualified. Fresh install still uses Local storage. Actual CLI install, expiration, restart, upgrade and functional UAT are pending.
-
-### Optional reader preparation (#5690)
-
-On a new isolated local target, the guided installer accepts `--prepare-optional-readers` to generate five independent RSA signing identities for the existing Report workspace/worker/maintenance and Archive workspace/maintenance consumer topology. Only public keys enter the existing transient bootstrap operation. The signer files remain owner-only under the target's private `runtime-readers` directory, outside Git and ordinary runtime mounts. Enrollment is performed before initial root retirement. This is not optional backend activation: the fresh target remains Local, and existing provider IDs, KV versions, functional probes, protected delivery, checkpoint/recovery and activation admission must be qualified before exposing optional readers. Do not copy keys to a primary installation or enroll an arbitrary provider ID. No legacy migration, CI or live UAT is implied.
+The fresh candidate uses the private certificate Auto-Auth Proxy, not an
+application-managed JWT registration signer. Historical enrollment, cycle,
+status, schedule and SecretID recovery commands are retired from the product
+CLI and lifecycle adapters. No host schedule or private custody is removed
+automatically. Native identity renewal and break-glass recovery remain
+unqualified (#5959, #5968). The historical optional reader flag is not a
+supported fresh install option; ordinary static Report/Archive credential
+configuration remains UI-owned after qualification.
 
 ### Rootless normal checkpoint and application upgrade candidate
 

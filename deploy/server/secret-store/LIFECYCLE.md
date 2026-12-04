@@ -57,16 +57,17 @@ For a stopped target at its recorded source:
     # Native status and unseal with retained original shares if sealed.
     bash scripts/devcontainer/lifecycle.sh resume kaori-dev-fresh-01
 
-No native init or fresh role/schema provisioning occurs. Fresh JWT registration authenticates anew with the enrolled encrypted identity; an expired prior token is not a reason to rotate or prompt. An invalid or changed identity blocks resume. For legacy AppRole targets only, after native unseal, an explicitly approved operator can replace the existing registration SecretID:
-
-    bash scripts/devcontainer/lifecycle.sh rotate-registration kaori-dev-fresh-01
-
-The hidden transient root input is used only for this exact native operation.
-The replacement is verified and committed under the same canonical ID before
-old SecretID retirement. Retirement not confirmed is reported separately;
-inspect native expiry/accessors and audit before further acceptance. Normal
-resume never uses a root token, and root recovery/retirement custody remains
-independent. Report consumer credential rotation is not part of this command.
+No native init or fresh role/schema provisioning occurs. Resume and foreground
+web require the exact canonical registration to verify through the private
+native OpenBao Proxy. Historical JWT/AppRole registration results and residual
+registration-workload receipts (including dangling symbolic links) block
+admission; do not delete or rewrite receipts to bypass the check. Foreground
+web holds a shared target lock after native admission; only doctor may acquire
+a concurrent shared lock, under the global lifecycle exclusion. All other
+lifecycle operations require exclusive target access. Normal resume never uses a root
+token. Native registration recovery and renewable identity qualification remain
+separate work under #5959 and #5968; report consumer credentials and external
+provider AppRole are outside this retirement scope.
 
 ## Upgrade and checkpoint
 
@@ -223,7 +224,11 @@ local instance archive, exact source/project/provider/cluster receipts, the
 four startup version references and validated loopback port. It does not copy
 arbitrary application ENV, raw startup envelopes, infrastructure role passwords,
 root tokens or Shamir shares. Retired application secret assignments are rejected.
-For fresh JWT registrations, the existing checkpoint compare job reads every pinned startup KV version via the independent operator-only JWT identity before capture; it requires no root or issuer token. Its protected signing envelope is excluded from the local archive and its exact native KV version is recovered only through the independent disaster-recovery procedure. Legacy AppRole comparison remains a separately selected diagnostic path, not a fallback. The local delivery versions alone are not proof of live native KV readback. Additional
+The native checkpoint compare job requires native Proxy registration and reads
+the exact pinned startup KV versions through the independently scoped checkpoint
+Proxy. Historical JWT/AppRole comparison is not a supported fallback. Local
+delivery versions alone are not proof of live native KV readback. Actual
+checkpoint and independent restore qualification remain required. Additional
 non-secret configuration, original Shamir custody, independent audit evidence,
 infrastructure roots and external artifacts must be preserved separately.
 No Redis/broker replay. The checkpoint contains sensitive data, is owner-only
@@ -232,9 +237,9 @@ checksum readback precedes atomic publication of latest-checkpoint.
 
 Capture alone is not proof of recoverability: native independent restore,
 credential re-delivery, database role reconciliation and upgrade remain blocked
-until qualified; legacy ENV restore explicitly rejects the new format. The
-engineering action is not yet an advertised `kaori backup` workflow. Never use
-a candidate checkout to change a previously pinned installed source.
+until qualified; historical ENV restore is retired. The `kaori backup` CLI
+delegates to the native checkpoint candidate. Never use a candidate checkout
+to change a previously pinned installed source.
 
 
 ### Native independent data restore candidate (#5640)
@@ -259,7 +264,7 @@ The source must stay stopped while the recovery target is active. This
 stage does not establish recoverability: original-share unseal, exact KV
 re-delivery, restricted database role reconciliation and registration
 verification must be implemented and locally qualified before activation.
-Do not use the legacy restore or the fresh installer to complete it.
+Do not use retired ENV restore or the fresh installer to complete it.
 CI and promotion remain HOLD.
 
 
@@ -363,28 +368,32 @@ replays a failed operation. A missing or ambiguous preparation receipt
 requires operator inspection. Normal resume refuses pending recovery or
 upgrade before provider interaction.
 
-## Explicit registration recovery (review candidate, #5690)
+## Retired registration workload and recovery commands (#5961)
 
-If the existing canonical registration SecretID expires, normal setup must
-not initialize or re-register the provider. For an isolated Development
-target with native provider unsealed, stop foreground web, drain/stop workers,
-fence other writers, and use `./kaori registration-recover --project NAME`.
-This delegates to the existing guarded local lifecycle. It is not a command
-for the primary VS Code DevContainer.
+The pre-release JWT/SecretID enrollment, cycle, status, schedule and recovery
+commands are retired from the product CLI and lifecycle adapters. Do not
+invoke historical commands against a fresh native Proxy registration.
+Native certificate replacement and independent break-glass recovery remain
+unqualified under #5959 and #5968. Preserve provider data and custody; do not
+initialize, rotate or delete receipts to bypass a failed registration.
 
-For the exact previously qualified isolated server target, use
-`./kaori registration-recover --environment staging --qualification --target NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION`.
-Application services must be stopped, external writers fenced, and original
-independent recovery custody available. The native lifecycle lock, source
-and container identity, provider UUID, role and policy comparisons and
-verified encrypted DB replacement remain in force. On successful recovery
-the target is stopped; use existing start explicitly. If any step fails,
-preserve state and reconcile before retry. Root is prompted transiently in
-the operator job, never stored or used for unattended rotation. No automatic
-retry, active release promotion, optional S3 activation or re-initialization.
+The historical Flask workload executor, manual internal AppRole registration,
+SecretID rotation and application-managed JWT registration reader are removed.
+Internal bootstrap, restart verification and initial-root retirement require
+native Proxy authority. Generic connection registration remains external-only.
+The registration-specific retirement executor is removed; shared receipt and
+accessor checks remain in the neutral runtime retirement module for file consumers. No host crontab is modified by this source change. Before retiring a historical
+isolated target, its operator must review the existing user crontab for the
+exact `KAORI_REGISTRATION_SCHEDULE:<project>` marker and separately approve
+removal of only that entry. Retain private custody and evidence. Native
+unseal, paired checkpoint/restore and schema upgrade are separate operations.
+External provider AppRole is unaffected.
 
-Doctor separates registration authentication and core service readiness
+Doctor must separate registration authentication and core service readiness
 from credential lifetime. NOT_ADMITTED is not a successful lifetime gate.
-Independent collector/issuer activation, optional file delivery cutover
-and targeted lifetime UAT remain mandatory before final setup acceptance.
-Executable validation remains deferred to staging.
+Doctor now delegates to the existing private Proxy registration verifier,
+rejects pending lifecycle transactions and pre-existing operator services,
+and checks worker replies, Beat container and HTTP readiness under guarded
+lifecycle locks. Actual concurrent web/doctor and Proxy cleanup qualification
+remain required. Exact-candidate executable validation and local UAT
+remain required before official admission, which remains HOLD.

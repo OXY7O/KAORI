@@ -44,7 +44,7 @@ def _require_inventory(cluster_id: str, expected: Mapping[str, tuple[str, str]])
     }
     if (
         str(UUID(cluster_id)) != cluster_id
-        or 'registration' not in expected
+        or not expected
         or any(
             roster.get(consumer) != scope or not _REF.fullmatch(ref)
             for consumer, (scope, ref) in expected.items()

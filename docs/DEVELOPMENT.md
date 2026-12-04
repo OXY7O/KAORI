@@ -39,14 +39,10 @@ command** in the full VS Code Dev Containers log, not only the final
 `Exit code 1`. A clean list of running containers does not prove that PostgreSQL
 data is absent. Do not delete volumes as a troubleshooting shortcut.
 
-> **Upgrading from the earlier Docker-volume secret implementation?** If
-> VS Code Windows initialization reports `existing PostgreSQL data has no
-> matching local secrets` while `docker volume ls` still lists
-> `kaori-dev-pg-admin-secrets` and `kaori-dev-pg-migrator-secrets`,
-> **do not delete the database**. Follow the [one-time, read-only source
-> credential recovery](operations/devcontainer-postgres-first-run.md#one-time-recovery-after-upgrading-from-docker-secret-volumes-1499--1500)
-> from Windows PowerShell before retrying Reopen in Container.
-> The legacy volumes remain intact.
+The pre-release Docker-secret-volume migration helper has been retired
+(#5961). Use a fresh target for new installations. A populated current
+installation requires its original matching credential authority; do not
+generate replacement credentials to bypass initialization.
 
 ## First setup — new DevContainer PostgreSQL volume
 
@@ -89,10 +85,11 @@ application configuration and uses only `kaori_runtime`
 `DATABASE_URL`. Privileged PostgreSQL credentials are created under
 ignored `secrets/devcontainer/postgres-bootstrap.env` and
 `postgres-migrate.env`, with safe `.example` files under
-`.devcontainer/examples/`. The initializer backs up an older **local**
-`.env` before reconciling its URL **only when the real PostgreSQL
-volume is empty**. It refuses a populated database without matching
-secrets, without rotating credentials or removing data.
+`.devcontainer/examples/`. The initializer accepts a new configuration with no
+configured database URL (or the canonical placeholder). Existing configured
+URLs require matching credential files; there is no legacy backup, import
+or URL reconciliation. It refuses populated data without matching secrets,
+without rotating credentials or removing data.
 
 These repo-local secrets are convenient for **trusted development** but
 visible to anyone/process with access to the bind-mounted source.

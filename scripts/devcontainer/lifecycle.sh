@@ -6,8 +6,13 @@ unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
-[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh|fresh-native|prepare-recovery|prepare-native-recovery|inspect|bootstrap|rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule|start|stop|resume|web|backup|native-checkpoint|upgrade|restore|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
+[[ $# -ge 2 ]] || abort 'usage: lifecycle.sh fresh-native|prepare-native-recovery|inspect|doctor|bootstrap|start|stop|resume|web|native-checkpoint|upgrade|native-restore-data|native-recover-material|native-admit-recovery|native-stop-failed-upgrade|native-stop-failed-recovery|config-apply|config-rollback PROJECT [ARG]'
 action="$1"
+case "$action" in
+  fresh|prepare-recovery|backup|restore) abort 'legacy ENV lifecycle retired; use the native product lifecycle' ;;
+  rotate-registration|registration-workload-enroll|registration-workload-cycle|registration-workload-status|registration-workload-schedule)
+    abort 'legacy registration command retired; native identity recovery requires qualification (#5968)' ;;
+esac
 fresh_context "$2"
 shift 2
 source_sha=$(git -C "$root" rev-parse HEAD)
@@ -57,7 +62,7 @@ validate_native_backup() {
 }
 
 case "$action" in
-  fresh|fresh-native|prepare-recovery|prepare-native-recovery)
+  fresh-native|prepare-native-recovery)
     if [[ "$action" = prepare-native-recovery ]]; then
       [[ $# -eq 2 ]] || abort 'supply alternate loopback web port and absolute native checkpoint'
       git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
@@ -67,23 +72,21 @@ case "$action" in
       [[ $# -eq 1 ]] || abort 'supply alternate loopback web port'
     fi
     options=()
-    if [[ "$action" = prepare-recovery ]]; then options=(--prepare-recovery); fi
     if [[ "$action" = fresh-native ]]; then options=(--native); fi
     if [[ "$action" = prepare-native-recovery ]]; then options=(--prepare-native-recovery); fi
     exec bash "$root/scripts/devcontainer/fresh-install.sh" "$project" "$1" "${options[@]}"
     ;;
 esac
-[[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" ]] ||
-  abort 'target state or checkout identity mismatch'
+require_native_target
 command -v flock >/dev/null || abort 'flock required for exclusive lifecycle command'
 # Serialize reviewed installed/recovery actions across this host's targets.
 # Raw Docker and older checkout scripts are not covered by this local lock.
 exec 8>"$HOME/.kaori-dev/fresh/lifecycle.lock"
 flock -n 8 || abort 'another local lifecycle action is active'
 exec 9>"$state/lifecycle.lock"
-if [[ "$action" = registration-workload-cycle || "$action" = registration-workload-status ]]; then
-  # The global exclusive lock still serializes every cycle and peer check.
-  # Only bounded registration observation/cycle may coexist with enrolled web.
+if [[ "$action" = doctor ]]; then
+  # Only the native diagnostic may coexist with foreground web. Global
+  # exclusion serializes Proxy ownership and prevents concurrent lifecycle writes.
   flock -sn 9 || abort 'exclusive target lifecycle action is active'
 else
   flock -n 9 || abort 'another lifecycle command is active'
@@ -222,92 +225,27 @@ wait_registration_proxy() {
 }
 
 verify_registration() {
+  local mode
+  mode=$(cat "$state/install-mode")
+  [[ "$mode" = native || ( "$mode" = native-recovery && "$action" = native-admit-recovery ) ]] ||
+    abort 'native registration requires native installation or explicit native recovery admission'
   verify_peer_inactive
   verify_native_ready
-  if [[ "$(cat "$state/install-mode")" = native ]]; then
-    start_native_proxy native-registration-proxy
-    wait_registration_proxy
-    registration_result=$("${compose[@]}" run --rm --no-deps -T native-registration verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
-    grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || abort 'native registration required'
-    stop_native_proxy native-registration-proxy
-  else
-    registration_result=$("${compose[@]}" exec -T -u vscode workspace flask --app run:app verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
-  fi
+  start_native_proxy native-registration-proxy
+  wait_registration_proxy
+  registration_result=$("${compose[@]}" run --rm --no-deps -T native-registration verify-internal-openbao-registration --cluster-id "$cluster_id") || abort 'registration verification failed'
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$registration_result" || abort 'native registration required'
+  stop_native_proxy native-registration-proxy
   printf '%s\n' "$registration_result"
 }
 
-registration_operator_preflight() {
-    local phase="${1:-cycle}"
-    require_same_source
-    verify_peer_inactive
-    verify_native_ready
-    [[ "$(cat "$state/install-mode")" = native && "$(id -u)" = 1000 ]] ||
-      abort 'isolated native target with admitted UID 1000 required'
-    [[ -z "$(git -C "$root" ls-files --others --exclude-standard)" ]] ||
-      abort 'exact clean source required'
-    if [[ "$phase" != status ]]; then
-      [[ ! -e "$state/worker-recreate-pending" && ! -L "$state/worker-recreate-pending" ]] ||
-        abort 'pending runtime replacement; no registration cycle'
-    fi
-    # The explicit job uses the exact local Compose workspace image. Do
-    # not permit a rebuilt tag to silently diverge from the installed runtime.
-    workspace_id=$(docker_local ps -q --no-trunc --filter "label=com.docker.compose.project=$project" \
-      --filter "label=com.docker.compose.service=workspace") || abort 'cannot inspect workspace identity'
-    [[ "$workspace_id" =~ ^[0-9a-f]{64}$ ]] || abort 'single running workspace required'
-    installed_image=$(docker_local inspect --format '{{.Image}}' "$workspace_id") || abort 'cannot inspect workspace image'
-    candidate_image=$(docker_local image inspect --format '{{.Id}}' "$project-workspace") || abort 'operator image unavailable'
-    [[ "$installed_image" =~ ^sha256:[0-9a-f]{64}$ && "$installed_image" = "$candidate_image" ]] ||
-      abort 'operator image differs from installed workspace'
-}
-
-registration_operator_custody() {
-    keys="$state/runtime-registration-keys"
-    receipts="$state/runtime-registration-state"
-    for directory in "$keys" "$receipts"; do
-      [[ -d "$directory" && ! -L "$directory" &&
-        "$(readlink -f -- "$directory")" = "$directory" &&
-        "$(stat -c %u:%a "$directory")" = 1000:700 ]] || abort 'unsafe independent workload custody'
-    done
-    for authority in registration registration-retirement inspection; do
-      path="$keys/$authority.pem"
-      [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = 1000:600:1 ]] ||
-        abort 'unsafe independent signing identity'
-    done
-    running=$(docker_local ps -aq --filter "label=com.docker.compose.project=$project" \
-      --filter "label=com.docker.compose.service=native-registration-workload") || abort 'cannot inspect operator job'
-    [[ -z "$running" ]] || abort 'existing registration workload job; reconcile first'
-}
-
-registration_operator_status() {
-  registration_operator_preflight status
-  registration_operator_custody
-  "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
-    --cluster-id "$cluster_id" --status
-}
-
-registration_admission_if_enrolled() {
-  if grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
-    [[ ! -e "$state/runtime-registration-state" && ! -e "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts'
-    echo 'REGISTRATION_LIFETIME=NATIVE_PROXY'
-    return
-  fi
-  if grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
-    [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
-       ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] || abort 'conflicting legacy registration receipts; review required'
-    echo 'REGISTRATION_LIFETIME=NATIVE_REAUTH'
-    return
-  fi
-  if [[ -e "$state/runtime-registration-state" || -L "$state/runtime-registration-state" ||
-        -e "$state/runtime-registration-keys" || -L "$state/runtime-registration-keys" ]]; then
-    local result
-    # Called with existing exclusive lifecycle lock, never recursively acquire it.
-    result=$(registration_operator_status) || abort 'registration lifetime observation failed'
-    printf '%s\n' "$result"
-    grep -Fxq 'REGISTRATION_LIFETIME=HEALTHY' <<< "$result" ||
-      abort 'enrolled registration lifetime not healthy; reconcile with existing registration cycle/recovery before activation'
-  else
-    echo 'REGISTRATION_LIFETIME=NOT_ENROLLED; credential durability not admitted'
-  fi
+require_native_registration_admission() {
+  grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}" ||
+    abort 'native Proxy registration required for lifecycle admission'
+  [[ ! -e "$state/runtime-registration-state" && ! -L "$state/runtime-registration-state" &&
+     ! -e "$state/runtime-registration-keys" && ! -L "$state/runtime-registration-keys" ]] ||
+    abort 'conflicting legacy registration receipts; review required'
+  echo 'REGISTRATION_LIFETIME=NATIVE_PROXY'
 }
 
 confirm() {
@@ -336,6 +274,7 @@ stop_writers() {
 }
 
 checkpoint() {
+  [[ "$(cat "$state/install-mode")" = native ]] || abort 'native checkpoint requires a native installation'
   local backup_dir
   local -a manifest=(kaori.dump openbao.dump instance.tar source-sha cluster-id source-project provider-image)
   ensure_quiescent
@@ -350,23 +289,16 @@ checkpoint() {
   printf '%s\n' "$cluster_id" > "$backup_dir/cluster-id"
   printf '%s\n' "$project" > "$backup_dir/source-project"
   printf '%s\n' "$image" > "$backup_dir/provider-image"
-  if [[ "$(cat "$state/install-mode")" = native ]]; then
-    # Native provider storage is authoritative. Never archive arbitrary ENV,
-    # startup envelopes, role passwords or independent recovery shares.
-    # Local delivery versions are references, not native readback proof.
-    printf '%s\n' 'native-v1' > "$backup_dir/checkpoint-format"
-    printf '%s\n' "$native_versions" > "$backup_dir/startup-versions"
-    local web_port
-    web_port=$(cat "$state/web-port")
-    check_port "$web_port"
-    printf '%s\n' "$web_port" > "$backup_dir/web-port"
-    manifest+=(checkpoint-format startup-versions web-port)
-  else
-    # Retain the existing ENV-compatible recovery contract unchanged.
-    cp "$root/.env" "$backup_dir/application.env"
-    chmod 0600 "$backup_dir/application.env"
-    manifest=(application.env "${manifest[@]}")
-  fi
+  # Native provider storage is authoritative. Never archive arbitrary ENV,
+  # startup envelopes, role passwords or independent recovery shares.
+  # Local delivery versions are references, not native readback proof.
+  printf '%s\n' 'native-v1' > "$backup_dir/checkpoint-format"
+  printf '%s\n' "$native_versions" > "$backup_dir/startup-versions"
+  local web_port
+  web_port=$(cat "$state/web-port")
+  check_port "$web_port"
+  printf '%s\n' "$web_port" > "$backup_dir/web-port"
+  manifest+=(checkpoint-format startup-versions web-port)
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori \
     --format=custom --no-owner --no-acl > "$backup_dir/kaori.dump"
   "${compose[@]}" exec -T db pg_dump -U postgres -d kaori_secret_store \
@@ -394,53 +326,8 @@ checkpoint() {
   printf '%s\n' "$backup_dir"
 }
 
-validate_backup() {
-  backup=$(cd -- "$1" && pwd -P)
-  [[ -d "$backup" && ! -L "$1" && "$(stat -c %u "$backup")" = "$(id -u)" &&
-     "$(stat -c %a "$backup")" = 700 ]] || abort 'backup must be an owner-only checkpoint directory'
-  [[ ! -e "$backup/checkpoint-format" && ! -L "$backup/checkpoint-format" ]] ||
-    abort 'native checkpoint is not an ENV restore input; use independently admitted native recovery'
-  local file
-  for file in application.env kaori.dump openbao.dump instance.tar source-sha \
-    cluster-id source-project provider-image SHA256SUMS; do
-    [[ -f "$backup/$file" && ! -L "$backup/$file" && -s "$backup/$file" &&
-       "$(stat -c %u "$backup/$file")" = "$(id -u)" && "$(stat -c %a "$backup/$file")" = 600 ]] ||
-      abort 'checkpoint is incomplete or contains a symlink'
-  done
-  (cd "$backup"; sha256sum application.env kaori.dump openbao.dump instance.tar \
-    source-sha cluster-id source-project provider-image | cmp -s - SHA256SUMS) ||
-    abort 'checkpoint checksum mismatch'
-  [[ "$(cat "$backup/provider-image")" = "$image" && "$(cat "$backup/source-sha")" = "$source_sha" ]] ||
-    abort 'restore requires exact source and pinned provider image'
-  source_project=$(cat "$backup/source-project")
-  cluster_id=$(cat "$backup/cluster-id")
-  [[ "$source_project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$source_project" != "$project" &&
-     "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
-    abort 'invalid or same-target recovery identity'
-  [[ -z "$(docker_local ps -q --filter "label=com.docker.compose.project=$source_project")" ]] ||
-    abort 'stop the source target before restoring its provider identity'
-}
-
-restore_keys() {
-  # Keep the new target DB authentication and port. Preserve exact key
-  # assignments from the checkpoint without printing or passing values in argv.
-  local key tmp
-  tmp=$(mktemp "$root/.env.recover.XXXXXXXX")
-  grep -Ev '^(SECRET_KEY|INTEGRATION_CREDENTIAL_KEY|INTEGRATION_CREDENTIAL_PREVIOUS_KEYS)=' \
-    "$root/.env" > "$tmp"
-  for key in SECRET_KEY INTEGRATION_CREDENTIAL_KEY INTEGRATION_CREDENTIAL_PREVIOUS_KEYS; do
-    [[ "$(grep -c "^$key=" "$backup/application.env" || true)" -le 1 ]] ||
-      abort 'duplicate recovery key assignment'
-    if [[ "$key" != INTEGRATION_CREDENTIAL_PREVIOUS_KEYS ]]; then
-      grep -q "^$key=." "$backup/application.env" || abort 'required recovery key missing'
-    fi
-    grep "^$key=" "$backup/application.env" >> "$tmp" || [[ "$key" = INTEGRATION_CREDENTIAL_PREVIOUS_KEYS ]]
-  done
-  chmod 0600 "$tmp"
-  mv -- "$tmp" "$root/.env"
-}
-
 restore_payloads() {
+    [[ "$action" = native-restore-data ]] || abort 'native data restore required'
     ensure_quiescent
     verify_storage
     [[ "$(query kaori "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace")" = 0 &&
@@ -467,17 +354,12 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
     docker_local run --rm --network none \
       --mount "type=volume,source=${project}_kaori_instance_data,target=/data" \
       python:3.12-alpine sh -ec 'test -z "$(ls -A /data)"'
-    if [[ "$action" = native-restore-data ]]; then
-      # Fence both directions before any database writes. A partial attempt
-      # remains blocked and must never be retried against populated storage.
-      : > "$state/native-restore-pending"
-      printf '%s\n' "$cluster_id" > "$state/cluster-id"
-      printf '%s\n' "$source_project" > "$state/recovery-source-project"
-      printf '%s\n' "$native_versions" > "$state/recovery-startup-versions"
-    else
-      # Legacy restore only: preserve existing encryption/session key roots.
-      restore_keys
-    fi
+    # Fence both directions before any database writes. A partial attempt
+    # remains blocked and must never be retried against populated storage.
+    : > "$state/native-restore-pending"
+    printf '%s\n' "$cluster_id" > "$state/cluster-id"
+    printf '%s\n' "$source_project" > "$state/recovery-source-project"
+    printf '%s\n' "$native_versions" > "$state/recovery-startup-versions"
     "${compose[@]}" exec -T db pg_restore -U postgres -d kaori --role=kaori_migrator \
       --no-owner --no-acl --single-transaction --exit-on-error < "$backup/kaori.dump"
     "${compose[@]}" exec -T db pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner \
@@ -535,6 +417,11 @@ unseal_existing_native() {
 }
 
 qualify_native_checkpoint_material() {
+    # Bootstrap passes explicit native authority before canonical registration.
+    # Existing targets must prove their registered native Proxy identity.
+    if [[ "${1:-}" != native_proxy ]] && ! grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
+      abort 'native Proxy registration required for checkpoint qualification'
+    fi
     # Reject retired application inputs; arbitrary ENV is never archived.
     [[ -f "$root/.env" && ! -L "$root/.env" && -r "$root/.env" ]] ||
       abort 'native application configuration unavailable'
@@ -569,37 +456,48 @@ except Exception:
         abort 'unexpected native version reference output'
     done
     mapfile -t version_refs <<< "$native_versions"
-    if [[ "${1:-}" = native_proxy ]] || grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "${registration_result:-}"; then
-      start_native_proxy native-checkpoint-proxy
-      local attempt
-      for attempt in {1..30}; do
-        if "${compose[@]}" run --rm --no-deps -T native-startup-proxy-compare --proxy-compare "$cluster_id" "${version_refs[@]}"; then
-          stop_native_proxy native-checkpoint-proxy
-          return 0
-        fi
-        sleep 2
-      done
-      abort 'native checkpoint Proxy comparison failed'
-    elif grep -Fxq 'REGISTRATION_AUTH_METHOD=jwt' <<< "${registration_result:-}"; then
-      "${compose[@]}" run --rm --no-deps -T native-startup-compare --compare "$cluster_id" "${version_refs[@]}"
-    elif grep -Fxq 'REGISTRATION_AUTH_METHOD=approle' <<< "${registration_result:-}"; then
-      [[ -t 0 && -t 1 && -t 2 ]] || abort 'legacy checkpoint requires independent operator authority'
-      "${compose[@]}" run --rm --no-deps native-startup-compare --legacy-compare "$cluster_id" "${version_refs[@]}"
-    else
-      abort 'registration authentication method unqualified'
-    fi
+    start_native_proxy native-checkpoint-proxy
+    local attempt
+    for attempt in {1..30}; do
+      if "${compose[@]}" run --rm --no-deps -T native-startup-proxy-compare --proxy-compare "$cluster_id" "${version_refs[@]}"; then
+        stop_native_proxy native-checkpoint-proxy
+        return 0
+      fi
+      sleep 2
+    done
+    abort 'native checkpoint Proxy comparison failed'
 }
-
-if [[ "$(cat "$state/install-mode")" = native ]]; then
-  case "$action" in
-    backup|restore) abort "native paired recovery/upgrade must be separately admitted; do not use ENV checkpoint/restore" ;;
-  esac
-fi
 
 case "$action" in
   inspect)
     [[ $# -eq 0 ]] || abort 'inspect takes no additional arguments'
     "${compose[@]}" ps -a
+    ;;
+  doctor)
+    [[ $# -eq 0 ]] || abort 'doctor takes no additional arguments'
+    require_same_source
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'doctor requires a completed native target'
+    for pending in upgrade-pending native-restore-pending config-pending worker-recreate-pending; do
+      [[ ! -e "$state/$pending" && ! -L "$state/$pending" ]] ||
+        abort 'pending lifecycle transaction; inspect before doctor'
+    done
+    port=$(cat "$state/web-port")
+    check_port "$port"
+    # Never take ownership of a Proxy or operator job that was already running.
+    for service in native-registration-proxy native-registration native-checkpoint-proxy native-startup-proxy-compare native-registration-workload; do
+      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$service") || abort 'cannot inspect operator service ownership'
+      [[ -z "$running" ]] || abort 'existing operator service; reconcile before doctor'
+    done
+    "${compose[@]}" ps -a
+    verify_registration
+    require_native_registration_admission
+    printf 'SECRET_STORE_STATUS=PASS\n'
+    printf 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate\n'
+    verify_workers
+    curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
+    printf 'HTTP_READINESS=PASS\n'
+    printf 'CREDENTIAL_DURABILITY=NOT_ADMITTED; registration observation is not integrated lifetime admission\n'
     ;;
   bootstrap)
     if [[ "$(cat "$state/install-mode")" = native && ! -f "$state/installed-source" ]]; then
@@ -682,138 +580,14 @@ except Exception:
       echo "FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT."
       exit 0
     fi
-    [[ $# -eq 1 && ( "$(cat "$state/install-mode")" = fresh || "$(cat "$state/install-mode")" = native ) && -f "$state/installed-source" ]] ||
-      abort 'bootstrap requires a completed fresh pre-init target and native cluster UUID'
+    [[ $# -eq 1 && "$(cat "$state/install-mode")" = native &&
+       -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
+      abort 'completed native bootstrap requires an existing cluster receipt'
     require_clean
     [[ "$(cat "$state/installed-source")" = "$source_sha" ]] || abort 'source differs from installed target'
     cluster_id="$1"
-    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
-      abort 'invalid native cluster UUID'
-    verify_peer_inactive
-    verify_native_ready
-    if [[ -f "$state/cluster-id" ]]; then
-      [[ "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster identity changed'
-      verify_registration
-    else
-      "${compose[@]}" exec -u vscode workspace flask --app run:app \
-        bootstrap-secret-store --apply --cluster-id "$cluster_id"
-      verify_registration
-      printf '%s\n' "$cluster_id" > "$state/cluster-id"
-    fi
-    ;;
-  registration-workload-enroll|registration-workload-cycle|registration-workload-status)
-    qualification=false
-    if [[ "$action" = registration-workload-cycle && $# -eq 1 && "$1" = --qualification-rotate ]]; then
-      [[ -t 0 && -t 1 ]] || abort 'private qualification terminal required'
-      qualification=true
-      shift
-    fi
-    [[ $# -eq 0 ]] || abort 'registration workload action takes no additional arguments'
-    if [[ "$action" = registration-workload-status ]]; then
-      registration_operator_preflight status
-    else
-      registration_operator_preflight
-    fi
-    keys="$state/runtime-registration-keys"
-    receipts="$state/runtime-registration-state"
-    if [[ "$action" = registration-workload-enroll ]]; then
-      [[ -t 0 && -t 1 ]] || abort 'private enrollment terminal required'
-      confirm 'Enroll independent registration identity on the isolated target; no normal scheduler activation'
-      [[ ! -e "$keys" && ! -L "$keys" && ! -e "$receipts" && ! -L "$receipts" ]] ||
-        abort 'existing enrollment custody; preserve for reconciliation'
-      mkdir -m 0700 -- "$keys" "$receipts"
-      for authority in registration registration-retirement inspection; do
-        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$keys/$authority.pem" 2>/dev/null
-        chmod 600 "$keys/$authority.pem"
-      done
-    fi
-    registration_operator_custody
-    if [[ "$action" = registration-workload-enroll ]]; then
-      "${compose[@]}" run --rm --no-deps --no-build --pull never native-registration-workload \
-        --cluster-id "$cluster_id" --enroll
-    elif [[ "$action" = registration-workload-status ]]; then
-      "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
-        --cluster-id "$cluster_id" --status
-    elif [[ "$qualification" = true ]]; then
-      "${compose[@]}" run --rm --no-deps --no-build --pull never native-registration-workload \
-        --cluster-id "$cluster_id" --qualification-rotate
-    else
-      "${compose[@]}" run --rm --no-deps --no-build --pull never -T native-registration-workload \
-        --cluster-id "$cluster_id"
-    fi
-    ;;
-  registration-workload-schedule)
-    [[ $# -eq 1 && "$1" =~ ^(enable|disable|status)$ ]] || abort 'select one registration schedule action'
-    # The host's existing cron service is the executor. No app worker owns
-    # signing keys or receives a Docker socket. Only the exact managed line
-    # for this isolated target may be added or removed.
-    command -v crontab >/dev/null && command -v logger >/dev/null ||
-      abort 'host cron and logger required'
-    [[ "$(id -u)" = 1000 && "$root" =~ ^/[a-zA-Z0-9_./-]+$ &&
-       "$HOME" =~ ^/[a-zA-Z0-9_./-]+$ ]] || abort 'canonical Linux host user and paths required'
-    [[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${DOCKER_TLS_VERIFY:-}${DOCKER_CONFIG:-}" &&
-       "$(docker_local context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock ]] ||
-      abort 'scheduled operation requires the default local Docker daemon'
-    marker="# KAORI_REGISTRATION_SCHEDULE:$project"
-    entry="*/5 * * * * /usr/bin/env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin /bin/bash $root/kaori registration-cycle --project $project >/dev/null 2>&1 && /usr/bin/logger -t kaori-registration '$project cycle completed' || /usr/bin/logger -t kaori-registration '$project cycle blocked; inspect registration-status' $marker"
-    read_crontab() {
-      local output
-      if output=$(LC_ALL=C crontab -l 2>&1); then
-        printf '%s' "$output"
-      elif [[ "$output" = "no crontab for $(id -un)" ]]; then
-        return 0
-      else
-        return 1
-      fi
-    }
-    table=$(read_crontab) || abort 'cannot read existing user crontab'
-    managed=$(printf '%s\n' "$table" | grep -F "$marker" || true)
-    if [[ -n "$managed" && "$managed" != "$entry" ]]; then
-      abort 'conflicting schedule entry; preserve and reconcile manually'
-    fi
-    if [[ "$1" = status ]]; then
-      if [[ "$managed" = "$entry" ]]; then echo 'REGISTRATION_SCHEDULE=CONFIGURED'; else echo 'REGISTRATION_SCHEDULE=DISABLED'; fi
-      exit 0
-    fi
-    [[ -t 0 && -t 1 && -t 2 ]] || abort 'private schedule approval terminal required'
-    if [[ "$1" = enable ]]; then
-      require_same_source
-      command -v systemctl >/dev/null &&
-        { systemctl is-active --quiet cron.service || systemctl is-active --quiet crond.service; } ||
-        abort 'host cron daemon is not running; do not claim automatic execution'
-      status=$(registration_operator_status) || abort 'native registration evidence unavailable'
-      printf '%s\n' "$status"
-      grep -Fxq 'REGISTRATION_LIFETIME=HEALTHY' <<< "$status" &&
-        grep -Fxq 'REGISTRATION_ROTATION_EVIDENCE=PASS' <<< "$status" ||
-        abort 'actual completed registration replacement and healthy native lifetime required'
-      confirm 'Confirm accepted isolated registration continuity, retirement and scheduler UAT; enable the host schedule'
-      [[ -z "$managed" ]] || { echo 'REGISTRATION_SCHEDULE=CONFIGURED'; exit 0; }
-      if [[ -n "$table" ]]; then updated=$(printf '%s\n%s\n' "$table" "$entry"); else updated="$entry"; fi
-    else
-      confirm 'Disable only this isolated target registration schedule'
-      [[ -n "$managed" ]] || { echo 'REGISTRATION_SCHEDULE=DISABLED'; exit 0; }
-      updated=$(printf '%s\n' "$table" | grep -Fvx -- "$entry" || true)
-    fi
-    # Compare again before writing; other crontab editors are outside this
-    # lifecycle lock, so external edits must be excluded during this action.
-    [[ "$(read_crontab)" = "$table" ]] || abort 'crontab changed; no schedule write'
-    printf '%s\n' "$updated" | crontab -
-    [[ "$(read_crontab)" = "$updated" ]] || abort 'schedule readback differs; inspect without retry'
-    if [[ "$1" = enable ]]; then echo 'REGISTRATION_SCHEDULE=CONFIGURED; actual tick evidence still required'; else echo 'REGISTRATION_SCHEDULE=DISABLED'; fi
-    ;;
-  rotate-registration)
-    [[ $# -eq 0 ]] || abort 'rotation takes no additional arguments'
-    require_same_source
-    verify_peer_inactive
-    verify_native_ready
-    for worker in "${workers[@]}"; do
-      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
-        --filter "label=com.docker.compose.service=$worker") || abort 'cannot inspect recovery writer state'
-      [[ -z "$running" ]] || abort 'workers must be drained and stopped before registration recovery'
-    done
-    confirm 'Confirm exclusive native recovery authority, stopped foreground web and fenced external writers'
-    "${compose[@]}" exec -u vscode workspace flask --app run:app \
-      rotate-internal-openbao-registration --cluster-id "$cluster_id"
+    [[ "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+       "$(cat "$state/cluster-id")" = "$cluster_id" ]] || abort 'cluster identity changed'
     verify_registration
     ;;
   stop)
@@ -853,7 +627,7 @@ except Exception:
     verify_storage
     verify_app
     verify_registration
-    registration_admission_if_enrolled
+    require_native_registration_admission
     prepare_frontend
     confirm 'Confirm external configuration, job state, source identity and intended worker activation'
     if [[ -f "$state/worker-recreate-pending" ]]; then
@@ -868,7 +642,7 @@ except Exception:
     [[ $# -eq 0 ]] || abort 'web takes no additional arguments'
     require_same_source
     verify_registration
-    registration_admission_if_enrolled
+    require_native_registration_admission
     verify_storage
     verify_app
     for worker in "${workers[@]}"; do
@@ -878,16 +652,9 @@ except Exception:
     done
     prepare_frontend
     echo 'WEB_ADMISSION=PASS; local development server only.'
-    # Keep target exclusion during foreground web. Only an already
-    # enrolled native candidate may downgrade to a shared target lock.
-    # The global lock is still held during conversion, preventing another
-    # reviewed lifecycle action from entering during flock conversion.
-    # All mutations except the bounded registration cycle remain exclusive.
-    if [[ "$(cat "$state/install-mode")" = native &&
-          -f "$state/runtime-registration-state/registration.active.json" &&
-          ! -L "$state/runtime-registration-state/registration.active.json" ]]; then
-      flock -s 9 || abort 'cannot establish shared web lifecycle lock'
-    fi
+    # Only doctor can acquire a shared target lock. Convert while still
+    # holding the global lock; all other lifecycle actions remain exclusive.
+    flock -s 9 || abort 'cannot establish shared web lifecycle lock'
     flock -u 8
     exec 8>&-
     "${compose[@]}" exec -u vscode workspace flask --app run:app run --host=0.0.0.0 --port=5000
@@ -1061,17 +828,10 @@ else:
     checkpoint
     echo 'NATIVE_CHECKPOINT_CAPTURED=PASS; independent native restore qualification remains pending.'
     ;;
-  backup)
-    [[ $# -eq 0 ]] || abort 'backup takes no additional arguments'
-    require_same_source
-    verify_registration
-    confirm 'Confirm job drain, external writer exclusion and protected checkpoint custody'
-    stop_writers
-    checkpoint
-    ;;
   upgrade)
     [[ $# -eq 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || abort 'upgrade requires exact reviewed target SHA'
     require_same_source
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'legacy ENV upgrade retired; native installation required'
     target_sha="$1"
     [[ "$target_sha" != "$installed_sha" ]] || abort 'same source; use existing-state path'
     if git -C "$root" symbolic-ref -q HEAD >/dev/null; then
@@ -1320,25 +1080,6 @@ print("NATIVE_MIGRATION_GRAPH=PASS")
     mv -- "$state/native-restore-data-ready.tmp" "$state/native-restore-data-ready"
     echo 'NATIVE_RESTORE_DATA=PASS; provider and application remain stopped.'
     echo 'Native unseal, startup material re-delivery and role reconciliation are not admitted yet.'
-    ;;
-  restore)
-    [[ $# -eq 1 && -f "$state/recovery-prepared" && ! -e "$state/installed-source" &&
-       "$(cat "$state/install-mode")" = recovery ]] || abort 'restore requires separately prepared empty recovery target'
-    require_clean
-    [[ "$(cat "$state/prepared-source")" = "$source_sha" ]] || abort 'prepared source changed'
-    validate_backup "$1"
-    verify_peer_inactive
-    confirm 'Confirm isolated recovery, original Shamir custody and trusted private checkpoint'
-    restore_payloads
-    "${compose[@]}" up -d --no-deps workspace
-    prepare_frontend
-    verify_app
-    printf '%s\n' "$source_sha" > "$state/installed-source"
-    printf '%s\n' "$cluster_id" > "$state/cluster-id"
-    printf '%s\n' "$source_project" > "$state/recovery-source-project"
-    : > "$state/recovery-restored"
-    "${compose[@]}" up -d --no-deps secret-store
-    echo 'PAIRED_RESTORE=PASS (DB/schema/instance only); native unseal with ORIGINAL shares and verify before resume.'
     ;;
   *) abort 'unsupported lifecycle operation' ;;
 esac

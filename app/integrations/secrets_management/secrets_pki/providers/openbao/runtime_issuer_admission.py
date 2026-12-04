@@ -29,7 +29,6 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 )
 
 _RUNTIME_POLICIES = {
-    'registration': 'kaori-registration',
     'report': 'kaori-report-storage-read',
     'archive': 'kaori-archive-storage-read',
     'ldap-1': 'kaori-identity-ldap-1-read',
@@ -110,7 +109,7 @@ def inspect_issuer_candidate(*, scope: str, cluster_id: str, token: str) -> Issu
         ttl = _authority(transport, scope, token)
         code, response = transport._request('/v1/auth/' + _ROLE_PATHS[scope], token=token)
         data = response.get('data')
-        desired = _role(_RUNTIME_POLICIES[scope], report=scope != 'registration')
+        desired = _role(_RUNTIME_POLICIES[scope], report=True)
         if code != 200 or not isinstance(data, dict) or not _role_matches(data, desired):
             raise _deny()
         _require_current_cluster(transport, cluster_id=cluster_id)

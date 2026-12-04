@@ -5,50 +5,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_registration_handover as registration_lifecycle
 from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_file_retirement as file_lifecycle
 
 CLUSTER = '12345678-1234-4234-9234-123456789abc'
 REF = 'a' * 64
-
-
-@pytest.fixture
-def registration(tmp_path, monkeypatch):
-    tmp_path.chmod(0o700)
-    monkeypatch.setattr(registration_lifecycle, 'read_active_registration', Mock(return_value={
-        'delivery_ref': REF, 'accessor': 'synthetic-accessor',
-    }))
-    rotate = Mock(return_value=None)
-    finalize = Mock(return_value='residual_wait')
-    monkeypatch.setattr(registration_lifecycle, 'rotate_workload_registration', rotate)
-    monkeypatch.setattr(registration_lifecycle, 'finalize_registration_rotation', finalize)
-    args = {'root': tmp_path, 'cluster_id': CLUSTER, 'provider_id': 12, 'execution_budget': timedelta(hours=1)}
-    return args, rotate, finalize
-
-
-def test_registration_not_due_is_nonmutating(registration):
-    args, rotate, finalize = registration
-    assert registration_lifecycle.registration_cycle(**args).state == 'not_due'
-    assert rotate.call_args.kwargs['prior_ref'] == REF
-    finalize.assert_not_called()
-
-
-def test_registration_pending_precedes_new_issuance(registration):
-    args, rotate, finalize = registration
-    (args['root'] / 'registration.pending').mkdir(mode=0o700)
-    assert registration_lifecycle.registration_cycle(**args).state == 'residual_wait'
-    finalize.assert_called_once()
-    rotate.assert_not_called()
-
-
-def test_registration_ambiguous_pending_does_not_issue(registration):
-    args, rotate, finalize = registration
-    (args['root'] / 'registration.pending').mkdir(mode=0o700)
-    finalize.side_effect = ValueError('private response')
-    with pytest.raises(ValueError, match='cycle blocked') as exc:
-        registration_lifecycle.registration_cycle(**args)
-    assert 'private response' not in str(exc.value)
-    rotate.assert_not_called()
 
 
 @pytest.fixture

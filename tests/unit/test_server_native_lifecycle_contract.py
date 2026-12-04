@@ -45,17 +45,6 @@ def test_beat_only_starts_after_worker_and_web_admission():
     assert 'Beat must remain stopped before worker admission' in verify
 
 
-def test_registration_recovery_reuses_exact_isolated_operator_and_leaves_target_stopped():
-    source = (SERVER / 'native-lifecycle.sh').read_text()
-    recovery = source.split('  --native-registration-recover)', 1)[1].split('  --native-doctor)', 1)[0]
-    assert recovery.index('require_qualified') < recovery.index('rotate-internal-openbao-registration')
-    assert 'application writers must be stopped' in recovery
-    assert '--server-recovery --cluster-id' in recovery
-    assert recovery.index('verify_registration') < recovery.index('stop secret-store postgres redis')
-    assert 'operator init' not in recovery and 'migrate' not in recovery
-    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in source
-
-
 def test_report_database_preparation_reuses_locked_checkpoint_and_keeps_fence():
     lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
     report = (SERVER / 'native-report-candidate.sh').read_text()
@@ -539,3 +528,16 @@ def test_external_runtime_candidate_is_read_only_and_fenced():
     assert candidate.count('--external-runtime-candidate-binding') == 2
     assert 'up -d' not in candidate and 'native-qualified' not in candidate
     assert 'verify_external_runtime_candidate\n  fail' in source
+
+
+def test_retired_server_registration_recovery_fails_before_preflight():
+    for script in ('deploy.sh', 'native-lifecycle.sh'):
+        result = subprocess.run([
+            'bash', str(SERVER / script), '--native-registration-recover',
+            'invalid-image', 'invalid-source', 'invalid-release',
+        ], capture_output=True, text=True, check=False)
+        assert result.returncode == 1
+        assert 'legacy registration command retired' in result.stderr
+        assert result.stdout == ''
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    assert 'rotate-internal-openbao-registration' not in source

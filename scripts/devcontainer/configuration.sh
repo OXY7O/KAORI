@@ -20,19 +20,17 @@ operation="$1"
 case "$operation" in show|validate|diff|enroll|apply|rollback|verify-baseline|verify-candidate) ;; *) abort 'unknown configuration operation';; esac
 [[ $# = 3 && "$2" = --project ]] || abort 'configuration requires explicit --project'
 fresh_context "$3"
+require_native_target
+[[ "$(cat "$state/install-mode")" = native ]] ||
+  abort 'completed native target without pending lifecycle operations required'
 if [[ "$operation" = apply || "$operation" = rollback ]]; then
   [[ -t 0 && -t 1 && -t 2 ]] || abort 'configuration mutation requires a private interactive terminal'
-  [[ -d "$state" && ! -L "$state" ]] || abort 'target state unavailable'
   command -v flock >/dev/null || abort 'flock required'
   exec 7>"$HOME/.kaori-dev/fresh/$project.wizard.lock"
   flock -n 7 || abort 'another installation wizard is active'
   exec bash "$root/scripts/devcontainer/lifecycle.sh" "config-$operation" "$project"
 fi
-[[ -d "$state" && ! -L "$state" &&
-   "$(stat -c %u "$state")" = "$(id -u)" && "$(stat -c %a "$state")" = 700 &&
-   -f "$state/checkout" && ! -L "$state/checkout" && "$(cat "$state/checkout")" = "$root" &&
-   -f "$state/install-mode" && ! -L "$state/install-mode" && "$(cat "$state/install-mode")" = native &&
-   -f "$state/installed-source" && ! -L "$state/installed-source" &&
+[[ -f "$state/installed-source" && ! -L "$state/installed-source" &&
    -f "$state/cluster-id" && ! -L "$state/cluster-id" &&
    ! -e "$state/upgrade-pending" && ! -L "$state/upgrade-pending" &&
    ! -e "$state/native-restore-pending" && ! -L "$state/native-restore-pending" ]] ||

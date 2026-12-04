@@ -1,6 +1,10 @@
 """Source regression for the opt-in isolated fresh OpenBao target (#5574)."""
 
+import os
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -22,7 +26,8 @@ def test_fresh_target_never_uses_default_project_or_volume() -> None:
     assert 'project volume or network already exists' in installer
     assert 'fresh checkout must not contain existing ENV or local secrets' in installer
     assert 'prepare-postgres-env.py' in installer
-    assert 'run --rm --no-deps db-first-run' in installer
+    assert 'run --rm --no-deps db-first-run' not in installer
+    assert 'FRESH_NATIVE_PREINIT=PASS' in installer
     assert 'volume rm' not in installer
     assert 'down -v' not in installer
     assert 'bao operator init' not in installer
@@ -39,7 +44,7 @@ def test_fresh_postgres_reuses_guarded_storage_schema_and_transport() -> None:
     assert 'sslmode=verify-full' in installer
     assert 'verify-storage-transport.sql' in installer
     assert 'PGSSLMODE=disable' in installer
-    assert 'FRESH_OPENBAO_PREINIT=PASS' in installer
+    assert 'FRESH_NATIVE_PREINIT=PASS' in installer
 
 
 def test_four_scenario_lifecycle_preserves_native_and_migration_boundaries() -> None:
@@ -53,7 +58,7 @@ def test_four_scenario_lifecycle_preserves_native_and_migration_boundaries() -> 
     assert 'worker-recreate-pending' in lifecycle
     assert 'pg_dump -U postgres -d kaori_secret_store' in lifecycle
     assert 'pg_restore -U postgres -d kaori_secret_store --role=kaori_secret_store_owner' in lifecycle
-    assert 'source target before restoring its provider identity' in lifecycle
+    assert 'stop all source target containers before native recovery' in lifecycle
     assert 'recovery databases are not empty' in lifecycle
     assert 'checkpoint checksum mismatch' in lifecycle
     assert '--single-transaction --exit-on-error' in lifecycle
@@ -86,9 +91,10 @@ def test_isolated_frontend_uses_canonical_build_without_application_secrets() ->
     assert 'run --rm --no-deps frontend-assets' in common
     assert 'test -s /workspace/kaori/app/static/css/output.css' in common
     assert 'git -C "$root" diff --quiet -- app/static/css app/static/vendor app/static/fonts' in common
-    assert 'prepare_frontend' in (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    assert 'prepare_frontend' not in (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
-    assert lifecycle.count('    prepare_frontend\n') == 5
+    assert 'prepare_frontend' in lifecycle
+    assert 'legacy ENV lifecycle retired' in lifecycle
 
 
 def test_native_admission_and_recovery_volume_hygiene() -> None:
@@ -100,8 +106,90 @@ def test_native_admission_and_recovery_volume_hygiene() -> None:
     assert 'OpenBao is sealed; unseal using original shares' in lifecycle
     assert 'same-cluster peer target' in lifecycle
     assert 'flock -n 8' in lifecycle
-    web = lifecycle.split('  web)\n', 1)[1].split('  backup)\n', 1)[0]
+    web = lifecycle.split('  web)\n', 1)[1].split('  native-checkpoint)\n', 1)[0]
     assert web.index('verify_registration') < web.index('flask --app run:app run')
     assert 'complete resume first' in web
     assert 'com.docker.compose.volume=kaori_instance_data' in installer
     assert 'docker_local volume inspect "${project}_kaori_instance_data"' in lifecycle
+
+
+def test_fresh_compose_has_no_legacy_overlay_fallback() -> None:
+    wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
+    installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    common = (ROOT / 'scripts/devcontainer/fresh-common.sh').read_text(encoding='utf-8')
+    assert 'legacy ENV Compose target retired' in common
+    assert wrapper.index('require_native_target') < wrapper.index('mkdir -p -m 0700')
+    assert wrapper.index('require_native_target') < wrapper.index('docker_local compose')
+    configuration = (ROOT / 'scripts/devcontainer/configuration.sh').read_text(encoding='utf-8')
+    assert configuration.index('require_native_target') < configuration.index('flock -n 7')
+    assert 'native_overlay=' not in wrapper
+    assert '-f "$root/.devcontainer/compose.fresh-native.yml"' in wrapper
+    assert 'init_options=' not in installer
+    assert '-e KAORI_DEV_DOCKER_INIT=1 -e KAORI_DEV_FRESH_NATIVE=1' in installer
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='native isolated adapter requires Linux permissions')
+@pytest.mark.parametrize(
+    ('scenario', 'expected'),
+    [
+        ('native', ''),
+        ('native-recovery', ''),
+        ('legacy', 'legacy ENV Compose target retired'),
+        ('wrong-checkout', 'target belongs to another checkout'),
+        ('missing-mode', 'invalid native target receipt: install-mode'),
+        ('linked-mode', 'invalid native target receipt: install-mode'),
+        ('hardlinked-mode', 'invalid native target receipt: install-mode'),
+        ('public-receipt', 'invalid native target receipt: web-port'),
+        ('public-state', 'private native target state unavailable'),
+        ('invalid-port', 'supply an alternate loopback port'),
+    ],
+)
+def test_native_target_identity_guard(tmp_path: Path, scenario: str, expected: str) -> None:
+    state = tmp_path / 'target'
+    state.mkdir(mode=0o700)
+    checkout = tmp_path / 'checkout'
+    checkout.mkdir()
+    receipts = {
+        'checkout': str(checkout),
+        'install-mode': 'native-recovery' if scenario == 'native-recovery' else 'native',
+        'web-port': '5500',
+    }
+    if scenario == 'legacy':
+        receipts['install-mode'] = 'env'
+    elif scenario == 'wrong-checkout':
+        receipts['checkout'] = str(tmp_path / 'other')
+    elif scenario == 'invalid-port':
+        receipts['web-port'] = '5000'
+    for name, value in receipts.items():
+        path = state / name
+        path.write_text(value + '\n', encoding='utf-8')
+        path.chmod(0o600)
+    mode = state / 'install-mode'
+    if scenario == 'missing-mode':
+        mode.unlink()
+    elif scenario == 'linked-mode':
+        elsewhere = tmp_path / 'elsewhere'
+        mode.rename(elsewhere)
+        mode.symlink_to(elsewhere)
+    elif scenario == 'hardlinked-mode':
+        os.link(mode, tmp_path / 'elsewhere')
+    elif scenario == 'public-receipt':
+        (state / 'web-port').chmod(0o644)
+    elif scenario == 'public-state':
+        state.chmod(0o755)
+    before = {p.name: p.read_bytes() for p in state.iterdir()}
+    result = subprocess.run(
+        [
+            'bash', '-c',
+            'set -euo pipefail; source "$1"; root="$2"; state="$3"; require_native_target',
+            'fixture', str(ROOT / 'scripts/devcontainer/fresh-common.sh'), str(checkout), str(state),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    if expected:
+        assert result.returncode != 0
+        assert expected in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+    assert result.stdout == ''
+    assert {p.name: p.read_bytes() for p in state.iterdir()} == before

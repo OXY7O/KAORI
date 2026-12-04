@@ -4,10 +4,6 @@ path "auth/token/lookup-self" {
   capabilities = ["read"]
 }
 
-path "auth/kaori-automation-approle/role/kaori-registration/secret-id/lookup" {
-  capabilities = ["update"]
-}
-
 path "auth/kaori-report-approle/role/kaori-report-runtime/secret-id/lookup" {
   capabilities = ["update"]
 }

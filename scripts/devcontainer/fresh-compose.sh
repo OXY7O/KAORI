@@ -4,9 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 [[ $# -ge 2 ]] || abort 'usage: fresh-compose.sh PROJECT COMPOSE_ARGUMENTS...'
 fresh_context "$1"
 shift
-[[ -d "$state" && ! -L "$state" && -f "$state/checkout" && -f "$state/web-port" ]] ||
-  abort 'fresh target state not found'
-[[ "$(cat "$state/checkout")" = "$root" ]] || abort 'target belongs to another checkout'
+require_native_target
 # The runtime asset cache belongs only to this target, outside the checkout.
 # Refuse symlinks; Docker must not silently create root-owned bind sources.
 for directory in "$state/frontend" "$state/frontend/vendor" "$state/frontend/fonts"; do
@@ -16,7 +14,6 @@ for directory in "$state/frontend" "$state/frontend/vendor" "$state/frontend/fon
     abort 'frontend runtime directory must belong to the target operator'
 done
 port=$(cat "$state/web-port")
-check_port "$port"
 [[ -f "$root/.env" && ! -L "$root/.env" ]] || abort 'canonical local ENV missing'
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
@@ -50,11 +47,6 @@ elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
   done
 fi
 
-native_overlay=()
-mode=$(cat "$state/install-mode")
-if [[ "$mode" = native || "$mode" = native-recovery ]]; then
-  native_overlay=(-f "$root/.devcontainer/compose.fresh-native.yml")
-fi
 KAORI_FRESH_NATIVE_DIR="$state/startup" \
 KAORI_FRESH_PROJECT="$project" \
 KAORI_FRESH_WEB_PORT="$port" \
@@ -73,4 +65,5 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/secrets/devcontainer/compose.host-overrides.yml" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
-  "${native_overlay[@]}" "${profile[@]}" "$@"
+  -f "$root/.devcontainer/compose.fresh-native.yml" \
+  "${profile[@]}" "$@"
