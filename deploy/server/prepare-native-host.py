@@ -753,7 +753,7 @@ for parent, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
 def verify_external_instance_restore_candidate(
     *, source_project: str, target: str, source: str, application_image: str,
     provider_image: str, redis_image: str, checkpoint_sha256: str,
-    lifecycle_lock_fd: int, source_lock_fd: int,
+    lifecycle_lock_fd: int, source_lock_fd: int, committed: bool = False,
 ) -> dict:
     """Undispatched read-back of an already restored target volume, not a restore writer."""
     require(lifecycle_lock_fd == 8 and source_lock_fd == 9 and source_project != target,
@@ -766,7 +766,7 @@ def verify_external_instance_restore_candidate(
             source_project=source_project, target=target, source=source,
             application_image=application_image, provider_image=provider_image,
             redis_image=redis_image, checkpoint_sha256=checkpoint_sha256,
-            lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd,
+            lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd, committed=committed,
         )
 
     with ExitStack() as stack:
@@ -975,6 +975,101 @@ def external_recovery_authority_phase(
         return b''
 
 
+def verify_committed_external_recovery_authority(cfg: Path, state: Path, expected: bytes) -> str:
+    """Require the exact protected publication, not merely a valid authority schema."""
+    delivery = cfg / 'external-postgres-authority'
+    canonical(delivery)
+    info = delivery.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o755,
+            'External recovery authority directory differs')
+    path = delivery / 'postgresql.json'
+    canonical(path)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o444 and source_file(path) == expected,
+            'Committed External recovery authority differs')
+    digest = hashlib.sha256(expected).hexdigest()
+    require(_unique_json(source_file(
+        state / 'external-postgres-recovery-authority-pending.json', private=True,
+    )) == {'authority_sha256': digest}, 'External recovery publication evidence differs')
+    return digest
+
+
+def external_material_recovery_phase(
+    *, phase: str, source_project: str, target: str, source: str,
+    application_image: str, provider_image: str, redis_image: str, checkpoint_sha256: str,
+    lifecycle_lock_fd: int, source_lock_fd: int,
+) -> str:
+    """Internal host recheck and create-only material attempt/completion receipts."""
+    require(phase in ('recheck', 'attempt', 'complete') and lifecycle_lock_fd == 8 and source_lock_fd == 9
+            and source_project != target, 'Unqualified External material phase')
+    cfg, state = _external_authority_state(target)
+    _, original_state = _external_authority_state(source_project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        witness = verify_external_instance_restore_candidate(
+            source_project=source_project, target=target, source=source, application_image=application_image,
+            provider_image=provider_image, redis_image=redis_image, checkpoint_sha256=checkpoint_sha256,
+            lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd, committed=True,
+        )
+        raw = external_recovery_authority_candidate(
+            witness, source_file(state / 'external-postgres-instance-restore-attempted.json', private=True),
+            source_file(state / 'external-postgres-instance-restored.json', private=True),
+        )
+        digest = verify_committed_external_recovery_authority(cfg, state, raw)
+        if phase == 'recheck':
+            return digest
+        attempt = state / 'external-postgres-material-recovery-attempted.json'
+        completed = state / 'external-postgres-material-recovered.json'
+        require(not os.path.lexists(completed), 'External material recovery already committed')
+        startup = state.parent / 'native-startup'
+        canonical(startup)
+        info = startup.lstat()
+        uid, gid = image_user(application_image)
+        require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
+                and stat.S_IMODE(info.st_mode) == 0o700, 'External startup directory differs')
+        versions = witness['lineage']['startup_versions']
+        require(versions == dict.fromkeys(('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'), 1),
+                'External recovery exact versions differ')
+        receipt = (json.dumps({'authority_sha256': digest, 'startup_versions': versions},
+                              sort_keys=True) + '\n').encode('ascii')
+        if phase == 'attempt':
+            require(not os.path.lexists(attempt) and not any(startup.iterdir()),
+                    'External material recovery already attempted or output not empty')
+            write(attempt, receipt)
+        else:
+            require(source_file(attempt, private=True) == receipt,
+                    'External material recovery attempt differs')
+            # Envelope contents were compared by the existing scoped operator.
+            # Host checks names, private ownership, type and exact envelope version.
+            names = {'flask-signing.json', 'integration-keyring.json', 'resolver-signing.json',
+                     'postgresql-runtime.json', 'redis-clients.json'}
+            require({path.name for path in startup.iterdir()} == names,
+                    'External startup output inventory differs')
+            for name in names:
+                path = startup / name
+                info = path.lstat()
+                require(stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
+                        and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                        and 0 < info.st_size <= 32768, 'External startup output ownership differs')
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as stream:
+                    envelope = _unique_json(stream.read(32769))
+                require(type(envelope) is dict and set(envelope) == {'version', 'material'}
+                        and type(envelope['version']) is int and envelope['version'] == 1,
+                        'External startup envelope differs')
+            require(verify_committed_external_recovery_authority(cfg, state, raw) == digest,
+                    'External recovery authority changed')
+            write(completed, receipt)
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return digest
+
+
 def commit_external_paired_checkpoint(
     *, project: str, target: str, source: str, application_image: str,
     provider_image: str, redis_image: str, certificate_fingerprints: list[str],
@@ -1093,7 +1188,7 @@ def commit_external_paired_checkpoint(
 def inspect_external_recovery_binding(
     *, source_project: str, target: str, source: str, application_image: str,
     provider_image: str, redis_image: str, checkpoint_sha256: str,
-    lifecycle_lock_fd: int, source_lock_fd: int,
+    lifecycle_lock_fd: int, source_lock_fd: int, committed: bool = False,
 ) -> dict:
     """Read-only cross-target witness. Not a dispatch or authority publisher.
 
@@ -1115,8 +1210,9 @@ def inspect_external_recovery_binding(
         for name in ('native-install-pending', 'native-upgrade-pending', 'host-prepare-pending',
                      'report-activation-pending', 'archive-activation-pending'):
             require(not os.path.lexists(original_state / name), 'Source lifecycle transition incomplete')
-        require(not os.path.lexists(cfg / 'external-postgres-authority'),
-                'Target authority must not already exist')
+        if not committed:
+            require(not os.path.lexists(cfg / 'external-postgres-authority'),
+                    'Target authority must not already exist')
         prepared = _recovery_host_prepared(cfg, state, target, source, application_image, provider_image)
         original_prepared = _recovery_host_prepared(
             original_cfg, original_state, source_project, source, application_image, provider_image,
@@ -1939,6 +2035,21 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-material-phase':
+        try:
+            parser = argparse.ArgumentParser(description='Verify External recovery and material receipts')
+            parser.add_argument('--external-material-phase', choices=('recheck', 'attempt', 'complete'), required=True)
+            for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
+                         'redis-image', 'checkpoint-sha256'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            parser.add_argument('--source-lock-fd', type=int, choices=(9,), required=True)
+            args = vars(parser.parse_args())
+            args['phase'] = args.pop('external_material_phase')
+            print(external_material_recovery_phase(**args))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: External material recovery incomplete; preserve target.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-recovery-authority-phase':
         try:
             parser = argparse.ArgumentParser(description='Admit External recovery authority')

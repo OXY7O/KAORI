@@ -680,3 +680,24 @@ admission is point-in-time evidence, not a substitute for DBA-maintained
 single-writer exclusion or re-admission immediately before privileged
 recovery. No database operation or publication was executed by this
 source change.
+
+
+### External independent startup recovery continuation
+
+The internal locked continuation re-derives the committed authority
+from the original paired DBA lineage and verified restored instance,
+requiring the exact published bytes and protected publication digest.
+It re-admits the restored SQL roles using the explicit recovery reader
+before recording a create-only material recovery attempt. The dedicated
+External startup operator profile mounts only the independent DB/Redis
+inputs, trust, committed authority and private output directory; it uses
+the existing independent operator and exact five version-1 scopes.
+Private TTY quorum, scoped reads, final comparison and token retirement
+remain the responsibility of the independent operator. After successful
+operator exit, SQL and host binding are rechecked; output inventory,
+ownership, permissions and exact envelope versions are checked before
+the separate material receipt is written and fsynced. Partial output
+and attempts are preserved; no automatic replay. The continuation is
+undispatched and explicitly stops before certificate and registration
+qualification or runtime activation. No actual quorum, SQL, restore or
+provider operation was executed by this implementation.

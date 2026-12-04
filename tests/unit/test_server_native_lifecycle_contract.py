@@ -467,7 +467,7 @@ def test_external_instance_restore_uses_shared_writer_and_receipts_without_publi
 def test_external_recovery_authority_requires_sql_before_publication():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     authority = source.split('admit_external_recovery_authority_candidate() {', 1)[1].split(
-        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+        'recover_external_startup_candidate() (', 1,
     )[0]
     steps = ('flock -n 8 && flock -n 9', '--external-recovery-authority-phase candidate',
              'external-recovery-candidate-admission', '--external-recovery-authority-phase publish',
@@ -476,3 +476,19 @@ def test_external_recovery_authority_requires_sql_before_publication():
     assert positions == sorted(positions)
     assert source.count('admit_external_recovery_authority_candidate') == 1
     assert 'operator init' not in authority and 'pg_restore' not in authority
+
+
+def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    recovery = source.split('recover_external_startup_candidate() (', 1)[1].split(
+        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+    )[0]
+    steps = ('flock -n 8 && flock -n 9', '--external-material-phase recheck',
+             'external-committed-recovery-admission', '--external-material-phase attempt',
+             'recover-external-startup "$cluster"', '--external-material-phase complete',
+             'EXTERNAL_STARTUP_MATERIAL=RECORDED', 'runtime fenced')
+    positions = [recovery.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert recovery.count('external-committed-recovery-admission') == 2
+    assert source.count('recover_external_startup_candidate') == 1
+    assert 'operator init' not in recovery and 'pg_restore' not in recovery

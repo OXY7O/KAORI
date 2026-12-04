@@ -1063,3 +1063,15 @@ def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp
             assert (delivery / 'postgresql.json').read_bytes() == b'existing'
         else:
             assert not delivery.exists()
+
+
+def test_external_material_recovery_receipts_bind_committed_authority():
+    source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
+    phase = source.split('def external_material_recovery_phase(', 1)[1].split(
+        'def commit_external_paired_checkpoint(', 1,
+    )[0]
+    assert 'committed=True' in phase
+    assert phase.index('verify_committed_external_recovery_authority') < phase.index('write(attempt, receipt)')
+    assert phase.index('source_file(attempt, private=True) == receipt') < phase.index('write(completed, receipt)')
+    assert 'not os.path.lexists(completed)' in phase
+    assert 'os.fsync(fd)' in phase

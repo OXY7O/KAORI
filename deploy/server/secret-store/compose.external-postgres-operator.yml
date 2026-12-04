@@ -103,6 +103,31 @@ services:
         source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
         target: /run/kaori/operator-ca.crt
 
+  native-external-startup-recover:
+    <<: *external-operator
+    profiles: [external-startup-recovery]
+    entrypoint: ["python", "-m", "scripts.openbao_native_recovery"]
+    # Explicit cluster/source required; no default successful execution.
+    command: ["recover-external-startup"]
+    volumes:
+      - *external-runtime
+      - *external-migrator
+      - *external-storage
+      - *external-system-id
+      - *external-trust
+      - *redis-input
+      - <<: *external-runtime
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
+        target: /run/kaori/external-postgres-authority
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
+        target: /run/kaori/operator-ca.crt
+
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/native-startup
+        read_only: false
+
   native-external-startup-provision:
     <<: *external-operator
     entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]

@@ -713,6 +713,53 @@ admit_external_recovery_authority_candidate() {
   echo 'EXTERNAL_RECOVERY_AUTHORITY=RECORDED; independent quorum and runtime admission pending'
 }
 
+# Undispatched continuation; the existing quorum operator owns secret custody.
+recover_external_startup_candidate() (
+  set +x
+  set +a
+  local original_project="$1" checkpoint_digest="$2" original_state authority attempted recovered
+  local -a host_phase refs=(FLASK_OPENBAO_VERSION=1 INTEGRATION_OPENBAO_VERSION=1
+    RESOLVER_OPENBAO_VERSION=1 DATABASE_OPENBAO_VERSION=1 REDIS_OPENBAO_VERSION=1)
+  [[ "$external_postgres" = true && "$original_project" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ &&
+     "$original_project" != "$project" && ${#original_project} -le 63 &&
+     "$checkpoint_digest" =~ ^[0-9a-f]{64}$ && -t 0 && -t 1 ]] ||
+    fail 'External startup recovery requires private isolated target'
+  original_state="/var/lib/kaori/targets/$original_project/deploy-state"
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$original_state/native-lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || fail 'External startup recovery locks unavailable'
+  verify_external_redis_binding
+  observe && [[ "$initialized" = true && "$sealed" = false &&
+     "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    fail 'External restored provider unavailable'
+  cluster="$observed_cluster"
+  independent_recovery_model
+  assert_no_writers
+  host_phase=(--source-project "$original_project" --target "$project" --source "$sha"
+    --application-image "$image" --provider-image "$KAORI_SECRET_STORE_IMAGE"
+    --redis-image "$KAORI_REDIS_IMAGE" --checkpoint-sha256 "$checkpoint_digest"
+    --lifecycle-lock-fd 8 --source-lock-fd 9)
+  authority=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-material-phase recheck "${host_phase[@]}") ||
+    fail 'Committed External recovery authority differs'
+  "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
+    external-committed-recovery-admission "$cluster" "$sha" || fail 'External recovery SQL re-admission failed'
+  confirm 'Recover exact startup material through independent quorum; preserve source fence and DBA custody'
+  attempted=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-material-phase attempt "${host_phase[@]}") ||
+    fail 'External startup recovery attempt not admitted'
+  [[ "$attempted" = "$authority" ]] || fail 'External recovery authority changed'
+  "${external_startup_recovery[@]}" run --rm --no-deps --pull never native-external-startup-recover \
+    recover-external-startup "$cluster" "$sha" "${refs[@]}" ||
+    fail 'External independent material recovery incomplete; preserve attempt and output'
+  verify_external_redis_binding
+  "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
+    external-committed-recovery-admission "$cluster" "$sha" || fail 'External post-recovery SQL re-admission failed'
+  recovered=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-material-phase complete "${host_phase[@]}") ||
+    fail 'External startup recovery evidence incomplete'
+  [[ "$recovered" = "$authority" ]] || fail 'External recovery authority changed'
+  echo 'EXTERNAL_STARTUP_MATERIAL=RECORDED; certificate and registration admission pending'
+  fail 'External recovery runtime fenced pending certificate and registration qualification'
+)
+
 source "$SCRIPT_DIR/native-upgrade.sh"
 source "$SCRIPT_DIR/native-resume-install.sh"
 # Database-selected candidate is intentionally one bounded trial. Do not

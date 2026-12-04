@@ -1363,6 +1363,16 @@ def _external_recovery_database_checks(cluster_id: str, authority: dict[str, obj
         fail('External recovery independent inputs changed during admission')
 
 
+def external_committed_recovery_database_admission(cluster_id: str, source: str) -> None:
+    """Re-admit the explicit restored authority; never use installation authority."""
+    from scripts.devcontainer.provision_native_startup import _read_external_recovery_authority
+
+    authority = _read_external_recovery_authority(cluster_id, source)
+    _external_recovery_database_checks(cluster_id, authority)
+    if _read_external_recovery_authority(cluster_id, source) != authority:
+        fail('External committed recovery authority changed')
+
+
 def external_recovery_candidate_admission(cluster_id: str, source: str, raw: bytes) -> str:
     """Admit an unpublished host candidate only; return its exact non-secret digest."""
     import hashlib
@@ -1484,6 +1494,13 @@ def external_registration(cluster_id: str, source: str, *, phase: str) -> None:
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-committed-recovery-admission':
+        try:
+            external_committed_recovery_database_admission(sys.argv[2], sys.argv[3])
+            print('EXTERNAL_COMMITTED_RECOVERY_SQL=PASS')
+        except Exception:
+            raise RuntimeError('External committed recovery admission failed; preserve target') from None
+        return
     if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-candidate-admission':
         try:
             digest = external_recovery_candidate_admission(sys.argv[2], sys.argv[3], sys.stdin.buffer.read(16385))

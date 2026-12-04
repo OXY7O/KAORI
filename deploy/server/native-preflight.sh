@@ -284,13 +284,16 @@ if [[ "$external_postgres" = true ]]; then
   external_recovery_candidate=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
     --project-name "$project" --profile external-recovery-candidate
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
+  external_startup_recovery=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+    --project-name "$project" --profile external-startup-recovery
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
   external_admin=("${external_operator[@]}" --profile external-first-admin
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-first-admin.yml")
   external_registration=("${external_admin[@]}" --profile external-registration
     -f "$SCRIPT_DIR/secret-store/compose.external-postgres-registration.yml")
   "${compose[@]}" config --quiet && "${external_operator[@]}" config --quiet &&
     "${external_recovery[@]}" config --quiet && "${external_recovery_candidate[@]}" config --quiet &&
-    "${external_admin[@]}" config --quiet && "${external_registration[@]}" config --quiet ||
+    "${external_startup_recovery[@]}" config --quiet && "${external_admin[@]}" config --quiet && "${external_registration[@]}" config --quiet ||
     fail 'external infrastructure or operator Compose render failed'
   rendered_services=$("${compose[@]}" config --services | sort)
   rendered_volumes=$("${compose[@]}" config --volumes)
@@ -306,6 +309,11 @@ if [[ "$external_postgres" = true ]]; then
     fail 'external recovery candidate model inventory unavailable'
   [[ "$candidate_services" = native-external-recovery-candidate && -z "$candidate_volumes" ]] ||
     fail 'external recovery candidate model contains unexpected services or volumes'
+  startup_recovery_services=$("${external_startup_recovery[@]}" config --services) &&
+    startup_recovery_volumes=$("${external_startup_recovery[@]}" config --volumes) ||
+    fail 'external startup recovery inventory unavailable'
+  [[ "$startup_recovery_services" = native-external-startup-recover && -z "$startup_recovery_volumes" ]] ||
+    fail 'external startup recovery model contains unexpected services or volumes'
   admin_volumes=$("${external_admin[@]}" config --volumes)
   admin_services=$("${external_admin[@]}" config --services | sort)
   registration_services=$("${external_registration[@]}" config --services | sort)
