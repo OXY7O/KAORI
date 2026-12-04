@@ -46,6 +46,23 @@ require_native_target() {
   check_port "$(cat "$state/web-port")"
 }
 
+# Fresh native PostgreSQL roots never live in the application checkout.
+# Older installed targets must retain their original source/layout; do not
+# silently import, copy or recreate their credentials on this candidate.
+require_native_db_credentials() {
+  local directory="$state/postgres-credentials" asset
+  [[ -d "$directory" && ! -L "$directory" &&
+     "$(stat -c %u:%a "$directory")" = "$(id -u):700" ]] ||
+    abort 'private native PostgreSQL credential directory unavailable; preserve original source and state'
+  for asset in postgres-bootstrap.env postgres-migrate.env; do
+    [[ ! -e "$root/secrets/devcontainer/$asset" && ! -L "$root/secrets/devcontainer/$asset" ]] ||
+      abort 'unexpected checkout-local PostgreSQL credential; preserve original source and state'
+    [[ -f "$directory/$asset" && ! -L "$directory/$asset" && -s "$directory/$asset" &&
+       "$(stat -c %u:%a:%h "$directory/$asset")" = "$(id -u):600:1" ]] ||
+      abort 'invalid private native PostgreSQL credential custody'
+  done
+}
+
 # Never inherit current project/database/runtime selectors from another
 # checkout. Preserve only Docker connectivity and host execution context.
 docker_local() {

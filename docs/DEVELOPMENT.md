@@ -20,6 +20,14 @@ The native host adapter requires Linux UID/GID 1000, local Unix Docker,
 Git, Python 3, OpenSSL, flock, and a private host terminal (Windows Terminal
 in WSL or x-terminal-emulator on Linux). Ensure localhost:5000 is free.
 No manual project or port selection is necessary.
+Fresh native targets keep PostgreSQL bootstrap and migrator ENV files in the
+operator-owned `~/.kaori-dev/fresh/<project>/postgres-credentials/` directory
+(0700 directory, 0600 files), outside the application checkout. Only the DB,
+migration jobs and explicit recovery reconciliation receive their required
+credential scope. Preserve older targets with their original source and
+layout; do not move or regenerate their credentials to adopt this candidate.
+This is a custody prerequisite for host-neutral delivery, not Windows-native
+installation support.
 
 ```bash
 git clone --branch kaori/review/staging-uat https://github.com/OXY7O/KAORI.git

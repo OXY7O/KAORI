@@ -24,8 +24,8 @@ checked using `PG_VERSION`, rather than by counting running containers.
 | Configuration authority | Local file | Consumers |
 | --- | --- | --- |
 | App runtime | Ignored root `.env` from tracked `.env.example`; canonical `DATABASE_URL=postgresql://kaori_runtime:<secret>@db:5432/kaori`; application keys, `ADMIN_*`, integrations, Redis | Flask, workspace, workers, Beat |
-| DB initial admin and runtime provisioning | Ignored `secrets/devcontainer/postgres-bootstrap.env`; contains `POSTGRES_PASSWORD` and `KAORI_RUNTIME_PASSWORD` | `db` service only |
-| DB schema migration | Ignored `secrets/devcontainer/postgres-migrate.env`; contains `KAORI_MIGRATOR_PASSWORD` | `db` at initial role creation; guarded `db-first-run` for virgin schema; operator-only `db-bootstrap` for recovery/upgrade |
+| DB initial admin and runtime provisioning | Fresh native: private target `postgres-credentials/postgres-bootstrap.env`; existing legacy: ignored `secrets/devcontainer/postgres-bootstrap.env`. Contains `POSTGRES_PASSWORD` and `KAORI_RUNTIME_PASSWORD` | `db` service; explicit native recovery reconciliation only |
+| DB schema migration | Fresh native: private target `postgres-credentials/postgres-migrate.env`; existing legacy: ignored `secrets/devcontainer/postgres-migrate.env`. Contains `KAORI_MIGRATOR_PASSWORD` | `db` at initial role creation; guarded `db-first-run` for virgin schema; operator-only `db-bootstrap` for recovery/upgrade |
 
 The existing root `.gitignore` excludes `/secrets/`, and
 `.dockerignore` excludes that directory from images. Safe tracked

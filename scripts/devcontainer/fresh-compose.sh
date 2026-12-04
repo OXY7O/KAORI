@@ -5,6 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 fresh_context "$1"
 shift
 require_native_target
+require_native_db_credentials
 # The runtime asset cache belongs only to this target, outside the checkout.
 # Refuse symlinks; Docker must not silently create root-owned bind sources.
 for directory in "$state/frontend" "$state/frontend/vendor" "$state/frontend/fonts"; do

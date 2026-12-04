@@ -96,6 +96,7 @@ launch_private() {
 
 check_installed() {
   require_native_target
+  require_native_db_credentials
   for receipt in installed-source cluster-id; do
     [[ -f "$state/$receipt" && ! -L "$state/$receipt" &&
        "$(stat -c %u:%a:%h "$state/$receipt")" = "$(id -u):600:1" ]] || {

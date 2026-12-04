@@ -61,8 +61,9 @@ def test_fresh_overlay_has_no_existing_identity_or_storage_selectors():
     assert 'ARCHIVE_OPENBAO_PROVIDER_ID' not in overlay
     assert 'DATABASE_URL_SOURCE: protected-file' in overlay
     assert 'ADMIN_PASSWORD: ""' in overlay
-    normal_runtime = overlay.split('  native-startup-provision:', 1)[0]
+    normal_runtime = overlay.split('  workspace:', 1)[1].split('  db-first-run:', 1)[0]
     assert 'postgres-bootstrap.env' not in normal_runtime
+    assert 'postgres-migrate.env' not in normal_runtime
 
 
 def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monkeypatch):
@@ -80,11 +81,13 @@ def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monk
     pgdata = tmp_path / 'pgdata'
     pgdata.mkdir()
     directory = workspace / 'secrets/devcontainer'
+    private_db = tmp_path / 'postgres-credentials'
+    private_db.mkdir(mode=0o700)
     for name, path in {
         'ROOT': workspace, 'PG_DATA': pgdata, 'APP_ENV': workspace / '.env',
+        'NATIVE_DB_DIR': private_db,
         'SECRET_DIR': directory, 'ADMIN_ENV': directory / 'postgres-bootstrap.env',
         'MIGRATOR_ENV': directory / 'postgres-migrate.env',
-        'BACKUP_ENV': directory / 'application-env-before-three-role.bak',
         'HOST_OVERRIDES': directory / 'compose.host-overrides.yml',
         'RUNTIME_OVERRIDES': directory / 'compose.runtime-overrides.yml',
     }.items():
@@ -96,8 +99,10 @@ def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monk
     assert values['KAORI_DEV_RUNTIME_MODE'] == 'openbao'
     assert all(values[f'{scope}_OPENBAO_VERSION'] == '1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'))
     assert not {'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'DATABASE_URL', 'RESOLVER_TOKEN_SIGNING_KEY', 'ADMIN_PASSWORD'} & values.keys()
-    assert (directory / 'postgres-bootstrap.env').is_file()
-    assert (directory / 'postgres-migrate.env').is_file()
+    for name in ('postgres-bootstrap.env', 'postgres-migrate.env'):
+        assert not (directory / name).exists()
+        assert (private_db / name).is_file()
+        assert (private_db / name).stat().st_mode & 0o777 == 0o600
     assert not (directory / 'application-env-before-three-role.bak').exists()
     with pytest.raises(SystemExit):
         initializer.main()
