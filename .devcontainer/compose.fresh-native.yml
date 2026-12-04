@@ -425,17 +425,11 @@ services:
     profiles: [operator-bootstrap]
     image: ${KAORI_SECRET_STORE_IMAGE:?Supply the pinned provider image}
     user: "openbao"
-    entrypoint: ["bao", "proxy", "-config=/run/kaori/proxy.hcl"]
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/registration-proxy/proxy.hcl"]
     volumes:
       - type: bind
         source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../proxy-identities/registration
         target: /run/kaori/registration-proxy
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./deploy/server/secret-store/registration-proxy.hcl
-        target: /run/kaori/proxy.hcl
         read_only: true
         bind:
           create_host_path: false
@@ -449,17 +443,11 @@ services:
     profiles: [operator-bootstrap]
     image: ${KAORI_SECRET_STORE_IMAGE:?Supply the pinned provider image}
     user: "openbao"
-    entrypoint: ["bao", "proxy", "-config=/run/kaori/proxy.hcl"]
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/checkpoint-proxy/proxy.hcl"]
     volumes:
       - type: bind
         source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../proxy-identities/checkpoint
         target: /run/kaori/checkpoint-proxy
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./deploy/server/secret-store/checkpoint-proxy.hcl
-        target: /run/kaori/proxy.hcl
         read_only: true
         bind:
           create_host_path: false

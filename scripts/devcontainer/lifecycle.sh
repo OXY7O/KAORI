@@ -213,12 +213,23 @@ stop_native_proxy() {
   trap - EXIT
 }
 
+require_running_native_proxy() {
+  local container
+  [[ -n "$native_proxy_service" ]] || abort 'native Proxy ownership unavailable'
+  container=$("${compose[@]}" ps --status running -q "$native_proxy_service") ||
+    abort 'cannot inspect native Proxy status'
+  [[ "$container" =~ ^[a-f0-9]{64}$ ]] ||
+    abort "native Proxy $native_proxy_service is not running; inspect its logs before retrying"
+}
+
 wait_registration_proxy() {
   local attempt
   for attempt in {1..30}; do
+    require_running_native_proxy
     if "${compose[@]}" run --rm --no-deps -T native-registration verify-secret-store --registration-proxy-cluster-id "$cluster_id" >/dev/null 2>&1; then
       return 0
     fi
+    require_running_native_proxy
     sleep 2
   done
   abort 'native registration Proxy not qualified'
@@ -460,10 +471,12 @@ except Exception:
     start_native_proxy native-checkpoint-proxy
     local attempt
     for attempt in {1..30}; do
+      require_running_native_proxy
       if "${compose[@]}" run --rm --no-deps -T native-startup-proxy-compare --proxy-compare "$cluster_id" "${version_refs[@]}"; then
         stop_native_proxy native-checkpoint-proxy
         return 0
       fi
+      require_running_native_proxy
       sleep 2
     done
     abort 'native checkpoint Proxy comparison failed'

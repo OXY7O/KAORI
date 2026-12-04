@@ -221,3 +221,53 @@ def test_native_editor_handoff_reuses_admission_without_foreground_flask():
     assert 'ps --status running -q workspace' in editor
     assert 'exit 0' in editor and 'flask --app' not in editor
     assert stage.index('EDITOR_HANDOFF=PASS') < stage.index('exec -u vscode workspace flask')
+
+
+def test_local_native_proxy_material_uses_provider_owned_configuration():
+    compose = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
+    install = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text()
+    for scope in ('registration', 'checkpoint'):
+        assert f'-config=/run/kaori/{scope}-proxy/proxy.hcl' in compose
+        assert f'source: ./deploy/server/secret-store/{scope}-proxy.hcl' not in compose
+    assert 'install -m 0600 "$root/deploy/server/secret-store/$scope-proxy.hcl"' in install
+    assert 'for asset in proxy.hcl ca.crt client.crt client.key' in install
+    assert '--network none --user openbao --entrypoint sh' in install
+    assert install.index('native $scope Proxy material unreadable') < install.index('stage database-redis-start')
+
+
+@pytest.mark.parametrize(('state', 'expected'), [('running', 0), ('exited', 1), ('multiple', 1), ('inspection-failed', 1)])
+def test_local_native_proxy_namespace_owner_must_be_running(state, expected):
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    helper = 'require_running_native_proxy() {\n' + source.split('require_running_native_proxy() {\n', 1)[1].split('wait_registration_proxy() {', 1)[0]
+    result = subprocess.run([
+        'bash', '-c', '''
+set -euo pipefail
+state="$1"
+abort() { printf '%s\\n' "$*" >&2; exit 1; }
+fixture_compose() {
+  [[ "$*" = 'ps --status running -q native-checkpoint-proxy' ]] || return 3
+  case "$state" in
+    running) printf '%064d\\n' 1 ;;
+    exited) ;;
+    multiple) printf '%064d\\n%064d\\n' 1 2 ;;
+    inspection-failed) return 7 ;;
+  esac
+}
+compose=(fixture_compose)
+native_proxy_service=native-checkpoint-proxy
+''' + helper + 'require_running_native_proxy\n', 'fixture', state,
+    ], capture_output=True, text=True, check=False)
+    assert result.returncode == expected
+    assert result.stdout == ''
+    if expected:
+        assert 'Proxy' in result.stderr
+
+
+def test_local_proxy_retry_checks_namespace_before_and_after_comparison():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    registration = source.split('wait_registration_proxy() {', 1)[1].split('verify_registration() {', 1)[0]
+    checkpoint = source.split('start_native_proxy native-checkpoint-proxy', 1)[1].split("abort 'native checkpoint Proxy comparison failed'", 1)[0]
+    for body in (registration, checkpoint):
+        assert body.index('require_running_native_proxy') < body.index('run --rm --no-deps -T')
+        assert body.rindex('require_running_native_proxy') > body.index('run --rm --no-deps -T')
+        assert body.rindex('require_running_native_proxy') < body.index('sleep 2')

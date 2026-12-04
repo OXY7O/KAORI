@@ -85,6 +85,11 @@ cp "$state/ca/ca.crt" "$state/config/tls/postgres-ca.pem"
 cp "$state/ca/ca.crt" "$state/public-ca.crt"
 chmod 0644 "$state/public-ca.crt"
 cp "$root/deploy/server/secret-store/openbao.hcl.example" "$state/config/openbao.hcl"
+# Deliver reviewed non-secret HCL alongside each private client identity.
+# Never bind a host-checkout file directly to the non-root Proxy process.
+for scope in registration checkpoint; do
+  install -m 0600 "$root/deploy/server/secret-store/$scope-proxy.hcl" "$state/proxy-identities/$scope/proxy.hcl"
+done
 password=$(openssl rand -hex 32)
 printf 'KAORI_SECRET_STORE_PASSWORD=%s\n' "$password" > "$state/postgres-secret-store.env"
 printf 'BAO_PG_CONNECTION_URL=postgresql://kaori_secret_store:%s@db:5432/kaori_secret_store?sslmode=verify-full&sslrootcert=/openbao/config/tls/postgres-ca.pem\n' \
@@ -107,6 +112,16 @@ docker_local run --rm --user 0 --entrypoint sh \
 docker_local run --rm --user 0 --entrypoint sh \
   --mount "type=bind,source=$state/proxy-identities,target=/material" "$image" \
   -ec 'chown -R "$(id -u openbao):$(id -g openbao)" /material/registration /material/checkpoint'
+# Prove the exact provider image's non-root identity can read the entire
+# client configuration before initializing any database or provider.
+for scope in registration checkpoint; do
+  docker_local run --rm --network none --user openbao --entrypoint sh \
+    --mount "type=bind,source=$state/proxy-identities/$scope,target=/material,readonly" "$image" \
+    -ec 'for asset in proxy.hcl ca.crt client.crt client.key; do
+      test -s "/material/$asset" && test -r "/material/$asset" || exit 1
+      head -c 1 "/material/$asset" >/dev/null
+    done' || abort "native $scope Proxy material unreadable by provider identity"
+done
 stage compose-config
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 "${compose[@]}" config --quiet

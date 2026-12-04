@@ -350,3 +350,19 @@ server requires the application role ownership and dedicated storage/TLS gate;
 full storage checks still run afterward. On an interrupted initialization, use a
 separate fresh checkout and unused project; do not reuse, reset or automatically
 repair the partial volume. See the Development first-run runbook.
+
+### Native Proxy configuration access and interrupted bootstrap (#5629)
+
+The local fresh preparation copies each reviewed non-secret Proxy HCL into
+its respective private client identity directory with mode 0600. Ownership
+is assigned to the exact OpenBao image identity, then that identity verifies
+read access to HCL, CA, certificate and key before infrastructure admission.
+The existing read-only scope mount delivers the configuration; no credentials
+are exposed to the workspace and no host source permission is weakened.
+The comparison and registration retry loops verify that their namespace owner
+is running before every attempt and after a failed attempt. A stopped Proxy
+fails closed immediately; inspect its logs rather than creating more jobs.
+An earlier partially initialized target is not migrated by this change.
+The interrupted first root authority handoff cannot be replayed; retain
+original recovery shares and the target, and use a distinct virgin target
+for fresh UAT. Do not manufacture receipts or reset the original provider.
