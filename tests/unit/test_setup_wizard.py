@@ -163,6 +163,7 @@ def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
     assert status == 303
     assert 'HttpOnly' in headers['Set-Cookie'] and 'SameSite=Strict' in headers['Set-Cookie']
     assert headers['Cache-Control'] == 'no-store'
+    assert headers['Referrer-Policy'] == 'no-referrer'
     assert browser('GET', '/open/' + wizard.entry)[0] == 403
     cookie = headers['Set-Cookie'].split(';', 1)[0]
     auth = {'Cookie': cookie, 'Origin': wizard.origin}
@@ -170,8 +171,24 @@ def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
     def post(fields):
         return browser('POST', fields={'csrf': wizard.csrf, **fields}, headers=auth)
 
-    status, _, body = browser('GET', headers=auth)
+    status, headers, body = browser('GET', headers=auth)
     assert status == 200 and 'Step 1 of 5' in body
+    assert headers['Referrer-Policy'] == 'same-origin'
+    assert wizard.entry not in body
+    assert browser('POST', fields={'csrf': wizard.csrf, 'action': 'theme'},
+                   headers={**auth, 'Origin': 'null'})[0] == 403
+    assert browser('POST', fields={'csrf': wizard.csrf, 'action': 'theme'},
+                   headers={'Cookie': cookie})[0] == 403
+    assert not wizard.dark
+    assert post({'action': 'theme'})[0] == 303
+    assert wizard.dark and wizard.step == 1
+    status, headers, body = browser('GET', headers=auth)
+    assert status == 200 and 'Switch to light mode' in body
+    assert headers['Referrer-Policy'] == 'same-origin'
+    assert post({'action': 'theme'})[0] == 303
+    assert not wizard.dark and wizard.step == 1
+    status, headers, _ = post({'action': 'invalid'})
+    assert status == 400 and headers['Referrer-Policy'] == 'same-origin'
     assert browser('POST', fields={'csrf': 'wrong', 'action': 'theme'}, headers=auth)[0] == 403
     assert browser('POST', fields={'csrf': wizard.csrf, 'action': 'theme'},
                    headers={**auth, 'Origin': 'http://example.test'})[0] == 403

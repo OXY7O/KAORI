@@ -413,12 +413,13 @@ class SetupHandler(BaseHTTPRequestHandler):
         # Do not log the one-time entry capability, requests, or input.
         return
 
-    def reply(self, status, body=b'', kind='text/plain; charset=utf-8', **headers):
+    def reply(self, status, body=b'', kind='text/plain; charset=utf-8', *,
+              referrer_policy='no-referrer', **headers):
         self.send_response(status)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
-        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Referrer-Policy', referrer_policy)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header(
@@ -450,7 +451,11 @@ class SetupHandler(BaseHTTPRequestHandler):
             w=w, steps=STEPS, checks=checks, error=error,
             can_install=bool(checks) and all(ok for _, ok in checks),
         ).encode('utf-8')
-        self.reply(status, body, 'text/html; charset=utf-8')
+        # Authenticated form documents live at the canonical "/" URL, after
+        # the one-time entry capability has been consumed. no-referrer would
+        # make native browser form POSTs carry Origin: null. Keep exact Origin
+        # and CSRF enforcement, and never disclose referrers across origins.
+        self.reply(status, body, 'text/html; charset=utf-8', referrer_policy='same-origin')
 
     def do_GET(self):
         w = self.wizard
