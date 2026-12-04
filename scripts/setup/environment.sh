@@ -25,7 +25,7 @@ Fresh install: install --qualification --target kaori-app-uat-NAME (same identit
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
                --redis-image DIGEST --provider-image DIGEST [--tls-dir ABSOLUTE_PATH|auto]
                --hostname HOST --admin-email EMAIL [--customer-env ABSOLUTE_PATH]
-               [--local-port PORT]  # local HTTPS, Bundled PostgreSQL only
+               [--local-port PORT]  # local HTTPS
                A pinned deployment bundle supplies release/image options automatically.
                Generates short-lived private internal PKI by default; isolated installation only.
                Executes existing prepare/preflight/install/doctor.
@@ -207,10 +207,10 @@ case "$command_name" in
       fi
       if [[ -v 'options[--local-port]' ]]; then
         local_port="${options[--local-port]}"
-        [[ "$external_profile" = false && "${options[--hostname]:-}" = "$target.invalid" &&
+        [[ "${options[--hostname]:-}" = "$target.invalid" &&
            "$local_port" =~ ^[1-9][0-9]{3,4}$ ]] &&
           (( local_port >= 1024 && local_port <= 65535 )) ||
-          abort 'Local HTTPS requires a fresh Bundled instance and port 1024–65535'
+          abort 'Local HTTPS requires a fresh instance and port 1024–65535'
         expected=$((expected + 1))
       fi
       [[ ${#options[@]} = "$expected" && ( "${options[--tls-dir]:-}" = auto || "${options[--tls-dir]:-}" = /* ) ]] ||

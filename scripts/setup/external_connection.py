@@ -113,6 +113,7 @@ def main() -> int:
     for name in ('target', 'image', 'source', 'release', 'redis-image', 'provider-image', 'hostname', 'admin-email', 'connection'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--install-confirmation')
+    parser.add_argument('--local-port')
     args = parser.parse_args()
     if os.geteuid() != 0 or not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)):
         raise ValueError('Private administrator terminal required.')
@@ -121,6 +122,11 @@ def main() -> int:
     if ((args.hostname != args.target + '.invalid' and not valid_application_hostname(args.hostname))
             or not re.fullmatch(r'[0-9a-f]{40}', args.source)):
         raise ValueError('Invalid installation identity.')
+    if args.local_port is not None and (
+            args.hostname != args.target + '.invalid'
+            or not re.fullmatch(r'[1-9][0-9]{3,4}', args.local_port)
+            or not 1024 <= int(args.local_port) <= 65535):
+        raise ValueError('Invalid local application port.')
     if any(os.path.lexists(Path(parent) / args.target) for parent in
            ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets')):
         raise ValueError('Existing target; no automatic replay.')
@@ -175,6 +181,8 @@ def main() -> int:
                    '--release', args.release, '--external-postgres-input-dir', directory,
                    '--redis-image', args.redis_image, '--provider-image', args.provider_image,
                    '--tls-dir', 'auto', '--hostname', args.hostname, '--admin-email', args.admin_email]
+        if args.local_port is not None:
+            command += ['--local-port', args.local_port]
         if args.install_confirmation is not None:
             command += ['--install-confirmation', args.install_confirmation]
         return subprocess.run(command, cwd=ROOT, check=False).returncode

@@ -160,6 +160,7 @@ def test_installed_cli_handoff_external_database_uses_default_configuration(monk
                         '\n'.join((SOURCE, TAG, IMAGE + '@' + DIGEST, 'postgres', 'redis', 'provider')))
     release.installed_qualification_handoff(Path('/opt/kaori/installers') / SOURCE, SOURCE, False)
     assert calls[0][-2:] == ['--external-postgres-input-dir', '/root/dba']
+    assert calls[0][calls[0].index('--local-port') + 1] == '5501'
     assert '--customer-env' not in calls[0]
 
 

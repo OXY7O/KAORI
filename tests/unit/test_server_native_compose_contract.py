@@ -93,3 +93,16 @@ def test_local_access_overlay_is_web_only_and_loopback_bound():
     preflight = (root / 'deploy/server/native-preflight.sh').read_text()
     assert 'unset KAORI_LOCAL_WEB_PORT KAORI_LOCAL_WEB_TLS_DIR' in preflight
     assert 'compose+=(-f "$SCRIPT_DIR/compose.local-access.yml")' in preflight
+
+
+def test_external_runtime_reuses_local_access_overlay_without_publishing_infrastructure():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    preflight = (root / 'deploy/server/native-preflight.sh').read_text()
+    external = preflight.split('select_external_runtime_model() {', 1)[1].split("cli_evidence 'External database configuration verified'", 1)[0]
+    overlay = 'compose+=(-f "$SCRIPT_DIR/compose.local-access.yml")'
+    assert overlay in external
+    assert preflight.count(overlay) == 2
+    assert preflight.index("fail 'Local HTTPS identity or trust differs'") < preflight.index('select_external_runtime_model() {')
+    assert "Local HTTPS with External PostgreSQL is not admitted" not in preflight

@@ -224,12 +224,11 @@ class Wizard:
                 or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
                 or plan['tls_dir'] != 'auto'):
             raise ValueError('Invalid global qualification plan.')
-        if self.local_port and (
-            self.profile != 'bundled' or plan['hostname'] != self.project + '.invalid'
-            or not re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port)
-            or not 1024 <= int(self.local_port) <= 65535 or int(self.local_port) == self.wizard_port
-        ):
-            raise ValueError('Local HTTPS requires a distinct Bundled application port.')
+        if (plan['hostname'] != self.project + '.invalid'
+                or not re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port)
+                or not 1024 <= int(self.local_port) <= 65535
+                or int(self.local_port) == self.wizard_port):
+            raise ValueError('Choose a distinct application port (1024–65535).')
         if self.pinned and (
                 any(plan[key] != self.pinned[key] for key in ('image', 'release', 'redis_image', 'provider_image'))
                 or (self.profile == 'bundled' and plan['database_input'] != self.pinned['postgres_image'])):
@@ -242,7 +241,8 @@ class Wizard:
                     '--target', self.project, '--image', plan['image'], '--source', self.source,
                     '--release', plan['release'], '--redis-image', plan['redis_image'],
                     '--provider-image', plan['provider_image'], '--hostname', plan['hostname'],
-                    '--admin-email', plan['admin_email'], '--connection', json.dumps(connection)]
+                    '--admin-email', plan['admin_email'], '--connection', json.dumps(connection),
+                    '--local-port', self.local_port]
         else:
             raise ValueError('Invalid PostgreSQL profile input.')
         args = ['sudo', '--', 'bash', str(self.root / 'kaori'), 'install', '--qualification',
@@ -275,7 +275,7 @@ class Wizard:
             self.custody = False
             return
         if self.step == 1:
-            expected.update(set(values) & {'hostname', 'local_port'})
+            expected.update(set(values) & {'local_port'})
         if values['action'] != 'next' or set(values) != expected:
             raise ValueError('Invalid installation fields.')
         if self.pinned and any(key in values and values[key] != self.pinned[key]
@@ -291,23 +291,17 @@ class Wizard:
                     or any(os.path.lexists(Path(parent) / name) for parent in
                            ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets'))):
                 raise ValueError('Invalid target or immutable artifact.')
-            hostname = values.get('hostname', '').strip()
-            if hostname and not valid_application_hostname(hostname):
-                raise ValueError('Enter a valid HTTPS DNS hostname or leave it blank.')
-            local_port = values.get('local_port', '').strip()
-            if local_port and (hostname or not re.fullmatch(r'[1-9][0-9]{3,4}', local_port)
-                               or not 1024 <= int(local_port) <= 65535
-                               or int(local_port) == self.wizard_port):
-                raise ValueError('Choose either a local HTTPS port (1024–65535) or a hostname.')
+            local_port = values.get('local_port', self.local_port).strip()
+            if (not re.fullmatch(r'[1-9][0-9]{3,4}', local_port)
+                    or not 1024 <= int(local_port) <= 65535 or int(local_port) == self.wizard_port):
+                raise ValueError('Choose a distinct application port (1024–65535).')
             self.project = name
             self.local_port = local_port
-            self.plan['hostname'] = hostname or name + '.invalid'
+            self.plan['hostname'] = name + '.invalid'
         elif self.step == 2:
             if values['profile'] != self.profile:
                 raise ValueError('Select the database profile before continuing.')
             if self.profile == 'external':
-                if self.local_port:
-                    raise ValueError('Local HTTPS currently requires Bundled PostgreSQL. Go back and clear the local port for External.')
                 self.external = validate_connection({key: values[key] for key in DEFAULTS})
                 self.plan['database_input'] = ''
             else:
