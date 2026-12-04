@@ -262,6 +262,13 @@
                                 <p class="text-sm text-content-secondary" role="status">{{ w.phase }}</p>
                             {% endif %}
                             {{ configuration_summary(w) }}
+                            {% if w.global_qualification %}
+                                <div class="rounded-xl border border-outline-default p-4">
+                                    <h3 class="text-sm font-semibold">Application Access</h3>
+                                    <p class="mt-1 break-all text-sm text-content-secondary">{{ w.application_url or 'HTTPS ingress not configured' }}</p>
+                                    <p class="mt-1 text-xs text-content-muted">DNS and trusted HTTPS are managed by your infrastructure administrator.</p>
+                                </div>
+                            {% endif %}
                             {% if w.global_qualification and w.profile == 'external' %}
                                 <div class="rounded-xl border border-outline-default p-4">
                                     <h3 class="text-base font-semibold">External PostgreSQL Connection</h3>

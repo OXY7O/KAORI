@@ -427,7 +427,7 @@ class Wizard:
                 self.phase = 'Installation running'
             except OSError:
                 self.phase = 'Installation could not start; inspect the terminal.'
-                print(f'{self.phase} Refresh the Setup Wizard. Preserve any target state.', flush=True)
+                print(f'{self.phase} Refresh the Setup Wizard. Preserve any target state. Select Finish or type EXIT to close setup.', flush=True)
         if self.install_process is not None and self.install_process.poll() is not None:
             self.verified = self.global_qualification and self.install_process.returncode == 0
             self.phase = ('Application runtime verified' if self.verified else
@@ -552,7 +552,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                 Set_Cookie=f'{COOKIE}={w.session}; Path=/; HttpOnly; SameSite=Strict',
             )
             return
-        if not self.authorized():
+        if w.finished or not self.authorized():
             self.reply(HTTPStatus.FORBIDDEN)
             return
         if self.path == '/':
@@ -577,7 +577,7 @@ class SetupHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         w = self.wizard
-        if (not self.host_ok() or not self.authorized() or self.path != '/'
+        if (w.finished or not self.host_ok() or not self.authorized() or self.path != '/'
                 or self.headers.get_all('Origin') != [w.origin]):
             self.reply(HTTPStatus.FORBIDDEN)
             return
@@ -599,7 +599,19 @@ class SetupHandler(BaseHTTPRequestHandler):
             self.render('Invalid input or blocked prerequisite. Review this stage.', HTTPStatus.BAD_REQUEST)
             return
         if w.finished:
-            self.render()
+            # The temporary HTTP server will exit after this response. Do not
+            # depend on a second request, static assets or a session cookie.
+            body = w.templates.from_string(
+                '<!doctype html><html lang="en"><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<title>KAORI Setup Closed</title><main><h1>Setup closed</h1>'
+                '<p>The temporary setup session has ended. Application services were not stopped.</p>'
+                '{% if url %}<p><a href="{{ url }}" rel="noopener noreferrer">Open KAORI</a> '
+                '— configured HTTPS address; verify first login.</p>{% endif %}'
+                '<p>You may close this tab.</p></main></html>'
+            ).render(url=w.application_url if w.verified else '').encode('utf-8')
+            self.reply(HTTPStatus.OK, body, 'text/html; charset=utf-8',
+                       Set_Cookie=f'{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
             return
         self.reply(HTTPStatus.SEE_OTHER, Location='/')
 

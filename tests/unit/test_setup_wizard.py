@@ -186,6 +186,29 @@ def browser(wizard):
         thread.join(timeout=5)
 
 
+def test_finish_requires_authorized_post_and_preserves_services(wizard, browser):
+    wizard.global_qualification = True
+    wizard.plan['hostname'] = 'kaori.company.net'
+    wizard.step = 5
+    wizard.phase = 'Application runtime verified'
+    wizard.verified = True
+    status, headers, _ = browser('GET', '/open/' + wizard.entry)
+    assert status == 303
+    auth = {'Cookie': headers['Set-Cookie'].split(';', 1)[0], 'Origin': wizard.origin}
+    form = {'csrf': wizard.csrf, 'action': 'finish'}
+    assert browser('POST', fields=form)[0] == 403
+    assert browser('POST', fields={**form, 'csrf': 'wrong'}, headers=auth)[0] == 403
+    wizard.install_process = Process()
+    assert browser('POST', fields=form, headers=auth)[0] == 400
+    assert not wizard.finished
+    wizard.install_process = None
+    status, headers, page = browser('POST', fields=form, headers=auth)
+    assert status == 200 and wizard.finished
+    assert 'Max-Age=0' in headers['Set-Cookie']
+    assert 'Setup closed' in page and 'href="https://kaori.company.net/"' in page
+    assert browser('GET', headers=auth)[0] == 403
+
+
 def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
     assert browser('GET')[0] == 403
     assert browser('GET', '/open/' + wizard.entry, headers={'Host': 'example.test'})[0] == 403

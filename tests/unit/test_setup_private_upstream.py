@@ -38,3 +38,25 @@ def test_invalid_target_never_runs_docker(monkeypatch):
     with pytest.raises(ValueError):
         private_upstream.observe('../other')
     inspect.assert_not_called()
+
+@pytest.mark.parametrize(('hostname', 'url'), [
+    ('kaori.company.net', 'https://kaori.company.net/'),
+    ('kaori-app-uat-example.invalid', ''),
+    ('172.22.0.8', ''),
+    ('https://wrong.test', ''),
+])
+def test_cli_access_link_is_not_private_upstream(monkeypatch, capsys, hostname, url):
+    monkeypatch.setattr(private_upstream, 'observe', lambda target: {
+        'ip': '172.22.0.8', 'port': 5000, 'network': target,
+    })
+    monkeypatch.setattr(private_upstream.sys, 'argv', ['private_upstream', TARGET, '--hostname', hostname])
+    private_upstream.main()
+    output = capsys.readouterr().out
+    assert 'Reverse proxy upstream (not a browser address)' in output
+    assert '172.22.0.8' in output
+    if url:
+        assert f'Open KAORI: {url}' in output
+        assert 'not verified' in output
+    else:
+        assert 'No browser URL is available' in output
+        assert 'Open KAORI:' not in output
