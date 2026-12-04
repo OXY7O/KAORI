@@ -92,7 +92,7 @@ source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 if [[ -n "${KAORI_LOCAL_WEB_PORT:-}" ]]; then
   case "$action" in
-    --native-install|--native-start|--native-stop|--native-doctor|--native-version) ;;
+    --native-install|--native-external-install-uat|--native-start|--native-stop|--native-doctor|--native-version) ;;
     *) fail 'This local access candidate supports install, start, stop, doctor and version only' ;;
   esac
 fi

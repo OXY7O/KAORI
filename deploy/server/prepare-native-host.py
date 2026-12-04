@@ -2244,9 +2244,8 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     local_docker()
     local_port = getattr(args, 'local_port', None)
     if local_port is not None:
-        require(fresh_instance and authorized_target == args.target and args.hostname == args.target + '.invalid'
-                and not getattr(args, 'external_postgres_input_dir', None),
-                'Local HTTPS is restricted to a new guided Bundled PostgreSQL instance')
+        require(fresh_instance and authorized_target == args.target and args.hostname == args.target + '.invalid',
+                'Local HTTPS is restricted to a new guided application instance')
         engine = re.match(r'^([0-9]+)\.', run('docker', 'version', '--format', '{{.Server.Version}}'))
         require(engine is not None and int(engine.group(1)) >= 28,
                 'Local HTTPS requires Docker Engine 28 or newer for loopback isolation')
