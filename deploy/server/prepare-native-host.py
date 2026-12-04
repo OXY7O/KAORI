@@ -1249,7 +1249,7 @@ def external_continuity_phase(
     lifecycle_lock_fd: int, source_lock_fd: int, replacement: list[str],
 ) -> str:
     """Qualify a sealed restart continuation without changing original authority."""
-    require(phase in ('attempt', 'restarted', 'complete') and lifecycle_lock_fd == 8 and source_lock_fd == 9
+    require(phase in ('attempt', 'restarted', 'complete', 'verify') and lifecycle_lock_fd == 8 and source_lock_fd == 9
             and source_project != target, 'Unqualified External continuity phase')
     cfg, state = _external_authority_state(target)
     _, original_state = _external_authority_state(source_project)
@@ -1284,7 +1284,8 @@ def external_continuity_phase(
         attempt = state / 'external-postgres-continuity-attempted.json'
         restarted = state / 'external-postgres-continuity-restarted.json'
         complete = state / 'external-postgres-continuity-verified.json'
-        require(not os.path.lexists(complete), 'External continuity already committed')
+        if phase != 'verify':
+            require(not os.path.lexists(complete), 'External continuity already committed')
         require(source_file(cfg / 'external-postgres-authority/postgresql.json') == published_raw,
                 'External authority changed during continuity')
         if phase == 'attempt':
@@ -1298,6 +1299,9 @@ def external_continuity_phase(
                 write(restarted, resumed)
             else:
                 require(source_file(restarted, private=True) == resumed, 'External restart witness differs')
+                if phase == 'verify':
+                    require(source_file(complete, private=True) == resumed, 'External continuity completion differs')
+                    return live['container_id']
                 write(complete, resumed)
         fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -1305,6 +1309,54 @@ def external_continuity_phase(
         finally:
             os.close(fd)
         return live['container_id']
+
+
+def external_runtime_candidate_digest(authority: bytes, continuity: bytes, restarted: bytes,
+                                      negative_digest: str, cid: str) -> str:
+    """Bind exact completed evidence, not a general runtime qualification."""
+    observed = _unique_json(continuity)
+    require(restarted == continuity and isinstance(observed, dict)
+            and observed.get('authority_sha256') == hashlib.sha256(authority).hexdigest()
+            and re.fullmatch(r'[0-9a-f]{64}', negative_digest) is not None
+            and observed.get('negative_receipt_sha256') == negative_digest
+            and isinstance(observed.get('after'), dict)
+            and re.fullmatch(r'[0-9a-f]{64}', cid) is not None
+            and observed['after'].get('container_id') == cid,
+            'External runtime candidate continuity differs')
+    return hashlib.sha256(_external_instance_attempt_bytes({
+        'authority_sha256': hashlib.sha256(authority).hexdigest(),
+        'continuity_sha256': hashlib.sha256(continuity).hexdigest(),
+        'negative_receipt_sha256': negative_digest, 'container_id': cid,
+    })).hexdigest()
+
+
+def external_runtime_candidate_binding(
+    *, source_project: str, target: str, source: str, application_image: str,
+    provider_image: str, redis_image: str, checkpoint_sha256: str,
+    lifecycle_lock_fd: int, source_lock_fd: int, replacement: list[str],
+) -> str:
+    """Read-only pre-writer gate; never authorizes application startup."""
+    require(lifecycle_lock_fd == 8 and source_lock_fd == 9 and source_project != target,
+            'Both External runtime recovery locks required')
+    cfg, state = _external_authority_state(target)
+    _, original_state = _external_authority_state(source_project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        def snapshot() -> tuple[bytes, bytes, bytes, str]:
+            return (source_file(cfg / 'external-postgres-authority/postgresql.json'),
+                    source_file(state / 'external-postgres-continuity-verified.json', private=True),
+                    source_file(state / 'external-postgres-continuity-restarted.json', private=True),
+                    verify_external_negative_credential_receipt(state))
+        evidence = snapshot()
+        cid = external_continuity_phase(
+            phase='verify', source_project=source_project, target=target, source=source,
+            application_image=application_image, provider_image=provider_image, redis_image=redis_image,
+            checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd,
+            replacement=replacement,
+        )
+        require(snapshot() == evidence, 'External runtime candidate evidence changed')
+        return external_runtime_candidate_digest(*evidence, cid)
 
 
 def commit_external_paired_checkpoint(
@@ -2272,6 +2324,22 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-runtime-candidate-binding':
+        try:
+            parser = argparse.ArgumentParser(description='Read-only External pre-writer binding')
+            parser.add_argument('--external-runtime-candidate-binding', action='store_true', required=True)
+            for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
+                         'redis-image', 'checkpoint-sha256'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--replacement', nargs=2, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            parser.add_argument('--source-lock-fd', type=int, choices=(9,), required=True)
+            args = vars(parser.parse_args())
+            args.pop('external_runtime_candidate_binding')
+            print(external_runtime_candidate_binding(**args))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: External runtime candidate binding incomplete; preserve target.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-negative-credential-phase':
         try:
             parser = argparse.ArgumentParser(description='External negative credential evidence')

@@ -497,7 +497,7 @@ def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences
 def test_external_certificate_recovery_stays_fenced_after_positive_proxy_verification():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     recovery = source.split('recover_external_certificates_candidate() (', 1)[1].split(
-        'recover_external_continuity_candidate() (', 1,
+        'verify_external_runtime_candidate() {', 1,
     )[0]
     steps = ('--external-certificate-phase plan', 'external-committed-recovery-admission',
              '--external-certificate-phase attempt', '--external-negative-credential-phase attempt',
@@ -526,3 +526,16 @@ def test_external_continuity_reuses_positive_checks_without_runtime_dispatch():
     assert source.count('recover_external_continuity_candidate') == 1
     assert 'up -d' not in continuation and 'operator init' not in continuation
     assert continuation.count('external-committed-recovery-admission') == 3
+
+
+def test_external_runtime_candidate_is_read_only_and_fenced():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    candidate = source.split('verify_external_runtime_candidate() {', 1)[1].split(
+        'recover_external_continuity_candidate() (', 1,
+    )[0]
+    steps = ('--external-runtime-candidate-binding', 'external-committed-recovery-admission',
+             'external-recovery-runtime-preflight "$cluster"', 'EXTERNAL_RUNTIME_CANDIDATE=VERIFIED')
+    assert [candidate.index(step) for step in steps] == sorted(candidate.index(step) for step in steps)
+    assert candidate.count('--external-runtime-candidate-binding') == 2
+    assert 'up -d' not in candidate and 'native-qualified' not in candidate
+    assert 'verify_external_runtime_candidate\n  fail' in source

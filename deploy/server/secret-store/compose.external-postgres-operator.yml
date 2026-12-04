@@ -173,6 +173,26 @@ services:
         source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
         target: /run/kaori/startup
 
+  native-external-runtime-preflight:
+    <<: *external-operator
+    profiles: [external-recovery-runtime-preflight]
+    entrypoint: ["python", "-m", "scripts.server_database_boundary"]
+    command: ["external-recovery-runtime-preflight"]
+    env_file:
+      - ${KAORI_APP_ENV_FILE:?Supply target application configuration}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply protected native selectors}
+    volumes:
+      - *external-trust
+      - <<: *external-runtime
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../external-postgres-authority
+        target: /run/kaori/external-postgres-authority
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}
+        target: /run/kaori/startup
+      - <<: *external-runtime
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved OpenBao CA}
+        target: /run/kaori/operator-ca.crt
+
   native-external-first-admin:
     <<: *external-operator
     profiles: [external-first-admin]

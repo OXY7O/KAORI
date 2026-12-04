@@ -880,6 +880,31 @@ recover_external_certificates_candidate() (
   fail 'External recovery runtime fenced pending restart continuity and final runtime admission'
 )
 
+# Internal pre-writer verification; host_phase and both locks belong to continuity caller.
+verify_external_runtime_candidate() {
+  local before after services volumes
+  local -a runtime_preflight=(docker compose --project-directory "$ROOT_DIR" --env-file "$deploy_env"
+    --project-name "$project" --profile external-recovery-runtime-preflight
+    -f "$SCRIPT_DIR/secret-store/compose.external-postgres-operator.yml")
+  "${runtime_preflight[@]}" config --quiet || fail 'External runtime preflight model unavailable'
+  services=$("${runtime_preflight[@]}" config --services) &&
+    volumes=$("${runtime_preflight[@]}" config --volumes) || fail 'External runtime preflight inventory unavailable'
+  [[ "$services" = native-external-runtime-preflight && -z "$volumes" ]] ||
+    fail 'External runtime preflight inventory differs'
+  before=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-runtime-candidate-binding "${host_phase[@]}") ||
+    fail 'External runtime pre-writer evidence unavailable'
+  [[ "$before" =~ ^[0-9a-f]{64}$ ]] || fail 'External runtime candidate binding differs'
+  "${external_recovery[@]}" run --rm --no-deps --pull never -T native-external-recovery-admission \
+    external-committed-recovery-admission "$cluster" "$sha" || fail 'External pre-writer SQL admission failed'
+  "${runtime_preflight[@]}" run --rm --no-deps --pull never -T native-external-runtime-preflight \
+    external-recovery-runtime-preflight "$cluster" "$sha" || fail 'External runtime material admission failed'
+  verify_external_redis_binding
+  after=$(python3 "$SCRIPT_DIR/prepare-native-host.py" --external-runtime-candidate-binding "${host_phase[@]}") ||
+    fail 'External runtime pre-writer evidence changed'
+  [[ "$after" = "$before" ]] || fail 'External runtime pre-writer binding drift'
+  echo 'EXTERNAL_RUNTIME_CANDIDATE=VERIFIED; read-only pre-writer evidence only'
+}
+
 # Source-only continuity; never admits normal runtime, even after positive checks.
 recover_external_continuity_candidate() (
   set +x
@@ -943,6 +968,7 @@ recover_external_continuity_candidate() (
     fail 'External continuity evidence incomplete'
   [[ "$observed" = "$before" ]] || fail 'External continuity container differs'
   echo 'EXTERNAL_PROVIDER_CONTINUITY=RECORDED; positive continuity only'
+  verify_external_runtime_candidate
   fail 'External recovery runtime fenced pending final runtime admission and integrated qualification'
 )
 

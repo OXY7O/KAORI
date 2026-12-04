@@ -779,3 +779,26 @@ Proxy evidence or the disposable fixture alone cannot substitute.
 Historical positive-only replacement attempts cannot be replayed;
 manual reconciliation is required. This source candidate is not
 actual provider proof, and normal runtime admission remains fenced.
+
+
+### External runtime pre-writer admission
+
+The internal read-only continuation revalidates the committed negative
+and continuity receipts against the actual restarted provider, both
+locks, source fence and restored instance. A bounded digest binds the
+unchanged authority, continuity, negative proof and container ID.
+The separate runtime-only preflight operator has only protected startup
+envelopes and public trust/authority mounts: no original DBA input,
+migrator or storage login, instance volume or runtime writers. It uses
+the existing runtime envelope, five-scope validation, provider health
+and read-only runtime role/schema admission. The host repeats the
+binding after SQL admission and Redis verification. No permanent runtime
+qualification, normal factory activation, public dispatch or ordered
+service startup is introduced. The External runtime model and
+worker-before-Beat qualification are still mandatory.
+
+Wizard UX boundary: these internal evidence checks are implementation
+stages, not individual user-facing screens. A future setup/recovery UX
+should aggregate automated checks into concise stages and request human
+action only for real custody or approval decisions. No UI change or
+new wizard scope is authorized by this source candidate.

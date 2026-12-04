@@ -1215,3 +1215,28 @@ def test_external_negative_receipt_rejects_unbound_or_disposable_evidence(tmp_pa
     else:
         with pytest.raises((RuntimeError, OSError)):
             prepare.verify_external_negative_credential_receipt(tmp_path)
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'wrong-authority', 'negative-drift', 'container-drift', 'restart-drift'])
+def test_external_runtime_candidate_requires_exact_completed_continuity(scenario):
+    import hashlib
+
+    authority = b'authority'
+    cid, negative = 'a' * 64, 'b' * 64
+    continuity = prepare._external_instance_attempt_bytes({
+        'authority_sha256': 'c' * 64 if scenario == 'wrong-authority' else hashlib.sha256(authority).hexdigest(),
+        'negative_receipt_sha256': 'd' * 64 if scenario == 'negative-drift' else negative,
+        'after': {'container_id': 'e' * 64 if scenario == 'container-drift' else cid},
+    })
+    restarted = b'drift' if scenario == 'restart-drift' else continuity
+    args = (authority, continuity, restarted, negative, cid)
+    if scenario == 'valid':
+        expected = hashlib.sha256(prepare._external_instance_attempt_bytes({
+            'authority_sha256': hashlib.sha256(authority).hexdigest(),
+            'continuity_sha256': hashlib.sha256(continuity).hexdigest(),
+            'negative_receipt_sha256': negative, 'container_id': cid,
+        })).hexdigest()
+        assert prepare.external_runtime_candidate_digest(*args) == expected
+    else:
+        with pytest.raises(RuntimeError):
+            prepare.external_runtime_candidate_digest(*args)

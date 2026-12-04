@@ -1514,9 +1514,33 @@ def external_recovery_registration_verify(cluster_id: str, source: str) -> None:
             db.engine.dispose()
 
 
+def external_recovery_runtime_preflight(cluster_id: str, source: str) -> None:
+    """Read-only admission using recovered runtime material, not DBA inputs."""
+    from app.security.native_server_startup import read_native_startup_material
+
+    runtime, options = _external_runtime_operator(cluster_id, source, recovery=True)
+    material = read_native_startup_material(
+        os.environ, external_migration=(options['system_id'], options['runtime_identity']),
+    )
+    if material.values['DATABASE_URL'] != runtime:
+        fail('External recovered runtime envelope differs')
+    external_recovery_provider_health(cluster_id)
+    external_runtime_admission(runtime, **options, require_admin=True)
+    external_recovery_provider_health(cluster_id)
+    if _external_runtime_operator(cluster_id, source, recovery=True) != (runtime, options):
+        fail('External recovered runtime input changed')
+
+
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-runtime-preflight':
+        try:
+            external_recovery_runtime_preflight(sys.argv[2], sys.argv[3])
+            print('EXTERNAL_RECOVERY_RUNTIME_PREFLIGHT=PASS; read-only')
+        except Exception:
+            raise RuntimeError('External recovery runtime preflight failed; preserve target') from None
+        return
     if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-registration-verify':
         try:
             external_recovery_registration_verify(sys.argv[2], sys.argv[3])
