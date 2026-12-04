@@ -11,3 +11,6 @@
 
 # Extensionless Linux product CLI must remain executable from Windows clones.
 /kaori text eol=lf
+
+# Text checksum manifests must be stable across host checkouts.
+*.sha256 text eol=lf

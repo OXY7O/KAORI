@@ -76,7 +76,9 @@ host binding (when applicable), verifying a Compose model with read-only
 binds and challenging both directory and file mounts in a disposable
 non-root child. A Docker Desktop VM path is only a tested candidate, never
 assumed to exist. The synthetic checkout marker is removed after verification;
-no private material or Docker socket is mounted into that child. The checkout holds application source, non-secret
+no private material or Docker socket is mounted into that child.
+The transport accepts only the canonical Compose global prefix and keeps
+container command arguments (including PostgreSQL `psql -f`) unchanged. The checkout holds application source, non-secret
 runtime configuration and a generated workspace-only Compose model. That
 model binds the admitted project, existing network and volumes and excludes
 infrastructure service definitions and private infrastructure ENV. Do not

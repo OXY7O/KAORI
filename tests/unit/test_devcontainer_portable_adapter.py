@@ -388,3 +388,55 @@ def test_git_checkout_retains_cli_lf_with_windows_autocrlf(tmp_path):
     git('checkout-index', '--force', '--all')
     assert (tmp_path / 'kaori').read_bytes() == content
     assert (tmp_path / 'probe.sh').read_bytes() == content
+
+
+
+@pytest.mark.parametrize('operation', [
+    ['exec', '-T', 'db', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres',
+     '-d', 'kaori_secret_store', '-f', '/opt/kaori-secret-store/verify-storage-schema.sql'],
+    ['exec', '-T', 'db', 'sh', '-ec', 'psql -f /opt/kaori-secret-store/verify-storage-transport.sql'],
+    ['run', '--rm', '--no-deps', 'db-bootstrap', 'python', '-f', '/consumer/file'],
+    ['exec', '-T', 'db', 'psql', '-f', '/workspace/kaori/compose.yml'],
+    ['config', '--quiet'],
+])
+def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, operation):
+    compose = TRANSPORT['compose']
+    scope = compose.__globals__
+    checkout = tmp_path / 'checkout'
+    state = tmp_path / 'state'
+    (state / PROJECT).mkdir(parents=True)
+    monkeypatch.setitem(scope, 'ROOT', checkout)
+    monkeypatch.setitem(scope, 'PARENT', state)
+    monkeypatch.delenv('KAORI_PORTABLE_EDITOR', raising=False)
+    for fragment in TRANSPORT['FRAGMENTS']:
+        file = checkout / fragment
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('services: {}\n', encoding='utf-8')
+    profile = ['--profile', 'operator-bootstrap'] if operation[0] == 'exec' else []
+    args = [*TRANSPORT['compose_prefix'](PROJECT), *profile, *operation]
+
+    def fake_call(command):
+        assert command[:8] == ['docker', *args[:7]]
+        translated = command[8:8 + 2 * (len(TRANSPORT['FRAGMENTS']) + 1)]
+        assert translated[::2] == ['-f'] * (len(TRANSPORT['FRAGMENTS']) + 1)
+        assert all(Path(path).is_file() for path in translated[1::2])
+        assert command[8 + len(translated):] == [*profile, *operation]
+        return 0
+
+    monkeypatch.setattr(subprocess, 'call', fake_call)
+    assert compose(args, PROJECT, SOURCE) == 0
+
+
+@pytest.mark.parametrize('extra', [['-f', '/foreign.yml'], ['--project-name', 'foreign'],
+                                  ['--profile', 'foreign'], ['down', '--volumes'], []])
+def test_compose_global_prefix_rejects_unreviewed_operations(extra):
+    args = [*TRANSPORT['compose_prefix'](PROJECT), *extra]
+    with pytest.raises(ValueError):
+        TRANSPORT['split_compose_command'](args, PROJECT)
+
+
+def test_compose_prefix_rejects_wrong_project():
+    args = TRANSPORT['compose_prefix'](PROJECT)
+    args[6] = 'foreign'
+    with pytest.raises(ValueError):
+        TRANSPORT['split_compose_command']([*args, 'config', '--quiet'], PROJECT)

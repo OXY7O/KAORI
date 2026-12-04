@@ -78,9 +78,13 @@ WORKSPACE_ENV = BLANK_SECRETS | {
 }
 
 
+class TransportRefusal(ValueError):
+    """Fixed, non-secret diagnostic for a refused transport contract."""
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
-        raise ValueError(message)
+        raise TransportRefusal(message)
 
 
 def private_subpath(project: str, relative: str) -> str:
@@ -349,14 +353,34 @@ def write_editor(model: dict) -> None:
             os.unlink(name)
 
 
+def compose_prefix(project: str) -> list[str]:
+    prefix = ['compose', '--project-directory', str(ROOT), '--env-file',
+              str(ROOT / '.env'), '--project-name', project]
+    for item in FRAGMENTS:
+        prefix.extend(['-f', str(ROOT / item)])
+    return prefix
+
+
+def split_compose_command(args: list[str], project: str) -> tuple[list[str], list[str]]:
+    # Match only the canonical global prefix emitted by fresh-compose.sh.
+    # Everything after the command (e.g. psql -f) belongs to the consumer.
+    prefix = compose_prefix(project)
+    require(args[:len(prefix)] == prefix, 'unreviewed Compose global prefix')
+    suffix = args[len(prefix):]
+    profile = []
+    if suffix[:2] == ['--profile', 'operator-bootstrap']:
+        profile, suffix = suffix[:2], suffix[2:]
+    require(bool(suffix) and suffix[0] in {
+        'ps', 'exec', 'logs', 'config', 'up', 'stop', 'restart', 'run', 'start',
+    }, 'unreviewed Compose operation')
+    return profile, suffix
+
+
 def compose(args: list[str], project: str, source: str) -> int:
-    files = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == '-f']
-    if not files:
+    if args == ['compose', 'version']:
         return subprocess.call(['docker', *args])
-    require(files == [str(ROOT / item) for item in FRAGMENTS], 'unreviewed Compose fragment set')
-    require(args[args.index('--project-name') + 1] == project
-            and args[args.index('--project-directory') + 1] == str(ROOT)
-            and args[args.index('--env-file') + 1] == str(ROOT / '.env'), 'unreviewed Compose target')
+    profile, operation = split_compose_command(args, project)
+    files = [str(ROOT / item) for item in FRAGMENTS]
     with tempfile.TemporaryDirectory(prefix='.portable-compose-', dir=PARENT / project) as directory:
         tmp = Path(directory)
         replacements = {}
@@ -369,14 +393,12 @@ def compose(args: list[str], project: str, source: str) -> int:
             replacements[file] = str(path)
         extra = tmp / 'volumes.yml'
         extra.write_text(f'volumes:\n  {VOLUME_KEY}:\n    external: true\n    name: {VOLUME}\n')
-        command = ['docker']
-        last = args.index(files[-1])
-        for i, arg in enumerate(args):
-            command.append(replacements.get(arg, arg))
-            if i == last:
-                command.extend(['-f', str(extra)])
+        command = ['docker', *compose_prefix(project)[:7]]
+        for file in files:
+            command.extend(['-f', replacements[file]])
+        command.extend(['-f', str(extra), *profile, *operation])
         if os.environ.get('KAORI_PORTABLE_EDITOR') == '1':
-            require(args[-4:] == ['config', '--no-env-resolution', '--format', 'json'], 'invalid editor operation')
+            require(operation == ['config', '--no-env-resolution', '--format', 'json'], 'invalid editor operation')
             process = subprocess.run(command, capture_output=True, text=True, check=False)
             require(process.returncode == 0, 'editor Compose model unavailable')
             write_editor(workspace_model(json.loads(process.stdout), project, source, os.environ['KAORI_PORTABLE_HOST_ROOT']))
@@ -407,5 +429,7 @@ def main(args: list[str]) -> int:
 if __name__ == '__main__':
     try:
         raise SystemExit(main(sys.argv[1:]))
+    except TransportRefusal as exc:
+        raise SystemExit(f'ABORT: portable Docker transport: {exc}; preserve target') from None
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         raise SystemExit('ABORT: portable Docker transport refused configuration; preserve target') from None
