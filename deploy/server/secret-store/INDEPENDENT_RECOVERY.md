@@ -355,3 +355,20 @@ durable attempt, admitted source checkpoint and target read-back.
 External recovery can reuse the same primitives without invoking Bundled
 database initialization or restore. No public recovery dispatch is
 enabled by this refactor.
+
+
+## External startup recovery operator continuation
+
+The existing independent operator now has an explicit External startup
+action, separate from Bundled startup recovery and certificate replacement.
+It requires the exact release source, committed recovery authority,
+independent original DB/Redis inputs and live read-only SQL re-admission
+before quorum generation. The same enrolled operator, private TTY,
+three distinct shares, transient generated root, exact-version scoped
+reads and verified root/operator retirement remain authoritative.
+External delivery and final comparison call the existing External
+startup recovery engine; no legacy checkpoint fallback or credential
+generation is introduced. Directory metadata is fsynced after delivery
+and comparison. No new root-generation engine, certificate mutation,
+runtime admission or public restore dispatch is added. The External
+Compose mount and locked host receipts are owned by #5966.

@@ -1199,3 +1199,32 @@ def test_restore_continuity_does_not_recreate_provider_or_admit_application():
     assert finish.index('independent_restore_proxy_admission_candidate') < finish.index(
         'independent_restore_continuity_candidate'
     ) < finish.index('restore runtime admission fenced')
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'scope-failure', 'sql-failure', 'nonempty'])
+def test_external_startup_preflight_requires_committed_sql_admission(monkeypatch, tmp_path, scenario):
+    from unittest.mock import Mock
+
+    from scripts import server_database_boundary as boundary
+    from scripts.devcontainer import provision_native_startup as startup
+
+    cluster, source = '12345678-1234-4234-9234-123456789abc', 'a' * 40
+    tmp_path.chmod(0o700)
+    if scenario == 'nonempty':
+        (tmp_path / 'unexpected').touch()
+    monkeypatch.setattr(startup, 'OUTPUT', tmp_path)
+    monkeypatch.setattr(startup, '_server_target', Mock())
+    monkeypatch.setattr(startup, '_recovery_versions', Mock())
+    scopes = Mock(side_effect=RuntimeError('scope denied') if scenario == 'scope-failure' else None)
+    sql = Mock(side_effect=RuntimeError('SQL denied') if scenario == 'sql-failure' else None)
+    monkeypatch.setattr(startup, 'external_recovery_read_scopes', scopes)
+    monkeypatch.setattr(boundary, 'external_committed_recovery_database_admission', sql)
+    if scenario == 'valid':
+        recovery.startup_recovery_preflight(['synthetic'], external_source=source, cluster_id=cluster)
+        scopes.assert_called_once_with(cluster, source)
+        sql.assert_called_once_with(cluster, source)
+    else:
+        with pytest.raises((RuntimeError, recovery.SecretProviderError)):
+            recovery.startup_recovery_preflight(['synthetic'], external_source=source, cluster_id=cluster)
+        if scenario in ('nonempty', 'scope-failure'):
+            sql.assert_not_called()

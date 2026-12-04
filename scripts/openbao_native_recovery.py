@@ -183,8 +183,10 @@ def decode_native_token(encoded: str, otp: str) -> str:
         raise SecretProviderError('Native encoded token format is unqualified.') from None
 
 
-def startup_recovery_preflight(references: list[str]) -> None:
-    """Validate the existing bundled recovery boundary before generating root."""
+def startup_recovery_preflight(
+    references: list[str], *, external_source: str | None = None, cluster_id: str | None = None,
+) -> None:
+    """Validate the exact recovery boundary before generating root."""
     from scripts.devcontainer import provision_native_startup as startup
 
     startup._server_target()
@@ -192,6 +194,15 @@ def startup_recovery_preflight(references: list[str]) -> None:
     info = startup.OUTPUT.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
             and stat.S_IMODE(info.st_mode) == 0o700 and not any(startup.OUTPUT.iterdir()))
+    if external_source is not None:
+        from scripts.server_database_boundary import external_committed_recovery_database_admission
+
+        require(cluster_id is not None)
+        assert cluster_id is not None
+        startup.external_recovery_read_scopes(cluster_id, external_source)
+        # Live read-only re-admission in the same operator immediately before quorum.
+        external_committed_recovery_database_admission(cluster_id, external_source)
+        return
     # These inputs are independently custodied and only mounted in the
     # existing material recovery job, never the CA-only operator job.
     lines = startup._private_file(startup.DB_ROOT).splitlines()
@@ -199,12 +210,17 @@ def startup_recovery_preflight(references: list[str]) -> None:
     startup._server_redis_password()
 
 
-def recover_startup_material(transport, cluster_id: str, root: str, references: list[str]) -> None:
-    """Reuse the bundled exact-version delivery and comparison; no legacy fallback."""
+def recover_startup_material(
+    transport, cluster_id: str, root: str, references: list[str], *, external_source: str | None = None,
+) -> None:
+    """Reuse exact-version delivery and comparison; no legacy fallback."""
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint
     from scripts.devcontainer import provision_native_startup as startup
 
-    startup_recovery_preflight(references)
+    if external_source is None:
+        startup_recovery_preflight(references)
+    else:
+        startup_recovery_preflight(references, external_source=external_source, cluster_id=cluster_id)
     _require_current_cluster(transport, cluster_id=cluster_id)
     root_authority(transport, root)
     mounts = _read_metadata(transport, root, '/v1/sys/auth')
@@ -218,11 +234,23 @@ def recover_startup_material(transport, cluster_id: str, root: str, references: 
     # Do not print the existing delivery marker before the final comparison
     # and generated-root/operator retirement have completed.
     with redirect_stdout(StringIO()):
-        startup.recover(cluster_id, root, references, server=True)
+        if external_source is None:
+            startup.recover(cluster_id, root, references, server=True)
+        else:
+            startup.recover(cluster_id, root, references, server=True, external_source=external_source)
         versions = startup._recovery_versions(references, server=True)
         require({path.name for path in startup.OUTPUT.iterdir()} ==
                 {f'{scope}.json' for scope in versions})
-        startup.recover(cluster_id, root, references, server=True, compare_only=True)
+        if external_source is None:
+            startup.recover(cluster_id, root, references, server=True, compare_only=True)
+        else:
+            startup.recover(cluster_id, root, references, server=True, compare_only=True,
+                            external_source=external_source)
+        fd = os.open(startup.OUTPUT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
@@ -329,13 +357,17 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
 def prove_quorum(
     transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
     *, verify_identity: bool = False, startup_references: list[str] | None = None,
-    certificate_fingerprints: list[str] | None = None,
+    certificate_fingerprints: list[str] | None = None, external_source: str | None = None,
 ) -> None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
+    require(external_source is None or startup_references is not None)
     if startup_references is not None:
         require(verify_identity)
-        startup_recovery_preflight(startup_references)
+        if external_source is None:
+            startup_recovery_preflight(startup_references)
+        else:
+            startup_recovery_preflight(startup_references, external_source=external_source, cluster_id=cluster_id)
     if certificate_fingerprints is not None:
         require(verify_identity)
         certificate_recovery_inputs(certificate_fingerprints)
@@ -378,7 +410,11 @@ def prove_quorum(
         if verify_identity:
             verify_enrolled_identity(transport, cluster_id, generated)
         if startup_references is not None:
-            recover_startup_material(transport, cluster_id, generated, startup_references)
+            if external_source is None:
+                recover_startup_material(transport, cluster_id, generated, startup_references)
+            else:
+                recover_startup_material(transport, cluster_id, generated, startup_references,
+                                         external_source=external_source)
         if certificate_fingerprints is not None:
             replace_native_certificate_roles(transport, cluster_id, generated, certificate_fingerprints)
         retiring = generated
@@ -425,12 +461,16 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
 
 def main() -> None:
     try:
-        require(len(sys.argv) in (3, 7, 8))
+        require(len(sys.argv) in (3, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
         require(action in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery',
-                           'recover-startup', 'recover-certificates'))
-        require(len(sys.argv) == (8 if action == 'recover-startup' else 7 if action == 'recover-certificates' else 3))
-        references = sys.argv[3:] if action == 'recover-startup' else None
+                           'recover-startup', 'recover-external-startup', 'recover-certificates'))
+        require(len(sys.argv) == (9 if action == 'recover-external-startup' else 8 if action == 'recover-startup'
+                                  else 7 if action == 'recover-certificates' else 3))
+        external_source = sys.argv[3] if action == 'recover-external-startup' else None
+        require(external_source is None or (re.fullmatch(r'[0-9a-f]{40}', external_source) is not None
+                                           and os.getenv('APP_BUILD_SHA') == external_source))
+        references = sys.argv[4:] if external_source is not None else sys.argv[3:] if action == 'recover-startup' else None
         fingerprints = sys.argv[3:] if action == 'recover-certificates' else None
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
@@ -464,7 +504,10 @@ def main() -> None:
             return
         _require_current_cluster(transport, cluster_id=cluster_id)
         if references is not None:
-            startup_recovery_preflight(references)
+            if external_source is None:
+                startup_recovery_preflight(references)
+            else:
+                startup_recovery_preflight(references, external_source=external_source, cluster_id=cluster_id)
         if fingerprints is not None:
             certificate_recovery_inputs(fingerprints)
         password = hidden('Independent OpenBao operator password: ')
@@ -477,12 +520,14 @@ def main() -> None:
         del password
         try:
             verify_operator_boundary(transport, token)
-            if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-certificates'):
+            if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates'):
                 confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
                 require(input(f'Confirm independent three-share operation [{confirmation}]: ') == confirmation)
                 prove_quorum(transport, cluster_id, token, hidden,
                              verify_identity=action != 'rehearse', startup_references=references,
-                             certificate_fingerprints=fingerprints)
+                             certificate_fingerprints=fingerprints, **(
+                                 {'external_source': external_source} if external_source is not None else {}
+                             ))
         finally:
             revoke(transport, token)
         print({
@@ -490,6 +535,7 @@ def main() -> None:
             'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
             'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
             'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
+            'recover-external-startup': 'NATIVE_EXTERNAL_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
             'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
         }[action])
     except (Exception, KeyboardInterrupt):
