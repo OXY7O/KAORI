@@ -193,3 +193,17 @@ def test_ldap_candidate_receipt_requires_both_exact_reader_proofs():
     assert 'distinct-jwt' in source
     assert 'for file in secret-id web.secret-id' in source
     assert source.index('LDAP committed scope changed between reader probes') < source.index('mv -T -- "$refreshed" "$receipt"')
+
+
+def test_source_less_version_and_update_check_use_native_qualification_receipt():
+    cli = (ROOT / 'kaori').read_text()
+    adapter = (ROOT / 'scripts/setup/environment.sh').read_text()
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    assert 'upgrade --check --target NAME' in cli
+    assert 'version --qualification --target' in cli
+    assert '--native-external-version' in adapter
+    assert adapter.index('bash "$root/deploy/server/deploy.sh" "$version_action"') < adapter.index('discovery=(--check --installed-release')
+    version_case = lifecycle.split('  --native-version)\n', 1)[1].split('    ;;', 1)[0]
+    assert 'require_qualified' in version_case
+    assert 'INSTALLED_RELEASE=v%s' in version_case
+    assert 'compose' not in version_case

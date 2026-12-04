@@ -133,3 +133,13 @@ def test_qualification_handoff_preserves_original_private_terminal(tmp_path, mon
     assert calls[0][1]['stdin'] is terminal
     assert calls[-1][1]['stdin'] is terminal
     assert calls[-1][0][-2:] == ['--external-postgres-input-dir', '/root/dba']
+
+
+def test_upgrade_discovery_never_claims_compatibility_or_downgrades():
+    selected = dict(release=TAG, source=SOURCE, image=IMAGE + '@' + DIGEST)
+    assert release.upgrade_status(TAG, SOURCE, selected['image'], selected) == 'ALREADY_CURRENT'
+    assert release.upgrade_status('v1.2.2', SOURCE, selected['image'], selected) == 'UPDATE_AVAILABLE_COMPATIBILITY_NOT_VERIFIED'
+    assert release.upgrade_status(TAG + '-rc.1', SOURCE, selected['image'], selected) == 'UPDATE_AVAILABLE_COMPATIBILITY_NOT_VERIFIED'
+    assert release.upgrade_status('v2.0.0', SOURCE, selected['image'], selected) == 'DOWNGRADE_REFUSED'
+    with pytest.raises(ValueError):
+        release.upgrade_status(TAG, 'd' * 40, selected['image'], selected)

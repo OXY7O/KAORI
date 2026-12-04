@@ -114,7 +114,7 @@ fi
 case "$command_name" in
   registration-enroll|registration-cycle|registration-status|registration-schedule|registration-recover)
     abort 'legacy registration command retired; native identity recovery requires qualification (#5968)' ;;
-  prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|upgrade|rollback|stop-failed-upgrade) ;;
+  prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|upgrade|rollback|stop-failed-upgrade|version|upgrade-check) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()
@@ -124,7 +124,7 @@ while (($#)); do
     --qualification)
       [[ "$qualification" = false ]] || abort 'duplicate qualification flag'
       qualification=true; shift ;;
-    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir)
+    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir|--version)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
       options["$1"]="$2"; shift 2 ;;
     *) abort 'unknown server option' ;;
@@ -170,7 +170,7 @@ prepare_fresh=false
 if [[ "$global_fresh" = true ]]; then
   [[ "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
     abort 'global fresh qualification requires a dedicated kaori-app-uat-* target'
-  case "$command_name" in install|start|stop|restart|doctor|preflight) ;; *) abort 'fresh product qualification command not admitted' ;; esac
+  case "$command_name" in install|start|stop|restart|doctor|preflight|version|upgrade-check) ;; *) abort 'fresh product qualification command not admitted' ;; esac
   if [[ "$command_name" = install ]]; then
     prepare_fresh=true
     if [[ ! -v 'options[--tls-dir]' ]]; then options[--tls-dir]=auto; fi
@@ -184,6 +184,15 @@ if [[ "$global_fresh" = true ]]; then
   fi
 fi
 case "$command_name" in
+  version|upgrade-check)
+    [[ "$global_fresh" = true && -n "${pinned_plan:-}" && "$pinned_plan" != unbound ]] ||
+      abort 'installed release inspection requires a pinned source-less qualification bundle'
+    if [[ "$command_name" = upgrade-check && -v 'options[--version]' ]]; then
+      [[ ${#options[@]} = 5 && "${options[--version]}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+        abort 'select an exact stable version'
+    else
+      [[ ${#options[@]} = 4 ]] || abort 'unexpected inspection option'
+    fi ;;
   install)
     if [[ "$prepare_fresh" = true ]]; then
       [[ ${#options[@]} = 10 && ( "${options[--tls-dir]:-}" = auto || "${options[--tls-dir]:-}" = /* ) ]] ||
@@ -221,7 +230,7 @@ selected="/etc/kaori/targets/$target/deploy.env"
 [[ -z "${KAORI_DEPLOY_ENV_FILE:-}" || "$KAORI_DEPLOY_ENV_FILE" = "$selected" ]] ||
   abort 'ambient deployment target conflicts with explicit target'
 export KAORI_DEPLOY_ENV_FILE="$selected"
-if [[ "$command_name" != preflight && "$command_name" != doctor ]]; then private_terminal; fi
+case "$command_name" in preflight|doctor|version|upgrade-check) ;; *) private_terminal ;; esac
 cli_banner 'Governed server qualification'
 if [[ "$global_fresh" = true ]]; then
   cli_field Purpose 'Fresh product qualification'
@@ -258,6 +267,15 @@ if [[ "$global_fresh" = true ]]; then
   # independently validates all target, path, image, profile and lock bindings.
   [[ -f "$selected" && ! -L "$selected" && "$(stat -c %u:%a:%h "$selected")" = 0:600:1 ]] ||
     abort 'private prepared target configuration required'
+  if [[ "$command_name" = version || "$command_name" = upgrade-check ]]; then
+    version_action=--native-version
+    if grep -Fxq 'KAORI_POSTGRES_DEPLOYMENT_PROFILE=external' "$selected"; then version_action=--native-external-version; fi
+    bash "$root/deploy/server/deploy.sh" "$version_action" "${args[@]}"
+    if [[ "$command_name" = version ]]; then exit 0; fi
+    discovery=(--check --installed-release "$release" --installed-source "$sha" --installed-image "$image")
+    if [[ -v 'options[--version]' ]]; then discovery+=(--version "${options[--version]}"); fi
+    exec python3 -I "$root/scripts/setup/release_selection.py" "${discovery[@]}"
+  fi
   if grep -Fxq 'KAORI_POSTGRES_DEPLOYMENT_PROFILE=external' "$selected"; then
     case "$command_name" in
       preflight) exec bash "$root/deploy/server/native-preflight.sh" "${args[@]}" --external-infrastructure ;;

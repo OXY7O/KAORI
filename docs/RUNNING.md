@@ -65,6 +65,16 @@ sudo bash install.sh --qualification --web --version vX.Y.Z
 
 The verified installer stages the existing deployment bundle and hands off to the native qualification CLI or non-root Web Setup Wizard. The installed engine still enforces target isolation, immutable identity and independent custody. Without `--qualification` it refuses product activation. This does not admit stable customer installation or upgrade; actual registry/signature/runtime execution is still required.
 
+After an actual pinned qualification installation, inspect its committed candidate identity (host administrator, explicit target):
+
+```bash
+sudo /opt/kaori/installers/<source-sha>/kaori version --target kaori-app-uat-example
+sudo /opt/kaori/installers/<source-sha>/kaori upgrade --check --target kaori-app-uat-example
+sudo /opt/kaori/installers/<source-sha>/kaori upgrade --check --target kaori-app-uat-example --version vX.Y.Z
+```
+
+The existing native preflight and qualified receipt must agree before the release selector runs. No service is started, no image is pulled for installation, and no database or release receipt is changed. An available newer release is explicitly reported as compatibility not verified; downgrade and same-version identity mismatch are refused. Forward mutation and repeatable source-less rollback remain fenced under #5661/#5659.
+
 ## Setup Wizard — local review candidate
 
 From the holding branch, run `./kaori setup --web` in a private non-root Linux/WSL host terminal with the existing pinned Jinja2 dependency installed. Open the one-time loopback URL printed by the command. Do not forward the port or share the URL. The wizard runs before the application and does not require its database.

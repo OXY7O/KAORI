@@ -13,7 +13,7 @@ external_runtime_uat=false
 case "$action" in
   --native-install-uat) fresh_install_uat=true; action=--native-install ;;
   --native-external-install-uat) fresh_install_uat=true; external_runtime_uat=true ;;
-  --native-external-start|--native-external-stop|--native-external-doctor)
+  --native-external-start|--native-external-stop|--native-external-doctor|--native-external-version)
     external_runtime_uat=true; action="--native-${action#--native-external-}" ;;
 esac
 if [[ "$action" = --native-registration-recover ]]; then
@@ -48,7 +48,7 @@ if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.j
     fail 'deployment bundle requires isolated qualification target'
   case "$action" in
     --native-install) [[ "$fresh_install_uat" = true ]] || fail 'isolated install required' ;;
-    --native-external-install-uat|--native-start|--native-stop|--native-doctor) ;;
+    --native-external-install-uat|--native-start|--native-stop|--native-doctor|--native-version) ;;
     *) fail 'lifecycle action not admitted for deployment bundle' ;;
   esac
   python3 -I "$ROOT_DIR/scripts/setup/deployment_bundle.py" verify "$sha" >/dev/null ||
@@ -1195,6 +1195,10 @@ case "$action" in
     fi
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'target still has running containers'
     echo 'NATIVE_SERVER_STOP=PASS'
+    ;;
+  --native-version)
+    require_qualified
+    printf 'INSTALLED_RELEASE=v%s\nSOURCE_SHA=%s\nIMAGE=%s\n' "$APP_VERSION" "$APP_BUILD_SHA" "$KAORI_IMAGE"
     ;;
   --native-doctor)
     require_qualified

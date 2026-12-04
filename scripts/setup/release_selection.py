@@ -144,6 +144,21 @@ def verified_bundle(directory: Path, version: str | None, read=fetch, run=subpro
             'purpose': description['purpose']}
 
 
+def upgrade_status(installed: str, source: str, image: str, selected: dict) -> str:
+    current = re.fullmatch(r'(v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-rc\.([1-9][0-9]*))?', installed)
+    require(current is not None and SHA.fullmatch(source) is not None and PIN.fullmatch(image) is not None,
+            'Invalid installed release identity')
+    assert current is not None
+    current_version = tuple(map(int, current.group(1)[1:].split('.')))
+    next_version = tuple(map(int, selected['release'][1:].split('.')))
+    if next_version < current_version:
+        return 'DOWNGRADE_REFUSED'
+    if next_version == current_version and current.group(2) is None:
+        require(selected['source'] == source and selected['image'] == image, 'Installed stable release identity mismatch')
+        return 'ALREADY_CURRENT'
+    return 'UPDATE_AVAILABLE_COMPATIBILITY_NOT_VERIFIED'
+
+
 def build_launcher(output: Path) -> None:
     require(__file__ != '<stdin>', 'Build from the reviewed maintainer checkout')
     code = Path(__file__).read_text(encoding='utf-8')
@@ -188,8 +203,14 @@ def main() -> None:
     parser.add_argument('--check', action='store_true', help='Verify selected release without staging or installation')
     parser.add_argument('--qualification', action='store_true', help='Explicitly admit only isolated fresh qualification')
     parser.add_argument('--web', action='store_true', help='Use the existing non-root Web Setup Wizard')
+    parser.add_argument('--installed-release', help=argparse.SUPPRESS)
+    parser.add_argument('--installed-source', help=argparse.SUPPRESS)
+    parser.add_argument('--installed-image', help=argparse.SUPPRESS)
     parser.add_argument('--build-launcher', type=Path, help='Maintainer only: generate the standalone shell entrypoint')
     args = parser.parse_args()
+    installed = (args.installed_release, args.installed_source, args.installed_image)
+    require(not any(installed) or (all(installed) and args.check and __file__ != '<stdin>'),
+            'Installed identity is only supported by the read-only installed CLI')
     if args.build_launcher is not None:
         require(not (args.version or args.check or args.qualification or args.web), 'Build options cannot be combined')
         build_launcher(args.build_launcher)
@@ -198,6 +219,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix='kaori-release-') as raw:
         directory = Path(raw)
         plan = verified_bundle(directory, args.version)
+        if all(installed):
+            plan['installed_release'] = args.installed_release
+            plan['upgrade_status'] = upgrade_status(*installed, plan)
         print(json.dumps(plan, indent=2))
         if args.check:
             return

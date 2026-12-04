@@ -14,6 +14,15 @@ if [[ -e "$root/deployment-bundle.json" || -L "$root/deployment-bundle.json" ]];
       if [[ $# -eq 2 && "$2" = --help ]]; then :
       elif [[ $# -eq 3 && "$2" = --web && "$3" = --qualification ]]; then :
       else printf '%s\n' 'ABORT: deployment bundle requires setup --web --qualification' >&2; exit 1; fi ;;
+    version)
+      [[ $# -eq 3 && "$2" = --target ]] || { echo 'Usage: kaori version --target NAME' >&2; exit 1; }
+      exec bash "$root/scripts/setup/environment.sh" version --qualification --target "$3" ;;
+    upgrade)
+      [[ ( $# -eq 4 || $# -eq 6 ) && "$2" = --check && "$3" = --target ]] ||
+        { echo 'Usage: kaori upgrade --check --target NAME [--version vX.Y.Z]; mutation not admitted' >&2; exit 1; }
+      if [[ $# -eq 6 && "$5" != --version ]]; then echo 'ABORT: exact stable version option required' >&2; exit 1; fi
+      shift 2
+      exec bash "$root/scripts/setup/environment.sh" upgrade-check --qualification "$@" ;;
     install|start|stop|restart|doctor|preflight)
       [[ "${2:-}" = --qualification ]] || { echo 'ABORT: qualification required' >&2; exit 1; } ;;
     *) echo 'ABORT: command not admitted for isolated deployment bundle' >&2; exit 1 ;;
