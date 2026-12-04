@@ -142,3 +142,15 @@ def test_embedded_qualification_help_and_noninteractive_refusal(checkout, tmp_pa
         result = subprocess.run(['bash', str(launcher), *options], input='QUALIFY\n',
                                 text=True, capture_output=True)
         assert result.returncode != 0 and 'ABORT' in result.stderr
+
+
+def test_packaged_shell_scripts_parse():
+    tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--', *bundle.PATHS])
+    paths = [p for p in tracked.decode().split('\0') if p == 'kaori' or p.endswith('.sh')]
+    assert 'deploy/server/native-ldap-candidate.sh' in paths
+    failures = []
+    for path in paths:
+        result = subprocess.run(['bash', '-n', str(ROOT / path)], capture_output=True, text=True)
+        if result.returncode or result.stderr:
+            failures.append(f'{path}: {result.stderr.strip()}')
+    assert not failures, '\n'.join(failures)
