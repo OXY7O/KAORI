@@ -149,8 +149,10 @@ def test_installed_cli_handoff_retains_external_customer_input(monkeypatch):
     from pathlib import Path
 
     monkeypatch.setattr(release, 'qualification_operator', lambda _web: '')
+    monkeypatch.setattr(release, 'private_input_path', lambda value, **kwargs: value.startswith('/root/'))
+    monkeypatch.setattr(release.os.path, 'lexists', lambda _path: False)
     answers = iter(('kaori-app-uat-example', 'kaori.example.org', 'admin@example.org',
-                    'external', '/root/dba', '/root/customer.env'))
+                    '2', '/root/dba', '2', '/root/customer.env'))
     monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
     calls = []
     monkeypatch.setattr(release.subprocess, 'run', lambda args, **kwargs: calls.append(args))
@@ -180,3 +182,52 @@ def test_local_handoff_refuses_unbound_before_execution(monkeypatch):
     with pytest.raises(ValueError, match='Pinned installation plan'):
         release.installed_qualification_handoff(Path('/opt/kaori/installers') / SOURCE, SOURCE, False)
     assert calls == []
+
+
+
+def test_invalid_cli_fields_repeat_immediately_and_never_reach_engine(monkeypatch, capsys):
+    from pathlib import Path
+
+    monkeypatch.setattr(release, 'qualification_operator', lambda _web: '')
+    monkeypatch.setattr(release.os.path, 'lexists',
+                        lambda path: Path(path).name == 'kaori-app-uat-used')
+    monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw:
+                        '\n'.join((SOURCE, TAG, IMAGE + '@' + DIGEST, 'postgres', 'redis', 'provider')))
+    answers = iter((
+        'kaori-app-uat-W1', 'kaori-app-uat-used', 'kaori-app-uat-w1',
+        'https://kaori.test', 'example.com', 'kaori.test',
+        'not-an-email', 'admin@example.com', 'admin@example.org',
+        'bundled', '3', '1', '0', '1',
+    ))
+    prompts, calls = [], []
+
+    def read(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', read)
+    monkeypatch.setattr(release.subprocess, 'run', lambda args, **kwargs: calls.append(args))
+    release.installed_qualification_handoff(Path('/opt/kaori/installers') / SOURCE, SOURCE, False)
+    assert prompts[:3] == [prompts[0]] * 3
+    assert prompts[3:6] == [prompts[3]] * 3
+    assert prompts[6:9] == [prompts[6]] * 3
+    assert prompts[9:] == ['Select option: '] * 5
+    assert len(calls) == 1
+    assert calls[0][-6:] == ['--target', 'kaori-app-uat-w1', '--hostname', 'kaori.test',
+                             '--admin-email', 'admin@example.org']
+    output = capsys.readouterr()
+    assert output.err.count('ERROR:') == 9
+    assert 'kaori-app-uat-W1' not in output.err and 'not-an-email' not in output.err
+    assert '1. Bundled PostgreSQL' in output.out and '2. DBA-managed External PostgreSQL' in output.out
+
+
+@pytest.mark.parametrize('value', ['kaori-app-uat-W1', 'kaori-app-uat-', 'kaori-app-uat-a--b',
+                                  'kaori-app-uat-' + 'a' * 35, 'kaori-app-other'])
+def test_target_format_refused_before_host_access(value):
+    assert not release.unused_target(value)
+
+
+def test_relative_or_missing_private_input_refused():
+    for value in ('', 'relative/path', '/nonexistent-kaori-qualification-path'):
+        assert not release.private_input_path(value, directory=True)
+        assert not release.private_input_path(value, directory=False)
