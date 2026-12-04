@@ -286,6 +286,7 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, capsys, profile, datab
     assert args[args.index('--target') + 1] == 'kaori-app-uat-example'
     assert '--customer-env' not in args
     assert args[args.index('--hostname') + 1] == 'kaori-app-uat-example.invalid'
+    assert args[args.index('--local-port') + 1] == '5501'
     if profile == 'bundled':
         assert args[args.index(flag) + 1] == database_input
         assert args[args.index('--tls-dir') + 1] == 'auto'
@@ -319,6 +320,8 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, capsys, profile, datab
 
     def observe(args, **kwargs):
         upstream_calls.append(args)
+        if '--local-json' in args:
+            return '{"ready":true,"fingerprint":"test"}'
         return '{"ip":"172.22.0.8","port":5000,"network":"kaori-app-uat-example"}'
 
     monkeypatch.setattr(web_wizard.subprocess, 'check_output', observe)
@@ -338,8 +341,8 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, capsys, profile, datab
     page = w.templates.get_template('setup/wizard.html').render(
         w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
     )
-    assert '172.22.0.8' in page and '5000' in page
-    assert 'https://kaori.example.org' not in page
+    assert 'href="https://localhost:5501/"' in page
+    assert 'Private Application Upstream' not in page
 
 
 def test_global_wizard_blocks_missing_openssl(monkeypatch):
@@ -383,7 +386,7 @@ def test_pinned_bundle_wizard_uses_reviewed_images(monkeypatch):
     assert args[args.index('--image') + 1] == image
 
 
-def test_global_wizard_accepts_only_valid_hostname_and_rejects_env_fields(monkeypatch):
+def test_global_wizard_rejects_hostname_and_env_fields(monkeypatch):
     monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
     w = web_wizard.Wizard(ROOT, global_qualification=True)
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
@@ -395,18 +398,19 @@ def test_global_wizard_accepts_only_valid_hostname_and_rejects_env_fields(monkey
     page = w.templates.get_template('setup/wizard.html').render(
         w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
     )
-    assert 'name="hostname"' in page
+    assert 'name="hostname"' not in page
     assert 'name="customer_env"' not in page
-    for hostname in ('http://kaori.test', '172.20.0.14', 'kaori.test:5000', 'kaori.test/path', 'foo.invalid'):
-        with pytest.raises(ValueError):
-            w.advance({**first, 'hostname': hostname})
-    w.advance({**first, 'hostname': 'kaori.company.net'})
+    assert 'Use an existing HTTPS endpoint instead' not in page
+    with pytest.raises(ValueError):
+        w.advance({**first, 'hostname': 'kaori.company.net'})
+    w.advance({**first, 'local_port': '5502'})
     w.advance(dict(action='next', profile='bundled', database_input=image))
     w.advance(dict(action='next', redis_image=image, provider_image=image,
                    admin_email='admin@example.org', custody='yes'))
     args = w.command('install')
-    assert args[args.index('--hostname') + 1] == 'kaori.company.net'
-    assert w.application_url == 'https://kaori.company.net/'
+    assert args[args.index('--hostname') + 1] == 'kaori-app-uat-example.invalid'
+    assert args[args.index('--local-port') + 1] == '5502'
+    assert w.application_url == 'https://localhost:5502/'
     assert '--customer-env' not in args
 
 @pytest.mark.parametrize('step', range(1, 6))
@@ -533,13 +537,12 @@ def test_global_review_and_ready_preserve_private_upstream(monkeypatch, dark):
     w.verified = True
     w.upstream = {'ip': '172.22.0.8', 'port': 5000, 'network': w.project}
     page = render()
-    assert 'Private Application Upstream' in page and '172.22.0.8' in page
-    assert '5000' in page and 'https://' not in page
-    assert 'Browser access not configured' in page and 'Open KAORI' not in page
+    assert 'Private Application Upstream' not in page and '172.22.0.8' not in page
+    assert 'Local access not verified' in page and 'Open KAORI' not in page
     assert 'value="finish"' in page
-    w.plan['hostname'] = 'kaori.company.net'
+    w.local_access = {'ready': True, 'fingerprint': 'a' * 64}
     page = render()
-    assert 'href="https://kaori.company.net/"' in page and 'Open KAORI' in page
+    assert 'href="https://localhost:5501/"' in page and 'Open KAORI' in page
     assert 'target="_blank"' in page
     w.install_process = Process()
     assert 'value="finish"' not in render()
@@ -555,8 +558,8 @@ def test_local_https_plan_and_ready(monkeypatch, dark):
     w = web_wizard.Wizard(ROOT, global_qualification=True)
     w.dark = dark
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
-    first = dict(action='next', project='local-test', image=image, release='v1.2.3', hostname='')
-    for port in ('80', '65536', '05501', 'bad'):
+    first = dict(action='next', project='local-test', image=image, release='v1.2.3')
+    for port in ('', '80', '65536', '05501', 'bad'):
         with pytest.raises(ValueError):
             w.advance({**first, 'local_port': port})
     with pytest.raises(ValueError):
