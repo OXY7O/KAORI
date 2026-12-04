@@ -1,0 +1,10 @@
+# Strict build context for the Development PostgreSQL image.
+**
+!.devcontainer/Dockerfile.postgres
+!.devcontainer/postgres-init/01-kaori-roles.sh
+!.devcontainer/postgres-init/02-kaori-secret-store-fresh.sh
+!.devcontainer/postgres-ready.sh
+!deploy/server/secret-store/prepare-storage-database.sql
+!deploy/server/secret-store/provision-storage-schema.sql
+!deploy/server/secret-store/verify-storage-schema.sql
+!deploy/server/secret-store/verify-storage-transport.sql

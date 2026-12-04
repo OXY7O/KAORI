@@ -54,6 +54,9 @@ services:
     security_opt: [no-new-privileges:true]
     restart: "no"
   db:
+    image: ${KAORI_FRESH_PROJECT:?Supply fresh project}-postgres:16
+    build:
+      target: native
     ports: !reset []
     env_file:
       - ${KAORI_FRESH_DB_ENV_FILE:?Supply fresh dedicated storage credentials}
@@ -66,8 +69,6 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ./deploy/server/secret-store:/opt/kaori-secret-store:ro
-      - ./.devcontainer/postgres-init/02-kaori-secret-store-fresh.sh:/docker-entrypoint-initdb.d/02-kaori-secret-store-fresh.sh:ro
   redis:
     ports: !reset []
   workspace:

@@ -24,6 +24,15 @@ x-runtime-env: &runtime-env
 
 services:
   db:
+    # Copy only reviewed non-secret bootstrap assets into a Development image.
+    # Host checkout permissions must not control the postgres user's access.
+    image: kaori-dev-postgres:16
+    build:
+      context: .
+      dockerfile: .devcontainer/Dockerfile.postgres
+      target: application
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/kaori-postgres-ready"]
     env_file:
       - path: secrets/devcontainer/postgres-bootstrap.env
         required: false
@@ -32,8 +41,6 @@ services:
     environment: !override
       POSTGRES_USER: postgres
       POSTGRES_DB: kaori
-    volumes:
-      - ./.devcontainer/postgres-init/01-kaori-roles.sh:/docker-entrypoint-initdb.d/01-kaori-roles.sh:ro
 
   workspace:
     build:

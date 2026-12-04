@@ -97,10 +97,10 @@ docker_local run --rm --user 0 --entrypoint sh \
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 "${compose[@]}" config --quiet
 if [[ "$mode" = native ]]; then
-  "${compose[@]}" up -d --wait db redis
+  "${compose[@]}" up -d --build --wait db redis
   verify_local_redis
 else
-  "${compose[@]}" up -d --wait db
+  "${compose[@]}" up -d --build --wait db
 fi
 
 # Require the final TCP/TLS server, not merely temporary initdb health.

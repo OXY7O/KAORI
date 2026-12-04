@@ -304,3 +304,19 @@ The host pre-init intentionally mounts `kaori-dev_kaori_postgres_data`; Compose 
 ## Production/DBA boundary
 
 Server and DBA-managed PostgreSQL must not use repo-local dev secret files or this bootstrap. Keep normal production runtime as a restricted user and grant separate DBA-owned DDL through #1439/#1440/#1469 (governed SQL migration package, provider evidence, backup/recovery and admission). No real production provider mutation is authorized by this workstream.
+
+## PostgreSQL init script permission and incomplete initialization (#5629)
+
+The Development database image copies only reviewed non-secret bootstrap scripts
+with explicit executable permissions; the isolated native target adds the exact
+storage SQL assets with readable permissions. This avoids dependence on host
+checkout mode or UID when the official entrypoint switches to postgres. The
+separate allowlisted Docker build context excludes generated credentials. Do not
+weaken permissions of `.env`, `secrets/`, TLS private keys or the checkout as a whole.
+The Development healthcheck requires the final TCP server and the restricted
+application roles/ownership. The isolated native variant additionally requires
+its dedicated storage and TLS; full schema/transport verification remains in the
+native lifecycle. A restart after failed initdb is not successful bootstrap.
+Preserve a partially initialized volume and its evidence; use a separate virgin
+checkout/project for a fresh qualification. Do not rerun role initialization on
+an existing volume or delete it automatically.

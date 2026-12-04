@@ -190,3 +190,24 @@ def test_devcontainer_beat_uses_shared_worker_readiness_before_starting() -> Non
     assert beat.index('python -m scripts.devcontainer.worker_readiness') < beat.index('exec celery')
     common = read(ROOT / 'scripts/devcontainer/fresh-common.sh')
     assert 'python -m scripts.devcontainer.worker_readiness' in common
+
+
+def test_development_postgres_bootstrap_is_image_owned_and_health_gated() -> None:
+    ordinary = service_section(read(DEV_COMPOSE), 'db')
+    fresh = service_section(read(ROOT / '.devcontainer/compose.fresh-openbao.yml'), 'db')
+    image = read(ROOT / '.devcontainer/Dockerfile.postgres')
+    readiness = read(ROOT / '.devcontainer/postgres-ready.sh')
+    context = read(ROOT / '.devcontainer/Dockerfile.postgres.dockerignore')
+    assert 'target: application' in ordinary and 'target: native' in fresh
+    assert '/docker-entrypoint-initdb.d/' not in ordinary + fresh
+    assert 'COPY --chmod=0755 .devcontainer/postgres-init/01-kaori-roles.sh' in image
+    assert 'COPY --chmod=0755 .devcontainer/postgres-init/02-kaori-secret-store-fresh.sh' in image
+    assert 'COPY --chmod=0644 deploy/server/secret-store/prepare-storage-database.sql' in image
+    assert 'kaori-postgres-ready' in ordinary
+    assert 'pg_isready -q -h 127.0.0.1' in readiness
+    assert 'kaori_migrator' in readiness and 'kaori_runtime' in readiness
+    assert "to_regclass('public.openbao_kv_store') IS NOT NULL" in readiness
+    assert context.startswith('# Strict build context')
+    assert '**\n' in context and 'secrets/' not in context
+    install = read(ROOT / 'scripts/devcontainer/fresh-install.sh')
+    assert 'up -d --build --wait db redis' in install

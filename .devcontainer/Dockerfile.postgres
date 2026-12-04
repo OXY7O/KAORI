@@ -1,0 +1,13 @@
+# Development-only PostgreSQL bootstrap assets; no credentials enter the image.
+FROM postgres:16 AS application
+
+COPY --chmod=0755 .devcontainer/postgres-init/01-kaori-roles.sh /docker-entrypoint-initdb.d/01-kaori-roles.sh
+COPY --chmod=0755 .devcontainer/postgres-ready.sh /usr/local/bin/kaori-postgres-ready
+
+FROM application AS native
+
+COPY --chmod=0755 .devcontainer/postgres-init/02-kaori-secret-store-fresh.sh /docker-entrypoint-initdb.d/02-kaori-secret-store-fresh.sh
+COPY --chmod=0644 deploy/server/secret-store/prepare-storage-database.sql \
+    deploy/server/secret-store/provision-storage-schema.sql \
+    deploy/server/secret-store/verify-storage-schema.sql \
+    deploy/server/secret-store/verify-storage-transport.sql /opt/kaori-secret-store/
