@@ -401,3 +401,56 @@ def test_pinned_security_stage_uses_compact_application_controls(monkeypatch, da
     w.advance(dict(action='next', redis_image=image, provider_image=image,
                    admin_email='admin@example.org', custody='yes'))
     assert w.step == 4 and w.custody
+
+
+@pytest.mark.parametrize('dark', [False, True])
+def test_review_and_ready_distinguish_host_checks_from_runtime(wizard, dark):
+    wizard.dark = dark
+    wizard.step = 4
+    template = wizard.templates.get_template('setup/wizard.html')
+    def render(checks=(), can_install=False):
+        return template.render(w=wizard, steps=web_wizard.STEPS, checks=checks,
+                               error='', can_install=can_install)
+    page = render([('Docker', True), ('Custody', False)])
+    assert '1 of 2 verified' in page and 'Action required' in page
+    assert 'data-setup-summary' in page and 'data-setup-readiness' in page
+    assert 'data-setup-runtime="verified"' not in page
+    assert 'value="install" disabled' in page
+    assert 'Not verified' in render()
+    wizard.step = 5
+    page = render()
+    assert 'data-setup-runtime="unverified"' in page
+    assert 'Open KAORI' not in page
+    wizard.verified = True
+    page = render()
+    assert 'data-setup-runtime="verified"' in page
+    assert 'Open KAORI' in page
+
+
+@pytest.mark.parametrize('dark', [False, True])
+def test_global_review_and_ready_preserve_private_upstream(monkeypatch, dark):
+    image = 'registry.invalid/kaori@sha256:' + 'a' * 64
+    plan = dict(source='a' * 40, release='v1.2.3', image=image,
+                postgres_image=image, redis_image=image, provider_image=image)
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: plan['source'])
+    monkeypatch.setattr(web_wizard, 'bundle_release_plan', lambda _root: plan)
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    w.dark = dark
+    w.advance(dict(action='next', project='example', image=image, release=plan['release']))
+    w.advance(dict(action='next', profile='bundled', database_input=''))
+    w.advance(dict(action='next', redis_image=image, provider_image=image,
+                   admin_email='admin@example.org', custody='yes'))
+    template = w.templates.get_template('setup/wizard.html')
+    def render():
+        return template.render(w=w, steps=web_wizard.STEPS, checks=[('Docker', True)],
+                               error='', can_install=True)
+    page = render()
+    assert 'data-setup-advanced' in page and '<details open' not in page
+    assert image in page and '1 of 1 verified' in page
+    w.step = 5
+    assert 'Private Application Upstream' not in render()
+    w.verified = True
+    w.upstream = {'ip': '172.22.0.8', 'port': 5000, 'network': w.project}
+    page = render()
+    assert 'Private Application Upstream' in page and '172.22.0.8' in page
+    assert '5000' in page and 'https://' not in page
