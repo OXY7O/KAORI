@@ -1347,6 +1347,27 @@ def test_recovery_stage_never_exposes_exception_contents():
     assert 'synthetic confidential' not in str(error.value)
 
 
+@pytest.mark.parametrize('expected', ['REHEARSE', 'RECOVER', 'REPLACE', 'kaori-app-isolated'])
+def test_recovery_confirmation_retries_without_echoing_input(monkeypatch, capsys, expected):
+    mistaken_input = 'synthetic-confidential-value'
+    prompt = Mock(side_effect=[mistaken_input, '', expected])
+    monkeypatch.setattr(recovery, 'hidden', prompt)
+    recovery.confirm_recovery_input(expected, 'Prepare the required confirmation.')
+    output = capsys.readouterr()
+    assert prompt.call_count == 3
+    assert all(expected in call.args[0] for call in prompt.call_args_list)
+    assert output.err.count('Confirmation did not match.') == 2
+    assert mistaken_input not in output.out + output.err
+
+
+def test_recovery_confirmation_interrupt_is_not_retried(monkeypatch):
+    prompt = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(recovery, 'hidden', prompt)
+    with pytest.raises(KeyboardInterrupt):
+        recovery.confirm_recovery_input('REHEARSE', 'Prepare recovery shares.')
+    prompt.assert_called_once()
+
+
 def test_enrollment_failure_identifies_stage_without_echoing_input(monkeypatch):
     monkeypatch.setattr(recovery, '_require_current_cluster', Mock(side_effect=ValueError('synthetic confidential input')))
     with pytest.raises(recovery.RecoveryStageError, match='provider identity and initial authority verification') as error:

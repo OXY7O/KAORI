@@ -632,6 +632,14 @@ def hidden(prompt: str) -> str:
         return getpass(prompt)
 
 
+def confirm_recovery_input(expected: str, message: str) -> None:
+    """Retry local confirmation only; never echo or log mistaken secret input."""
+    print(message, flush=True)
+    while hidden(f'Type {expected} to continue (input hidden): ') != expected:
+        print('Confirmation did not match. Enter the exact confirmation text, not a recovery share.',
+              file=sys.stderr, flush=True)
+
+
 def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
     """Consume one private installer pipe; do not accept a terminal or a replay file."""
     require(not stream.isatty())
@@ -681,7 +689,7 @@ def main() -> None:
                 )))
         target = os.environ['KAORI_SERVER_NATIVE_TARGET']
         if not installer:
-            require(input(f'Confirm isolated target {target}: ') == target)
+            confirm_recovery_input(target, 'Confirm the application instance for this recovery operation.')
         stage = 'trusted provider transport setup'
         transport = KV2HTTPTransport(endpoint='https://secret-store:8200',
                                     provider_label=OpenBaoClient.provider_label,
@@ -708,6 +716,14 @@ def main() -> None:
             certificate_recovery_inputs(fingerprints)
             if negative_proof:
                 negative_certificate_inputs(fingerprints)
+        # Confirm before scoped login so typing mistakes cannot consume token lifetime.
+        if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
+            stage = 'independent recovery confirmation'
+            confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
+            confirm_recovery_input(
+                confirmation,
+                'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.',
+            )
         stage = 'independent operator authentication'
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
@@ -721,8 +737,7 @@ def main() -> None:
             stage = 'independent recovery access verification'
             verify_operator_boundary(transport, token)
             if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
-                confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
-                require(input(f'Confirm independent three-share operation [{confirmation}]: ') == confirmation)
+                stage = 'three-share recovery proof'
                 prove_quorum(transport, cluster_id, token, hidden,
                              verify_identity=action != 'rehearse', startup_references=references,
                              certificate_fingerprints=fingerprints, **(

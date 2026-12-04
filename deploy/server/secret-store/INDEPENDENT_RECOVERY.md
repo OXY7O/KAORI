@@ -39,6 +39,14 @@ The source candidate uses the provider's authenticated generate-root-token
 attempt/update endpoints and the pinned modern OTP encoding format. OTP,
 shares, passwords and tokens remain in memory. Do not record the terminal,
 use shell tracing, pass secrets as arguments or save operator tokens.
+Before operator authentication, the private terminal requests the exact target
+and operation confirmation. Incorrect confirmation text is retried locally
+without echoing the entered value; interruption aborts. For rehearsal, type
+`REHEARSE` only when asked for confirmation, then enter the operator password.
+Enter three distinct original shares only at the numbered share prompts.
+Provider-side failures and any uncertain mutation still fail closed without
+automatic replay.
+
 The rehearsal deliberately returns no generated root. The explicit
 `verify-recovery` mode consumes the generated root only for a fixed read-only
 identity proof, then verifies revocation. Explicit bundled startup material
