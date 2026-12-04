@@ -208,7 +208,7 @@ def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
 
 @pytest.mark.parametrize(('profile', 'database_input', 'flag'), [
     ('bundled', 'registry.invalid/postgres@sha256:' + 'b' * 64, '--postgres-image'),
-    ('external', '/root/dba-input', '--external-postgres-input-dir'),
+    ('external', '', '--connection'),
 ])
 def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_input, flag):
     monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
@@ -216,16 +216,28 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
     w.advance({'action': 'next', 'project': 'example', 'image': image,
                'release': 'v1.2.3'})
-    w.advance({'action': 'next', 'profile': profile, 'database_input': database_input})
+    if profile == 'external':
+        w.advance({'action': 'select-external'})
+        w.advance({'action': 'next', 'profile': profile, **web_wizard.DEFAULTS,
+                   'db_host': 'db.internal', 'ca_path': '/root/postgres-ca.pem'})
+    else:
+        w.advance({'action': 'next', 'profile': profile, 'database_input': database_input})
     w.advance({'action': 'next', 'redis_image': image, 'provider_image': image,
                'admin_email': 'admin@example.org', 'custody': 'yes'})
     args = w.command('install')
-    assert args[:6] == ['sudo', '--', 'bash', str(ROOT / 'kaori'), 'install', '--qualification']
+    if profile == 'bundled':
+        assert args[:6] == ['sudo', '--', 'bash', str(ROOT / 'kaori'), 'install', '--qualification']
+    else:
+        assert args[:5] == ['sudo', '--', 'python3', '-I', str(ROOT / 'scripts/setup/external_connection.py')]
     assert args[args.index('--target') + 1] == 'kaori-app-uat-example'
     assert '--customer-env' not in args
     assert args[args.index('--hostname') + 1] == 'kaori-app-uat-example.invalid'
-    assert args[args.index(flag) + 1] == database_input
-    assert args[args.index('--tls-dir') + 1] == 'auto'
+    if profile == 'bundled':
+        assert args[args.index(flag) + 1] == database_input
+        assert args[args.index('--tls-dir') + 1] == 'auto'
+    else:
+        assert '"db_host": "db.internal"' in args[args.index(flag) + 1]
+        assert '--external-postgres-input-dir' not in args
     monkeypatch.setattr(w, 'checks', lambda: [('fixture', True)])
     w.advance({'action': 'install'})
     monkeypatch.setattr('builtins.input', lambda _prompt: 'INSTALL kaori-app-uat-example')
@@ -333,3 +345,25 @@ def test_wizard_uses_one_shared_shell_for_all_stages(wizard, step, dark):
     assert 'max-w-5xl' not in page and 'md:col-span-2' not in page
     assert f'Step {step} of 5' in page
     assert ('Switch to light mode' if dark else 'Switch to dark mode') in page
+
+def test_external_profile_form_switch_and_secret_field_rejection(monkeypatch):
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    image = 'registry.invalid/kaori@sha256:' + 'c' * 64
+    w.advance(dict(action='next', project='example', image=image, release='v1.2.3'))
+    def render():
+        return w.templates.get_template('setup/wizard.html').render(
+            w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False)
+    assert 'name="db_host"' not in render()
+    w.advance(dict(action='select-external', profile='bundled', database_input=''))
+    assert 'name="db_host"' in render()
+    assert 'name="password"' not in render()
+    values = dict(web_wizard.DEFAULTS, action='next', profile='external',
+                  db_host='db.internal', ca_path='/root/postgres-ca.pem')
+    with pytest.raises(ValueError):
+        w.advance(dict(values, password='unexpected'))
+    w.advance(dict(action='select-bundled', profile='external', **web_wizard.DEFAULTS))
+    assert 'name="db_host"' not in render()
+    w.advance(dict(action='select-external', profile='bundled', database_input=''))
+    w.advance(values)
+    assert w.step == 3

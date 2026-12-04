@@ -18,6 +18,11 @@ from urllib.parse import parse_qs
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+if __package__:
+    from .external_connection import DEFAULTS, validate_connection
+else:
+    from external_connection import DEFAULTS, validate_connection
+
 ROOT = Path(__file__).resolve().parents[2]
 STEPS = ('Environment', 'Database & Storage', 'Security & Identity', 'Review & Install', 'Ready')
 PROJECT = re.compile(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}')
@@ -25,7 +30,7 @@ GLOBAL_PROJECT = re.compile(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*')
 DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
 RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
 COOKIE = 'kaori_setup'
-MAX_BODY = 4096
+MAX_BODY = 8192
 
 
 def run_ok(args, root):
@@ -121,6 +126,7 @@ class Wizard:
             self.plan.update({key: self.pinned[key] for key in ('image', 'release', 'redis_image', 'provider_image')})
         self.port = '5500'
         self.profile = 'bundled'
+        self.external = dict(DEFAULTS)
         self.dark = False
         self.custody = False
         self.phase = 'Not started'
@@ -213,8 +219,13 @@ class Wizard:
             raise ValueError('Installer release identity cannot be changed.')
         if self.profile == 'bundled' and DIGEST.fullmatch(plan['database_input']):
             database_flag = '--postgres-image'
-        elif self.profile == 'external' and self.private_path(plan['database_input']):
-            database_flag = '--external-postgres-input-dir'
+        elif self.profile == 'external':
+            connection = validate_connection(self.external)
+            return ['sudo', '--', 'python3', '-I', str(self.root / 'scripts/setup/external_connection.py'),
+                    '--target', self.project, '--image', plan['image'], '--source', self.source,
+                    '--release', plan['release'], '--redis-image', plan['redis_image'],
+                    '--provider-image', plan['provider_image'], '--hostname', plan['hostname'],
+                    '--admin-email', plan['admin_email'], '--connection', json.dumps(connection)]
         else:
             raise ValueError('Invalid PostgreSQL profile input.')
         args = ['sudo', '--', 'bash', str(self.root / 'kaori'), 'install', '--qualification',
@@ -225,17 +236,20 @@ class Wizard:
                 '--admin-email', plan['admin_email']]
         return args
 
-    @staticmethod
-    def private_path(value):
-        return bool(value.startswith('/') and len(value) <= 1024
-                    and all(ord(char) >= 32 and ord(char) != 127 for char in value))
-
     def global_advance(self, values):
         fields = {
             1: {'project', 'image', 'release'},
             2: {'profile', 'database_input'},
             3: {'redis_image', 'provider_image', 'admin_email', 'custody'},
         }
+        if self.step == 2:
+            if values['action'] in ('select-bundled', 'select-external'):
+                if not set(values) <= {'action', 'profile', 'database_input', *DEFAULTS}:
+                    raise ValueError('Invalid database selection.')
+                self.profile = values['action'].removeprefix('select-')
+                self.custody = False
+                return
+            fields[2] = {'profile', *DEFAULTS} if self.profile == 'external' else {'profile', 'database_input'}
         expected = fields[self.step] | {'action'}
         if values['action'] == 'back' and self.step > 1 and set(values) <= expected:
             self.step -= 1
@@ -259,15 +273,19 @@ class Wizard:
             self.project = name
             self.plan['hostname'] = name + '.invalid'
         elif self.step == 2:
-            profile, value = values['profile'], values['database_input']
-            if self.pinned and profile == 'bundled':
-                if value not in ('', self.pinned['postgres_image']):
-                    raise ValueError('Bundled PostgreSQL uses the pinned installer image.')
-                value = values['database_input'] = self.pinned['postgres_image']
-            if not ((profile == 'bundled' and DIGEST.fullmatch(value))
-                    or (profile == 'external' and self.private_path(value))):
-                raise ValueError('Invalid database profile input.')
-            self.profile = profile
+            if values['profile'] != self.profile:
+                raise ValueError('Select the database profile before continuing.')
+            if self.profile == 'external':
+                self.external = validate_connection({key: values[key] for key in DEFAULTS})
+                self.plan['database_input'] = ''
+            else:
+                value = values['database_input']
+                if self.pinned:
+                    if value not in ('', self.pinned['postgres_image']):
+                        raise ValueError('Bundled PostgreSQL uses the pinned installer image.')
+                    value = values['database_input'] = self.pinned['postgres_image']
+                if not DIGEST.fullmatch(value):
+                    raise ValueError('Invalid bundled database image.')
         else:
             if (values['custody'] != 'yes'
                     or not all(DIGEST.fullmatch(values[key]) for key in ('redis_image', 'provider_image'))
@@ -505,7 +523,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             if not 0 < size <= MAX_BODY:
                 raise ValueError('Invalid form.')
             fields = parse_qs(self.rfile.read(size).decode('utf-8'), keep_blank_values=True,
-                              strict_parsing=True, max_num_fields=8)
+                              strict_parsing=True, max_num_fields=16)
             if any(len(values) != 1 for values in fields.values()):
                 raise ValueError('Invalid form.')
             if not secrets.compare_digest(fields.pop('csrf', [''])[0].encode('utf-8'), w.csrf.encode('utf-8')):
