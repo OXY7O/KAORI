@@ -82,6 +82,13 @@ x-redis-clients: &redis-clients
     create_host_path: false
 
 services:
+  db:
+    # Replace checkout-local legacy env files, including the inherited list.
+    # Compose reads these from the private target state, not the source mount.
+    env_file: !override
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-bootstrap.env
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-migrate.env
+      - ${KAORI_FRESH_DB_ENV_FILE:?Supply fresh dedicated storage credentials}
   redis:
     env_file:
       - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../redis/redis.env
@@ -197,6 +204,9 @@ services:
       - *postgresql-runtime
       - *redis-clients
   db-first-run:
+    env_file: !override
+      - .env
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-migrate.env
     environment: *runtime-env
     volumes:
       - *flask-signing
@@ -205,6 +215,9 @@ services:
       - *postgresql-runtime
       - *redis-clients
   db-bootstrap:
+    env_file: !override
+      - .env
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-migrate.env
     environment: *runtime-env
     volumes:
       - *flask-signing
@@ -300,7 +313,7 @@ services:
       - ./app:/workspace/kaori/app:ro
       - ./scripts:/workspace/kaori/scripts:ro
       - type: bind
-        source: ./secrets/devcontainer/postgres-bootstrap.env
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-bootstrap.env
         target: /run/kaori/recovery-db-admin.env
         read_only: true
         bind:

@@ -3,9 +3,9 @@
 
 The Windows/Linux host launches this with a short-lived Docker Python
 container, not a host Python/WSL prerequisite. PostgreSQL credentials are
-stored in ignored repository-local /secrets/devcontainer/ env files. This
-is trusted local development ONLY: repository bind mounts allow workspace
-processes to read the files, so they are not production-grade isolation.
+stored in a target-private Linux directory for fresh native provisioning.
+Existing legacy profiles retain ignored repository-local env files. This is
+trusted local development, not isolation from Docker administrators.
 
 An explicitly mounted, read-only kaori-dev PostgreSQL data volume is the
 first-install authority. NEVER rotate/replace credentials for populated data.
@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import os
 import secrets
+import stat
 from pathlib import Path
 from urllib.parse import quote
 
@@ -27,6 +28,7 @@ PG_DATA = Path('/pgdata')
 SECRET_DIR = ROOT / 'secrets' / 'devcontainer'
 ADMIN_ENV = SECRET_DIR / 'postgres-bootstrap.env'
 MIGRATOR_ENV = SECRET_DIR / 'postgres-migrate.env'
+NATIVE_DB_DIR = Path('/run/kaori/postgres-credentials')
 HOST_OVERRIDES = SECRET_DIR / 'compose.host-overrides.yml'
 RUNTIME_OVERRIDES = SECRET_DIR / 'compose.runtime-overrides.yml'
 CANONICAL_OPENBAO = ROOT / '.devcontainer' / 'compose.openbao.yml'
@@ -120,8 +122,25 @@ def main() -> None:
         abort('cross-platform Docker initializeCommand is required')
     if not (ROOT / '.env.example').is_file():
         abort('repository workspace is not mounted at /workspace')
+    fresh_native = os.getenv('KAORI_DEV_FRESH_NATIVE') == '1'
+    credential_dir = NATIVE_DB_DIR if fresh_native else SECRET_DIR
+    admin_env = credential_dir / ADMIN_ENV.name if fresh_native else ADMIN_ENV
+    migrator_env = credential_dir / MIGRATOR_ENV.name if fresh_native else MIGRATOR_ENV
     check_regular_file(APP_ENV)
-    secure_existing_app_env()
+    if fresh_native:
+        if APP_ENV.exists() or os.path.lexists(ADMIN_ENV) or os.path.lexists(MIGRATOR_ENV):
+            abort('native first provisioning requires a virgin isolated target')
+        try:
+            info = credential_dir.lstat()
+        except OSError:
+            abort('native PostgreSQL credential directory unavailable')
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            abort('native PostgreSQL credential directory must be private and operator-owned')
+        if any(credential_dir.iterdir()):
+            abort('native PostgreSQL credential directory must be virgin')
+    else:
+        secure_existing_app_env()
     # The ignored secrets directory itself must not redirect through a
     # symlink. This is a trusted development workspace, but avoid accidental
     # writes into an unrelated checkout or host path.
@@ -130,8 +149,8 @@ def main() -> None:
             abort('local PostgreSQL secrets directory must not be a symlink')
         if folder.exists() and not folder.is_dir():
             abort('local PostgreSQL secrets directory path must be a directory')
-    check_regular_file(ADMIN_ENV)
-    check_regular_file(MIGRATOR_ENV)
+    check_regular_file(admin_env)
+    check_regular_file(migrator_env)
     check_regular_file(HOST_OVERRIDES)
     check_regular_file(RUNTIME_OVERRIDES)
 
@@ -145,8 +164,7 @@ def main() -> None:
     mode = values.get('KAORI_DEV_RUNTIME_MODE', 'env')
     if mode not in ('env', 'openbao'):
         abort('unsupported DevContainer runtime mode')
-    fresh_native = os.getenv('KAORI_DEV_FRESH_NATIVE') == '1'
-    if fresh_native and (data_exists or APP_ENV.exists() or ADMIN_ENV.exists() or MIGRATOR_ENV.exists() or RUNTIME_OVERRIDES.exists()):
+    if fresh_native and (data_exists or APP_ENV.exists() or admin_env.exists() or migrator_env.exists() or RUNTIME_OVERRIDES.exists()):
         abort('native first provisioning requires a virgin isolated target')
     native = mode == 'openbao' or fresh_native
     if native and not data_exists and not fresh_native:
@@ -176,9 +194,9 @@ def main() -> None:
         if key in values:
             abort(f'{key} must not be present in shared application .env')
 
-    if ADMIN_ENV.exists() != MIGRATOR_ENV.exists():
+    if admin_env.exists() != migrator_env.exists():
         abort('incomplete repo-local database credential files; recover them')
-    credentials_exist = ADMIN_ENV.exists()
+    credentials_exist = admin_env.exists()
     if data_exists and not credentials_exist:
         abort('existing PostgreSQL data has no matching local secrets; recovery required')
     if credentials_exist and not APP_ENV.exists():
@@ -189,8 +207,8 @@ def main() -> None:
         abort('configured DATABASE_URL has no matching local credential files; use a fresh target')
 
     if credentials_exist:
-        a = env_values(ADMIN_ENV.read_text(encoding='utf-8'))
-        m = env_values(MIGRATOR_ENV.read_text(encoding='utf-8'))
+        a = env_values(admin_env.read_text(encoding='utf-8'))
+        m = env_values(migrator_env.read_text(encoding='utf-8'))
         if set(a) != {'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD'} or set(m) != {'KAORI_MIGRATOR_PASSWORD'}:
             abort('invalid local PostgreSQL credential-file authority')
         if len({a['POSTGRES_PASSWORD'], a['KAORI_RUNTIME_PASSWORD'], m['KAORI_MIGRATOR_PASSWORD']}) != 3:
@@ -207,9 +225,10 @@ def main() -> None:
         admin_pw = secrets.token_urlsafe(36)
         runtime_pw = secrets.token_urlsafe(36)
         migrate_pw = secrets.token_urlsafe(36)
-        SECRET_DIR.mkdir(parents=True, exist_ok=True)
-        create_private(ADMIN_ENV, f'POSTGRES_PASSWORD={admin_pw}\nKAORI_RUNTIME_PASSWORD={runtime_pw}\n')
-        create_private(MIGRATOR_ENV, f'KAORI_MIGRATOR_PASSWORD={migrate_pw}\n')
+        if not fresh_native:
+            credential_dir.mkdir(parents=True, exist_ok=True)
+        create_private(admin_env, f'POSTGRES_PASSWORD={admin_pw}\nKAORI_RUNTIME_PASSWORD={runtime_pw}\n')
+        create_private(migrator_env, f'KAORI_MIGRATOR_PASSWORD={migrate_pw}\n')
         expected_url = f'postgresql://kaori_runtime:{quote(runtime_pw, safe="")}@db:5432/kaori'
 
     source = drop_value(source, 'POSTGRES_PASSWORD')

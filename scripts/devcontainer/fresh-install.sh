@@ -45,7 +45,7 @@ stage reservation
 
 # Canonical initializer retains independent app/bootstrap/migrator roots.
 stage redis-material
-mkdir -m 0700 "$state/startup" "$state/redis"
+mkdir -m 0700 "$state/startup" "$state/redis" "$state/postgres-credentials"
 : > "$state/redis/redis.env"
 if [[ "$mode" = native ]]; then prepare_local_redis fresh; fi
 stage postgres-volume
@@ -55,11 +55,11 @@ stage environment
 docker_local run --rm --user 1000:1000 \
   --mount "type=bind,source=$root,target=/workspace" \
   --mount "type=volume,source=$volume,target=/pgdata,readonly" \
+  --mount "type=bind,source=$state/postgres-credentials,target=/run/kaori/postgres-credentials" \
   -e KAORI_DEV_DOCKER_INIT=1 -e KAORI_DEV_FRESH_NATIVE=1 python:3.12-alpine \
   python /workspace/.devcontainer/prepare-postgres-env.py
-[[ -f "$root/.env" && -r "$root/secrets/devcontainer/postgres-bootstrap.env" &&
-   -r "$root/secrets/devcontainer/postgres-migrate.env" ]] ||
-  abort 'canonical initializer output is unreadable; no permission weakening'
+[[ -f "$root/.env" ]] || abort 'canonical initializer output is unreadable; no permission weakening'
+require_native_db_credentials
 stage environment-contract
 if [[ "$mode" = native ]]; then
   docker_local run --rm --user 1000:1000 \
@@ -71,7 +71,7 @@ sed -i "s|^KAORI_PUBLIC_BASE_URL=.*|KAORI_PUBLIC_BASE_URL=http://localhost:$port
 if [[ "$mode" = native ]]; then
   # Only the new restricted role password reaches the one-shot provisioner.
   # The independently held database superuser and migrator never enter it.
-  grep "^KAORI_RUNTIME_PASSWORD=" "$root/secrets/devcontainer/postgres-bootstrap.env" > "$state/postgres-runtime.input"
+  grep "^KAORI_RUNTIME_PASSWORD=" "$state/postgres-credentials/postgres-bootstrap.env" > "$state/postgres-runtime.input"
   chmod 0600 "$state/postgres-runtime.input"
 fi
 

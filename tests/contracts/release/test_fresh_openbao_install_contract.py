@@ -193,3 +193,65 @@ def test_native_target_identity_guard(tmp_path: Path, scenario: str, expected: s
         assert result.returncode == 0, result.stderr
     assert result.stdout == ''
     assert {p.name: p.read_bytes() for p in state.iterdir()} == before
+
+
+
+def test_native_postgres_credentials_are_outside_checkout_and_scoped() -> None:
+    overlay = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
+    installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text()
+    wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text()
+    binding = (ROOT / '.devcontainer/initialize-native.sh').read_text()
+    db = overlay.split('  db:\n', 1)[1].split('  redis:\n', 1)[0]
+    assert 'env_file: !override' in db
+    for name in ('postgres-bootstrap.env', 'postgres-migrate.env'):
+        assert '/postgres-credentials/' + name in db
+    assert 'KAORI_FRESH_DB_ENV_FILE' in db
+    for service in ('db-first-run', 'db-bootstrap'):
+        section = overlay.split(f'  {service}:\n', 1)[1].split('\n  native-', 1)[0]
+        if service == 'db-first-run':
+            section = section.split('\n  db-bootstrap:', 1)[0]
+        assert 'env_file: !override' in section
+        assert '/postgres-credentials/postgres-migrate.env' in section
+        assert 'postgres-bootstrap.env' not in section
+    assert 'source: ./secrets/devcontainer/postgres-bootstrap.env' not in overlay
+    assert 'target=/run/kaori/postgres-credentials' in installer
+    assert 'require_native_db_credentials' in installer
+    assert wrapper.index('require_native_db_credentials') < wrapper.index('docker_local compose')
+    assert 'require_native_db_credentials' in binding
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='native isolated adapter requires Linux permissions')
+@pytest.mark.parametrize('defect', ['', 'missing', 'public', 'symlink', 'hardlink', 'checkout-copy'])
+def test_native_postgres_private_custody(tmp_path: Path, defect: str) -> None:
+    root = tmp_path / 'checkout'
+    state = tmp_path / 'state'
+    directory = state / 'postgres-credentials'
+    directory.mkdir(parents=True, mode=0o700)
+    (root / 'secrets/devcontainer').mkdir(parents=True)
+    for name in ('postgres-bootstrap.env', 'postgres-migrate.env'):
+        path = directory / name
+        path.write_text('synthetic-only\n')
+        path.chmod(0o600)
+    asset = directory / 'postgres-bootstrap.env'
+    if defect == 'missing':
+        asset.unlink()
+    elif defect == 'public':
+        asset.chmod(0o644)
+    elif defect == 'symlink':
+        moved = asset.rename(tmp_path / 'other')
+        asset.symlink_to(moved)
+    elif defect == 'hardlink':
+        os.link(asset, tmp_path / 'other')
+    elif defect == 'checkout-copy':
+        (root / 'secrets/devcontainer' / asset.name).write_text('synthetic-only\n')
+    result = subprocess.run(
+        [
+            'bash', '-c',
+            'set -euo pipefail; source "$1"; root="$2"; state="$3"; require_native_db_credentials',
+            'fixture', str(ROOT / 'scripts/devcontainer/fresh-common.sh'), str(root), str(state),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert (result.returncode == 0) == (not defect)
+    assert result.stdout == ''
+    assert 'synthetic-only' not in result.stderr
