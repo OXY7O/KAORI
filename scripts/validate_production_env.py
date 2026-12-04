@@ -368,10 +368,10 @@ def main(*, native_report_database_candidate: bool = False) -> int:
     if errors:
         for error in errors:
             print(f'ERROR: {error}', file=sys.stderr)
-        print(f'Production environment validation failed with {len(errors)} error(s).', file=sys.stderr)
+        print(f'Application configuration validation failed with {len(errors)} error(s).', file=sys.stderr)
         return 1
 
-    print('Production environment validation passed.')
+    print('Application configuration verified.')
     return 0
 
 

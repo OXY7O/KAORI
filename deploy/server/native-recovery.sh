@@ -27,6 +27,15 @@ independent_recovery_model() {
     fail 'independent recovery operator inventory unavailable'
   [[ "$services" = native-recovery-operator && -z "$volumes" ]] ||
     fail 'independent recovery operator model not qualified'
+  # The verified operator-only model intentionally excludes running
+  # infrastructure and proxy containers in the same project. Scope Compose's
+  # orphan detection override to this model, never to the normal runtime.
+  # Do not remove siblings or suppress any other Compose error/warning.
+  recovery_presentation=()
+  if [[ "${fresh_install_authorized:-false}" = true && "${KAORI_TECHNICAL_OUTPUT:-0}" != 1 ]]; then
+    recovery_operator=(env COMPOSE_IGNORE_ORPHANS=true COMPOSE_REMOVE_ORPHANS=false "${recovery_operator[@]}")
+    recovery_presentation=(-e KAORI_TECHNICAL_OUTPUT=0)
+  fi
 }
 independent_recovery_proof() (
   independent_recovery_model
@@ -35,7 +44,7 @@ independent_recovery_proof() (
     independent_retirement_binding >/dev/null || fail 'installation recovery binding unavailable'
     proof_action=verify-install-recovery
   fi
-  "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator "$proof_action" "$cluster" ||
+  "${recovery_operator[@]}" run --rm --no-deps --pull never "${recovery_presentation[@]}" native-recovery-operator "$proof_action" "$cluster" ||
     fail 'independent recovery proof incomplete; preserve custody'
 )
 independent_retirement_binding() {
@@ -83,7 +92,7 @@ independent_recovery_before_retirement() (
   done
   record "$KAORI_STATE_DIR/native-operator-enrollment-attempted" "$retirement_binding"
   printf '%s\n' "$project" "$bootstrap_root" "$recovery_password" "$recovery_confirmation" |
-    "${recovery_operator[@]}" run --rm --no-deps --pull never -T native-recovery-operator enroll-installer-stdin "$cluster" ||
+    "${recovery_operator[@]}" run --rm --no-deps --pull never -T "${recovery_presentation[@]}" native-recovery-operator enroll-installer-stdin "$cluster" ||
     fail 'independent enrollment incomplete; preserve initial authority and target'
   unset recovery_password recovery_confirmation
   printf 'Recovery verification 1/2: prove access before retiring initial authority.\n'
