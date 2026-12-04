@@ -9,7 +9,6 @@ x-native-operator: &native-operator
     KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
     INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
     INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
-  networks: [kaori_production]
   entrypoint: ["python", "-m", "scripts.devcontainer.provision_native_startup"]
   read_only: true
   tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
@@ -44,6 +43,7 @@ services:
 
   native-startup-provision:
     <<: *native-operator
+    networks: [kaori_production]
     volumes:
       - type: bind
         source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/checkpoint/client.crt
@@ -62,6 +62,7 @@ services:
           create_host_path: false
   native-startup-recover:
     <<: *native-operator
+    networks: [kaori_production]
     volumes:
       - *native-output
       - *native-ca
@@ -74,6 +75,7 @@ services:
           create_host_path: false
   native-startup-compare:
     <<: *native-operator
+    networks: [kaori_production]
     volumes:
       - <<: *native-output
         read_only: true
@@ -88,6 +90,7 @@ services:
 
   native-db-roles:
     <<: *native-operator
+    networks: [kaori_production]
     entrypoint: ["python", "-m", "scripts.server_database_boundary"]
     command: ["native-bootstrap"]
     environment:
@@ -109,7 +112,7 @@ services:
 
   native-startup-proxy-compare:
     <<: *native-operator
-    networks: !reset []
+    # Share only the checkpoint proxy's network namespace; never inherit networks.
     network_mode: service:native-checkpoint-proxy
     volumes:
       - <<: *native-output

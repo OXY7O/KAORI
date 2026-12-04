@@ -58,3 +58,23 @@ def test_server_registration_requires_native_admission_and_never_enables_externa
         import pytest
         with pytest.raises(ValueError):
             service._require_connection(external)
+
+
+def test_native_operator_network_namespace_is_exclusive():
+    import yaml
+
+    overlay = ROOT / 'deploy/server/secret-store/compose.native-operator.yml'
+    services = yaml.safe_load(overlay.read_text())['services']
+    direct = {
+        'native-startup-provision', 'native-startup-recover',
+        'native-startup-compare', 'native-db-roles',
+    }
+    for name in direct:
+        assert services[name]['networks'] == ['kaori_production']
+        assert 'network_mode' not in services[name]
+    proxy = services['native-startup-proxy-compare']
+    assert proxy['network_mode'] == 'service:native-checkpoint-proxy'
+    assert 'networks' not in proxy
+    assert proxy['read_only'] is True
+    assert proxy['cap_drop'] == ['ALL']
+    assert proxy['security_opt'] == ['no-new-privileges:true']
