@@ -99,6 +99,13 @@ def test_pinned_release_plan(checkout, monkeypatch):
         root = bundle.install(bundle.pack(checkout, plan))
         assert bundle.plan_lines(root) == [run(checkout, 'rev-parse', 'HEAD'),
                                           *(plan[key] for key in bundle.PLAN_KEYS)]
+    launcher = checkout.parent / 'kaori-install.sh'
+    bundle.build(checkout, launcher, plan)
+    import json
+
+    desc = json.loads(subprocess.check_output(['bash', str(launcher), '--describe']))
+    assert desc == {'purpose': 'isolated-qualification', 'source': run(checkout, 'rev-parse', 'HEAD'),
+                    'release_plan': plan}
     plan['image'] = 'registry.invalid/kaori:latest'
     with pytest.raises(ValueError, match='Immutable release'):
         bundle.pack(checkout, plan)

@@ -210,13 +210,23 @@ EMBEDDED_PAYLOAD = None
 
 def main() -> None:
     if EMBEDDED_PAYLOAD is not None:
+        payload = base64.b64decode(EMBEDDED_PAYLOAD, validate=True)
+        if sys.argv[1:] == ['--describe']:
+            with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+                manifest = parse_manifest(bundle.read(MANIFEST))
+            print(json.dumps({
+                'purpose': 'isolated-qualification',
+                'source': manifest['source'],
+                'release_plan': manifest['release_plan'],
+            }, sort_keys=True))
+            return
         sys.stdin = os.fdopen(3)
         os.umask(0o022)
         require(not sys.argv[1:] and all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
                 'Run the verified installer in a private host terminal without arguments')
         require(os.geteuid() == 0, 'Host administrator required')
         require(input('Type QUALIFY to stage the isolated deployment bundle: ') == 'QUALIFY', 'Not confirmed')
-        root = install(base64.b64decode(EMBEDDED_PAYLOAD, validate=True))
+        root = install(payload)
         for path in ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets'):
             ensure_directory(Path(path))
         print(f'Deployment bundle staged: {root}')

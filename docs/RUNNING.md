@@ -39,6 +39,32 @@ Type `QUALIFY` in the private terminal to stage the bundle into `/opt/kaori/inst
 
 This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed stable installer publication, the customer configuration contract, renewable production certificates and integrated Docker/first-login UAT remain outstanding. Pinned image acquisition is connected for qualification but actual registry and runtime execution remains unverified.
 
+### Stable release selection — source-less qualification candidate
+
+The maintainer can generate the standalone release selector from the reviewed checkout:
+
+```bash
+python3 -I scripts/setup/release_selection.py --build-launcher /tmp/install.sh
+```
+
+The selector defaults to GitHub's latest published stable release, or accepts an exact stable version. No release candidate, draft, mutable tag, fallback version or unsigned artifact is admitted. It requires public access to the official GitHub release assets and GHCR package, Python 3 and trusted host Cosign. Verify the launcher itself through an independently trusted maintainer channel before execution.
+
+```bash
+bash install.sh --check
+bash install.sh --check --version vX.Y.Z
+```
+
+These commands perform read-only release selection and cryptographic verification, without staging or starting services. The required GitHub Release assets are the existing schema-v2 `kaori-release-manifest.json`, a release-bound `kaori-install.sh`, and their respective `.sigstore.json` verification bundles. The stable publisher certificate identity, issuer, immutable GHCR digest, accepted RC attestation identities and signed installer description must agree. The stable release SHA and the accepted application source SHA are distinct authorities. The current release workflow does not publish this installer asset set; stable publication remains HOLD.
+
+Only for a dedicated disposable host and an explicitly admitted signed qualification artifact:
+
+```bash
+sudo bash install.sh --qualification --version vX.Y.Z
+sudo bash install.sh --qualification --web --version vX.Y.Z
+```
+
+The verified installer stages the existing deployment bundle and hands off to the native qualification CLI or non-root Web Setup Wizard. The installed engine still enforces target isolation, immutable identity and independent custody. Without `--qualification` it refuses product activation. This does not admit stable customer installation or upgrade; actual registry/signature/runtime execution is still required.
+
 ## Setup Wizard — local review candidate
 
 From the holding branch, run `./kaori setup --web` in a private non-root Linux/WSL host terminal with the existing pinned Jinja2 dependency installed. Open the one-time loopback URL printed by the command. Do not forward the port or share the URL. The wizard runs before the application and does not require its database.
