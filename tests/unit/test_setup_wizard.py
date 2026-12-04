@@ -218,9 +218,23 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
             return self.returncode
 
     monkeypatch.setattr(web_wizard.subprocess, 'Popen', lambda *a, **kw: Completed())
+    upstream_calls = []
+
+    def observe(args, **kwargs):
+        upstream_calls.append(args)
+        return '{"ip":"172.22.0.8","port":5000,"network":"kaori-app-uat-example"}'
+
+    monkeypatch.setattr(web_wizard.subprocess, 'check_output', observe)
     w.poll()
     assert w.verified
     assert w.verification == 'Install and doctor completed'
+    assert upstream_calls[0][-2:] == [w.project, '--json']
+    assert w.upstream['ip'] == '172.22.0.8'
+    page = w.templates.get_template('setup/wizard.html').render(
+        w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
+    )
+    assert '172.22.0.8' in page and '5000' in page
+    assert 'https://kaori.example.org' not in page
 
 
 def test_global_wizard_blocks_missing_openssl(monkeypatch):
