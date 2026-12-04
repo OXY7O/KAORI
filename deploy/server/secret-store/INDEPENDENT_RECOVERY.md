@@ -372,3 +372,26 @@ generation is introduced. Directory metadata is fsynced after delivery
 and comparison. No new root-generation engine, certificate mutation,
 runtime admission or public restore dispatch is added. The External
 Compose mount and locked host receipts are owned by #5966.
+
+
+## Restored-target certificate retirement proof candidate
+
+An explicit private-custody overlay and independent quorum action now
+perform the negative proof in the same process as exact role replacement.
+The original leaf must authenticate before mutation; its scoped witness
+token must be live immediately before replacement. After the existing
+role-pin update and exact lease-prefix retirement, the old leaf must
+receive a recognized provider HTTP 400 rejection, the witness bearer
+HTTP 403 within its measured lifetime, and the accessor HTTP 400
+invalid-accessor response. The replacement leaf must authenticate with
+the same scoped role and a distinct token/accessor, and old-leaf denial
+is repeated. All proof-issued tokens are retired and checked; root and
+operator retirement still occur in the existing quorum engine. No
+credential, accessor, response body or key is recorded in receipts.
+The explicit old/new key mounts are restricted to this action and
+require same provider UID, current distinct leaf/key pairs and approved
+TLS. No trust widening, role rollback, or automatic replay. This proves
+a witness issued by the original restored identity before mutation,
+not every historical bearer token from a backup. Existing CA-only
+and public-leaf-only operators retain their original boundaries.
+Actual source custody and real provider proof remain required.

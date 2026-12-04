@@ -1228,3 +1228,85 @@ def test_external_startup_preflight_requires_committed_sql_admission(monkeypatch
             recovery.startup_recovery_preflight(['synthetic'], external_source=source, cluster_id=cluster)
         if scenario in ('nonempty', 'scope-failure'):
             sql.assert_not_called()
+
+
+@pytest.mark.parametrize('code,body,kind,expected', [
+    (400, {'errors': ['invalid certificate or no client certificate supplied']}, 'certificate', True),
+    (400, {'errors': ['no chain matching all constraints could be found for this login certificate']}, 'certificate', True),
+    (400, {'errors': ['generic failure']}, 'certificate', False),
+    (403, {'errors': ['permission denied']}, 'token', True),
+    (503, {'errors': ['permission denied']}, 'token', False),
+    (403, {}, 'token', False),
+    (400, {'errors': ['invalid accessor']}, 'accessor', True),
+    (400, {'errors': ['generic failure']}, 'accessor', False),
+])
+def test_restored_credential_rejection_requires_exact_provider_response(code, body, kind, expected):
+    assert recovery.retired_credential_response(code, body, kind=kind) is expected
+
+
+@pytest.mark.parametrize('ttl,elapsed,expected', [(300, 20, True), (300, 295, False), (15, 0, False),
+                                                  (True, 0, False), (301, 0, False), (60, -1, False)])
+def test_restored_previous_token_requires_unexpired_positive_control(ttl, elapsed, expected):
+    assert recovery.previous_token_live(ttl, elapsed) is expected
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'old-leaf-accepted', 'expired', 'accessor-live',
+                                     'replacement-denied', 'transport-failure'])
+def test_native_role_retirement_requires_same_invocation_proof(monkeypatch, scenario):
+    mount, role, policy = 'kaori-checkpoint-cert', 'checkpoint', 'kaori-checkpoint-native'
+    old_pair, new_pair = ('old-cert', 'old-key'), ('new-cert', 'new-key')
+    live = {}
+    state = {'replaced': False, 'serial': 0}
+    events = []
+
+    def login(_mount, _role, pair):
+        assert (_mount, _role) == (mount, role)
+        if pair == old_pair and state['replaced']:
+            if scenario == 'transport-failure':
+                raise recovery.SecretProviderError('synthetic transport failure')
+            if scenario != 'old-leaf-accepted':
+                return 400, {'errors': ['invalid certificate or no client certificate supplied']}
+        if pair == new_pair and scenario == 'replacement-denied':
+            return 400, {'errors': ['invalid certificate or no client certificate supplied']}
+        state['serial'] += 1
+        token, accessor = f'token-{state["serial"]}', f'accessor-{state["serial"]}'
+        live[token] = accessor
+        events.append(('login', pair))
+        return 200, {'auth': {'client_token': token, 'accessor': accessor}}
+
+    def request(path, *, method='GET', token=None, payload=None):
+        if path == recovery.LOOKUP:
+            if token not in live:
+                return 403, {'errors': ['permission denied']}
+            return 200, {'data': {
+                'accessor': live[token], 'path': f'auth/{mount}/login', 'policies': [policy],
+                'type': 'service', 'renewable': True, 'creation_ttl': 300, 'explicit_max_ttl': 900, 'ttl': 300,
+            }}
+        if path == '/v1/auth/token/lookup-accessor':
+            return (200, {'data': {}}) if scenario == 'accessor-live' else (400, {'errors': ['invalid accessor']})
+        if path == '/v1/auth/token/revoke-accessor':
+            for key in list(live):
+                if live[key] == payload['accessor']:
+                    del live[key]
+            return 204, {}
+        raise AssertionError(path)
+
+    def replace():
+        assert not state['replaced'] and len(live) == 1
+        state['replaced'] = True
+        live.clear()
+        events.append(('replace', None))
+
+    monkeypatch.setattr(recovery, 'negative_certificate_login', login)
+    clock = iter((0.0, 296.0 if scenario == 'expired' else 1.0))
+    monkeypatch.setattr(recovery.time, 'monotonic', lambda: next(clock))
+    transport = Mock()
+    transport._request.side_effect = request
+    args = (transport, 'synthetic-root', mount, role, policy, old_pair, new_pair, replace)
+    if scenario == 'valid':
+        recovery.prove_native_role_retirement(*args)
+        assert events == [('login', old_pair), ('replace', None), ('login', new_pair)]
+    else:
+        with pytest.raises(ValueError):
+            recovery.prove_native_role_retirement(*args)
+    assert not live

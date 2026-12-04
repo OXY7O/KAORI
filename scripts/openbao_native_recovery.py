@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
+import time
 import os
 import re
 import stat
@@ -18,6 +20,7 @@ from collections.abc import Callable
 from contextlib import redirect_stdout
 from getpass import GetPassWarning, getpass
 from io import StringIO
+from pathlib import Path
 from typing import TextIO
 from uuid import UUID
 
@@ -272,7 +275,145 @@ def certificate_recovery_inputs(fingerprints: list[str]) -> tuple[str, str]:
     return leaves
 
 
-def replace_native_certificate_roles(transport, cluster_id: str, root: str, fingerprints: list[str]) -> None:
+def retired_credential_response(code: int, body: dict, *, kind: str) -> bool:
+    """Pinned provider rejection classes; never treat transport failure as denial."""
+    errors = body.get('errors')
+    if type(errors) is not list or not errors or not all(isinstance(item, str) for item in errors):
+        return False
+    if kind == 'certificate':
+        return code == 400 and any(item.lower() in (
+            'invalid certificate or no client certificate supplied',
+            'no chain matching all constraints could be found for this login certificate',
+        ) for item in errors)
+    if kind == 'token':
+        return code == 403 and any(item.lower() in ('permission denied', 'invalid token') for item in errors)
+    if kind == 'accessor':
+        return code == 400 and any(item.lower() == 'invalid accessor' for item in errors)
+    return False
+
+
+def previous_token_live(ttl: object, elapsed: float) -> bool:
+    """Same conservative expiry margin as the disposable negative fixture."""
+    return type(ttl) is int and 15 < ttl <= 300 and 0 <= elapsed < ttl - 5
+
+
+def negative_certificate_inputs(fingerprints: list[str]) -> dict[str, tuple[str, str]]:
+    """Only the explicit custody overlay supplies the four matched private pairs."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration
+
+    certificate_recovery_inputs(fingerprints)
+    result = {}
+    keys = []
+    for name, fingerprint in zip(('old-checkpoint', 'old-registration', 'new-checkpoint', 'new-registration'),
+                                 fingerprints, strict=True):
+        directory = Path('/run/kaori/negative-custody') / name
+        leaf, key = directory / 'client.crt', directory / 'client.key'
+        for path, mode in ((leaf, 0o644), (key, 0o600)):
+            info = path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and stat.S_IMODE(info.st_mode) == mode and info.st_nlink == 1
+                    and 0 < info.st_size <= 16384 and bool(os.statvfs(path).f_flag & os.ST_RDONLY))
+        cert = native_registration.exact_registration_leaf(leaf.read_text(encoding='ascii'))
+        require(cert.fingerprint(hashes.SHA256()).hex() == fingerprint)
+        private = serialization.load_pem_private_key(key.read_bytes(), password=None)
+        public = cert.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        require(private.public_key().public_bytes(serialization.Encoding.DER,
+                                                  serialization.PublicFormat.SubjectPublicKeyInfo) == public)
+        keys.append(public)
+        result[name] = (str(leaf), str(key))
+    require(len(set(keys)) == 4)
+    return result
+
+
+def negative_certificate_login(mount: str, role: str, pair: tuple[str, str]) -> tuple[int, dict]:
+    """Fixed private endpoint, verified TLS, bounded JSON; no ambient auth or redirects."""
+    import requests
+
+    require((mount, role) in (('kaori-checkpoint-cert', 'checkpoint'), ('kaori-registration-cert', 'registration')))
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.post('https://secret-store:8200/v1/auth/' + mount + '/login',
+                              json={'name': role}, cert=pair, verify='/run/kaori/operator-ca.crt',
+                              timeout=5, allow_redirects=False, stream=True) as response:
+                content = bytearray()
+                for chunk in response.iter_content(chunk_size=8192):
+                    content.extend(chunk)
+                    require(len(content) <= 262144)
+                body = json.loads(content)
+                require(isinstance(body, dict) and not response.is_redirect)
+                return response.status_code, body
+    except (requests.RequestException, OSError, ValueError):
+        raise SecretProviderError('Native recovery certificate request failed; no denial admitted.') from None
+
+
+def negative_token_identity(transport, token: str, accessor: str, mount: str, policy: str) -> int:
+    observed = data(transport, LOOKUP, token=token)
+    ttl = observed.get('ttl')
+    require(observed.get('accessor') == accessor and observed.get('path') == f'auth/{mount}/login'
+            and observed.get('policies') == [policy] and observed.get('identity_policies') in (None, [])
+            and observed.get('type') == 'service' and observed.get('renewable') is True
+            and observed.get('creation_ttl') == 300 and observed.get('explicit_max_ttl') == 900
+            and previous_token_live(ttl, 0))
+    assert type(ttl) is int
+    return ttl
+
+
+def prove_native_role_retirement(transport, root: str, mount: str, role: str, policy: str,
+                                 old_pair: tuple[str, str], new_pair: tuple[str, str],
+                                 replace: Callable[[], None]) -> None:
+    """Mint a bounded witness from the original leaf, replace once, deny, then retire positive control."""
+    issued: list[tuple[str, str]] = []
+
+    def login(pair: tuple[str, str], *, denied: bool = False) -> tuple[str, str] | None:
+        code, body = negative_certificate_login(mount, role, pair)
+        auth = body.get('auth')
+        if code == 200 and isinstance(auth, dict):
+            token, accessor = auth.get('client_token'), auth.get('accessor')
+            require(valid_token(token) and valid_token(accessor))
+            assert isinstance(token, str) and isinstance(accessor, str)
+            issued.append((token, accessor))
+        if denied:
+            require(retired_credential_response(code, body, kind='certificate'))
+            return None
+        require(code == 200 and isinstance(auth, dict) and bool(issued))
+        token, accessor = issued[-1]
+        negative_token_identity(transport, token, accessor, mount, policy)
+        return token, accessor
+
+    try:
+        old = login(old_pair)
+        require(old is not None)
+        assert old is not None
+        started = time.monotonic()
+        ttl = negative_token_identity(transport, *old, mount, policy)
+        replace()
+        login(old_pair, denied=True)
+        code, body = transport._request(LOOKUP, token=old[0])
+        require(retired_credential_response(code, body, kind='token')
+                and previous_token_live(ttl, time.monotonic() - started))
+        code, body = transport._request('/v1/auth/token/lookup-accessor', method='POST', token=root,
+                                        payload={'accessor': old[1]})
+        require(retired_credential_response(code, body, kind='accessor'))
+        fresh = login(new_pair)
+        require(fresh is not None and fresh[0] != old[0] and fresh[1] != old[1])
+        assert fresh is not None
+        login(old_pair, denied=True)
+        negative_token_identity(transport, *fresh, mount, policy)
+    finally:
+        # Retire only tokens issued by this proof; no token/accessor is persisted or displayed.
+        for token, accessor in issued:
+            code, body = transport._request(LOOKUP, token=token)
+            if code == 200:
+                require(body.get('data', {}).get('accessor') == accessor)
+                write(transport, '/v1/auth/token/revoke-accessor', token=root, payload={'accessor': accessor})
+                code, body = transport._request(LOOKUP, token=token)
+            require(retired_credential_response(code, body, kind='token'))
+        issued.clear()
+
+
+def replace_native_certificate_roles(transport, cluster_id: str, root: str, fingerprints: list[str], *, negative_proof: bool = False) -> None:
     """Replace only the two existing exact leaf pins; never create a mount or policy."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -283,6 +424,7 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
     from scripts.devcontainer import provision_native_startup as startup
 
     leaves = certificate_recovery_inputs(fingerprints)
+    custody = negative_certificate_inputs(fingerprints) if negative_proof else None
     _require_current_cluster(transport, cluster_id=cluster_id)
     root_authority(transport, root)
     mounts = _read_metadata(transport, root, '/v1/sys/auth')
@@ -339,7 +481,7 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
     require(certificate_recovery_inputs(fingerprints) == leaves)
     # Validate both roles completely before the first mutation. Existing
     # stopped-source/target writer fence is a mandatory host qualification.
-    for mount, role_path, payload in plan:
+    def replace_one(mount, role_path, payload):
         _require_current_cluster(transport, cluster_id=cluster_id)
         write(transport, role_path, token=root, payload=payload)
         current = data(transport, role_path, token=root)
@@ -351,6 +493,13 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
         write(transport, '/v1/sys/leases/revoke-prefix/' + lease_prefix, token=root, payload={'sync': True})
         code, body = transport._request('/v1/sys/leases/lookup/' + lease_prefix, method='LIST', token=root)
         require(code == 404 or (code == 200 and body.get('data', {}).get('keys') == []))
+    for (mount, role_path, payload), (_, role, policy, _) in zip(plan, specs, strict=True):
+        if custody is None:
+            replace_one(mount, role_path, payload)
+        else:
+            prove_native_role_retirement(transport, root, mount, role, policy,
+                                         custody['old-' + role], custody['new-' + role],
+                                         lambda: replace_one(mount, role_path, payload))
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
@@ -358,10 +507,12 @@ def prove_quorum(
     transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
     *, verify_identity: bool = False, startup_references: list[str] | None = None,
     certificate_fingerprints: list[str] | None = None, external_source: str | None = None,
+    negative_proof: bool = False,
 ) -> None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
     require(external_source is None or startup_references is not None)
+    require(not negative_proof or certificate_fingerprints is not None)
     if startup_references is not None:
         require(verify_identity)
         if external_source is None:
@@ -371,6 +522,8 @@ def prove_quorum(
     if certificate_fingerprints is not None:
         require(verify_identity)
         certificate_recovery_inputs(certificate_fingerprints)
+        if negative_proof:
+            negative_certificate_inputs(certificate_fingerprints)
     _require_current_cluster(transport, cluster_id=cluster_id)
     idle = verify_operator_boundary(transport, operator_token)
     import secrets
@@ -416,7 +569,8 @@ def prove_quorum(
                 recover_startup_material(transport, cluster_id, generated, startup_references,
                                          external_source=external_source)
         if certificate_fingerprints is not None:
-            replace_native_certificate_roles(transport, cluster_id, generated, certificate_fingerprints)
+            replace_native_certificate_roles(transport, cluster_id, generated, certificate_fingerprints,
+                                             **({'negative_proof': True} if negative_proof else {}))
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -464,14 +618,15 @@ def main() -> None:
         require(len(sys.argv) in (3, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
         require(action in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery',
-                           'recover-startup', 'recover-external-startup', 'recover-certificates'))
+                           'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'))
         require(len(sys.argv) == (9 if action == 'recover-external-startup' else 8 if action == 'recover-startup'
-                                  else 7 if action == 'recover-certificates' else 3))
+                                  else 7 if action in ('recover-certificates', 'recover-certificates-negative') else 3))
         external_source = sys.argv[3] if action == 'recover-external-startup' else None
         require(external_source is None or (re.fullmatch(r'[0-9a-f]{40}', external_source) is not None
                                            and os.getenv('APP_BUILD_SHA') == external_source))
         references = sys.argv[4:] if external_source is not None else sys.argv[3:] if action == 'recover-startup' else None
-        fingerprints = sys.argv[3:] if action == 'recover-certificates' else None
+        negative_proof = action == 'recover-certificates-negative'
+        fingerprints = sys.argv[3:] if action in ('recover-certificates', 'recover-certificates-negative') else None
         require(str(UUID(cluster_id)) == cluster_id)
         installer = action == 'enroll-installer-stdin'
         if installer:
@@ -510,6 +665,8 @@ def main() -> None:
                 startup_recovery_preflight(references, external_source=external_source, cluster_id=cluster_id)
         if fingerprints is not None:
             certificate_recovery_inputs(fingerprints)
+            if negative_proof:
+                negative_certificate_inputs(fingerprints)
         password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
             require(password == hidden('Confirm independent operator password: '))
@@ -520,14 +677,14 @@ def main() -> None:
         del password
         try:
             verify_operator_boundary(transport, token)
-            if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates'):
+            if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
                 confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
                 require(input(f'Confirm independent three-share operation [{confirmation}]: ') == confirmation)
                 prove_quorum(transport, cluster_id, token, hidden,
                              verify_identity=action != 'rehearse', startup_references=references,
                              certificate_fingerprints=fingerprints, **(
                                  {'external_source': external_source} if external_source is not None else {}
-                             ))
+                             ), **({'negative_proof': True} if negative_proof else {}))
         finally:
             revoke(transport, token)
         print({
@@ -537,6 +694,7 @@ def main() -> None:
             'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
             'recover-external-startup': 'NATIVE_EXTERNAL_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
             'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
+            'recover-certificates-negative': 'NATIVE_RESTORED_CREDENTIAL_NEGATIVE_PROOF=PASS 2/2; proof tokens retired',
         }[action])
     except (Exception, KeyboardInterrupt):
         raise SystemExit('ABORT: native recovery incomplete; preserve target and independent custody. No automatic retry.') from None
