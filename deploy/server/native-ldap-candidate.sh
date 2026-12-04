@@ -72,25 +72,7 @@ run_native_ldap_candidate() {
         fail 'LDAP reader verification failed'
       proof=$(printf '%s\n' "$result" | grep -Ex "LDAP_NATIVE_VERIFY_CANDIDATE=PASS; provider=$ldap_id; revision=[1-9][0-9]*; store=[1-9][0-9]*; version=1; not activated") ||
         fail 'LDAP reader evidence missing'
-      [[ "$proof" != * || fail 'duplicate LDAP proof'
-      if [[ -z "$expected_proof" ]]; then expected_proof="$proof"; fi
-      [[ "$proof" = "$expected_proof" ]] || fail 'LDAP committed scope changed between reader probes'
-      printf '%s\n' "$proof"
-    done
-  fi
-  ldap_candidate_context
-  [[ "$ldap_binding" = "$original" ]] || fail 'LDAP candidate scope or delivery changed'
-  if [[ "$action" = verify-candidate ]]; then
-    receipt="$KAORI_STATE_DIR/ldap-$ldap_id-candidate-verified"
-    if [[ -e "$receipt" || -L "$receipt" ]]; then private_checkpoint_file "$receipt"; fi
-    refreshed="$(mktemp "$KAORI_STATE_DIR/.ldap-verified.XXXXXXXX")"
-    printf '%s %s %s\n' "$ldap_binding" "$expected_proof" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$refreshed"
-    chmod 0600 "$refreshed"
-    mv -T -- "$refreshed" "$receipt"
-  fi
-  echo 'LDAP_NATIVE_CANDIDATE_ONLY; no active profile mutation'
-}
-\n'* ]] || fail 'duplicate LDAP proof'
+      [[ "$proof" != *$'\n'* ]] || fail 'duplicate LDAP proof'
       if [[ -z "$expected_proof" ]]; then expected_proof="$proof"; fi
       [[ "$proof" = "$expected_proof" ]] || fail 'LDAP committed scope changed between reader probes'
       printf '%s\n' "$proof"
