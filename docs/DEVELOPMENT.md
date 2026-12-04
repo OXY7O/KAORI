@@ -60,8 +60,13 @@ mount is a privileged trust boundary even without privileged container mode;
 use only reviewed trusted source and your own approved local Docker engine.
 The operator starts as root only to admit the volume ownership and daemon
 socket group, then executes the canonical lifecycle as UID/GID 1000. It
-has no network attachment and is removed after its operation. No socket
-mount is granted to the application workspace or application services.
+is removed after its operation. The non-interactive observer and disposable
+bind probes have no network attachment. Interactive install/start operators
+use Docker's default bridge for Docker client registry authentication and
+image acquisition; they have no published ports, host network, or additional
+capabilities. The trusted operator already holds daemon authority: bridge
+access is explicit, not a claim of isolation from the daemon administrator.
+No socket mount is granted to the application workspace or application services.
 Docker administrators remain trusted; named-volume permissions do not
 isolate secrets from a daemon administrator.
 
@@ -78,7 +83,11 @@ non-root child. A Docker Desktop VM path is only a tested candidate, never
 assumed to exist. The synthetic checkout marker is removed after verification;
 no private material or Docker socket is mounted into that child.
 The transport accepts only the canonical Compose global prefix and keeps
-container command arguments (including PostgreSQL `psql -f`) unchanged. The checkout holds application source, non-secret
+container command arguments (including PostgreSQL `psql -f`) unchanged.
+For a virgin portable target the exact Compose image prebuild runs before
+PostgreSQL/Redis startup and before OpenBao initialization. Registry DNS,
+authentication or dependency build failures stop before recovery shares are
+created. A successful build is not proof of future registry availability. The checkout holds application source, non-secret
 runtime configuration and a generated workspace-only Compose model. That
 model binds the admitted project, existing network and volumes and excludes
 infrastructure service definitions and private infrastructure ENV. Do not

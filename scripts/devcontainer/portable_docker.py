@@ -371,8 +371,11 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
     if suffix[:2] == ['--profile', 'operator-bootstrap']:
         profile, suffix = suffix[:2], suffix[2:]
     require(bool(suffix) and suffix[0] in {
-        'ps', 'exec', 'logs', 'config', 'up', 'stop', 'restart', 'run', 'start',
+        'ps', 'exec', 'logs', 'config', 'up', 'stop', 'restart', 'run', 'start', 'build',
     }, 'unreviewed Compose operation')
+    if suffix[0] == 'build':
+        require(profile == ['--profile', 'operator-bootstrap'] and suffix == ['build'],
+                'unreviewed portable image prebuild')
     return profile, suffix
 
 

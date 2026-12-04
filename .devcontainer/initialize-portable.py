@@ -157,7 +157,10 @@ def operator_args(socket_source: str, identity: str, image: str, action: str) ->
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and action in {'observe', 'install', 'start'},
             'invalid portable action')
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
-    args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', 'none',
+    # BuildKit can request registry tokens from the Docker client session.
+    # Only interactive lifecycle operations need that client egress.
+    network = 'none' if action == 'observe' else 'bridge'
+    args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
             '--security-opt', 'no-new-privileges:true',

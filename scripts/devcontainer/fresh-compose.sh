@@ -27,6 +27,10 @@ fi
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
   ps|exec|logs|config|up|stop|restart|run|start) ;;
+  build)
+    [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
+      abort 'portable image prebuild accepts no additional arguments'
+    ;;
   *) abort 'use a target-scoped command; no global flags or destructive teardown' ;;
 esac
 if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && ( $# -ne 2 || "$2" != --quiet ) ]]; then
@@ -45,7 +49,7 @@ if [[ "$1" = up || "$1" = run ]]; then
 fi
 
 profile=()
-if [[ "$1" = ps || "$1" = logs || "$1" = exec ]]; then
+if [[ "$1" = ps || "$1" = logs || "$1" = exec || "$1" = build ]]; then
   profile=(--profile operator-bootstrap)
 elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
   for argument in "$@"; do

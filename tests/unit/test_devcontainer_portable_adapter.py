@@ -63,6 +63,9 @@ def test_temporary_operator_not_application_workspace():
     assert 'type=volume,source=' + VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy' in args
     private = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'install')
     assert '--tty' in private and '--interactive' in private
+    assert private[private.index('--network') + 1] == 'bridge'
+    start = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'start')
+    assert start[start.index('--network') + 1] == 'bridge'
 
 
 @pytest.mark.parametrize('name', [
@@ -440,3 +443,20 @@ def test_compose_prefix_rejects_wrong_project():
     args[6] = 'foreign'
     with pytest.raises(ValueError):
         TRANSPORT['split_compose_command']([*args, 'config', '--quiet'], PROJECT)
+
+
+
+def test_portable_prebuild_is_exact_and_precedes_provider_initialization():
+    args = [*TRANSPORT['compose_prefix'](PROJECT), '--profile', 'operator-bootstrap', 'build']
+    assert TRANSPORT['split_compose_command'](args, PROJECT) == (['--profile', 'operator-bootstrap'], ['build'])
+    for invalid in (args + ['--no-cache'], args + ['foreign'], args[:-3] + ['build']):
+        with pytest.raises(ValueError, match='prebuild'):
+            TRANSPORT['split_compose_command'](invalid, PROJECT)
+    source = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
+    assert source.index('stage compose-config') < source.index('stage application-image-build')
+    assert source.index('stage application-image-build') < source.index('stage database-redis-start')
+    assert source.index('stage application-image-build') < source.index('stage provider-start')
+    progress = (ROOT / 'scripts/devcontainer/preinit-progress.sh').read_text(encoding='utf-8')
+    assert progress.count('application-image-build') == 2
+    wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
+    assert 'portable image prebuild accepts no additional arguments' in wrapper
