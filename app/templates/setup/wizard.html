@@ -12,13 +12,10 @@
         <main class="mx-auto max-w-3xl px-4 py-8 sm:px-6">
             <div class="overflow-hidden rounded-xl border border-outline-default bg-surface-card shadow-sm" data-setup-shell>
                 <header class="flex flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-6">
-                    <div class="flex min-w-0 items-center gap-3">
-                        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-primary text-lg font-bold text-white" aria-hidden="true">K</span>
-                        <div class="min-w-0">
-                            <p class="text-xs font-bold tracking-widest text-kaori-primary">KAORI</p>
-                            <h1 class="text-xl font-semibold tracking-tight">Setup Wizard</h1>
-                            <p class="text-xs text-content-muted">{% if w.global_qualification %}Server installation{% else %}Development{% endif %}</p>
-                        </div>
+                    <div class="min-w-0">
+                        <p class="text-xs font-bold tracking-widest text-kaori-primary">KAORI</p>
+                        <h1 class="mt-1 text-xl font-semibold tracking-tight">Setup Wizard</h1>
+                        <p class="mt-1 text-xs text-content-muted">{% if w.global_qualification %}Server installation{% else %}Development{% endif %}</p>
                     </div>
                     <form method="post">
                         <input type="hidden" name="csrf" value="{{ w.csrf }}" />
@@ -31,9 +28,9 @@
                     <ol class="grid grid-cols-5 gap-2">
                         {% for name in steps %}
                             <li class="flex min-w-0 flex-col items-center gap-2 text-center {% if loop.index == w.step %}text-kaori-primary{% else %}text-content-muted{% endif %}"
-                                {% if loop.index == w.step %}aria-current="step"{% endif %}>
+                                {% if loop.index == w.step %}aria-current="step"{% endif %} aria-label="{{ name }}">
                                 <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-semibold {% if loop.index == w.step %}border-transparent bg-kaori-primary text-white{% elif loop.index < w.step %}border-brand-outline bg-kaori-soft text-kaori-primary{% else %}border-outline-default bg-surface-card{% endif %}">{% if loop.index < w.step %}✓{% else %}{{ loop.index }}{% endif %}</span>
-                                <span class="sr-only text-xs font-semibold leading-4 sm:not-sr-only">{{ name }}</span>
+                                <span class="hidden text-xs font-semibold leading-4 sm:block">{{ name }}</span>
                             </li>
                         {% endfor %}
                     </ol>
