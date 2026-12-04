@@ -212,8 +212,8 @@ def test_invalid_cli_fields_repeat_immediately_and_never_reach_engine(monkeypatc
     assert prompts[4:7] == [prompts[4]] * 3
     assert prompts[7:] == ['Select option: '] * 3
     assert len(calls) == 1
-    assert calls[0][-6:] == ['--target', 'kaori-app-uat-w1', '--hostname', 'kaori-app-uat-w1.invalid',
-                             '--admin-email', 'admin@example.org']
+    assert calls[0][-8:] == ['--target', 'kaori-app-uat-w1', '--hostname', 'kaori-app-uat-w1.invalid',
+                             '--admin-email', 'admin@example.org', '--local-port', '5501']
     output = capsys.readouterr()
     assert output.err.count('ERROR:') == 6
     assert 'W1' not in output.err and 'not-an-email' not in output.err

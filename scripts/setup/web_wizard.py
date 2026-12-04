@@ -1,5 +1,6 @@
 """Temporary loopback Setup Wizard for the existing isolated native CLI (#5976)."""
 
+from hashlib import sha256
 from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
 from http.cookies import CookieError, SimpleCookie
@@ -13,6 +14,7 @@ import select
 import shlex
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 from urllib.parse import parse_qs
@@ -139,7 +141,7 @@ class Wizard:
         self.verified = False
         self.verification = 'Not run'
         self.upstream = {}
-        self.local_port = ''
+        self.local_port = '5501' if global_qualification else ''
         self.local_access = {}
         self.finished = False
         self.entry = secrets.token_urlsafe(32)
@@ -600,6 +602,22 @@ class SetupHandler(BaseHTTPRequestHandler):
         if self.path == '/':
             w.refresh_local_access()
             self.render()
+            return
+        if self.path == '/local-ca.crt':
+            if not w.local_port or not w.open_application_url:
+                self.reply(HTTPStatus.FORBIDDEN)
+                return
+            try:
+                path = Path('/opt/kaori/targets') / w.project / 'local-ca.crt'
+                data = path.read_bytes()
+                fingerprint = sha256(ssl.PEM_cert_to_DER_cert(data.decode('ascii'))).hexdigest()
+                if fingerprint != w.local_access.get('fingerprint'):
+                    raise ValueError('Certificate changed')
+            except (OSError, ValueError, UnicodeError):
+                self.reply(HTTPStatus.NOT_FOUND)
+                return
+            self.reply(HTTPStatus.OK, data, 'application/x-x509-ca-cert',
+                       Content_Disposition='attachment; filename="kaori-local-ca.crt"')
             return
         static = w.root / 'app/static'
         if self.path == '/static/css/output.css':
