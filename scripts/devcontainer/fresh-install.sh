@@ -4,6 +4,7 @@ set +a
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
+source "$root/scripts/devcontainer/preinit-progress.sh"
 [[ $# -eq 3 && ( "$3" = --prepare-native-recovery || "$3" = --native ) ]] ||
   abort 'usage: fresh-install.sh PROJECT WEB_PORT --native|--prepare-native-recovery'
 mode=native
@@ -34,14 +35,23 @@ printf '%s\n' "$root" > "$state/checkout"
 printf '%s\n' "$port" > "$state/web-port"
 printf '%s\n' "$mode" > "$state/install-mode"
 printf '%s\n' "$source_sha" > "$state/prepared-source"
-trap 'echo "Fresh target retained for diagnosis; no automatic cleanup or reset." >&2' ERR
+phase=reservation
+trap 'rc=$?; if (( rc != 0 )); then preinit_progress "$phase" failed || true; preinit_report; echo "Fresh target retained for diagnosis; no automatic cleanup or reset." >&2; fi' EXIT
+stage() {
+  phase="$1"
+  preinit_progress "$phase" running
+}
+stage reservation
 
 # Canonical initializer retains independent app/bootstrap/migrator roots.
+stage redis-material
 mkdir -m 0700 "$state/startup" "$state/redis"
 : > "$state/redis/redis.env"
 if [[ "$mode" = native ]]; then prepare_local_redis fresh; fi
+stage postgres-volume
 volume="${project}_kaori_postgres_data"
 docker_local volume create --label "com.docker.compose.project=$project" "$volume" >/dev/null
+stage environment
 docker_local run --rm --user 1000:1000 \
   --mount "type=bind,source=$root,target=/workspace" \
   --mount "type=volume,source=$volume,target=/pgdata,readonly" \
@@ -50,6 +60,7 @@ docker_local run --rm --user 1000:1000 \
 [[ -f "$root/.env" && -r "$root/secrets/devcontainer/postgres-bootstrap.env" &&
    -r "$root/secrets/devcontainer/postgres-migrate.env" ]] ||
   abort 'canonical initializer output is unreadable; no permission weakening'
+stage environment-contract
 if [[ "$mode" = native ]]; then
   docker_local run --rm --user 1000:1000 \
     --mount "type=bind,source=$root,target=/workspace,readonly" \
@@ -65,6 +76,7 @@ if [[ "$mode" = native ]]; then
 fi
 
 # Shared disposable CA and distinct service identities, outside runtime mounts.
+stage pki
 mkdir -m 0700 "$state/config" "$state/audit"
 bash "$root/scripts/setup/internal-pki.sh" "$project" "$state/ca" \
   "$state/pg-tls" db "$state/config/tls" "$state/proxy-identities"
@@ -81,6 +93,7 @@ unset password
 chmod 0600 "$state/postgres-secret-store.env" "$state/secret-store.env"
 
 # Discover ownership in the exact images; do not make key files world-readable.
+stage image-ownership
 docker_local image inspect "$image" >/dev/null 2>&1 || docker_local pull "$image"
 docker_local run --rm --entrypoint bao "$image" version
 docker_local run --rm --user 0 --entrypoint sh \
@@ -94,8 +107,10 @@ docker_local run --rm --user 0 --entrypoint sh \
 docker_local run --rm --user 0 --entrypoint sh \
   --mount "type=bind,source=$state/proxy-identities,target=/material" "$image" \
   -ec 'chown -R "$(id -u openbao):$(id -g openbao)" /material/registration /material/checkpoint'
+stage compose-config
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 "${compose[@]}" config --quiet
+stage database-redis-start
 if [[ "$mode" = native ]]; then
   "${compose[@]}" up -d --build --wait db redis
   verify_local_redis
@@ -104,6 +119,7 @@ else
 fi
 
 # Require the final TCP/TLS server, not merely temporary initdb health.
+stage storage-verification
 verified=false
 for _ in {1..60}; do
   if "${compose[@]}" exec -T db sh -ec '
@@ -135,14 +151,17 @@ if [[ "$mode" = native-recovery ]]; then
     --label "com.docker.compose.volume=kaori_instance_data" \
     "${project}_kaori_instance_data" >/dev/null
   : > "$state/recovery-prepared"
+  preinit_progress complete passed
   echo 'RECOVERY_TARGET_PREPARED=PASS; application schema and provider records remain empty.'
   exit 0
 fi
 
+stage provider-start
 "${compose[@]}" up -d --no-deps secret-store
 
 # Native status is safe before initialization. Never automatically init,
 # unseal, store recovery keys, change existing state, or pass a root token.
+stage provider-status
 uninitialized=false
 for _ in {1..30}; do
   status=$("${compose[@]}" exec -T secret-store env \
@@ -159,5 +178,6 @@ for _ in {1..30}; do
 done
 [[ "$uninitialized" = true ]] || abort 'fresh provider status could not be qualified'
 : > "$state/native-preinit"
+preinit_progress complete passed
 echo 'FRESH_NATIVE_PREINIT=PASS; application schema and workers not started.'
 echo 'Initialize/unseal natively, then lifecycle bootstrap PROJECT CLUSTER_ID. The approved audit device is declarative; bootstrap verifies it.'

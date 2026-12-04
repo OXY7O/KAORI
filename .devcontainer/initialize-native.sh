@@ -5,6 +5,7 @@ set +a
 set -Eeuo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/devcontainer/fresh-common.sh"
+source "$root/scripts/devcontainer/preinit-progress.sh"
 
 [[ "$(uname -s)" = Linux && "$(id -u)" = 1000 && "$(id -g)" = 1000 ]] ||
   abort 'native DevContainer requires Linux/WSL and UID/GID 1000'
@@ -78,7 +79,10 @@ launch_private() {
     if [[ -f "$result_dir/result" && ! -L "$result_dir/result" ]]; then
       [[ "$(stat -c %u:%a:%h "$result_dir/result")" = "$(id -u):600:1" ]] || abort 'unsafe handoff receipt'
       result=$(cat "$result_dir/result")
-      [[ "$result" = 0 ]] || abort 'private native lifecycle failed; preserve target and inspect that terminal'
+      if [[ "$result" != 0 ]]; then
+        preinit_report
+        abort 'private native lifecycle failed; preserve target and inspect that terminal'
+      fi
       return 0
     fi
     # Windows Terminal can return successfully before the tab exits.
@@ -94,8 +98,10 @@ check_installed() {
   require_native_target
   for receipt in installed-source cluster-id; do
     [[ -f "$state/$receipt" && ! -L "$state/$receipt" &&
-       "$(stat -c %u:%a:%h "$state/$receipt")" = "$(id -u):600:1" ]] ||
+       "$(stat -c %u:%a:%h "$state/$receipt")" = "$(id -u):600:1" ]] || {
+      preinit_report
       abort 'incomplete native installation; preserve partial state'
+    }
   done
   [[ "$(cat "$state/web-port")" = 5000 && "$(cat "$state/install-mode")" = native ]] ||
     abort 'DevContainer target identity differs'

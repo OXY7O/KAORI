@@ -294,3 +294,15 @@ celery --app celery_worker:celery_app inspect active_queues
 ```
 
 Expected evidence includes a worker named `reports@...` with the `reports` queue, or the custom queue value configured in `REPORTS_CELERY_QUEUE`. Existing messages retained by Redis begin processing as soon as the worker subscribes.
+
+### Interrupted native infrastructure initialization
+
+Keep the private setup terminal open on failure and retain the target's
+containers, volumes, ignored ENV and host state. The host adapter reports
+`KAORI_PREINIT_PHASE` and `KAORI_PREINIT_RESULT` from a private names-only
+receipt. This is preparation progress, not a readiness or recovery authority.
+It contains no command output or credentials. Do not record the private
+terminal. If a disposable failed target has lost its credentials, do not
+retry or reconstruct them against retained data. Use a distinct virgin
+checkout (a local Git clone may reuse existing Git objects). Report only
+the first non-secret error, phase marker and target-scoped container status.
