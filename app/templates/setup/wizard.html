@@ -10,17 +10,17 @@
     </head>
     <body class="min-h-full bg-surface-page font-sans text-content-primary antialiased">
         <main class="mx-auto max-w-3xl px-4 py-8 sm:px-6">
-            <div class="overflow-hidden rounded-xl border border-outline-default bg-surface-card shadow-sm" data-setup-shell>
-                <header class="flex flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-6">
+            <div class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm" data-setup-shell>
+                <header class="flex flex-wrap items-center justify-between gap-4 px-6 py-4">
                     <div class="min-w-0">
                         <p class="text-xs font-bold tracking-widest text-kaori-primary">KAORI</p>
-                        <h1 class="mt-1 text-xl font-semibold tracking-tight">Setup Wizard</h1>
+                        <h1 class="mt-1 text-2xl font-semibold tracking-tight">Setup Wizard</h1>
                         <p class="mt-1 text-xs text-content-muted">{% if w.global_qualification %}Server installation{% else %}Development{% endif %}</p>
                     </div>
                     <form method="post">
                         <input type="hidden" name="csrf" value="{{ w.csrf }}" />
-                        <button class="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-primary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus" name="action" value="theme" aria-label="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}" title="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}">
-                            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <button class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-outline-default bg-surface-elevated text-content-muted hover:bg-surface-hover hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus" name="action" value="theme" aria-label="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}" title="{% if w.dark %}Switch to light mode{% else %}Switch to dark mode{% endif %}">
+                            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 {% if w.dark %}
                                     <circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" />
                                 {% else %}
@@ -30,7 +30,7 @@
                         </button>
                     </form>
                 </header>
-                <nav class="border-y border-outline-default bg-surface-muted px-5 py-4 sm:px-6" aria-label="Installation stages">
+                <nav class="border-y border-outline-default bg-surface-muted px-4 py-3 sm:px-6" aria-label="Installation stages">
                     <ol class="grid grid-cols-5 gap-2">
                         {% for name in steps %}
                             <li class="flex min-w-0 flex-col items-center gap-2 text-center {% if loop.index == w.step %}text-kaori-primary{% else %}text-content-muted{% endif %}"
@@ -41,11 +41,11 @@
                         {% endfor %}
                     </ol>
                 </nav>
-                <section class="px-5 py-6 sm:px-6" aria-labelledby="stage-title">
+                <section class="p-4 sm:p-6" aria-labelledby="stage-title">
                     <p class="text-xs font-semibold text-content-muted">Step {{ w.step }} of {{ steps|length }}</p>
-                    <h2 id="stage-title" class="mt-1 text-xl font-semibold">{{ steps[w.step - 1] }}</h2>
+                    <h2 id="stage-title" class="mt-1 text-lg font-semibold">{{ steps[w.step - 1] }}</h2>
                     {% if error %}<p role="alert" class="mt-4 rounded-lg bg-status-critical-soft p-3 text-sm text-status-critical-text">{{ error }}</p>{% endif %}
-                    <form method="post" class="mt-5 space-y-5">
+                    <form method="post" class="mt-5 space-y-4">
                         <input type="hidden" name="csrf" value="{{ w.csrf }}" />
                         {% if w.step == 1 %}
                             {% if w.global_qualification %}
@@ -142,36 +142,58 @@
                                 <p class="mt-1 text-content-secondary">Local Report and Archive storage. Optional external storage is configured after installation.</p>
                             </div>
                         {% elif w.step == 3 %}
-                            <div class="space-y-3 text-sm text-content-secondary">
-                                <p><strong class="text-content-primary">Redis:</strong> Bundled service with authenticated access.</p>
-                                <p><strong class="text-content-primary">OpenBao:</strong> Internal secret store. Complete secure setup and administrator input in the private terminal.</p>
-                                <p>Keep all five recovery shares independently protected; three distinct shares are required. Never record the terminal, paste shares into the browser, or retain the initial root token.</p>
-                                <p class="text-status-warning-text">Independent recovery access must be verified before this preview can be accepted.</p>
-                            </div>
+                            <p class="text-sm leading-5 text-content-secondary">Configure administrator identity and prepare independent recovery custody.</p>
                             {% if w.global_qualification %}
-                            {% if w.pinned %}<details class="rounded-lg border border-outline-default p-3"><summary class="cursor-pointer text-sm font-semibold">Infrastructure release details</summary>{% endif %}
-                            <label class="block">
-                                {{ fields.label_row('Redis image digest') }}
-                                <input class="{{ fields.input_classes() }}" name="redis_image" value="{{ w.plan.redis_image }}" required {% if w.pinned %}readonly{% endif %} />
-                            </label>
-                            <label class="block">
-                                {{ fields.label_row('OpenBao image digest') }}
-                                <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required {% if w.pinned %}readonly{% endif %} />
-                            </label>
-                            {% if w.pinned %}</details>{% endif %}
-                            <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
-                                <p class="font-semibold">Internal TLS</p>
-                                <p class="mt-1 text-content-secondary">The installer creates short-lived private certificates automatically. External PostgreSQL retains its independent DBA-provided CA.</p>
-                            </div>
-                            <label class="block">
-                                {{ fields.label_row('Administrator email') }}
-                                <input class="{{ fields.input_classes() }}" name="admin_email" value="{{ w.plan.admin_email }}" required />
-                            </label>
+                                {% if w.pinned %}
+                                    <input type="hidden" name="redis_image" value="{{ w.plan.redis_image }}" />
+                                    <input type="hidden" name="provider_image" value="{{ w.plan.provider_image }}" />
+                                {% else %}
+                                    <label class="block">
+                                        {{ fields.label_row('Redis image digest') }}
+                                        <input class="{{ fields.input_classes() }}" name="redis_image" value="{{ w.plan.redis_image }}" required />
+                                    </label>
+                                    <label class="block">
+                                        {{ fields.label_row('OpenBao image digest') }}
+                                        <input class="{{ fields.input_classes() }}" name="provider_image" value="{{ w.plan.provider_image }}" required />
+                                    </label>
+                                {% endif %}
+                                <label class="block">
+                                    {{ fields.label_row('Administrator email') }}
+                                    <input class="{{ fields.input_classes() }}" type="email" name="admin_email" value="{{ w.plan.admin_email }}" autocomplete="email" required />
+                                    {{ fields.help('Used for the initial administrator account. Set the password in the private terminal.') }}
+                                </label>
                             {% endif %}
-                            <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4 text-sm">
-                                <input type="checkbox" name="custody" value="yes" required {% if w.custody %}checked{% endif %} />
-                                <span>I have arranged independent recovery custody and will complete secret input in the private terminal.</span>
-                            </label>
+                            <div class="rounded-xl border border-outline-default bg-surface-card p-4">
+                                <h3 class="text-base font-semibold text-content-primary">Automatic Security Configuration</h3>
+                                <dl class="mt-3 space-y-3 text-sm">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <dt class="text-content-muted">Redis</dt>
+                                        <dd class="font-medium">Authenticated access</dd>
+                                    </div>
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <dt class="text-content-muted">Secret store</dt>
+                                        <dd class="font-medium">OpenBao</dd>
+                                    </div>
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <dt class="text-content-muted">Internal TLS</dt>
+                                        <dd class="font-medium">Automatically configured</dd>
+                                    </div>
+                                    {% if w.global_qualification and w.profile == 'external' %}
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <dt class="text-content-muted">PostgreSQL TLS</dt>
+                                            <dd class="font-medium">DBA-provided CA</dd>
+                                        </div>
+                                    {% endif %}
+                                </dl>
+                            </div>
+                            <div class="rounded-xl border border-outline-default bg-surface-muted p-4">
+                                <h3 class="text-base font-semibold text-content-primary">Recovery Custody</h3>
+                                <p class="mt-2 text-sm leading-5 text-content-secondary">Protect all five recovery shares independently. Three distinct shares are required for recovery verification. Enter secrets only in the private terminal; do not record them or retain the initial root token.</p>
+                                <label class="mt-3 flex cursor-pointer items-start gap-2 text-sm leading-5 text-content-secondary">
+                                    <input class="mt-0.5 h-4 w-4 shrink-0 rounded border-outline-strong bg-surface-card accent-kaori-primary focus:ring-2 focus:ring-outline-focus" type="checkbox" name="custody" value="yes" required {% if w.custody %}checked{% endif %} />
+                                    <span>I have arranged independent recovery custody.</span>
+                                </label>
+                            </div>
                         {% elif w.step == 4 %}
                             <dl class="space-y-2 text-sm">
                                 <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">{% if w.global_qualification %}Application instance{% else %}Development workspace{% endif %}</dt><dd class="font-semibold">{% if w.global_qualification %}{{ w.project.removeprefix('kaori-app-uat-') }}{% else %}{{ w.project }}{% endif %}</dd></div>
@@ -256,7 +278,7 @@
                         </div>
                     </form>
                 </section>
-                <footer class="border-t border-outline-default bg-surface-muted px-5 py-3 text-center text-xs text-content-muted sm:px-6">Private local session · Secrets stay in the terminal</footer>
+                <footer class="border-t border-outline-default bg-surface-muted px-4 py-3 text-center text-xs text-content-muted sm:px-6">Private local session · Secrets stay in the terminal</footer>
             </div>
         </main>
     </body>

@@ -367,3 +367,37 @@ def test_external_profile_form_switch_and_secret_field_rejection(monkeypatch):
     w.advance(dict(action='select-external', profile='bundled', database_input=''))
     w.advance(values)
     assert w.step == 3
+
+
+@pytest.mark.parametrize('dark', [False, True])
+@pytest.mark.parametrize('profile', ['bundled', 'external'])
+def test_pinned_security_stage_uses_compact_application_controls(monkeypatch, dark, profile):
+    image = 'registry.invalid/kaori@sha256:' + 'a' * 64
+    plan = dict(source='a' * 40, release='v1.2.3', image=image,
+                postgres_image=image, redis_image=image, provider_image=image)
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: plan['source'])
+    monkeypatch.setattr(web_wizard, 'bundle_release_plan', lambda _root: plan)
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    w.step = 3
+    w.dark = dark
+    w.profile = profile
+    page = w.templates.get_template('setup/wizard.html').render(
+        w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
+    )
+    assert 'Infrastructure release details' not in page
+    assert 'type="hidden" name="redis_image"' in page
+    assert 'type="hidden" name="provider_image"' in page
+    assert 'type="email" name="admin_email"' in page
+    assert 'name="custody" value="yes" required' in page
+    assert 'h-4 w-4 shrink-0' in page and 'accent-kaori-primary' in page
+    assert 'Recovery Custody' in page and 'Three distinct shares' in page
+    assert ('DBA-provided CA' in page) == (profile == 'external')
+    assert 'rounded-2xl' in page and 'text-lg font-semibold' in page
+    assert 'h-10 min-h-10' in page
+    with pytest.raises(ValueError):
+        w.advance(dict(action='next', redis_image=image, provider_image=image,
+                       admin_email='admin@example.org', custody='no'))
+    assert w.step == 3
+    w.advance(dict(action='next', redis_image=image, provider_image=image,
+                   admin_email='admin@example.org', custody='yes'))
+    assert w.step == 4 and w.custody
