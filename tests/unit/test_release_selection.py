@@ -129,6 +129,8 @@ def test_qualification_handoff_preserves_original_private_terminal(tmp_path, mon
     monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
     calls = []
     monkeypatch.setattr(release.subprocess, 'run', lambda args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw:
+                        '\n'.join((SOURCE, TAG, IMAGE + '@' + DIGEST, 'postgres', 'redis', 'provider')))
     release.qualification_handoff(tmp_path, {'source': SOURCE}, False)
     assert calls[0][1]['stdin'] is terminal
     assert calls[-1][1]['stdin'] is terminal
@@ -143,3 +145,15 @@ def test_upgrade_discovery_never_claims_compatibility_or_downgrades():
     assert release.upgrade_status('v2.0.0', SOURCE, selected['image'], selected) == 'DOWNGRADE_REFUSED'
     with pytest.raises(ValueError):
         release.upgrade_status(TAG, 'd' * 40, selected['image'], selected)
+
+
+def test_local_handoff_refuses_unbound_before_execution(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(release, 'qualification_operator', lambda _web: '')
+    monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw: 'unbound\n')
+    calls = []
+    monkeypatch.setattr(release.subprocess, 'run', lambda *a, **kw: calls.append(a))
+    with pytest.raises(ValueError, match='Pinned installation plan'):
+        release.installed_qualification_handoff(Path('/opt/kaori/installers') / SOURCE, SOURCE, False)
+    assert calls == []

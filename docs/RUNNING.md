@@ -35,7 +35,16 @@ sha256sum kaori-install.sh
 sudo bash kaori-install.sh
 ```
 
-Type `QUALIFY` in the private terminal to stage the bundle into `/opt/kaori/installers/<source-sha>`. Existing or partial bundles are never overwritten. The installer creates only the deployment assets and required target parent directories, not application services. From a private non-root terminal with the existing pinned Jinja2 dependency and permitted Docker inspection access, run the exact wizard command printed by the installer; CLI usage is available through the printed `kaori setup --help` command. Both modes reuse the native qualification engine. The root-owned manifest is verified against all installed payload files and source identity; image revision, immutable digest, target and independent recovery checks remain mandatory.
+For direct guided qualification from the independently verified pinned local installer, choose CLI or Web:
+
+```bash
+sudo bash kaori-install.sh --qualification
+sudo bash kaori-install.sh --qualification --web
+```
+
+These options do not need a published stable GitHub Release. The CLI asks for a fresh target, HTTPS hostname, administrator email, database profile and optional customer ENV; the Web path must be invoked via sudo from a non-root operator with the existing pinned Jinja2 dependency and local Docker inspection access. Both invoke the same native qualification engine. Use a separate unused target for each profile. An existing byte-identical, intact bundle may be reused for guided qualification; a differing or partial bundle is refused without overwrite. This is not a release-signature bypass for the public installer: local artifacts must be independently approved and their installer SHA-256 verified first.
+
+Type `QUALIFY` in the private terminal to stage the bundle into `/opt/kaori/installers/<source-sha>`. Existing or partial bundles are never overwritten. Without qualification options the installer creates only the deployment assets and required target parent directories, not application services. From a private non-root terminal with the existing pinned Jinja2 dependency and permitted Docker inspection access, run the exact wizard command printed by the installer; CLI usage is available through the printed `kaori setup --help` command. Both modes reuse the native qualification engine. The root-owned manifest is verified against all installed payload files and source identity; image revision, immutable digest, target and independent recovery checks remain mandatory.
 
 This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed stable installer publication, the complete customer configuration lifecycle, renewable production certificates and integrated Docker/first-login UAT remain outstanding. Pinned image acquisition is connected for qualification but actual registry and runtime execution remains unverified.
 

@@ -167,7 +167,7 @@ def build_launcher(output: Path) -> None:
                      + code + '\nKAORI_RELEASE_PY\n')
 
 
-def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
+def qualification_operator(web: bool) -> str:
     require(os.geteuid() == 0 and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
             'Run qualification in a private host administrator terminal')
     operator = ''
@@ -175,10 +175,18 @@ def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
         operator = os.environ.get('SUDO_USER', '')
         require(bool(operator) and pwd.getpwnam(operator).pw_uid != 0,
                 'Web qualification requires sudo from a non-root operator terminal')
-    subprocess.run(['bash', str(directory / INSTALLER)], stdin=sys.stdin, check=True)
-    root = Path('/opt/kaori/installers') / plan['source']
-    subprocess.run(['python3', '-I', str(root / 'scripts/setup/deployment_bundle.py'),
-                    'verify', plan['source']], check=True)
+    return operator
+
+
+def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
+    operator = qualification_operator(web)
+    require(SHA.fullmatch(source) is not None and root == Path('/opt/kaori/installers') / source,
+            'Canonical verified installation bundle required')
+    pinned = subprocess.check_output(
+        ['python3', '-I', str(root / 'scripts/setup/deployment_bundle.py'), 'plan'],
+        text=True, stdin=subprocess.DEVNULL,
+    ).splitlines()
+    require(len(pinned) == 6 and pinned[0] == source, 'Pinned installation plan required')
     if web:
         subprocess.run(['sudo', '-H', '-u', operator, '--', 'bash', str(root / 'kaori'),
                         'setup', '--web', '--qualification'], stdin=sys.stdin, check=True)
@@ -199,6 +207,12 @@ def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
     subprocess.run(args, stdin=sys.stdin, check=True)
 
 
+def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
+    qualification_operator(web)
+    subprocess.run(['bash', str(directory / INSTALLER)], stdin=sys.stdin, check=True)
+    installed_qualification_handoff(Path('/opt/kaori/installers') / plan['source'], plan['source'], web)
+
+
 def main() -> None:
     if __file__ == '<stdin>':
         sys.stdin = os.fdopen(3)
@@ -210,9 +224,16 @@ def main() -> None:
     parser.add_argument('--installed-release', help=argparse.SUPPRESS)
     parser.add_argument('--installed-source', help=argparse.SUPPRESS)
     parser.add_argument('--installed-image', help=argparse.SUPPRESS)
+    parser.add_argument('--local-qualification-handoff', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--build-launcher', type=Path, help='Maintainer only: generate the standalone shell entrypoint')
     args = parser.parse_args()
     installed = (args.installed_release, args.installed_source, args.installed_image)
+    if args.local_qualification_handoff:
+        require(__file__ != '<stdin>' and not (args.version or args.check or args.qualification
+                or args.build_launcher or any(installed)), 'Invalid local qualification handoff')
+        root = Path(__file__).resolve().parents[2]
+        installed_qualification_handoff(root, root.name, args.web)
+        return
     require(not any(installed) or (all(installed) and args.check and __file__ != '<stdin>'),
             'Installed identity is only supported by the read-only installed CLI')
     if args.build_launcher is not None:

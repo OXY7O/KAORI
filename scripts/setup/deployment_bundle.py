@@ -205,6 +205,21 @@ def install(payload: bytes) -> Path:
         return root
 
 
+def stage_for_handoff(payload: bytes) -> Path:
+    """Reuse only an already verified byte-identical bundle; never overwrite."""
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        raw = archive.read(MANIFEST)
+        manifest = parse_manifest(raw)
+        require(manifest['release_plan'] is not None, 'Guided qualification requires a pinned release plan')
+        root = INSTALL_ROOT / manifest['source']
+        if not os.path.lexists(root):
+            return install(payload)
+        verify(root, manifest['source'])
+        require(protected_file(root / MANIFEST, 0o644) == raw,
+                'Installed bundle differs; preserve it for inspection')
+        return root
+
+
 EMBEDDED_PAYLOAD = None
 
 
@@ -220,16 +235,30 @@ def main() -> None:
                 'release_plan': manifest['release_plan'],
             }, sort_keys=True))
             return
+        options = sys.argv[1:]
+        if options == ['--help']:
+            print('Usage: bash kaori-install.sh [--qualification [--web] | --describe | --help]')
+            print('Without options, stage the bundle only. Qualification starts guided installation.')
+            return
+        require(options in ([], ['--qualification'], ['--qualification', '--web']),
+                'Only explicit isolated qualification is admitted')
         sys.stdin = os.fdopen(3)
         os.umask(0o022)
-        require(not sys.argv[1:] and all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
-                'Run the verified installer in a private host terminal without arguments')
+        require(all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
+                'Run the verified installer in a private host terminal')
         require(os.geteuid() == 0, 'Host administrator required')
         require(input('Type QUALIFY to stage the isolated deployment bundle: ') == 'QUALIFY', 'Not confirmed')
-        root = install(payload)
+        root = stage_for_handoff(payload) if options else install(payload)
         for path in ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets'):
             ensure_directory(Path(path))
         print(f'Deployment bundle staged: {root}')
+        if options:
+            command = [sys.executable, '-I', str(root / 'scripts/setup/release_selection.py'),
+                       '--local-qualification-handoff']
+            if '--web' in options:
+                command.append('--web')
+            subprocess.run(command, stdin=sys.stdin, check=True)
+            return
         print(f'From a private non-root terminal: {root}/kaori setup --web --qualification')
         print(f'For CLI options: {root}/kaori setup --help')
         print('Isolated qualification only; no services started, no release activation.')

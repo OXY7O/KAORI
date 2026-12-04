@@ -109,3 +109,36 @@ def test_pinned_release_plan(checkout, monkeypatch):
     plan['image'] = 'registry.invalid/kaori:latest'
     with pytest.raises(ValueError, match='Immutable release'):
         bundle.pack(checkout, plan)
+
+
+def test_guided_handoff_reuses_only_identical_pinned_bundle(checkout, monkeypatch):
+    if bundle.os.geteuid() != 0:
+        pytest.skip('root-only isolated custody test')
+    plan = {'release': 'v1.2.3-rc.1', **{
+        key: f'registry.invalid/{key}@sha256:' + 'a' * 64 for key in bundle.PLAN_KEYS[1:]
+    }}
+    with tempfile.TemporaryDirectory(dir='/opt', prefix='kaori-test-') as raw:
+        monkeypatch.setattr(bundle, 'INSTALL_ROOT', Path(raw) / 'installers')
+        with pytest.raises(ValueError, match='pinned release plan'):
+            bundle.stage_for_handoff(bundle.pack(checkout))
+        payload = bundle.pack(checkout, plan)
+        root = bundle.stage_for_handoff(payload)
+        inode = (root / bundle.MANIFEST).stat().st_ino
+        assert bundle.stage_for_handoff(payload) == root
+        assert (root / bundle.MANIFEST).stat().st_ino == inode
+        with pytest.raises(ValueError, match='differs'):
+            bundle.stage_for_handoff(bundle.pack(checkout, {**plan, 'release': 'v1.2.3-rc.2'}))
+        (root / 'VERSION').write_text('tampered')
+        with pytest.raises(ValueError, match='changed'):
+            bundle.stage_for_handoff(payload)
+
+
+def test_embedded_qualification_help_and_noninteractive_refusal(checkout, tmp_path):
+    launcher = tmp_path / 'install.sh'
+    bundle.build(checkout, launcher)
+    help_text = subprocess.check_output(['bash', str(launcher), '--help'], text=True)
+    assert '--qualification [--web]' in help_text
+    for options in (['--qualification'], ['--qualification', '--web'], ['--web']):
+        result = subprocess.run(['bash', str(launcher), *options], input='QUALIFY\n',
+                                text=True, capture_output=True)
+        assert result.returncode != 0 and 'ABORT' in result.stderr
