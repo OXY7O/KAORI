@@ -218,3 +218,21 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
     w.poll()
     assert w.verified
     assert w.verification == 'Install and doctor passed'
+
+
+def test_global_wizard_blocks_missing_openssl(monkeypatch):
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
+    monkeypatch.setattr(web_wizard, 'local_docker', lambda _root: True)
+    monkeypatch.setattr(web_wizard, 'run_ok', lambda *_args: True)
+    monkeypatch.setattr(web_wizard.shutil, 'which', lambda name: None if name == 'openssl' else '/usr/bin/sudo')
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    image = 'registry.invalid/kaori@sha256:' + 'c' * 64
+    w.advance({'action': 'next', 'project': 'kaori-app-uat-example', 'image': image,
+               'release': 'v1.2.3', 'hostname': 'kaori.example.org'})
+    w.advance({'action': 'next', 'profile': 'bundled', 'database_input': image})
+    w.advance({'action': 'next', 'redis_image': image, 'provider_image': image,
+               'admin_email': 'admin@example.org', 'custody': 'yes'})
+    assert not dict(w.checks())['OpenSSL available for internal PKI']
+    with pytest.raises(ValueError):
+        w.advance({'action': 'install'})
+    assert w.step == 4 and not w.install_requested

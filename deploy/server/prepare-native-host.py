@@ -2151,7 +2151,9 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     pg_tls: dict[str, bytes] = {}
     bao_tls: dict[str, bytes] = {}
     proxy_tls: dict[str, dict[str, bytes]] = {}
-    if not automatic_tls:
+    if automatic_tls:
+        run('openssl', 'version')
+    else:
         pg_tls, bao_tls, proxy_tls = read_internal_tls(tls, external)
     external_materials = external_preparation_inputs(Path(external_dir), args.target) if external else None
     cfg = Path('/etc/kaori/targets') / args.target
