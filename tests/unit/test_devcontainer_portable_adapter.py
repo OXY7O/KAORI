@@ -226,3 +226,125 @@ setpriv() {
     )
     assert result.returncode == expected, result.stderr
     assert log.read_text(encoding='utf-8') == changes
+
+
+
+@pytest.mark.parametrize('source', [WINDOWS, WINDOWS.replace('\\', '/'), SOURCE, '/Users/dev/KAORI Project'])
+def test_checkout_path_flavors(source):
+    join = TRANSPORT['source_path']
+    root = join(source, '.')
+    assert TRANSPORT['same_source'](root, source)
+    expected = root + ('\\app\\static' if TRANSPORT['windows_source'](root) else '/app/static')
+    assert join(root, './app/static') == expected
+    with pytest.raises(ValueError):
+        join(root, '../foreign')
+    with pytest.raises(ValueError):
+        join(root, '/foreign')
+    with pytest.raises(ValueError):
+        join(root, 'D:/foreign')
+
+
+@pytest.mark.parametrize('source', ['C:relative', 'C:\\', '\\\\server\\share\\clone', '/','/a/../b',
+                                   'C:\\Users\\..\\clone', 'C:\\Users\\a,b'])
+def test_invalid_daemon_source_denied(source):
+    with pytest.raises(ValueError):
+        TRANSPORT['source_path'](source, '.')
+
+
+def test_windows_inspected_bind_candidates():
+    mount = {'Type': 'bind', 'Source': WINDOWS, 'Destination': '/workspace/kaori', 'RW': True}
+    assert TRANSPORT['checkout_candidates']([mount], WINDOWS) == [WINDOWS, SOURCE]
+    with pytest.raises(ValueError):
+        TRANSPORT['checkout_candidates']([mount], r'D:\foreign')
+    with pytest.raises(ValueError):
+        TRANSPORT['checkout_candidates']([dict(mount, RW=False)], WINDOWS)
+    with pytest.raises(ValueError):
+        TRANSPORT['checkout_candidates']([mount, mount], WINDOWS)
+
+
+def test_posix_inspected_bind_candidate():
+    mount = {'Type': 'bind', 'Source': SOURCE, 'Destination': '/workspace/kaori', 'RW': True}
+    assert TRANSPORT['checkout_candidates']([mount], WINDOWS) == [SOURCE]
+
+
+def test_windows_bind_translation_and_projection(model):
+    translated = TRANSPORT['translate_fragment']('    - .:/workspace/kaori\n', PROJECT, WINDOWS)
+    assert 'source: ' + json.dumps(WINDOWS) in translated
+    assert TRANSPORT['translate_mount'](
+        'type=bind,source=/workspace/kaori/app,target=/app', PROJECT, WINDOWS
+    ) == 'type=bind,source=' + WINDOWS + '\\app,target=/app'
+    model['services']['workspace']['volumes'][0]['source'] = WINDOWS.replace('\\', '/')
+    projected = TRANSPORT['workspace_model'](model, PROJECT, WINDOWS, WINDOWS)
+    assert projected['services']['workspace']['volumes'][0]['source'] == WINDOWS
+
+
+
+@pytest.mark.parametrize('defect', ['', 'omitted-default', 'compose-error', 'wrong-source',
+                                    'writable', 'create-host-path', 'child-error'])
+def test_read_only_child_bind_requires_exact_compose_and_runtime_match(monkeypatch, tmp_path, defect):
+    marker = tmp_path / '.kaori-path-probe-synthetic'
+    marker.write_text(marker.name, encoding='ascii')
+    image = 'sha256:' + 'a' * 64
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[1] == 'compose':
+            assert '/dev/null' in args
+            document = json.loads(kwargs['input'])
+            mounts = document['services']['probe']['volumes']
+            assert len(mounts) == 2
+            if defect == 'compose-error':
+                return subprocess.CompletedProcess(args, 1, '', '')
+            if defect == 'wrong-source':
+                mounts[0]['source'] = r'C:\foreign'
+            if defect == 'writable':
+                mounts[1]['read_only'] = False
+            if defect == 'omitted-default':
+                mounts[0].pop('bind')
+            if defect == 'create-host-path':
+                mounts[1]['bind']['create_host_path'] = True
+            return subprocess.CompletedProcess(args, 0, json.dumps(document), '')
+        assert args[1] == 'run'
+        assert '--cap-drop' in args and 'ALL' in args
+        assert '--network' in args and 'none' in args
+        assert not any('docker.sock' in arg for arg in args)
+        assert 'type=bind,source=' + WINDOWS + ',target=/probe,readonly' in args
+        assert 'type=bind,source=' + WINDOWS + '\\' + marker.name + ',target=/probe-file,readonly' in args
+        return subprocess.CompletedProcess(args, int(defect == 'child-error'), '', '')
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    assert TRANSPORT['verify_checkout_source'](WINDOWS, image, marker, marker.name) == (defect in {'', 'omitted-default'})
+    assert len(calls) == (1 if defect in {'compose-error', 'wrong-source', 'writable', 'create-host-path'} else 2)
+
+
+@pytest.mark.parametrize('admitted', [WINDOWS, SOURCE, None])
+def test_resolver_challenges_candidates_and_cleans_marker(monkeypatch, tmp_path, admitted):
+    resolve = TRANSPORT['resolve_checkout_source']
+    monkeypatch.setitem(resolve.__globals__, 'ROOT', tmp_path)
+    monkeypatch.setenv('KAORI_PORTABLE_HOST_ROOT', WINDOWS)
+    mount = {'Type': 'bind', 'Source': WINDOWS, 'Destination': str(tmp_path), 'RW': True}
+    image = 'sha256:' + 'a' * 64
+    calls = []
+
+    def fake_inspect(args, **kwargs):
+        assert args[1] == 'inspect'
+        output = json.dumps([mount]) if args[3] == '{{json .Mounts}}' else image
+        return subprocess.CompletedProcess(args, 0, output, '')
+
+    def fake_probe(candidate, image_id, marker, payload):
+        calls.append(candidate)
+        assert image_id == image
+        assert marker.read_text(encoding='ascii') == payload
+        return candidate == admitted
+
+    monkeypatch.setattr(subprocess, 'run', fake_inspect)
+    monkeypatch.setitem(resolve.__globals__, 'verify_checkout_source', fake_probe)
+    name = 'kaori-portable-operator-' + 'a' * 16
+    if admitted is None:
+        with pytest.raises(ValueError):
+            resolve(name)
+    else:
+        assert resolve(name) == admitted
+    assert calls == ([WINDOWS] if admitted == WINDOWS else [WINDOWS, SOURCE])
+    assert not list(tmp_path.iterdir())

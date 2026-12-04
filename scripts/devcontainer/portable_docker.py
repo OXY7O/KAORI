@@ -7,6 +7,7 @@ the service/configuration authority; no private ENV is exported to VS Code.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -90,12 +91,137 @@ def private_subpath(project: str, relative: str) -> str:
     return path
 
 
+def windows_source(source: str) -> bool:
+    return re.match(r'^[A-Za-z]:[\\/]', source) is not None
+
+
 def source_path(source: str, relative: str) -> str:
-    require(source.startswith('/') and source != '/' and posixpath.normpath(source) == source
-            and not any(char in source for char in ('$', ',', '\n', '\r', '\\')), 'invalid daemon checkout path')
+    require(not any(char in source for char in ('$', ',', '\n', '\r', '\0', '"')),
+            'invalid daemon checkout path')
+    require(not relative.startswith(('/', '\\')) and not ntpath.splitdrive(relative)[0]
+            and '\\' not in relative, 'invalid relative checkout mount')
+    if windows_source(source):
+        canonical = ntpath.normpath(source)
+        _, tail = ntpath.splitdrive(canonical)
+        require(tail != '\\' and canonical == source.replace('/', '\\')
+                and ':' not in tail, 'invalid Windows checkout path')
+        path = ntpath.normpath(ntpath.join(canonical, relative))
+        require(ntpath.commonpath([canonical, path]).casefold() == canonical.casefold(),
+                'checkout mount escaped source')
+        return path
+    require(source.startswith('/') and not source.startswith('//') and source != '/'
+            and posixpath.normpath(source) == source and '\\' not in source,
+            'invalid daemon checkout path')
     path = posixpath.normpath(source + '/' + relative)
     require(path == source or path.startswith(source + '/'), 'checkout mount escaped source')
     return path
+
+
+def same_source(left: str, right: str) -> bool:
+    left = source_path(left, '.')
+    right = source_path(right, '.')
+    if windows_source(left) and windows_source(right):
+        return ntpath.normcase(left) == ntpath.normcase(right)
+    return left == right
+
+
+def checkout_candidates(mounts: list[dict], host_root: str) -> list[str]:
+    checkout = [m for m in mounts if m.get('Destination') == str(ROOT)]
+    require(len(checkout) == 1 and checkout[0].get('Type') == 'bind' and checkout[0].get('RW') is True,
+            'daemon checkout mount path unavailable')
+    source = source_path(checkout[0]['Source'], '.')
+    if not windows_source(source):
+        return [source]
+    require(windows_source(host_root) and same_source(source, host_root),
+            'Windows checkout mount does not match host binding')
+    drive, tail = ntpath.splitdrive(source)
+    # Desktop may expose a Linux VM file-sharing path to in-VM callers.
+    # This is only a candidate: never trust it without the live mount
+    # challenge and Compose normalization check below.
+    desktop = '/run/desktop/mnt/host/' + drive[0].lower() + tail.replace('\\', '/')
+    return [source, source_path(desktop, '.')]
+
+
+def verify_checkout_source(source: str, image: str, marker: Path, payload: str) -> bool:
+    # Probe both a directory and a file bind. No socket, provider material,
+    # credentials, writes or external network in the child.
+    file_source = source_path(source, marker.name)
+    mount = {'type': 'bind', 'source': source, 'target': '/probe',
+             'read_only': True, 'bind': {'create_host_path': False}}
+    file_mount = dict(mount, source=file_source, target='/probe-file')
+    model = {'services': {'probe': {'image': image, 'volumes': [mount, file_mount]}}}
+    resolved = subprocess.run(
+        ['docker', 'compose', '--project-directory', str(ROOT), '--env-file', '/dev/null',
+         '--project-name', 'kaori-portable-path-probe', '-f', '-', 'config', '--format', 'json'],
+        input=json.dumps(model), capture_output=True, text=True, check=False,
+    )
+    kind = 'windows-native' if windows_source(source) else 'posix'
+    if resolved.returncode != 0:
+        print(f'PORTABLE_CHECKOUT_CANDIDATE={kind}; COMPOSE_CONFIG=REJECTED', file=sys.stderr)
+        return False
+    try:
+        volumes = json.loads(resolved.stdout)['services']['probe']['volumes']
+        by_target = {item['target']: item for item in volumes}
+        if len(volumes) != 2 or not all(
+            by_target[item['target']]['type'] == 'bind'
+            and by_target[item['target']]['read_only'] is True
+            and by_target[item['target']].get('bind', {}).get('create_host_path', False) is False
+            and same_source(by_target[item['target']]['source'], item['source'])
+            for item in (mount, file_mount)
+        ):
+            print(f'PORTABLE_CHECKOUT_CANDIDATE={kind}; COMPOSE_BIND=REJECTED', file=sys.stderr)
+            return False
+    except (KeyError, TypeError, ValueError):
+        print(f'PORTABLE_CHECKOUT_CANDIDATE={kind}; COMPOSE_MODEL=REJECTED', file=sys.stderr)
+        return False
+    result = subprocess.run(
+        ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none',
+         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+         '--user', '1000:1000', '--entrypoint', 'python3',
+         '--mount', 'type=bind,source=' + source + ',target=/probe,readonly',
+         '--mount', 'type=bind,source=' + file_source + ',target=/probe-file,readonly',
+         image, '-I', '-c',
+         'from pathlib import Path; import sys; '
+         'sys.exit(not (Path("/probe", sys.argv[1]).read_text() == sys.argv[2] '
+         '== Path("/probe-file").read_text()))', marker.name, payload],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        print(f'PORTABLE_CHECKOUT_CANDIDATE={kind}; CHILD_BIND=REJECTED', file=sys.stderr)
+        return False
+    print(f'PORTABLE_CHECKOUT_CANDIDATE={kind}; CHILD_BIND=PASS', file=sys.stderr)
+    return True
+
+
+def resolve_checkout_source(name: str) -> str:
+    require(re.fullmatch(r'kaori-portable-operator-[a-f0-9]{16}', name) is not None,
+            'invalid operator identity')
+
+    def inspect_field(field: str) -> str:
+        result = subprocess.run(['docker', 'inspect', '--format', field, name],
+                                capture_output=True, text=True, check=False)
+        require(result.returncode == 0, 'operator mount inspection failed')
+        return result.stdout.strip()
+
+    mounts = json.loads(inspect_field('{{json .Mounts}}'))
+    candidates = checkout_candidates(mounts, os.environ['KAORI_PORTABLE_HOST_ROOT'])
+    image = inspect_field('{{.Image}}')
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None, 'operator image identity unavailable')
+    # Synthetic challenge, never secret material. Closed before the child
+    # mount for Windows file sharing; removed even when admission fails.
+    fd, filename = tempfile.mkstemp(prefix='.kaori-path-probe-', dir=ROOT)
+    marker = Path(filename)
+    try:
+        payload = marker.name
+        with os.fdopen(fd, 'w', encoding='ascii') as stream:
+            stream.write(payload)
+        for candidate in candidates:
+            if verify_checkout_source(candidate, image, marker, payload):
+                print('PORTABLE_CHECKOUT_BIND=PASS', file=sys.stderr)
+                return candidate
+    finally:
+        marker.unlink()
+    raise ValueError('daemon checkout bind or Compose path verification failed')
 
 
 def translate_fragment(text: str, project: str, source: str) -> str:
@@ -169,7 +295,7 @@ def workspace_model(model: dict, project: str, source: str, host_root: str) -> d
     private_targets = set()
     for mount in workspace['volumes']:
         if mount['type'] == 'bind':
-            require(mount['source'] == source and mount['target'] == '/workspace/kaori',
+            require(same_source(mount['source'], source) and mount['target'] == '/workspace/kaori',
                     'unreviewed editor bind')
             mount['source'] = str(host)
         else:
@@ -259,6 +385,12 @@ def compose(args: list[str], project: str, source: str) -> int:
 
 
 def main(args: list[str]) -> int:
+    if len(args) == 2 and args[0] == '--resolve-checkout':
+        try:
+            print(resolve_checkout_source(args[1]))
+        except (OSError, ValueError, KeyError, TypeError):
+            raise SystemExit('ABORT: daemon checkout bind or Compose path verification failed') from None
+        return 0
     project = os.environ['KAORI_PORTABLE_PROJECT']
     source = os.environ['KAORI_PORTABLE_SOURCE']
     require(PROJECT.fullmatch(project) is not None, 'invalid operator identity')

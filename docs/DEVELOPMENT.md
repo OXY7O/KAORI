@@ -70,7 +70,13 @@ private POSIX state, including PostgreSQL roots, provider configuration,
 PKI, protected startup envelopes and lifecycle receipts. Private directories
 and files retain their existing 0700/0600 and provider-specific ownership.
 Consumers receive only reviewed volume subpaths; the operator reads private
-service ENV inside Linux. The checkout holds application source, non-secret
+service ENV inside Linux. Checkout bind metadata may use Windows drive paths
+or POSIX paths. The operator admits a source only after matching the Windows
+host binding (when applicable), verifying a Compose model with read-only
+binds and challenging both directory and file mounts in a disposable
+non-root child. A Docker Desktop VM path is only a tested candidate, never
+assumed to exist. The synthetic checkout marker is removed after verification;
+no private material or Docker socket is mounted into that child. The checkout holds application source, non-secret
 runtime configuration and a generated workspace-only Compose model. That
 model binds the admitted project, existing network and volumes and excludes
 infrastructure service definitions and private infrastructure ENV. Do not

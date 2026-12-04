@@ -54,14 +54,7 @@ exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs \
     project="$1"; identity="$2"; action="$3"; name="$4"
     export KAORI_PORTABLE_PROJECT="$project"
     export KAORI_PORTABLE_SOURCE
-    KAORI_PORTABLE_SOURCE=$(docker inspect --format "{{json .Mounts}}" "$name" | python3 -I -c "
-import json, posixpath, sys
-mounts = json.load(sys.stdin)
-paths = [m[\"Source\"] for m in mounts if m.get(\"Destination\") == \"/workspace/kaori\" and m.get(\"Type\") == \"bind\"]
-if len(paths) != 1 or not paths[0].startswith(\"/\") or posixpath.normpath(paths[0]) != paths[0]:
-    raise SystemExit(\"ABORT: daemon checkout mount path unavailable\")
-print(paths[0])
-")
+    KAORI_PORTABLE_SOURCE=$(python3 -I /workspace/kaori/scripts/devcontainer/portable_docker.py --resolve-checkout "$name")
     cd /workspace/kaori
     [[ -w . && -d .git && -f kaori ]] || { echo "ABORT: writable trusted clone required" >&2; exit 1; }
     git config --global --add safe.directory /workspace/kaori
