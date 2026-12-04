@@ -186,14 +186,23 @@ def require_idle(transport, token: str) -> dict:
 
 
 def verify_operator_boundary(transport, token: str) -> dict:
-    status = require_idle(transport, token)
-    for path in (ATTEMPT, '/v1/sys/generate-root/attempt'):
-        code, _ = transport._request(path)
+    with recovery_stage('authenticated recovery status verification'):
+        status = require_idle(transport, token)
+    with recovery_stage('anonymous authenticated-route denial'):
+        code, _ = transport._request(ATTEMPT)
         require(code in (403, 404))
+    # OpenBao 2.7.3 handleDisabledPath returns 405 for disabled legacy
+    # generate-root routes. Do not extend that allowance to authenticated
+    # generation or policy administration. The reviewed listener disables
+    # both legacy handlers; these are read-only status probes.
+    with recovery_stage('legacy recovery route denial'):
+        code, _ = transport._request('/v1/sys/generate-root/attempt')
+        require(code in (403, 404, 405))
     # Nonmutating denial probe against policy administration. No secret
     # material path is read and no privileged mutation is attempted.
-    code, _ = transport._request('/v1/sys/policies/acl/root', token=token)
-    require(code == 403)
+    with recovery_stage('root policy administration denial'):
+        code, _ = transport._request('/v1/sys/policies/acl/root', token=token)
+        require(code == 403)
     return status
 
 
