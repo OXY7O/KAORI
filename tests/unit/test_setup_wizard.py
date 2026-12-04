@@ -240,7 +240,8 @@ def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
     ('bundled', 'registry.invalid/postgres@sha256:' + 'b' * 64, '--postgres-image'),
     ('external', '', '--connection'),
 ])
-def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_input, flag):
+def test_global_wizard_hands_off_to_same_cli(monkeypatch, capsys, profile, database_input, flag):
+    monkeypatch.delenv('KAORI_TECHNICAL_OUTPUT', raising=False)
     monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
     w = web_wizard.Wizard(ROOT, global_qualification=True)
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
@@ -284,7 +285,13 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
         def poll(self):
             return self.returncode
 
-    monkeypatch.setattr(web_wizard.subprocess, 'Popen', lambda *a, **kw: Completed())
+    spawned = []
+
+    def spawn(command, **kwargs):
+        spawned.append(command)
+        return Completed()
+
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen', spawn)
     upstream_calls = []
 
     def observe(args, **kwargs):
@@ -294,7 +301,13 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
     monkeypatch.setattr(web_wizard.subprocess, 'check_output', observe)
     w.poll()
     assert w.confirmation_pending and w.install_process is None and not w.verified
+    assert not spawned
     w.poll()
+    assert spawned == [args + ['--install-confirmation', 'INSTALL example']]
+    output = capsys.readouterr().out
+    assert 'Application instance: example' in output
+    assert 'Type exactly: INSTALL example' in output
+    assert 'kaori-app-uat-' not in output and 'Administrator command' not in output
     assert w.verified
     assert w.verification == 'Install and doctor completed'
     assert upstream_calls[0][-2:] == [w.project, '--json']

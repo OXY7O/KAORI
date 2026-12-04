@@ -6,6 +6,15 @@ unset bootstrap_root init_json parsed material
 set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+authorized_install_target=''
+if [[ "${!#}" = --authorized-install-target=* ]]; then
+  [[ $# -eq 5 && ( "$1" = --native-install-uat || "$1" = --native-external-install-uat ) ]] ||
+    { printf '%s\n' 'ABORT: installation authorization is not valid for this action' >&2; exit 1; }
+  authorized_install_target="${5#*=}"
+  [[ -n "$authorized_install_target" && "$(id -u)" = 0 && -t 0 && -t 1 && -t 2 ]] ||
+    { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
+  set -- "${@:1:4}"
+fi
 [[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
@@ -42,6 +51,14 @@ command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 an
    "$(stat -c %a "$KAORI_STATE_DIR")" = 700 &&
    "$(stat -c %u "$KAORI_STATE_DIR")" = "$(id -u)" ]] ||
   fail 'qualification state must be private and operator owned'
+# Only an explicit private root authorization for this fresh target is accepted.
+fresh_install_authorized=false
+if [[ -n "$authorized_install_target" ]]; then
+  [[ "$fresh_install_uat" = true && "$authorized_install_target" = "$project" &&
+     "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+    fail 'Installation authorization target differs'
+  fresh_install_authorized=true
+fi
 # Candidate scripts and exact immutable image must come from the same checkout.
 if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
   [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
@@ -70,6 +87,8 @@ exec 8<>"$lock"
 flock -n 8 || fail 'another qualification lifecycle action is active'
 source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 [[ "$lock" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] || fail 'locked target changed during preflight'
+[[ "$fresh_install_authorized" != true || "$authorized_install_target" = "$project" ]] ||
+  fail 'Installation authorization target changed during preflight'
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 # Never write or supersede the governed active receipt in candidate mode.
 for receipt in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image" "$KAORI_STATE_DIR/previous-image"; do
@@ -92,11 +111,14 @@ infrastructure=(postgres redis secret-store)
 if [[ "$external_postgres" = true ]]; then infrastructure=(redis secret-store); fi
 if [[ "$fresh_install_uat" = true || "$external_runtime_uat" = true ]]; then
   [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
-    fail 'fresh UAT requires dedicated kaori-app-uat-* target'
-  [[ "$external_runtime_uat" = "$external_postgres" ]] || fail 'UAT profile differs'
+    fail 'Installation requires a dedicated application instance'
+  [[ "$external_runtime_uat" = "$external_postgres" ]] || fail 'Database profile differs'
 fi
 confirm() {
   [[ -t 0 && -t 1 ]] || fail 'private interactive terminal required'
+  if [[ "${fresh_install_authorized:-false}" = true && "${2:-}" = install-intent ]]; then
+    return 0
+  fi
   local expected="$project" answer
   # Fresh qualification has already validated the dedicated prefix; its short
   # instance name maps to exactly one internal target. Other lifecycle actions
@@ -170,8 +192,14 @@ except Exception:
   printf 'Independent custody: retain these five unseal shares separately (3 required).\n' > /dev/tty
   printf '%s\n' "${material[@]:1}" > /dev/tty
   local answer
-  read -r -p 'Type CUSTODY to confirm independent share custody: ' answer
-  [[ "$answer" = CUSTODY ]] || return 1
+  printf 'Save all five shares independently before confirming. Do not paste shares into the confirmation prompt.\n' >/dev/tty
+  while :; do
+    read -r -s -p 'Type exactly CUSTODY (input hidden): ' answer </dev/tty || return 1
+    printf '\n' >/dev/tty
+    if [[ "$answer" = CUSTODY ]]; then break; fi
+    printf 'Confirmation did not match. Type CUSTODY only after securely saving the shares.\n' >/dev/tty
+  done
+  unset answer
   local i
   for i in 1 2 3; do
     printf '{"key":"%s"}' "${material[i]}" | native_input write -format=json sys/unseal - >/dev/null 2>&1 || return 1
@@ -278,7 +306,7 @@ qualify_external_infrastructure() {
   if grep -Fxq "$KAORI_NETWORK_NAME" <<< "$observed"; then fail 'existing target network'; fi
   application_uid=$(stat -c %u "$KAORI_NATIVE_STARTUP_DIR")
   [[ "$application_uid" =~ ^[1-9][0-9]*$ ]] || fail 'non-root operator identity required'
-  confirm 'Qualify External infrastructure only; DBA confirms private single-writer routing and independent custody'
+  confirm 'Qualify External infrastructure only; DBA confirms private single-writer routing and independent custody' install-intent
   local stage_pending="$KAORI_STATE_DIR/external-postgres-infrastructure-pending"
   local stage_qualified="$KAORI_STATE_DIR/external-postgres-infrastructure-qualified"
   record "$stage_pending" "$binding"
@@ -395,10 +423,12 @@ stop_native_proxy() {
 bootstrap_external_candidate() {
   local application_uid registration_result retirement_result attempt matched=false
   revalidate_external_infrastructure
-  confirm 'External bootstrap qualification only; confirm independent recovery custody and DBA single-writer fencing'
+  confirm 'External bootstrap qualification only; confirm independent recovery custody and DBA single-writer fencing' install-intent
   printf 'Independent recovery-share custody required. Never record this terminal.\n'
-  read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
-  [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+  if [[ "$fresh_install_authorized" != true ]]; then
+    read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
+    [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+  fi
   record "$pending" "$binding"
   trap 'echo "External bootstrap incomplete; preserve target and pending receipt. Independent recovery required; no automatic replay." >&2' ERR
   initialize_native_provider || fail 'native initial bootstrap interrupted; use independent recovery custody'
@@ -1059,8 +1089,8 @@ fi
 case "$action" in
   --native-external-install-uat)
     [[ "$external_runtime_uat" = true && "$fresh_install_uat" = true && "$external_postgres" = true ]] ||
-      fail 'explicit External fresh UAT required'
-    confirm 'Install a new application instance using external PostgreSQL; existing deployments remain unchanged'
+      fail 'Explicit new External database installation required'
+    confirm 'Install a new application instance using external PostgreSQL; existing deployments remain unchanged' install-intent
     qualify_external_infrastructure
     bootstrap_external_candidate
     select_external_runtime_model "$cluster"
@@ -1071,7 +1101,7 @@ case "$action" in
     verify_all
     record "$qualified" "$binding $cluster"
     rm -- "$pending"
-    cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_EXTERNAL_INSTALL=PASS; isolated UAT only; human login and scheduled execution still required'
+    cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_EXTERNAL_INSTALL=PASS; human login and scheduled execution still required'
     ;;
   --native-resume-install) resume_pending_install ;;
   --native-report-publish) publish_native_report_candidate ;;
@@ -1101,12 +1131,13 @@ case "$action" in
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
     check_virgin
-    confirm 'Install a new application instance with bundled PostgreSQL; existing deployments remain unchanged'
+    confirm 'Install a new application instance with bundled PostgreSQL; existing deployments remain unchanged' install-intent
     python3 "$ROOT_DIR/scripts/verify_environment_contract.py" --fresh-storage-env "$KAORI_APP_ENV_FILE" ||
       fail 'fresh application storage ENV not qualified'
-    confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared'
+    confirm 'Initialize a genuinely virgin isolated target; external writers excluded and independent recovery custody prepared' install-intent
     record "$pending" "$binding"
     trap 'echo "Native install incomplete; preserve target and pending receipt. No automatic replay." >&2' ERR
+    cli_status INFO 'Starting PostgreSQL and Redis.'
     "${compose[@]}" up -d --no-deps --pull never postgres redis
     wait_infra
     "${compose[@]}" run --rm --no-deps --pull never -T native-db-roles
@@ -1114,9 +1145,11 @@ case "$action" in
     "${compose[@]}" up -d --no-deps --pull never secret-store
     wait_provider
     [[ "$initialized" = false && "$sealed" = true ]] || fail 'expected virgin uninitialized provider'
-    printf 'Independent recovery-share custody required. Never record this terminal.\n'
-    read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
-    [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+    cli_status ACTION 'Prepare independent recovery custody. Never record this terminal.'
+    if [[ "$fresh_install_authorized" != true ]]; then
+      read -r -p 'Type INITIALIZE to confirm independent custody: ' answer
+      [[ "$answer" = INITIALIZE ]] || fail 'native initialization not confirmed'
+    fi
     initialize_native_provider || fail 'native initial bootstrap interrupted; use independent recovery custody'
     observe && [[ "$initialized" = true && "$sealed" = false &&
       "$observed_cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail 'native initialization or unseal not verified'

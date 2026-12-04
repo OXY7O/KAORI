@@ -30,6 +30,34 @@ def test_generated_deploy_env_rejects_shell_interpolation():
     assert prepare.env_text({'KEY': 'safe-value'}) == 'KEY=safe-value\n'
 
 
+@pytest.mark.parametrize(('uid', 'authorized', 'checkpoint', 'custody', 'target', 'accepted'), [
+    (0, 'kaori-app-uat-example', None, None, 'kaori-app-uat-example', True),
+    (1000, 'kaori-app-uat-example', None, None, 'kaori-app-uat-example', False),
+    (0, 'kaori-app-uat-other', None, None, 'kaori-app-uat-example', False),
+    (0, 'kaori-app-uat-example', '/checkpoint', '/custody', 'kaori-app-uat-example', False),
+    (0, 'kaori-app-example', None, None, 'kaori-app-example', False),
+])
+def test_delegated_host_preparation_requires_root_exact_fresh_target(monkeypatch, uid, authorized, checkpoint, custody, target, accepted):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    args = SimpleNamespace(
+        target=target, authorized_install_target=authorized, hostname='example.invalid',
+        admin_email='admin@kaori.cloud', source='a' * 40, release='v0.3.0',
+        checkpoint=checkpoint, custody_dir=custody,
+    )
+    tty = Mock()
+    tty.isatty.return_value = True
+    monkeypatch.setattr(prepare, 'sys', SimpleNamespace(stdin=tty, stdout=tty, stderr=tty))
+    monkeypatch.setattr(prepare.os, 'geteuid', lambda: uid)
+    docker = Mock(side_effect=RuntimeError('read-only Docker boundary reached'))
+    monkeypatch.setattr(prepare, 'local_docker', docker)
+    match = 'read-only Docker boundary reached' if accepted else 'Installation authorization is not valid'
+    with pytest.raises(RuntimeError, match=match):
+        prepare.prepare(args)
+    assert docker.call_count == int(accepted)
+
+
 def test_preparation_exclusive_and_no_runtime_start():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     assert 'os.O_EXCL' in source
@@ -755,7 +783,7 @@ def test_external_recovery_preparation_uses_existing_writer_without_public_dispa
     assert 'source_lock_fd == 9' in wrapper
     preparation = source.split('def prepare(args:', 1)[1].split('def main()', 1)[0]
     steps = ('external_recovery_preparation_inputs(', 'len(set(replacement_fingerprints',
-             "input(f'Confirm virgin isolated target", 'directory(cfg)',
+             "require(input('Confirmation: ') == expected, 'Target not confirmed')", 'directory(cfg)',
              'write_external_postgres_inputs', "write(state / 'deploy-state/host-recovery-intent'",
              "write(state / 'deploy-state/external-postgres-dba-restore.json'",
              "(state / 'deploy-state/host-prepare-pending').unlink()")

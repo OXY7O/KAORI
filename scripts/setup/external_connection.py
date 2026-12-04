@@ -102,6 +102,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     for name in ('target', 'image', 'source', 'release', 'redis-image', 'provider-image', 'hostname', 'admin-email', 'connection'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--install-confirmation')
     args = parser.parse_args()
     if os.geteuid() != 0 or not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)):
         raise ValueError('Private administrator terminal required.')
@@ -119,6 +120,8 @@ def main() -> int:
             args.source, args.release, args.image, args.redis_image, args.provider_image
         ]:
             raise ValueError('Installer identity mismatch.')
+    if args.install_confirmation is not None and args.install_confirmation != 'INSTALL ' + args.target.removeprefix('kaori-app-uat-'):
+        raise ValueError('Installation confirmation did not match.')
     connection = validate_connection(json.loads(args.connection))
     try:
         ca = approved_ca(Path(connection['ca_path']))
@@ -161,6 +164,8 @@ def main() -> int:
                    '--release', args.release, '--external-postgres-input-dir', directory,
                    '--redis-image', args.redis_image, '--provider-image', args.provider_image,
                    '--tls-dir', 'auto', '--hostname', args.hostname, '--admin-email', args.admin_email]
+        if args.install_confirmation is not None:
+            command += ['--install-confirmation', args.install_confirmation]
         return subprocess.run(command, cwd=ROOT, check=False).returncode
 
 

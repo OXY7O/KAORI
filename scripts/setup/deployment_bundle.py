@@ -255,7 +255,10 @@ def main() -> None:
         require(all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
                 'Run the verified installer in a private host terminal')
         require(os.geteuid() == 0, 'Host administrator required')
-        require(input('Type QUALIFY to stage the isolated deployment bundle: ') == 'QUALIFY', 'Not confirmed')
+        # Explicit guided launch stages only the verified bundle. Services
+        # still require private instance-bound installation authorization.
+        if not options:
+            require(input('Type QUALIFY to stage the deployment bundle: ') == 'QUALIFY', 'Not confirmed')
         root = stage_for_handoff(payload) if options else install(payload)
         for path in ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets'):
             ensure_directory(Path(path))
