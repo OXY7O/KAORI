@@ -7,6 +7,14 @@ This document is the canonical entry point for three supported Docker Compose ru
 
 The files and Docker volumes for these modes are intentionally separate. A root development `.env` must never become the source of production credentials.
 
+## Setup Wizard — local review candidate
+
+From the holding branch, run `./kaori setup --web` in a private non-root Linux/WSL host terminal with the existing pinned Jinja2 dependency installed. Open the one-time loopback URL printed by the command. Do not forward the port or share the URL. The wizard runs before the application and does not require its database.
+
+For visual/navigation review, use the current checkout. For actual installation, use a separate clean Linux filesystem checkout with no existing `.env` or `secrets` directory, UID/GID 1000 and local Docker Compose. Choose a unique `kaori-dev-fresh-*` project and an unused loopback application port. The wizard checks prerequisites and hands off to the existing `./kaori install` only after private terminal confirmation. Enter recovery custody and administrator information exclusively in that terminal; never record it. Once the foreground web server is serving, refresh the Ready stage and select Verify readiness. The wizard uses the actual existing `./kaori doctor` exit status; it never infers readiness from form submission. Close with Ctrl+C; preserve partial targets and follow the existing lifecycle runbook rather than retrying or resetting automatically.
+
+This is a local contributor qualification candidate, not the admitted universal customer installer. External PostgreSQL remains fenced (#5966); independent operator/custody qualification (#5968), bundled Redis parity (#5967), stable product distribution and secure browser custody remain separate required deliverables. No live deployment or official admission is implied. Use the existing frontend build for current styles; the tracked compiled stylesheet is a review fallback.
+
 ## Mode 1 — Local development in VS Code Dev Container
 
 ### 1. Prepare the application environment

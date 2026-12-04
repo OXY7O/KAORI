@@ -1,0 +1,188 @@
+"""Behavioral tests for the isolated Setup Wizard (#5976); no provider mutation."""
+
+from http.client import HTTPConnection
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlencode
+
+import pytest
+
+from scripts.setup import web_wizard
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def wizard(monkeypatch):
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
+    w = web_wizard.Wizard(ROOT)
+    monkeypatch.setattr(w, 'checks', lambda: [
+        ('Bundled profile', w.profile == 'bundled'),
+        ('Custody', w.custody),
+    ])
+    return w
+
+
+def complete_plan(w, profile='bundled'):
+    w.advance({'action': 'next', 'project': 'kaori-dev-fresh-example', 'port': '5501'})
+    w.advance({'action': 'next', 'profile': profile})
+    w.advance({'action': 'next', 'custody': 'yes'})
+
+
+@pytest.mark.parametrize(('project', 'port'), [
+    ('../../etc', '5501'), ('kaori-dev-fresh-x;id', '5501'),
+    ('kaori-dev-fresh-x', '5000'), ('kaori-dev-fresh-x', '65536'),
+    ('kaori-dev-fresh-x', '05500'), ('kaori-dev-fresh-x', '$(id)'),
+])
+def test_invalid_target_is_rejected_without_changing_stage(wizard, project, port):
+    with pytest.raises(ValueError):
+        wizard.advance({'action': 'next', 'project': project, 'port': port})
+    assert wizard.step == 1
+    assert wizard.project == 'kaori-dev-fresh-wizard'
+
+
+def test_navigation_and_exact_cli_handoff(wizard):
+    wizard.advance({'action': 'next', 'project': 'kaori-dev-fresh-example', 'port': '5501'})
+    wizard.advance({'action': 'back', 'profile': 'external'})
+    assert wizard.step == 1
+    complete_plan(wizard)
+    assert wizard.step == 4
+    assert wizard.command('install') == [
+        'bash', str(ROOT / 'kaori'), 'install', '--project', 'kaori-dev-fresh-example',
+        '--port', '5501',
+    ]
+    wizard.advance({'action': 'install'})
+    assert wizard.step == 5 and wizard.install_requested
+    assert not wizard.verified
+    with pytest.raises(ValueError):
+        wizard.advance({'action': 'install'})
+
+
+def test_external_profile_cannot_activate(wizard):
+    complete_plan(wizard, 'external')
+    with pytest.raises(ValueError):
+        wizard.advance({'action': 'install'})
+    assert wizard.step == 4 and not wizard.install_requested
+
+
+def test_terminal_confirmation_is_required(wizard, monkeypatch):
+    complete_plan(wizard)
+    wizard.advance({'action': 'install'})
+    monkeypatch.setattr('builtins.input', lambda _prompt: 'no')
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen',
+                        lambda *_a, **_kw: pytest.fail('unexpected mutation'))
+    wizard.poll()
+    assert wizard.install_process is None and not wizard.verified
+
+
+class Process:
+    def __init__(self, code=None):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+def test_ready_requires_actual_doctor_exit(wizard, monkeypatch):
+    complete_plan(wizard)
+    wizard.advance({'action': 'install'})
+    monkeypatch.setattr('builtins.input', lambda _prompt: 'INSTALL kaori-dev-fresh-example')
+    installer, doctor = Process(), Process()
+    calls = []
+
+    def spawn(args, **kwargs):
+        calls.append((args, kwargs))
+        return installer if args[2] == 'install' else doctor
+
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen', spawn)
+    monkeypatch.setattr(web_wizard, 'web_available', lambda _port: True)
+    wizard.poll()
+    assert not wizard.verified
+    assert calls[0][0] == wizard.command('install')
+    assert 'stdout' not in calls[0][1]
+    wizard.advance({'action': 'verify'})
+    wizard.poll()
+    assert not wizard.verified
+    assert calls[1][0] == wizard.command('doctor')
+    doctor.code = 1
+    wizard.poll()
+    assert not wizard.verified
+    doctor.code = None
+    wizard.advance({'action': 'verify'})
+    wizard.poll()
+    doctor.code = 0
+    wizard.poll()
+    assert wizard.verified
+    installer.code = 0
+    wizard.poll()
+    assert not wizard.verified
+
+
+def test_verify_not_run_before_web_available(wizard, monkeypatch):
+    complete_plan(wizard)
+    wizard.step = 5
+    wizard.phase = 'Installation running'
+    wizard.install_process = Process()
+    monkeypatch.setattr(web_wizard, 'web_available', lambda _port: False)
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen',
+                        lambda *_a, **_kw: pytest.fail('premature doctor'))
+    wizard.advance({'action': 'verify'})
+    wizard.poll()
+    assert not wizard.verified and wizard.verify_process is None
+
+
+@pytest.fixture
+def browser(wizard):
+    with web_wizard.SetupServer(wizard) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def request(method, path='/', fields=None, headers=None):
+            connection = HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+            try:
+                body = urlencode(fields) if fields is not None else None
+                request_headers = {'Content-Type': 'application/x-www-form-urlencoded'}
+                request_headers.update(headers or {})
+                connection.request(method, path, body, request_headers)
+                response = connection.getresponse()
+                return response.status, dict(response.getheaders()), response.read().decode()
+            finally:
+                connection.close()
+
+        yield request
+        server.shutdown()
+        thread.join(timeout=5)
+
+
+def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
+    assert browser('GET')[0] == 403
+    assert browser('GET', '/open/' + wizard.entry, headers={'Host': 'example.test'})[0] == 403
+    status, headers, _ = browser('GET', '/open/' + wizard.entry)
+    assert status == 303
+    assert 'HttpOnly' in headers['Set-Cookie'] and 'SameSite=Strict' in headers['Set-Cookie']
+    assert headers['Cache-Control'] == 'no-store'
+    assert browser('GET', '/open/' + wizard.entry)[0] == 403
+    cookie = headers['Set-Cookie'].split(';', 1)[0]
+    auth = {'Cookie': cookie, 'Origin': wizard.origin}
+
+    def post(fields):
+        return browser('POST', fields={'csrf': wizard.csrf, **fields}, headers=auth)
+
+    status, _, body = browser('GET', headers=auth)
+    assert status == 200 and 'Step 1 of 5' in body
+    assert browser('POST', fields={'csrf': 'wrong', 'action': 'theme'}, headers=auth)[0] == 403
+    assert browser('POST', fields={'csrf': wizard.csrf, 'action': 'theme'},
+                   headers={**auth, 'Origin': 'http://example.test'})[0] == 403
+    assert post({'action': 'next', 'project': 'kaori-dev-fresh-http', 'port': '5501'})[0] == 303
+    assert 'Step 2 of 5' in browser('GET', headers=auth)[2]
+    assert post({'action': 'next', 'profile': 'bundled'})[0] == 303
+    assert 'Step 3 of 5' in browser('GET', headers=auth)[2]
+    assert post({'action': 'next', 'custody': 'yes'})[0] == 303
+    assert 'Step 4 of 5' in browser('GET', headers=auth)[2]
+    assert post({'action': 'install'})[0] == 303
+    status, _, body = browser('GET', headers=auth)
+    assert status == 200 and 'Step 5 of 5' in body and 'Not ready' in body
+    assert 'Open KAORI' not in body
+    assert wizard.install_requested and not wizard.verified
+    assert browser('GET', '/../../.env', headers=auth)[0] == 404

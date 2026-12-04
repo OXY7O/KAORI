@@ -10,6 +10,7 @@ usage() {
   cat <<'EOF'
 KAORI | Environment setup
 Usage: ./kaori setup
+       ./kaori setup --web  # isolated local browser review candidate
        ./kaori COMMAND --environment staging|production --qualification
          --target kaori-app-NAME --image IMAGE@sha256:DIGEST --source SHA --release VERSION
 Commands: prepare, prepare-recovery, preflight, install, start, stop, restart, doctor,
@@ -38,6 +39,10 @@ private_terminal() {
 if [[ "${1:-}" = setup ]]; then
   shift
   if [[ "${1:-}" = --help && $# = 1 ]]; then usage; exit 0; fi
+  if [[ "${1:-}" = --web && $# = 1 ]]; then
+    private_terminal
+    exec python3 "$root/scripts/setup/web_wizard.py"
+  fi
   [[ $# = 0 ]] || abort 'setup takes no options; use explicit lifecycle command for automation'
   private_terminal
   cli_banner 'Setup environment'

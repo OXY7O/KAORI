@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full{% if w.dark %} dark{% endif %}">
+    {% import "components/action_button.html" as buttons %}
+    {% import "components/form_field.html" as fields %}
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Setup Wizard | KAORI</title>
+        <link rel="stylesheet" href="/static/css/output.css" />
+    </head>
+    <body class="min-h-full bg-surface-page font-sans text-content-primary antialiased">
+        <main class="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+            <header class="mb-6 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                    <p class="text-sm font-semibold text-kaori-primary">KAORI</p>
+                    <h1 class="mt-1 text-2xl font-semibold">Setup Wizard</h1>
+                    <p class="mt-1 text-sm text-content-muted">Isolated local qualification · Not an admitted product installation</p>
+                </div>
+                <form method="post">
+                    <input type="hidden" name="csrf" value="{{ w.csrf }}" />
+                    <button class="{{ buttons.classes() }}" name="action" value="theme">
+                        {% if w.dark %}Light mode{% else %}Dark mode{% endif %}
+                    </button>
+                </form>
+            </header>
+            <div class="grid gap-4 md:grid-cols-3">
+                <nav class="rounded-xl border border-outline-default bg-surface-card p-4" aria-label="Installation stages">
+                    <ol class="space-y-2">
+                        {% for name in steps %}
+                            <li class="flex items-center gap-3 rounded-lg px-3 py-2 {% if loop.index == w.step %}bg-kaori-soft text-kaori-primary{% else %}text-content-muted{% endif %}"
+                                {% if loop.index == w.step %}aria-current="step"{% endif %}>
+                                <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-elevated text-xs font-semibold">{{ loop.index }}</span>
+                                <span class="text-sm font-semibold">{{ name }}</span>
+                            </li>
+                        {% endfor %}
+                    </ol>
+                </nav>
+                <section class="rounded-xl border border-outline-default bg-surface-card p-5 md:col-span-2 sm:p-6" aria-labelledby="stage-title">
+                    <p class="text-xs font-semibold text-content-muted">Step {{ w.step }} of {{ steps|length }}</p>
+                    <h2 id="stage-title" class="mt-1 text-xl font-semibold">{{ steps[w.step - 1] }}</h2>
+                    {% if error %}<p role="alert" class="mt-4 rounded-lg bg-status-critical-soft p-3 text-sm text-status-critical-text">{{ error }}</p>{% endif %}
+                    <form method="post" class="mt-5 space-y-5">
+                        <input type="hidden" name="csrf" value="{{ w.csrf }}" />
+                        {% if w.step == 1 %}
+                            <p class="text-sm text-content-secondary">Configure a disposable target using the existing native contributor lifecycle. Product installation from stable artifacts is not yet admitted.</p>
+                            <label class="block">
+                                {{ fields.label_row('Isolated project') }}
+                                <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project }}" required pattern="kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}" />
+                                {{ fields.help('Use a unique project in a separate clean Linux or WSL checkout.') }}
+                            </label>
+                            <label class="block">
+                                {{ fields.label_row('Application port') }}
+                                <input class="{{ fields.input_classes() }}" name="port" type="number" min="1024" max="65535" value="{{ w.port }}" required />
+                                {{ fields.help('Loopback port other than 5000 and the wizard port.') }}
+                            </label>
+                        {% elif w.step == 2 %}
+                            <fieldset class="space-y-3">
+                                <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>
+                                <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
+                                    <input type="radio" name="profile" value="bundled" required {% if w.profile == 'bundled' %}checked{% endif %} />
+                                    <span><span class="block text-sm font-semibold">Bundled PostgreSQL</span><span class="text-xs text-content-muted">Existing isolated native adapter; two databases and separate service roles.</span></span>
+                                </label>
+                                <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4">
+                                    <input type="radio" name="profile" value="external" required {% if w.profile == 'external' %}checked{% endif %} />
+                                    <span><span class="block text-sm font-semibold">External PostgreSQL</span><span class="text-xs text-status-warning-text">Blocked: external runtime activation is not admitted (#5966).</span></span>
+                                </label>
+                            </fieldset>
+                            <div class="rounded-lg border border-outline-default bg-surface-muted p-4 text-sm">
+                                <p class="font-semibold">Storage</p>
+                                <p class="mt-1 text-content-secondary">Local Report and Archive storage. Optional external storage is configured after installation.</p>
+                            </div>
+                        {% elif w.step == 3 %}
+                            <div class="space-y-3 text-sm text-content-secondary">
+                                <p><strong class="text-content-primary">Redis:</strong> bundled service; existing candidate authentication contract.</p>
+                                <p><strong class="text-content-primary">OpenBao:</strong> mandatory internal secret store. Native initialization, unseal and first administrator input remain in the private terminal.</p>
+                                <p>Keep all five recovery shares independently protected; three distinct shares are required. Never record the terminal, paste shares into the browser, or retain the initial root token.</p>
+                                <p class="text-status-warning-text">Independent operator and full product recovery qualification remain pending (#5968).</p>
+                            </div>
+                            <label class="flex items-start gap-3 rounded-lg border border-outline-default p-4 text-sm">
+                                <input type="checkbox" name="custody" value="yes" required {% if w.custody %}checked{% endif %} />
+                                <span>I have arranged independent recovery custody and will complete secret input in the private terminal.</span>
+                            </label>
+                        {% elif w.step == 4 %}
+                            <dl class="space-y-2 text-sm">
+                                <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Project</dt><dd class="font-semibold">{{ w.project }}</dd></div>
+                                <div class="flex justify-between gap-2"><dt class="text-content-muted">Application port</dt><dd class="font-semibold">{{ w.port }}</dd></div>
+                                <div class="flex justify-between gap-2"><dt class="text-content-muted">PostgreSQL</dt><dd class="font-semibold">{{ w.profile|capitalize }}</dd></div>
+                            </dl>
+                            <div class="rounded-lg border border-outline-default">
+                                <h3 class="border-b border-outline-default px-4 py-3 text-sm font-semibold">Host prerequisites</h3>
+                                <ul class="divide-y divide-outline-subtle">
+                                    {% for label, ok in checks %}
+                                        <li class="flex items-center justify-between gap-3 px-4 py-2 text-sm">
+                                            <span>{{ label }}</span>
+                                            <strong class="{% if ok %}text-status-normal-text{% else %}text-status-warning-text{% endif %}">{% if ok %}PASS{% else %}BLOCKED{% endif %}</strong>
+                                        </li>
+                                    {% endfor %}
+                                </ul>
+                            </div>
+                            <p class="text-xs text-content-muted">These are host checks, not installation evidence. The CLI independently validates the target and requires private terminal confirmation before any mutation.</p>
+                        {% else %}
+                            <div class="rounded-lg border border-outline-default p-4" role="status">
+                                <p class="font-semibold">
+                                    {% if w.verified %}Local runtime verified{% else %}Not ready{% endif %}
+                                </p>
+                                <p class="mt-1 text-sm text-content-secondary">{{ w.phase }}</p>
+                                <p class="mt-1 text-sm text-content-muted">Verification: {{ w.verification }}</p>
+                                {% if w.verify_process is not none %}<p class="mt-1 text-sm">Doctor verification running. Refresh this page to view its result.</p>{% endif %}
+                                {% if w.verified %}
+                                    <p class="mt-2 text-sm">The existing doctor command passed for this target. First login, independent recovery qualification and Human Acceptance remain separate.</p>
+                                    <a class="{{ buttons.classes('primary') }} mt-4" href="http://localhost:{{ w.port }}">Open KAORI</a>
+                                {% else %}
+                                    <p class="mt-2 text-sm">Follow the terminal prompts. No application readiness is inferred from a submitted form or a running container.</p>
+                                {% endif %}
+                            </div>
+                        {% endif %}
+                        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-default pt-4">
+                            {% if w.step > 1 and w.step < 5 %}
+                                <button class="{{ buttons.classes() }}" name="action" value="back" formnovalidate>Back</button>
+                            {% else %}<span></span>{% endif %}
+                            {% if w.step < 4 %}
+                                <button class="{{ buttons.classes('primary') }}" name="action" value="next">Next</button>
+                            {% elif w.step == 4 %}
+                                <button class="{{ buttons.classes('primary') }}" name="action" value="install" {% if not can_install %}disabled{% endif %}>Continue in terminal</button>
+                            {% elif not w.verified and w.phase == 'Installation running' and w.verify_process is none %}
+                                <button class="{{ buttons.classes('primary') }}" name="action" value="verify">Verify readiness</button>
+                            {% endif %}
+                        </div>
+                    </form>
+                    {% if w.step == 5 %}<a class="{{ buttons.classes() }} mt-3" href="/">Refresh status</a>{% endif %}
+                </section>
+            </div>
+            <footer class="mt-5 text-xs text-content-muted">Private loopback session · No browser secret storage · Official CI/CD and deployment remain on hold</footer>
+        </main>
+    </body>
+</html>
