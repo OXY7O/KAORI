@@ -235,3 +235,24 @@ def test_default_native_devcontainer_uses_host_lifecycle_and_existing_f5() -> No
     assert 'KAORI_DEVCONTAINER_READY=PASS' in read(ROOT / '.devcontainer/post-start.sh')
     assert 'development-editor' in read(DOCKERFILE)
     assert 'target: development-editor' in read(ROOT / '.devcontainer/compose.fresh-openbao.yml')
+
+
+def test_native_postgres_image_admits_actual_bootstrap_reader() -> None:
+    image = read(ROOT / '.devcontainer/Dockerfile.postgres')
+    native = image.split('FROM application AS native', 1)[1]
+    assert native.index('install -d -o root -g root -m 0755 /opt/kaori-secret-store') < native.index('COPY --chmod=0644')
+    assert native.index('COPY --chmod=0644') < native.index('RUN chmod 0755 /opt/kaori-secret-store')
+    assert native.index('RUN chmod 0755 /opt/kaori-secret-store') < native.index('USER postgres')
+    checks = native.split('USER postgres', 1)[1].split('USER root', 1)[0]
+    assert 'test -x /opt/kaori-secret-store' in checks
+    for script in ('01-kaori-roles.sh', '02-kaori-secret-store-fresh.sh'):
+        assert f'test -r /docker-entrypoint-initdb.d/{script}' in checks
+        assert f'test -x /docker-entrypoint-initdb.d/{script}' in checks
+    for asset in ('prepare-storage-database.sql', 'provision-storage-schema.sql',
+                  'verify-storage-schema.sql', 'verify-storage-transport.sql'):
+        assert asset in checks
+    assert 'test -r "/opt/kaori-secret-store/$asset"' in checks
+    assert 'head -c 1 "/opt/kaori-secret-store/$asset" >/dev/null' in checks
+    assert native.rstrip().endswith('USER root')
+    readiness = read(ROOT / '.devcontainer/postgres-ready.sh')
+    assert 'dedicated storage readiness query failed' in readiness

@@ -16,7 +16,7 @@ SELECT (
        AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) = 2
     AND EXISTS (SELECT 1 FROM pg_database WHERE datname = 'kaori' AND pg_get_userbyid(datdba) = 'kaori_migrator')
     AND EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'public' AND pg_get_userbyid(nspowner) = 'kaori_migrator')
-);") || exit 1
+);") || { echo 'KAORI PostgreSQL application readiness query failed'; exit 1; }
 [ "$roles" = t ] || { echo 'KAORI PostgreSQL application roles or ownership not ready'; exit 1; }
 if [ "${KAORI_SECRET_STORE_FRESH:-}" = 1 ]; then
     storage=$(query kaori_secret_store "
@@ -27,6 +27,6 @@ SELECT (
     AND EXISTS (SELECT 1 FROM pg_database WHERE datname = 'kaori_secret_store'
                 AND pg_get_userbyid(datdba) = 'kaori_secret_store_owner')
     AND to_regclass('public.openbao_kv_store') IS NOT NULL
-);") || exit 1
+);") || { echo 'KAORI PostgreSQL dedicated storage readiness query failed'; exit 1; }
     [ "$storage" = t ] || { echo 'KAORI PostgreSQL dedicated storage or TLS not ready'; exit 1; }
 fi

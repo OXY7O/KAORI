@@ -320,3 +320,16 @@ native lifecycle. A restart after failed initdb is not successful bootstrap.
 Preserve a partially initialized volume and its evidence; use a separate virgin
 checkout/project for a fresh qualification. Do not rerun role initialization on
 an existing volume or delete it automatically.
+
+### Native storage SQL access regression (#5629)
+
+A WSL fresh native UAT successfully initialized application roles but failed
+with permission denied on /opt/kaori-secret-store/prepare-storage-database.sql.
+The native development image explicitly establishes root-owned mode 0755 on
+that public SQL directory, copies only the reviewed SQL files as mode 0644,
+and verifies directory traversal and every required script/SQL read as the
+actual postgres user during the build. No changes to private key or credential
+permissions. A failing build cannot admit a new database initialization.
+The healthcheck reports fixed names-only query failures, not SQL output or
+passwords. Preserve a partially initialized database; a fresh UAT requires a
+separate virgin target. Native runtime acceptance remains pending.
