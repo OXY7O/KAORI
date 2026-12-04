@@ -3,7 +3,7 @@
 preinit_progress() {
   local phase="$1" result="$2" temporary
   case "$phase" in
-    reservation|redis-material|postgres-volume|environment|environment-contract|pki|image-ownership|compose-config|database-redis-start|storage-verification|provider-start|provider-status|complete) ;;
+    reservation|redis-material|postgres-volume|environment|environment-contract|pki|image-ownership|compose-config|application-image-build|database-redis-start|storage-verification|provider-start|provider-status|complete) ;;
     *) return 1 ;;
   esac
   case "$result" in running|failed|passed) ;; *) return 1 ;; esac
@@ -22,7 +22,7 @@ preinit_report() {
   read -r phase result extra < "$receipt" || return 0
   [[ -z "$extra" ]] || return 0
   case "$phase" in
-    reservation|redis-material|postgres-volume|environment|environment-contract|pki|image-ownership|compose-config|database-redis-start|storage-verification|provider-start|provider-status|complete) ;;
+    reservation|redis-material|postgres-volume|environment|environment-contract|pki|image-ownership|compose-config|application-image-build|database-redis-start|storage-verification|provider-start|provider-status|complete) ;;
     *) return 0 ;;
   esac
   case "$result" in running|failed|passed) ;; *) return 0 ;; esac

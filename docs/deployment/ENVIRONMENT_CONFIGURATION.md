@@ -12,7 +12,12 @@ KAORI uses one canonical public product ENV schema with explicit ownership by ru
 
 The two local modes have separate Compose project names and persistent volumes. Neither local `.env` is a production/server authority. The server has no single monolithic runtime `.env` file.
 
-## DevContainer PostgreSQL first run — ignored repository-local ENV (#1427)
+## DevContainer PostgreSQL first run — legacy existing-state ENV (#1427)
+
+This section records historical existing-state ENV contracts, not an available
+editor profile or fresh native setup. The selectable legacy profile has been removed. The portable native candidate uses the [Development entrypoint](../DEVELOPMENT.md#first-setup--native-dev-container-review-candidate),
+Docker-owned per-target private state and scoped credential delivery. It
+never places PostgreSQL roots in the application checkout.
 
 On Windows, use the existing **VS Code Windows → Dev Containers: Rebuild
 and Reopen in Container** workflow. No WSL Remote or host Python. The

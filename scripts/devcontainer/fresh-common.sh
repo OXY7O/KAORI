@@ -12,6 +12,8 @@ fresh_context() {
   project="$1"
   [[ "$project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ ]] ||
     abort 'select a unique kaori-dev-fresh-* project'
+  [[ -z "${KAORI_PORTABLE_PROJECT:-}" || "$project" = "$KAORI_PORTABLE_PROJECT" ]] ||
+    abort 'portable operator target differs'
   [[ "$root" != /mnt/[a-zA-Z]/* ]] ||
     abort 'use a separate checkout on the Linux filesystem, not a Windows drive'
   state="$HOME/.kaori-dev/fresh/$project"
@@ -72,11 +74,16 @@ docker_local() {
     DOCKER_CERT_PATH XDG_RUNTIME_DIR SSH_AUTH_SOCK WSL_INTEROP WSL_DISTRO_NAME TERM \
     KAORI_FRESH_PROJECT KAORI_FRESH_WEB_PORT KAORI_FRESH_DB_ENV_FILE \
     KAORI_FRESH_PG_TLS_DIR KAORI_FRESH_PUBLIC_CA_FILE KAORI_FRESH_FRONTEND_DIR KAORI_FRESH_NATIVE_DIR KAORI_SECRET_STORE_IMAGE \
-    KAORI_SECRET_STORE_ENV_FILE KAORI_SECRET_STORE_CONFIG_DIR KAORI_SECRET_STORE_AUDIT_DIR
+    KAORI_SECRET_STORE_ENV_FILE KAORI_SECRET_STORE_CONFIG_DIR KAORI_SECRET_STORE_AUDIT_DIR \
+    KAORI_PORTABLE_PROJECT KAORI_PORTABLE_SOURCE KAORI_PORTABLE_HOST_ROOT KAORI_PORTABLE_EDITOR
   do
     if [[ -v "$key" ]]; then vars+=("$key=${!key}"); fi
   done
-  env -i "${vars[@]}" docker "$@"
+  if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+    env -i "${vars[@]}" python3 -I "$root/scripts/devcontainer/portable_docker.py" "$@"
+  else
+    env -i "${vars[@]}" docker "$@"
+  fi
 }
 
 

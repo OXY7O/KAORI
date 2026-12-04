@@ -125,6 +125,13 @@ done
 stage compose-config
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 "${compose[@]}" config --quiet
+# Resolve and build the reviewed application images before any provider
+# initialization or recovery-share ceremony. No services are started here.
+if [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$mode" = native ]]; then
+  stage application-image-build
+  "${compose[@]}" build
+  echo 'PORTABLE_APPLICATION_IMAGES=PASS'
+fi
 stage database-redis-start
 if [[ "$mode" = native ]]; then
   "${compose[@]}" up -d --build --wait db redis

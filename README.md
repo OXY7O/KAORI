@@ -50,17 +50,20 @@ For an isolated native-first installation review candidate (Linux/WSL, Docker, U
 
 The guided CLI orchestrates the existing lifecycle, including native init/unseal with independent operator custody, provisioning, schema/admin and web startup. Use `./kaori --help`, `./kaori status` and `./kaori resume` at verified boundaries. This is not the governed server installer and does not replace the existing VS Code development entrypoint until admitted. See [Fresh installation](deploy/server/secret-store/FRESH_INSTALL.md).
 
-The recommended development environment is the **VS Code Dev Container**. Start Docker Desktop (Linux containers), open this repository in VS Code, and choose **Dev Containers: Reopen in Container**. The first-run setup prepares the local development environment.
+The recommended development environment is the **VS Code Dev Container**.
+For the portable native review candidate, use a clean unsynced clone, local
+Linux Docker engine, Git, VS Code Dev Containers and host Python 3.10+
+available as `python`. Windows native, WSL, Linux native and macOS are
+implementation targets; actual platform UAT remains required. Open the
+repository in VS Code and choose **Dev Containers: Reopen in Container**.
+Complete the separate private setup terminal, wait for
+`KAORI_DEVCONTAINER_READY=PASS`, then press **F5** and sign in at
+http://localhost:5000/auth/login. No manual database bootstrap or legacy
+credential initialization is required for fresh native setup. Preserve
+failed and existing targets rather than resetting them.
 
-Press **F5** to start KAORI. If the application displays **Database Setup Required**, set your local `ADMIN_EMAIL` in `.env`, then run this one-time bootstrap command from **Windows PowerShell on the host**:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml run --rm db-bootstrap
-```
-
-Refresh the local sign-in page and use the development admin account configured in your private `.env`. Do not use production credentials.
-
-For configuration ownership, required/optional settings and secret delivery, read the [environment configuration guide](docs/operations/environment-configuration.md). The simple development quick start and the [isolated native-first OpenBao fresh lifecycle](deploy/server/secret-store/FRESH_INSTALL.md#native-first-fresh-install-5629-review-candidate) are distinct; the native-first candidate requires isolated UAT and native recovery admission.
+See [Development](docs/DEVELOPMENT.md) for exact requirements, local Docker
+operator trust, protected storage and platform acceptance boundaries.
 
 For the guided environment selector, use `./kaori setup`. Development remains the default; Staging and Production server qualification require an explicit isolated target and immutable release identity. See [Server deployment](deploy/server/README.md#canonical-environment-selector-5663). Live activation remains separately governed.
 

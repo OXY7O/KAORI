@@ -56,8 +56,8 @@ def test_devcontainer_starts_every_canonical_worker_and_beat() -> None:
     }
 
     assert run_services == {'workspace'}
-    legacy = json.loads(read(ROOT / '.devcontainer/legacy/devcontainer.json'))
-    assert required_services <= set(legacy['runServices'])
+    assert list((ROOT / '.devcontainer').rglob('devcontainer.json')) == [DEVCONTAINER]
+    assert not (ROOT / '.devcontainer/legacy').exists()
     for service in required_services - {'db', 'redis'}:
         assert f'  {service}:\n' in compose
 
@@ -228,16 +228,17 @@ def test_development_postgres_bootstrap_is_image_owned_and_health_gated() -> Non
 
 def test_default_native_devcontainer_uses_host_lifecycle_and_existing_f5() -> None:
     config = json.loads(read(DEVCONTAINER))
-    assert config['initializeCommand'] == ['bash', '${localWorkspaceFolder}/.devcontainer/initialize-native.sh']
+    assert config['initializeCommand'] == ['python', '${localWorkspaceFolder}/.devcontainer/initialize-portable.py']
     assert config['runServices'] == ['workspace']
     assert config['waitFor'] == 'postStartCommand'
     assert config['updateRemoteUserUID'] is False
     assert config['forwardPorts'] == [5000]
-    assert config['dockerComposeFile'][-3:] == [
-        '../secrets/devcontainer/compose.vscode-secret-store.yml',
-        '../secrets/devcontainer/compose.vscode-infrastructure.yml',
-        '../secrets/devcontainer/compose.vscode-native.yml',
-    ]
+    assert config['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
+    portable = read(ROOT / '.devcontainer/initialize-portable.py')
+    assert 'CREATE_NEW_CONSOLE' in portable and 'osascript' in portable
+    assert 'kaori-portable-operator-' in portable
+    assert 'editor-config' in read(ROOT / 'scripts/devcontainer/fresh-compose.sh')
+    assert '/var/run/docker.sock' not in read(DEV_COMPOSE)
     host = read(ROOT / '.devcontainer/initialize-native.sh')
     assert 'launch_private install' in host and 'launch_private start' in host
     assert 'wt.exe' in host and '--private-terminal' in host
