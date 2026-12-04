@@ -272,8 +272,9 @@ def installed_qualification_handoff(root: Path, source: str, web: bool) -> None:
         'Choose an unused name with lowercase letters, digits and single hyphens (up to 34 characters).',
     )
     target = instance_target(name)
+    print('Enter the intended hostname for application host validation; DNS and HTTPS are managed separately.')
     hostname = validated_input(
-        'Application HTTPS hostname: ', valid_hostname,
+        'Intended application hostname: ', valid_hostname,
         'Enter a non-placeholder lowercase hostname with a domain, without a URL scheme or port.',
     )
     email = validated_input('Administrator email: ', valid_admin_email,

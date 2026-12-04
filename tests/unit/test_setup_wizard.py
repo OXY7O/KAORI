@@ -74,6 +74,7 @@ def test_terminal_confirmation_is_required(wizard, monkeypatch):
                         lambda *_a, **_kw: pytest.fail('unexpected mutation'))
     wizard.poll()
     assert wizard.install_process is None and not wizard.verified
+    assert wizard.step == 4 and not wizard.install_requested
 
 
 class Process:
@@ -219,7 +220,7 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
     monkeypatch.setattr(web_wizard.subprocess, 'Popen', lambda *a, **kw: Completed())
     w.poll()
     assert w.verified
-    assert w.verification == 'Install and doctor passed'
+    assert w.verification == 'Install and doctor completed'
 
 
 def test_global_wizard_blocks_missing_openssl(monkeypatch):

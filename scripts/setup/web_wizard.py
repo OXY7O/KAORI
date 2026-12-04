@@ -4,6 +4,7 @@ from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 from pathlib import Path
 import os
 import re
@@ -130,6 +131,7 @@ class Wizard:
         self.verify_process = None
         self.verified = False
         self.verification = 'Not run'
+        self.upstream = {}
         self.entry = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
         self.csrf = secrets.token_urlsafe(32)
@@ -344,7 +346,9 @@ class Wizard:
             print('Keep this terminal private; do not record recovery shares or passwords.')
             answer = input(f'Type INSTALL {self.project} to continue: ')
             if answer != f'INSTALL {self.project}' or not all(ok for _, ok in self.checks()):
-                self.phase = 'Installation not started; reopen the wizard to review.'
+                self.step = 4
+                self.phase = 'Installation not started; review and confirm again.'
+                print(self.phase, flush=True)
                 return
             try:
                 self.install_process = subprocess.Popen(self.command('install'), cwd=self.root)
@@ -356,7 +360,16 @@ class Wizard:
             self.phase = ('Application runtime verified' if self.verified else
                           'Installer exited; inspect the target. No automatic retry.')
             if self.global_qualification:
-                self.verification = 'Install and doctor passed' if self.verified else 'Install or doctor failed'
+                self.verification = 'Install and doctor completed' if self.verified else 'Install or doctor failed'
+                if self.verified:
+                    try:
+                        self.upstream = json.loads(subprocess.check_output(
+                            [sys.executable, '-I', str(self.root / 'scripts/setup/private_upstream.py'),
+                             self.project, '--json'], cwd=self.root, stdin=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, text=True, timeout=8,
+                        ))
+                    except (OSError, subprocess.SubprocessError, ValueError):
+                        self.upstream = {}
             self.install_process = None
         if self.verify_requested:
             self.verify_requested = False
