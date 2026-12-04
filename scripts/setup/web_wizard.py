@@ -113,7 +113,7 @@ class Wizard:
         self.step = 1
         self.global_qualification = global_qualification
         self.project = 'kaori-app-uat-wizard' if global_qualification else 'kaori-dev-fresh-wizard'
-        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='auto', admin_email='')
+        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='auto', admin_email='', customer_env='')
         self.pinned = bundle_release_plan(root) if global_qualification else {}
         if self.pinned:
             if self.pinned['source'] != self.source:
@@ -216,12 +216,17 @@ class Wizard:
             database_flag = '--external-postgres-input-dir'
         else:
             raise ValueError('Invalid PostgreSQL profile input.')
-        return ['sudo', '--', 'bash', str(self.root / 'kaori'), 'install', '--qualification',
+        if plan['customer_env'] and not self.private_path(plan['customer_env']):
+            raise ValueError('Invalid private customer ENV path.')
+        args = ['sudo', '--', 'bash', str(self.root / 'kaori'), 'install', '--qualification',
                 '--target', self.project, '--image', plan['image'], '--source', self.source,
                 '--release', plan['release'], database_flag, plan['database_input'],
                 '--redis-image', plan['redis_image'], '--provider-image', plan['provider_image'],
                 '--tls-dir', plan['tls_dir'], '--hostname', plan['hostname'],
                 '--admin-email', plan['admin_email']]
+        if plan['customer_env']:
+            args += ['--customer-env', plan['customer_env']]
+        return args
 
     @staticmethod
     def private_path(value):
@@ -234,6 +239,8 @@ class Wizard:
             2: {'profile', 'database_input'},
             3: {'redis_image', 'provider_image', 'admin_email', 'custody'},
         }
+        if self.step == 1 and 'customer_env' in values:
+            fields[1].add('customer_env')
         expected = fields[self.step] | {'action'}
         if values['action'] == 'back' and self.step > 1 and set(values) <= expected:
             self.step -= 1
@@ -247,9 +254,11 @@ class Wizard:
         if self.step == 1:
             if (not GLOBAL_PROJECT.fullmatch(values['project']) or len(values['project']) > 48
                     or not DIGEST.fullmatch(values['image']) or not RELEASE.fullmatch(values['release'])
-                    or not HOST.fullmatch(values['hostname'])):
+                    or not HOST.fullmatch(values['hostname'])
+                    or (values.get('customer_env') and not self.private_path(values['customer_env']))):
                 raise ValueError('Invalid target or immutable artifact.')
             self.project = values['project']
+            self.plan['customer_env'] = values.get('customer_env', '')
         elif self.step == 2:
             profile, value = values['profile'], values['database_input']
             if self.pinned and profile == 'bundled':

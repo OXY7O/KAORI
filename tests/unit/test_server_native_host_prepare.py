@@ -1282,3 +1282,39 @@ def test_shared_fresh_pki_real_certificates(tmp_path, project, database_dns):
     original = (ca / 'ca.crt').read_bytes()
     assert subprocess.run(args, capture_output=True, check=False).returncode != 0
     assert (ca / 'ca.crt').read_bytes() == original
+
+
+def test_fresh_customer_env_projection():
+    customer, application = prepare.customer_config('kaori.test.internal', 'admin@test.internal')
+    selected = prepare.parse_customer_env(customer)
+    effective = prepare.parse_customer_env(application)
+    assert selected['INVENTORY_WORKER_CONCURRENCY'] == effective['INVENTORY_WORKER_CONCURRENCY'] == '4'
+    assert selected['REPORTS_WORKER_CONCURRENCY'] == effective['REPORTS_WORKER_CONCURRENCY'] == '2'
+    assert selected['KAORI_PUBLIC_BASE_URL'] == effective['KAORI_PUBLIC_BASE_URL'] == 'https://kaori.test.internal'
+    assert effective['APP_ENV'] == 'production' and 'APP_ENV' not in selected
+    assert effective['REPORT_DOWNLOAD_CACHE_DIR'] == '/app/instance/report-download-cache'
+    assert selected['REPORT_DOWNLOAD_CACHE_DIR'] == 'instance/report-download-cache'
+    assert 'POSTGRES_PORT' not in effective
+    modified = customer.replace('INVENTORY_WORKER_CONCURRENCY=4', 'INVENTORY_WORKER_CONCURRENCY=3')
+    result, runtime = prepare.customer_config('kaori.test.internal', 'admin@test.internal', modified)
+    assert prepare.parse_customer_env(result)['INVENTORY_WORKER_CONCURRENCY'] == '3'
+    assert prepare.parse_customer_env(runtime)['INVENTORY_WORKER_CONCURRENCY'] == '3'
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda value: value + 'SECRET_KEY=forbidden\n',
+    lambda value: value + 'APP_VERSION=v1.0.0\n',
+    lambda value: value + 'ADMIN_EMAIL=duplicate@test.internal\n',
+    lambda value: value.replace('REDIS_PORT=6379', 'REDIS_PORT=6380'),
+    lambda value: value.replace('WAIT_FOR_DB=true', 'WAIT_FOR_DB=false'),
+    lambda value: value.replace('PROXY_FIX_ENABLED=true', 'PROXY_FIX_ENABLED=false'),
+    lambda value: value.replace('AUTOMATION_EXECUTION_ENABLED=false', 'AUTOMATION_EXECUTION_ENABLED=true'),
+    lambda value: value.replace('REPORT_DOWNLOAD_CACHE_DIR=instance/report-download-cache', 'REPORT_DOWNLOAD_CACHE_DIR=/tmp'),
+    lambda value: value.replace('INVENTORY_WORKER_CONCURRENCY=4', 'INVENTORY_WORKER_CONCURRENCY=$(id)'),
+    lambda value: value.replace('ADMIN_EMAIL=admin@test.internal', 'ADMIN_EMAIL=other@test.internal'),
+    lambda value: value.replace('ADMIN_USERNAME=super\n', ''),
+])
+def test_fresh_customer_env_refuses_unsafe_or_conflicting_input(mutate):
+    customer, _ = prepare.customer_config('kaori.test.internal', 'admin@test.internal')
+    with pytest.raises(RuntimeError):
+        prepare.customer_config('kaori.test.internal', 'admin@test.internal', mutate(customer))

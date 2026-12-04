@@ -192,6 +192,10 @@ def qualification_handoff(directory: Path, plan: dict, web: bool) -> None:
             '--hostname', hostname, '--admin-email', email]
     if profile == 'external':
         args += ['--external-postgres-input-dir', input('Protected DBA input directory: ').strip()]
+    customer_env = input('Private customer ENV path [generate defaults]: ').strip()
+    if customer_env:
+        require(customer_env.startswith('/'), 'Absolute private customer ENV path required')
+        args += ['--customer-env', customer_env]
     subprocess.run(args, stdin=sys.stdin, check=True)
 
 

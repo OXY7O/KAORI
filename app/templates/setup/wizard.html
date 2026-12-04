@@ -73,6 +73,13 @@
                                 {{ fields.help('Loopback port other than 5000 and the wizard port.') }}
                             </label>
                             {% endif %}
+                            {% if w.global_qualification %}
+                            <label class="block">
+                                {{ fields.label_row('Customer ENV file (optional)') }}
+                                <input class="{{ fields.input_classes() }}" name="customer_env" value="{{ w.plan.customer_env }}" />
+                                {{ fields.help('Leave blank to generate the release defaults, or supply an absolute root-protected file path. Never paste credentials.') }}
+                            </label>
+                            {% endif %}
                         {% elif w.step == 2 %}
                             <fieldset class="space-y-3">
                                 <legend class="text-sm font-semibold">PostgreSQL deployment profile</legend>

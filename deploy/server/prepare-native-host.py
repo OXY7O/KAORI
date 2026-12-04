@@ -1830,6 +1830,73 @@ def app_config(hostname: str, admin_email: str) -> str:
     return source
 
 
+def parse_customer_env(source: str) -> dict[str, str]:
+    """Read the documented literal ENV grammar, never evaluate it as shell."""
+    result: dict[str, str] = {}
+    for line in source.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        key, separator, value = line.partition('=')
+        require(separator == '=' and re.fullmatch(r'[A-Z][A-Z0-9_]*', key) is not None
+                and key not in result and value == value.strip()
+                and not re.search(r'[\x00-\x1f\x7f\x27\x22\x60\x24\\#]', value),
+                'Invalid or duplicate literal customer ENV assignment')
+        result[key] = value
+    return result
+
+
+def customer_config(hostname: str, admin_email: str, supplied: str | None = None) -> tuple[str, str]:
+    """Project one customer ENV to the existing server adapter for a fresh target.
+
+    Capacity and application settings use the approved product defaults.
+    Internal connection, storage and proxy topology stay adapter-owned.
+    """
+    product = parse_customer_env((ROOT / '.env.production.example').read_text(encoding='utf-8'))
+    server = parse_customer_env(app_config(hostname, admin_email))
+    fixed = {
+        'POSTGRES_DB': 'kaori', 'POSTGRES_USER': 'postgres', 'POSTGRES_PORT': '5432',
+        'REDIS_PORT': '6379', 'WAIT_FOR_SCHEMA': 'false', 'WAIT_FOR_DB': 'true',
+        'REPORT_RENDER_STAGING_DIR': 'instance/report-render-staging',
+        'REPORT_DOWNLOAD_CACHE_DIR': 'instance/report-download-cache',
+        'ARCHIVE_DOWNLOAD_CACHE_DIR': 'instance/archive-download-cache',
+        'ARCHIVE_STAGING_DIR': 'instance/archive-staging',
+        'NOTIFICATION_NTFY_CA_BUNDLE': '', 'NOTIFICATION_NTFY_ALLOWED_ORIGINS': '',
+        'AUTOMATION_EXECUTION_ENABLED': 'false', 'CUSTOM_RUNBOOK_AUTHORING_ENABLED': 'false',
+        'RESOLVER_ENABLED_ACTIONS': '', 'RESOLVER_KUBERNETES_ALLOWED_NAMESPACES': '',
+        'SOURCE_CONTROL_WEBHOOK_INGRESS_ENABLED': 'false', 'SOURCE_CONTROL_WEBHOOK_CONSUMER_ENABLED': 'false',
+        'AUTH_LDAP_ALLOW_PLAINTEXT': 'false',
+    }
+    identity = {
+        'KAORI_PUBLIC_BASE_URL': f'https://{hostname}', 'TRUSTED_HOSTS': f'{hostname},localhost',
+        'ADMIN_EMAIL': admin_email, 'PROXY_FIX_ENABLED': 'true',
+        **{key: server[key] for key in server if key.startswith('PROXY_FIX_X_')},
+    }
+    product_only = {'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PORT', 'REDIS_PORT', 'WAIT_FOR_SCHEMA'}
+    adapter_only = {'APP_ENV'} | {
+        f'{prefix}_WORKER_{suffix}_LIMIT'
+        for prefix in ('INTEGRATION_VALIDATION', 'INTEGRATION_RUNTIME', 'JOB_MAINTENANCE',
+                       'RESOLVER_EXECUTION', 'RESOLVER_MAINTENANCE')
+        for suffix in ('CPU', 'MEMORY')
+    }
+    require(set(product) - set(server) == product_only and set(server) - set(product) == adapter_only,
+            'Product and adapter ENV schema changed; review projection')
+    require(all(product.get(key) == value for key, value in fixed.items()),
+            'Product ENV fixed defaults changed; review projection')
+    product.update(identity)
+    if supplied is not None:
+        selected = parse_customer_env(supplied)
+        require(set(selected) == set(product), 'Customer ENV must match the exact release product schema')
+        require(all(selected[key] == value for key, value in (fixed | identity).items()),
+                'Customer ENV conflicts with installer-owned topology, identity or fresh capability policy')
+        product = selected
+    # Path adaptation and service-scoped controls are not customer overrides.
+    path_keys = {'REPORT_RENDER_STAGING_DIR', 'REPORT_DOWNLOAD_CACHE_DIR',
+                 'ARCHIVE_DOWNLOAD_CACHE_DIR', 'ARCHIVE_STAGING_DIR'}
+    for key in set(product) & set(server) - path_keys:
+        server[key] = product[key]
+    return env_text(product), env_text(server)
+
+
 def selectors() -> str:
     source = (ROOT / 'deploy/env/native-startup.env.example').read_text()
     for prefix in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'):
@@ -2130,6 +2197,14 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
         require(args.target.startswith('kaori-app-uat-') and not args.checkpoint
                 and not args.custody_dir and external_recovery is None,
                 'Deployment bundle permits fresh isolated qualification only')
+    customer_path = getattr(args, 'customer_env', None)
+    customer = None
+    projected_application = None
+    if args.target.startswith('kaori-app-uat-') and not args.checkpoint and not args.custody_dir and external_recovery is None:
+        raw = source_file(Path(customer_path), private=True).decode('utf-8') if customer_path else None
+        customer, projected_application = customer_config(args.hostname, args.admin_email, raw)
+    else:
+        require(not customer_path, 'Customer ENV is admitted only for fresh isolated qualification')
     external_dir = getattr(args, 'external_postgres_input_dir', None)
     external = external_dir is not None
     require(not external or not (args.checkpoint or args.postgres_image)
@@ -2229,7 +2304,7 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
         application, runtime, redis, recovery_hash = recovery_inputs(args)
         storage_materials = storage_recovery_custody(Path(args.custody_dir), Path(args.checkpoint), application)
     else:
-        application = app_config(args.hostname, args.admin_email)
+        application = projected_application if projected_application is not None else app_config(args.hostname, args.admin_email)
         runtime = '' if external else secrets.token_hex(32)
         redis = secrets.token_hex(32)
     if external_materials is not None:
@@ -2301,6 +2376,8 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     write(cfg / 'trust/openbao-ca.crt', bao_tls['ca.crt'], mode=0o644)
     write(cfg / 'secret-store/openbao.hcl',
           (ROOT / 'deploy/server/secret-store/openbao.hcl.example').read_bytes(), bao_owner)
+    if customer is not None:
+        write(cfg / '.env', customer)
     write(cfg / 'app.env', application)
     for domain, materials in storage_materials.items():
         reader_dir = cfg / (domain + '-candidate')
@@ -2550,6 +2627,7 @@ def main() -> None:
     database.add_argument('--external-postgres-input-dir')
     parser.add_argument('--checkpoint')
     parser.add_argument('--custody-dir')
+    parser.add_argument('--customer-env')
     try:
         prepare(parser.parse_args())
     except RuntimeError as error:

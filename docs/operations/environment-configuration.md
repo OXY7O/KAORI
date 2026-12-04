@@ -21,6 +21,11 @@ selection of Development, Staging or Production behavior. The root
 descriptions and secure defaults. Only the reviewed inventory/report worker
 capacity recommendations differ; these are not benchmarked sizing guarantees.
 Both remain product installation candidates until the shared engine is qualified.
+The global fresh qualification engine now projects the release-bound production
+example into a single protected customer `.env` and the existing server adapter
+configuration for both PostgreSQL profiles. See [RUNNING.md](../RUNNING.md#customer-env-projection--fresh-qualification)
+for fixed topology, explicit optional input and fresh-only boundaries. This is
+not an admitted runtime configuration update or recovery workflow.
 Current contributor and governed server adapters still supply their own
 application behavior and protected material. The loader now reads only the canonical `.env` in dotenv mode, with process
 variables taking priority; process-only mode reads no files. Environment-

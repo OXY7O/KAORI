@@ -23,7 +23,7 @@ DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
 RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
 PLAN_KEYS = ('release', 'image', 'postgres_image', 'redis_image', 'provider_image')
 PATHS = (
-    'VERSION', 'kaori', 'compose.production.yml', 'deploy/env', 'deploy/server',
+    'VERSION', 'kaori', '.env.production.example', 'compose.production.yml', 'deploy/env', 'deploy/server',
     'scripts/setup', 'scripts/devcontainer/fresh-common.sh',
     'scripts/devcontainer/cli-presentation.sh', 'scripts/verify_environment_contract.py',
     'app/templates/setup/wizard.html', 'app/templates/components/action_button.html',

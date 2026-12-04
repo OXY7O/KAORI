@@ -24,7 +24,7 @@ in KAORI UI after qualification. Database S3 cutover is not yet admitted.
 Fresh install: install --qualification --target kaori-app-uat-NAME (same identity flags)
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
                --redis-image DIGEST --provider-image DIGEST [--tls-dir ABSOLUTE_PATH|auto]
-               --hostname HOST --admin-email EMAIL
+               --hostname HOST --admin-email EMAIL [--customer-env ABSOLUTE_PATH]
                A pinned deployment bundle supplies release/image options automatically.
                Generates short-lived private internal PKI by default; isolated UAT only.
                Executes existing prepare/preflight/install/doctor.
@@ -124,7 +124,7 @@ while (($#)); do
     --qualification)
       [[ "$qualification" = false ]] || abort 'duplicate qualification flag'
       qualification=true; shift ;;
-    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir|--version)
+    --target|--image|--source|--release|--checkpoint|--next-image|--to|--next-release|--postgres-image|--redis-image|--provider-image|--tls-dir|--hostname|--admin-email|--custody-dir|--external-postgres-input-dir|--version|--customer-env)
       [[ $# -ge 2 && -n "$2" && "$2" != --* && ! -v "options[$1]" ]] || abort 'missing or duplicate option'
       options["$1"]="$2"; shift 2 ;;
     *) abort 'unknown server option' ;;
@@ -195,7 +195,12 @@ case "$command_name" in
     fi ;;
   install)
     if [[ "$prepare_fresh" = true ]]; then
-      [[ ${#options[@]} = 10 && ( "${options[--tls-dir]:-}" = auto || "${options[--tls-dir]:-}" = /* ) ]] ||
+      expected=10
+      if [[ -v 'options[--customer-env]' ]]; then
+        [[ "${options[--customer-env]}" = /* ]] || abort 'absolute private customer ENV path required'
+        expected=11
+      fi
+      [[ ${#options[@]} = "$expected" && ( "${options[--tls-dir]:-}" = auto || "${options[--tls-dir]:-}" = /* ) ]] ||
         abort 'fresh qualification requires exact artifacts, internal TLS mode, hostname and administrator email'
       for name in --redis-image --provider-image --hostname --admin-email; do
         [[ -n "${options[$name]:-}" ]] || abort 'missing host preparation input'
@@ -255,9 +260,11 @@ if [[ "$prepare_fresh" = true ]]; then
     install_action=--native-install-uat
     doctor_action=--native-doctor
   fi
+  customer_args=()
+  if [[ -v 'options[--customer-env]' ]]; then customer_args=(--customer-env "${options[--customer-env]}"); fi
   python3 "$root/deploy/server/prepare-native-host.py" --target "$target" --image "$image" --source "$sha" --release "$release" \
     "${database_args[@]}" --redis-image "${options[--redis-image]}" --provider-image "${options[--provider-image]}" \
-    --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}"
+    --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}" "${customer_args[@]}"
   bash "$root/deploy/server/native-preflight.sh" "${args[@]}" "${preflight_args[@]}"
   bash "$root/deploy/server/deploy.sh" "$install_action" "${args[@]}"
   exec bash "$root/deploy/server/deploy.sh" "$doctor_action" "${args[@]}"

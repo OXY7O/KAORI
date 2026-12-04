@@ -13,7 +13,7 @@ The current holding candidate exposes the existing production-equivalent native 
 
 Run only on a dedicated local rootful Docker qualification host, with exact locally present immutable image digests, a clean exact-source checkout or verified deployment-only bundle, OpenSSL and an unused `kaori-app-uat-*` target. Do not reuse an existing target or run on a live host. Use `./kaori setup --help` for the exact options. For Bundled supply `--postgres-image`; for External supply `--external-postgres-input-dir` instead, containing the DBA-prepared private inputs documented in [database preparation](../deploy/server/secret-store/DATABASE_PREPARATION.md). The command `./kaori install --qualification` delegates to the existing host preparation, preflight, independent recovery proof, native bootstrap, worker-before-Beat admission and doctor. Start, stop, restart and doctor use the same explicit qualification identity. Ordinary activation, restore, upgrade and official release remain fenced.
 
-The global candidate uses the existing protected terminal custody and network-only web contract. Fresh qualification generates a private CA and distinct short-lived service/client certificates by default (`--tls-dir auto`); the root-only CA remains outside service mounts. The isolated native contributor path reuses the same generator. External PostgreSQL retains its independently supplied DBA trust. Explicit approved TLS inputs remain available for engineering qualification; recovery does not automatically regenerate trust. These certificates expire after 14 days (CA: 30 days), and production certificate renewal is not yet qualified. Customer-facing single-file configuration delivery, stable distribution, secure browser custody, ordinary native-first Dev Container first-run and actual full-cycle verification remain outstanding; a successful source render is not runtime acceptance.
+The global candidate uses the existing protected terminal custody and network-only web contract. Fresh qualification generates a private CA and distinct short-lived service/client certificates by default (`--tls-dir auto`); the root-only CA remains outside service mounts. The isolated native contributor path reuses the same generator. External PostgreSQL retains its independently supplied DBA trust. Explicit approved TLS inputs remain available for engineering qualification; recovery does not automatically regenerate trust. These certificates expire after 14 days (CA: 30 days), and production certificate renewal is not yet qualified. Fresh single-file customer configuration projection is connected; transactional configuration changes, stable distribution, secure browser custody, ordinary native-first Dev Container first-run and actual full-cycle verification remain outstanding; a successful source render is not runtime acceptance.
 
 ### Source-less installation qualification
 
@@ -37,7 +37,7 @@ sudo bash kaori-install.sh
 
 Type `QUALIFY` in the private terminal to stage the bundle into `/opt/kaori/installers/<source-sha>`. Existing or partial bundles are never overwritten. The installer creates only the deployment assets and required target parent directories, not application services. From a private non-root terminal with the existing pinned Jinja2 dependency and permitted Docker inspection access, run the exact wizard command printed by the installer; CLI usage is available through the printed `kaori setup --help` command. Both modes reuse the native qualification engine. The root-owned manifest is verified against all installed payload files and source identity; image revision, immutable digest, target and independent recovery checks remain mandatory.
 
-This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed stable installer publication, the customer configuration contract, renewable production certificates and integrated Docker/first-login UAT remain outstanding. Pinned image acquisition is connected for qualification but actual registry and runtime execution remains unverified.
+This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed stable installer publication, the complete customer configuration lifecycle, renewable production certificates and integrated Docker/first-login UAT remain outstanding. Pinned image acquisition is connected for qualification but actual registry and runtime execution remains unverified.
 
 ### Stable release selection — source-less qualification candidate
 
@@ -74,6 +74,32 @@ sudo /opt/kaori/installers/<source-sha>/kaori upgrade --check --target kaori-app
 ```
 
 The existing native preflight and qualified receipt must agree before the release selector runs. No service is started, no image is pulled for installation, and no database or release receipt is changed. An available newer release is explicitly reported as compatibility not verified; downgrade and same-version identity mismatch are refused. Forward mutation and repeatable source-less rollback remain fenced under #5661/#5659.
+
+### Customer ENV projection — fresh qualification
+
+Global fresh qualification (both PostgreSQL profiles) uses the release-bound root
+`.env.production.example` to generate one non-secret product configuration at
+`/etc/kaori/targets/<target>/.env` (0600). Existing app/deploy/native/secret
+adapter files are installer-owned outputs, not additional customer configuration
+files. Capacity defaults use the approved production template. The installer
+projects storage paths into the server container and retains fixed internal
+ports, service ownership, proxy topology, protected secrets and release identity.
+
+CLI and Web Wizard may optionally select a root-owned, mode-0600 copy of the
+exact release template (CLI: `--customer-env /root/customer.env`; wizard:
+Customer ENV file). Set `KAORI_PUBLIC_BASE_URL=https://<approved-host>`,
+`TRUSTED_HOSTS=<approved-host>,localhost`, `ADMIN_EMAIL=<approved-email>` and
+`PROXY_FIX_ENABLED=true` to match the reviewed host inputs. Other fixed adapter
+settings and fresh capability fences must remain unchanged. Invalid assignments,
+unknown or missing keys, duplicate keys, shell interpolation and conflicting
+topology are rejected before target reservation. The file is data, not sourced
+shell. Do not put DBA credentials, release identity, provider credentials or
+recovery material in it. The existing DBA input custody remains separate.
+
+This is fresh-input projection only: editing the persisted file does not
+automatically reconfigure an installed target. Existing transactional
+configuration authority, recovery and upgrade checks remain in force.
+Actual runtime validation and full product configuration lifecycle remain open.
 
 ## Setup Wizard — local review candidate
 

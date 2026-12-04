@@ -259,3 +259,19 @@ def test_pinned_bundle_wizard_uses_reviewed_images(monkeypatch):
     args = w.command('install')
     assert args[args.index('--postgres-image') + 1] == plan['postgres_image']
     assert args[args.index('--image') + 1] == image
+
+
+def test_global_wizard_passes_optional_customer_env_path(monkeypatch):
+    monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
+    w = web_wizard.Wizard(ROOT, global_qualification=True)
+    image = 'registry.invalid/kaori@sha256:' + 'c' * 64
+    first = dict(action='next', project='kaori-app-uat-example', image=image, release='v1.2.3',
+                 hostname='kaori.example.org', customer_env='relative.env')
+    with pytest.raises(ValueError):
+        w.advance(first)
+    w.advance({**first, 'customer_env': '/root/customer.env'})
+    w.advance(dict(action='next', profile='bundled', database_input=image))
+    w.advance(dict(action='next', redis_image=image, provider_image=image,
+                   admin_email='admin@example.org', custody='yes'))
+    args = w.command('install')
+    assert args[-2:] == ['--customer-env', '/root/customer.env']

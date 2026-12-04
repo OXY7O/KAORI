@@ -125,14 +125,14 @@ def test_qualification_handoff_preserves_original_private_terminal(tmp_path, mon
     monkeypatch.setattr(sys, 'stdout', terminal)
     monkeypatch.setattr(sys, 'stderr', terminal)
     monkeypatch.setattr(release.os, 'geteuid', lambda: 0)
-    answers = iter(('kaori-app-uat-example', 'kaori.example.org', 'admin@example.org', 'external', '/root/dba'))
+    answers = iter(('kaori-app-uat-example', 'kaori.example.org', 'admin@example.org', 'external', '/root/dba', '/root/customer.env'))
     monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
     calls = []
     monkeypatch.setattr(release.subprocess, 'run', lambda args, **kwargs: calls.append((args, kwargs)))
     release.qualification_handoff(tmp_path, {'source': SOURCE}, False)
     assert calls[0][1]['stdin'] is terminal
     assert calls[-1][1]['stdin'] is terminal
-    assert calls[-1][0][-2:] == ['--external-postgres-input-dir', '/root/dba']
+    assert calls[-1][0][-4:] == ['--external-postgres-input-dir', '/root/dba', '--customer-env', '/root/customer.env']
 
 
 def test_upgrade_discovery_never_claims_compatibility_or_downgrades():
