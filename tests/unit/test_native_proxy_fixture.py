@@ -15,6 +15,9 @@ def test_synthetic_certificate_generation(tmp_path):
     assert (tmp_path / 'reader.crt').read_bytes() != (tmp_path / 'replacement.crt').read_bytes()
     assert (tmp_path / 'reader.key').read_bytes() != (tmp_path / 'replacement.key').read_bytes()
     assert all((tmp_path / name).is_file() for name in ('ca.crt', 'server.crt', 'server.key'))
+    names = ('reader', 'replacement', 'registration-old', 'registration-new')
+    assert len({(tmp_path / f'{name}.crt').read_bytes() for name in names}) == 4
+    assert len({(tmp_path / f'{name}.key').read_bytes() for name in names}) == 4
 
 
 @pytest.mark.parametrize('changes', [
@@ -169,3 +172,63 @@ def test_operator_accessor_is_unique_and_preserves_baseline():
 ])
 def test_interrupted_replacement_requires_http_failure(returncode, stderr, expected):
     assert fixture.interrupted_replacement_denied(returncode, stderr) is expected
+
+
+@pytest.mark.parametrize(('kind', 'code', 'stderr', 'expected'), [
+    ('certificate', 2, b'Code: 400. invalid certificate or no client certificate supplied', True),
+    ('certificate', 2, b'Code: 400. no chain matching all constraints could be found for this login certificate', True),
+    ('certificate', 2, b'Code: 400. Errors:', False),
+    ('certificate', 2, b'Code: 403. Errors:', False),
+    ('certificate', 2, b'Code: 503. Errors:', False),
+    ('certificate', 2, b'x509: unknown issuer', False),
+    ('certificate', 0, b'Code: 400. Errors:', False),
+    ('token', 2, b'Code: 403. Errors:', True),
+    ('token', 2, b'Code: 400. Errors:', False),
+    ('token', 2, b'Code: 503. Errors:', False),
+    ('token', 2, b'Code: 4030. Errors:', False),
+    ('token', 2, b'Code: 403. Code: 500.', False),
+    ('accessor', 2, b'Code: 400. Errors: invalid accessor', True),
+    ('accessor', 2, b'Code: 400. Errors: other error', False),
+    ('accessor', 2, b'Code: 403. Errors: invalid accessor', False),
+    ('accessor', 0, b'Code: 400. Errors: invalid accessor', False),
+    ('unknown', 2, b'Code: 403. Errors:', False),
+])
+def test_recovery_negative_proof_requires_specific_provider_denial(kind, code, stderr, expected):
+    assert fixture.retired_credential_denied(code, stderr, kind=kind) is expected
+
+
+def test_disposable_negative_proof_uses_two_native_prefixes_and_positive_controls():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'scripts/devcontainer/qualify_native_proxy.py').read_text()
+    proof = source.split("stage = 'RECOVERY_NEGATIVE_CREDENTIAL_PROOF'", 1)[1]
+    assert "('kaori-checkpoint-cert', 'checkpoint', 'reader', 'replacement')" in proof
+    assert "('kaori-registration-cert', 'registration', 'registration-old', 'registration-new')" in proof
+    assert proof.index("proof_login(mount, role, original)") < proof.index("proof_enroll(mount, role, replacement)")
+    assert proof.index("proof_enroll(mount, role, replacement)") < proof.index("sys/leases/revoke-prefix/auth/{mount}/")
+    assert proof.index("sys/leases/revoke-prefix/auth/{mount}/") < proof.index("kind='token'")
+    assert "kind='accessor'" in proof
+    assert 'other_token, other_accessor = old[1] if index == 0 else fresh[0]' in proof
+    assert proof.index("proof_login(mount, role, replacement)") < proof.index("DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2")
+
+
+@pytest.mark.parametrize(('ttl', 'elapsed', 'accepted'), [
+    (300, 1, True), (16, 10, True), (16, 11, False), (15, 0, False),
+    (0, 0, False), (301, 0, False), (True, 0, False), ('300', 0, False),
+    (300, -1, False), (300, float('nan'), False),
+])
+def test_previous_token_denial_must_precede_natural_expiry(ttl, elapsed, accepted):
+    assert fixture.within_previous_token_lifetime(ttl, elapsed) is accepted
+
+
+def test_negative_proof_marker_requires_disposable_cleanup():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / 'scripts/devcontainer/qualify_native_proxy.py').read_text()
+    proof = source.split("stage = 'RECOVERY_NEGATIVE_CREDENTIAL_PROOF'", 1)[1]
+    assert proof.index("within_previous_token_lifetime(previous_ttl") < proof.index(
+        "kind='accessor'"
+    )
+    assert proof.index("checked(['docker', 'rm', '-f', cid], stage)") < proof.index(
+        "DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2"
+    )

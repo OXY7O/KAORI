@@ -73,7 +73,7 @@ def generate_certificates(directory: Path) -> None:
              '-subj', '/CN=KAORI disposable issuer',
              '-addext', 'basicConstraints=critical,CA:TRUE',
              '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], 'SYNTHETIC_CA')
-    for name in ('server', 'reader', 'wrong', 'replacement'):
+    for name in ('server', 'reader', 'wrong', 'replacement', 'registration-old', 'registration-new'):
         key = directory / f'{name}.key'
         csr = directory / f'{name}.csr'
         cert = directory / f'{name}.crt'
@@ -161,6 +161,29 @@ def interrupted_replacement_denied(returncode: int, stderr: bytes) -> bool:
     return returncode != 0 and re.search(rb'Code:\s*(400|403|500|503)\b', stderr) is not None
 
 
+def retired_credential_denied(returncode: int, stderr: bytes, *, kind: str) -> bool:
+    """A provider rejection, never a transport outage or generic CLI failure."""
+    if returncode == 0:
+        return False
+    statuses = set(re.findall(rb'Code:\s*([45][0-9][0-9])\b', stderr))
+    if kind == 'certificate':
+        # Exact OpenBao 2.7.3 certificate-auth rejection classes.
+        return statuses == {b'400'} and any(message in stderr.lower() for message in (
+            b'invalid certificate or no client certificate supplied',
+            b'no chain matching all constraints could be found for this login certificate',
+        ))
+    if kind == 'token':
+        return statuses == {b'403'}
+    if kind == 'accessor':
+        return statuses == {b'400'} and b'invalid accessor' in stderr.lower()
+    return False
+
+
+def within_previous_token_lifetime(ttl: object, elapsed: float) -> bool:
+    """Leave a conservative five-second margin before natural expiry."""
+    return type(ttl) is int and 15 < ttl <= 300 and 0 <= elapsed < ttl - 5
+
+
 def diagnostic_codes(raw: bytes) -> tuple[str, ...]:
     """Only fixed classifications; never forward provider logs or response data."""
     lower = raw.lower()
@@ -213,7 +236,7 @@ def main() -> int:
                        'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE BAO_CLIENT_CERT BAO_CLIENT_KEY; '
                        f'export BAO_CACERT={PRIVATE}/ca.crt; export BAO_MAX_RETRIES=0; ')
             if certificate:
-                require(certificate in ('reader', 'wrong') and not proxy, stage)
+                require(certificate in ('reader', 'wrong', 'replacement', 'registration-old', 'registration-new') and not proxy, stage)
                 command += f'export BAO_CLIENT_CERT={PRIVATE}/{certificate}.crt BAO_CLIENT_KEY={PRIVATE}/{certificate}.key; '
             return run(['docker', 'exec', '-i', cid, '/bin/sh', '-ec', command + 'exec bao "$@"',
                         'fixture', address, *args], token.encode('ascii') + b'\n' + payload)
@@ -238,8 +261,13 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix='kaori-proxy-fixture-') as temp:
             directory = Path(temp)
             generate_certificates(directory)
-            for name in ('ca.crt', 'server.crt', 'server.key', 'reader.crt', 'reader.key', 'wrong.crt', 'wrong.key'):
+            for name in ('ca.crt', 'server.crt', 'server.key', 'reader.crt', 'reader.key', 'wrong.crt', 'wrong.key',
+                         'replacement.crt', 'replacement.key', 'registration-old.crt', 'registration-old.key',
+                         'registration-new.crt', 'registration-new.key'):
                 put(name, (directory / name).read_bytes())
+            # Only disposable synthetic certificates/keys are delivered to tmpfs.
+            proof_leaves = {name: (directory / f'{name}.crt').read_text(encoding='ascii')
+                            for name in ('reader', 'replacement', 'registration-old', 'registration-new')}
             reader_cert = (directory / 'reader.crt').read_text(encoding='ascii')
             replacement_cert = (directory / 'replacement.crt').read_bytes()
             replacement_key = (directory / 'replacement.key').read_bytes()
@@ -400,9 +428,104 @@ def main() -> int:
         denied(bao(['read', '-format=json', 'fixture/data/denied'], root, proxy=True))
         denied(bao(['list', '-format=json', 'auth/token/accessors'], root, proxy=True))
         print('CERTIFICATE_REPLACEMENT_REAUTHENTICATION=PASS', flush=True)
+
+        # Exercise the same two exact native auth mount prefixes used by
+        # independent restore, using only disposable synthetic identities.
+        # Preserve old bearer tokens only in this process, never a file/argv.
+        stage = 'RECOVERY_NEGATIVE_CREDENTIAL_PROOF'
+        roles = (
+            ('kaori-checkpoint-cert', 'checkpoint', 'reader', 'replacement'),
+            ('kaori-registration-cert', 'registration', 'registration-old', 'registration-new'),
+        )
+
+        def proof_enroll(mount, role, certificate):
+            write(f'auth/{mount}/certs/{role}', {
+                'certificate': proof_leaves[certificate],
+                'token_policies': ['fixture-reader'], 'token_no_default_policy': True,
+                'token_type': 'service', 'token_ttl': 300, 'token_max_ttl': 900,
+                'token_explicit_max_ttl': 900, 'token_period': 0, 'token_num_uses': 0,
+            }, root)
+
+        def proof_login(mount, role, certificate):
+            nonlocal last_error
+            result = bao(['write', '-format=json', f'auth/{mount}/login', '-'],
+                         payload=json.dumps({'name': role}).encode('ascii'), certificate=certificate)
+            last_error = result.stderr
+            require(result.returncode == 0, stage)
+            issued = json.loads(result.stdout)['auth']
+            token = issued['client_token']
+            observed = command(['read', '-format=json', 'auth/token/lookup-self'], token, expect_json=True)['data']
+            require(observed.get('path') == f'auth/{mount}/login' and
+                    observed.get('policies') == ['fixture-reader'] and
+                    observed.get('type') == 'service' and observed.get('renewable') is True and
+                    observed.get('creation_ttl') == 300 and observed.get('explicit_max_ttl') == 900 and
+                    type(observed.get('ttl')) is int and 0 < observed['ttl'] <= 300 and
+                    isinstance(issued.get('accessor'), str) and bool(issued['accessor']) and
+                    observed.get('accessor') == issued['accessor'], stage)
+            return token, issued['accessor']
+
+        def proof_denied(result, *, kind):
+            nonlocal last_error
+            last_error = result.stderr
+            require(retired_credential_denied(result.returncode, result.stderr, kind=kind), stage)
+
+        old = []
+        fresh = []
+        for mount, role, original, _ in roles:
+            command(['auth', 'enable', f'-path={mount}', 'cert'], root)
+            proof_enroll(mount, role, original)
+            old.append(proof_login(mount, role, original))
+        require(len({accessor for _, accessor in old}) == 2, stage)
+        for index, (mount, role, original, replacement) in enumerate(roles):
+            stage = 'RECOVERY_' + role.upper() + '_NEGATIVE_PROOF'
+            previous_token, previous_accessor = old[index]
+            # Establish positive control immediately before mutation; a
+            # previously expired token cannot count as a revocation proof.
+            observed_at = time.monotonic()
+            previous = command(['read', '-format=json', 'auth/token/lookup-self'], previous_token,
+                               expect_json=True)['data']
+            require(previous.get('accessor') == previous_accessor and
+                    previous.get('path') == f'auth/{mount}/login' and
+                    within_previous_token_lifetime(previous.get('ttl'), 0), stage)
+            previous_ttl = previous['ttl']
+            del previous
+            proof_enroll(mount, role, replacement)
+            proof_denied(bao(['write', '-format=json', f'auth/{mount}/login', '-'],
+                             payload=json.dumps({'name': role}).encode('ascii'), certificate=original),
+                         kind='certificate')
+            write(f'sys/leases/revoke-prefix/auth/{mount}/', {'sync': True}, root)
+            proof_denied(bao(['read', '-format=json', 'auth/token/lookup-self'], previous_token), kind='token')
+            require(within_previous_token_lifetime(previous_ttl, time.monotonic() - observed_at), stage)
+            proof_denied(bao(['write', '-format=json', 'auth/token/lookup-accessor', '-'], root,
+                             json.dumps({'accessor': previous_accessor}).encode('ascii')), kind='accessor')
+            require(previous_accessor not in operator_accessors(), stage)
+            # A token from the other exact mount must survive this scoped
+            # operation (old registration on the first pass; new checkpoint on the second).
+            other_token, other_accessor = old[1] if index == 0 else fresh[0]
+            other_mount = roles[1 - index][0]
+            control = command(['read', '-format=json', 'auth/token/lookup-self'], other_token,
+                              expect_json=True)['data']
+            require(control.get('accessor') == other_accessor and
+                    control.get('path') == f'auth/{other_mount}/login', stage)
+            fresh.append(proof_login(mount, role, replacement))
+            require(len({accessor for _, accessor in old + fresh}) == len(old + fresh), stage)
+            proof_denied(bao(['write', '-format=json', f'auth/{mount}/login', '-'],
+                             payload=json.dumps({'name': role}).encode('ascii'), certificate=original),
+                         kind='certificate')
+            print(stage + '=PASS', flush=True)
+        # No raw bearer token/accessor/certificate or private key is emitted.
+        # Keep final positive controls and exact retirement in the same process.
+        for index, (mount, role, _, _) in enumerate(roles):
+            stage = 'RECOVERY_FINAL_' + role.upper() + '_PROOF'
+            command(['read', '-format=json', 'auth/token/lookup-self'], fresh[index][0], expect_json=True)
+            proof_denied(bao(['read', '-format=json', 'auth/token/lookup-self'], old[index][0]), kind='token')
+            write(f'sys/leases/revoke-prefix/auth/{mount}/', {'sync': True}, root)
+            proof_denied(bao(['read', '-format=json', 'auth/token/lookup-self'], fresh[index][0]), kind='token')
+        del old, fresh, previous_token, previous_accessor, other_token, other_accessor
         stage = 'CLEANUP'
         checked(['docker', 'rm', '-f', cid], stage)
         cid = None
+        print('DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2', flush=True)
         print('DISPOSABLE_PROXY_QUALIFICATION=PASS', flush=True)
         return 0
     except Exception as exc:

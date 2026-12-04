@@ -1,0 +1,16 @@
+# Explicit public-leaf-only recovery override; never included by normal lifecycle.
+services:
+  native-recovery-operator:
+    volumes:
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/checkpoint/client.crt
+        target: /run/kaori/checkpoint-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/registration/client.crt
+        target: /run/kaori/registration-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
