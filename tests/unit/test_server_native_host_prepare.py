@@ -1161,3 +1161,31 @@ def test_external_certificate_recovery_phase_receipt_boundary(tmp_path, monkeypa
         with pytest.raises((RuntimeError, OSError)):
             prepare.external_certificate_recovery_phase(**args)
         assert not proxy.exists() and not complete.exists()
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'same-start', 'earlier-start', 'container-drift',
+                                     'image-drift', 'config-drift', 'ca-drift', 'invalid-time', 'extra-field'])
+def test_external_restart_binding_requires_same_provider_and_later_start(scenario):
+    before = {
+        'target': 'kaori-app-target', 'container_id': 'a' * 64, 'image_id': 'sha256:' + 'b' * 64,
+        'provider_image': 'registry.invalid/openbao@sha256:' + 'c' * 64, 'source': 'd' * 40,
+        'config_sha256': 'e' * 64, 'ca_sha256': 'f' * 64, 'started_at': '2026-12-03T10:00:00.123456789Z',
+    }
+    after = before | {'started_at': '2026-12-03T10:01:00.987654321Z'}
+    changes = {
+        'same-start': ('started_at', before['started_at']),
+        'earlier-start': ('started_at', '2026-12-03T09:00:00Z'),
+        'container-drift': ('container_id', '0' * 64),
+        'image-drift': ('image_id', 'sha256:' + '0' * 64),
+        'config-drift': ('config_sha256', '0' * 64),
+        'ca-drift': ('ca_sha256', '0' * 64),
+        'invalid-time': ('started_at', 'not-a-time'),
+        'extra-field': ('unexpected', 'unexpected'),
+    }
+    if scenario == 'valid':
+        prepare.qualify_external_restart_binding(before, after)
+    else:
+        key, value = changes[scenario]
+        after[key] = value
+        with pytest.raises(RuntimeError):
+            prepare.qualify_external_restart_binding(before, after)

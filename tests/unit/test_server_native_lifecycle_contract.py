@@ -481,7 +481,7 @@ def test_external_recovery_authority_requires_sql_before_publication():
 def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     recovery = source.split('recover_external_startup_candidate() (', 1)[1].split(
-        'recover_external_certificates_candidate() (', 1,
+        'verify_external_recovery_proxies() {', 1,
     )[0]
     steps = ('flock -n 8 && flock -n 9', '--external-material-phase recheck',
              'external-committed-recovery-admission', '--external-material-phase attempt',
@@ -497,15 +497,31 @@ def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences
 def test_external_certificate_recovery_stays_fenced_after_positive_proxy_verification():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     recovery = source.split('recover_external_certificates_candidate() (', 1)[1].split(
-        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+        'recover_external_continuity_candidate() (', 1,
     )[0]
     steps = ('--external-certificate-phase plan', 'external-committed-recovery-admission',
              '--external-certificate-phase attempt', 'recover-certificates "$cluster"',
-             '--external-certificate-phase complete', 'external-recovery-registration-verify "$cluster"',
-             '--server-external-recovery-proxy-compare', '--external-certificate-phase proxy-verified',
+             '--external-certificate-phase complete', 'verify_external_recovery_proxies',
+             '--external-certificate-phase proxy-verified',
              'pending previous credential denial and restart continuity')
     positions = [recovery.index(step) for step in steps]
     assert positions == sorted(positions)
     assert recovery.count('external-committed-recovery-admission') == 2
     assert source.count('recover_external_certificates_candidate') == 1
     assert 'operator init' not in recovery and 'pg_restore' not in recovery
+
+
+def test_external_continuity_reuses_positive_checks_without_runtime_dispatch():
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    continuation = source.split('recover_external_continuity_candidate() (', 1)[1].split(
+        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+    )[0]
+    steps = ('--external-continuity-phase attempt', 'stop secret-store', 'start secret-store',
+             '"$sealed" = true', 'unseal', '--external-continuity-phase restarted',
+             'independent_recovery_proof', 'verify_external_recovery_proxies',
+             '--external-continuity-phase complete', 'pending restored-target previous credential denial')
+    positions = [continuation.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert source.count('recover_external_continuity_candidate') == 1
+    assert 'up -d' not in continuation and 'operator init' not in continuation
+    assert continuation.count('external-committed-recovery-admission') == 3

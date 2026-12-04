@@ -731,3 +731,30 @@ The recovery registration profile inventory is checked before the
 certificate attempt. Positive read-only registration verification and
 checkpoint comparison use bounded readiness attempts; certificate
 replacement itself is never replayed automatically.
+
+
+### External provider restart continuity (positive-only source candidate)
+
+After the certificate and positive Proxy receipts, the internal
+continuation requires both lifecycle locks and the original committed
+authority and performs read-only SQL admission. A create-only attempt
+binds the original provider process, certificate plan and positive
+Proxy receipt before stopping and starting the same container. The
+existing sealed-start observation and independent unseal remain
+mandatory. The new process must have a later StartedAt, identical
+container/image/source/config/CA/target binding and original cluster.
+The original authority and previous receipts are never overwritten;
+the new exact process identity is recorded separately. Revalidation
+normalizes only the previously admitted StartedAt for reconstruction
+of historical receipt bytes, after proving the live exact identity.
+After the restart witness, independent authenticated quorum proof,
+canonical registration and exact material Proxy comparison are repeated,
+with SQL and host re-admission before exclusive completion. Partial
+restart attempts require manual reconciliation; no replay, public
+dispatch, application startup, or final runtime qualification is added.
+
+The disposable previous-credential fixture owned by #5968 is not proof
+against the restored target. Direct old-leaf and unexpired old-token
+denial with approved original custody and positive controls remains a
+blocking requirement. No old credential is fabricated, copied to a
+new receipt, or inferred denied from lease enumeration alone.

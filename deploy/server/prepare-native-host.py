@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -995,10 +996,27 @@ def verify_committed_external_recovery_authority(cfg: Path, state: Path, expecte
     return digest
 
 
+def qualify_external_restart_binding(before: dict, after: dict) -> None:
+    """Only one later process start on the same exact provider is admissible."""
+    fields = {'target', 'container_id', 'image_id', 'provider_image', 'source',
+              'config_sha256', 'ca_sha256', 'started_at'}
+    require(type(before) is dict and type(after) is dict and set(before) == set(after) == fields
+            and all(isinstance(value, str) for item in (before, after) for value in item.values())
+            and all(before[key] == after[key] for key in fields - {'started_at'}),
+            'External restart immutable provider binding differs')
+    try:
+        starts = [datetime.fromisoformat(item['started_at'].replace('Z', '+00:00')) for item in (before, after)]
+        require(all(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z',
+                                 item['started_at']) for item in (before, after))
+                and starts[1] > starts[0], 'External restart must have a later start identity')
+    except ValueError:
+        raise RuntimeError('External restart start identity differs') from None
+
+
 def external_material_recovery_phase(
     *, phase: str, source_project: str, target: str, source: str,
     application_image: str, provider_image: str, redis_image: str, checkpoint_sha256: str,
-    lifecycle_lock_fd: int, source_lock_fd: int,
+    lifecycle_lock_fd: int, source_lock_fd: int, restart_to: dict | None = None,
 ) -> str:
     """Internal host recheck and create-only material attempt/completion receipts."""
     require(phase in ('recheck', 'attempt', 'complete', 'verify') and lifecycle_lock_fd == 8 and source_lock_fd == 9
@@ -1013,6 +1031,15 @@ def external_material_recovery_phase(
             provider_image=provider_image, redis_image=redis_image, checkpoint_sha256=checkpoint_sha256,
             lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd, committed=True,
         )
+        if restart_to is not None:
+            require(phase == 'verify' and witness['provider_binding'] == restart_to,
+                    'External restarted provider witness changed')
+            published = _unique_json(source_file(cfg / 'external-postgres-authority/postgresql.json'))
+            require(isinstance(published, dict), 'External published authority differs')
+            before = published.get('provider_binding')
+            qualify_external_restart_binding(before, restart_to)
+            # Reconstruct the original immutable receipt only after validating the live later process.
+            witness = witness | {'provider_binding': before}
         raw = external_recovery_authority_candidate(
             witness, source_file(state / 'external-postgres-instance-restore-attempted.json', private=True),
             source_file(state / 'external-postgres-instance-restored.json', private=True),
@@ -1077,10 +1104,10 @@ def external_material_recovery_phase(
 def external_certificate_recovery_phase(
     *, phase: str, source_project: str, target: str, source: str,
     application_image: str, provider_image: str, redis_image: str, checkpoint_sha256: str,
-    lifecycle_lock_fd: int, source_lock_fd: int, replacement: list[str],
+    lifecycle_lock_fd: int, source_lock_fd: int, replacement: list[str], restart_to: dict | None = None,
 ) -> str:
     """Bind the original and replacement leaves to completed material recovery."""
-    require(phase in ('plan', 'attempt', 'complete', 'proxy-verified') and lifecycle_lock_fd == 8
+    require(phase in ('plan', 'attempt', 'complete', 'proxy-verified', 'verify') and lifecycle_lock_fd == 8
             and source_lock_fd == 9 and source_project != target, 'Unqualified External certificate phase')
     cfg, state = _external_authority_state(target)
     _, original_state = _external_authority_state(source_project)
@@ -1091,6 +1118,7 @@ def external_certificate_recovery_phase(
             phase='verify', source_project=source_project, target=target, source=source,
             application_image=application_image, provider_image=provider_image, redis_image=redis_image,
             checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd,
+            restart_to=restart_to,
         )
         checkpoint = source_file(original_state / 'external-postgres-paired-checkpoint.json', private=True)
         require(hashlib.sha256(checkpoint).hexdigest() == checkpoint_sha256, 'External checkpoint differs')
@@ -1115,7 +1143,8 @@ def external_certificate_recovery_phase(
         attempt = state / 'external-postgres-certificates-attempted.json'
         complete = state / 'external-postgres-certificates-replaced.json'
         proxy = state / 'external-postgres-proxy-verified.json'
-        require(not os.path.lexists(proxy), 'External Proxy admission already committed')
+        if phase != 'verify':
+            require(not os.path.lexists(proxy), 'External Proxy admission already committed')
         if phase in ('plan', 'attempt'):
             require(not os.path.lexists(attempt) and not os.path.lexists(complete),
                     'External certificate recovery already attempted')
@@ -1128,6 +1157,9 @@ def external_certificate_recovery_phase(
                 write(complete, receipt)
             else:
                 require(source_file(complete, private=True) == receipt, 'External certificate completion differs')
+                if phase == 'verify':
+                    require(source_file(proxy, private=True) == receipt, 'External Proxy completion differs')
+                    return ' '.join(original + replacement)
                 write(proxy, receipt)
         fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -1135,6 +1167,69 @@ def external_certificate_recovery_phase(
         finally:
             os.close(fd)
         return ' '.join(original + replacement)
+
+
+def external_continuity_phase(
+    *, phase: str, source_project: str, target: str, source: str,
+    application_image: str, provider_image: str, redis_image: str, checkpoint_sha256: str,
+    lifecycle_lock_fd: int, source_lock_fd: int, replacement: list[str],
+) -> str:
+    """Qualify a sealed restart continuation without changing original authority."""
+    require(phase in ('attempt', 'restarted', 'complete') and lifecycle_lock_fd == 8 and source_lock_fd == 9
+            and source_project != target, 'Unqualified External continuity phase')
+    cfg, state = _external_authority_state(target)
+    _, original_state = _external_authority_state(source_project)
+    with ExitStack() as stack:
+        _borrow_recovery_lock(stack, state, lifecycle_lock_fd)
+        _borrow_recovery_lock(stack, original_state, source_lock_fd)
+        published_raw = source_file(cfg / 'external-postgres-authority/postgresql.json')
+        published = _unique_json(published_raw)
+        require(isinstance(published, dict), 'External published authority differs')
+        before = published.get('provider_binding')
+        live = inspect_external_recovery_binding(
+            source_project=source_project, target=target, source=source, application_image=application_image,
+            provider_image=provider_image, redis_image=redis_image, checkpoint_sha256=checkpoint_sha256,
+            lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd, committed=True,
+        )['provider_binding']
+        if phase == 'attempt':
+            require(live == before, 'External provider changed before restart attempt')
+        else:
+            qualify_external_restart_binding(before, live)
+        plan = external_certificate_recovery_phase(
+            phase='verify', source_project=source_project, target=target, source=source,
+            application_image=application_image, provider_image=provider_image, redis_image=redis_image,
+            checkpoint_sha256=checkpoint_sha256, lifecycle_lock_fd=lifecycle_lock_fd, source_lock_fd=source_lock_fd,
+            replacement=replacement, restart_to=None if phase == 'attempt' else live,
+        )
+        proxy = source_file(state / 'external-postgres-proxy-verified.json', private=True)
+        binding = {'authority_sha256': hashlib.sha256(published_raw).hexdigest(),
+                   'proxy_receipt_sha256': hashlib.sha256(proxy).hexdigest(),
+                   'certificate_plan': plan.split(), 'before': before}
+        receipt = _external_instance_attempt_bytes(binding)
+        attempt = state / 'external-postgres-continuity-attempted.json'
+        restarted = state / 'external-postgres-continuity-restarted.json'
+        complete = state / 'external-postgres-continuity-verified.json'
+        require(not os.path.lexists(complete), 'External continuity already committed')
+        require(source_file(cfg / 'external-postgres-authority/postgresql.json') == published_raw,
+                'External authority changed during continuity')
+        if phase == 'attempt':
+            require(not os.path.lexists(attempt) and not os.path.lexists(restarted),
+                    'External continuity already attempted; preserve target')
+            write(attempt, receipt)
+        else:
+            require(source_file(attempt, private=True) == receipt, 'External continuity attempt differs')
+            resumed = _external_instance_attempt_bytes(binding | {'after': live})
+            if phase == 'restarted':
+                write(restarted, resumed)
+            else:
+                require(source_file(restarted, private=True) == resumed, 'External restart witness differs')
+                write(complete, resumed)
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return live['container_id']
 
 
 def commit_external_paired_checkpoint(
@@ -2102,6 +2197,23 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == '--external-continuity-phase':
+        try:
+            parser = argparse.ArgumentParser(description='External continuity evidence')
+            parser.add_argument('--external-continuity-phase', choices=('attempt', 'restarted', 'complete'),
+                                required=True)
+            for name in ('source-project', 'target', 'source', 'application-image', 'provider-image',
+                         'redis-image', 'checkpoint-sha256'):
+                parser.add_argument('--' + name, required=True)
+            parser.add_argument('--replacement', nargs=2, required=True)
+            parser.add_argument('--lifecycle-lock-fd', type=int, choices=(8,), required=True)
+            parser.add_argument('--source-lock-fd', type=int, choices=(9,), required=True)
+            args = vars(parser.parse_args())
+            args['phase'] = args.pop('external_continuity_phase')
+            print(external_continuity_phase(**args))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('ABORT: External continuity incomplete; preserve target.') from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--external-certificate-phase':
         try:
             parser = argparse.ArgumentParser(description='External certificate recovery evidence')
