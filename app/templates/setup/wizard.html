@@ -105,6 +105,11 @@
                                 <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project.removeprefix('kaori-app-uat-') }}" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="34" />
                                 {{ fields.help('Use lowercase letters, numbers and single hyphens.') }}
                             </label>
+                            <label class="block">
+                                {{ fields.label_row('HTTPS application hostname (optional)') }}
+                                <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname if w.application_url else '' }}" placeholder="kaori.company.net" maxlength="253" />
+                                {{ fields.help('Enter the DNS name managed by your HTTPS reverse proxy. Leave blank if ingress is not configured yet.') }}
+                            </label>
                             {% if w.pinned %}
                                 <input type="hidden" name="image" value="{{ w.plan.image }}" />
                                 <input type="hidden" name="release" value="{{ w.plan.release }}" />
@@ -257,6 +262,13 @@
                                 <p class="text-sm text-content-secondary" role="status">{{ w.phase }}</p>
                             {% endif %}
                             {{ configuration_summary(w) }}
+                            {% if w.global_qualification %}
+                                <div class="rounded-xl border border-outline-default p-4">
+                                    <h3 class="text-sm font-semibold">Application Access</h3>
+                                    <p class="mt-1 break-all text-sm text-content-secondary">{{ w.application_url or 'HTTPS ingress not configured' }}</p>
+                                    <p class="mt-1 text-xs text-content-muted">DNS and trusted HTTPS are managed by your infrastructure administrator.</p>
+                                </div>
+                            {% endif %}
                             {% if w.global_qualification and w.profile == 'external' %}
                                 <div class="rounded-xl border border-outline-default p-4">
                                     <h3 class="text-base font-semibold">External PostgreSQL Connection</h3>
@@ -327,19 +339,30 @@
                                     <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-status-normal-text">{{ icon('check', 'h-6 w-6') }}</span>
                                     <div><h3 class="text-base font-semibold text-status-normal-text">Application Runtime Verified</h3>
                                         <p class="mt-1 text-sm text-content-secondary">Installation and readiness verification completed. Browser access and first login remain separate checks.</p>
-                                        <p class="mt-1 text-xs text-content-muted">{{ w.verification }}</p>
+                                        {% if w.finished %}<p class="mt-1 text-xs text-content-muted">Setup closed. Installed application services remain running.</p>{% endif %}
                                     </div>
                                 </div>
                                 {{ configuration_summary(w) }}
                                 {% if w.global_qualification %}
-                                    <div class="rounded-xl border border-outline-default p-4">
-                                        <div class="flex items-center gap-3">{{ icon_surface('monitor') }}<h3 class="text-base font-semibold">Private Application Upstream</h3></div>
-                                        <dl class="mt-3 grid gap-3 sm:grid-cols-2">
-                                            {{ summary_item('monitor', 'IP address', w.upstream.get('ip') or 'Unavailable') }}
-                                            {{ summary_item('terminal', 'Port', 5000) }}
-                                        </dl>
-                                        <p class="mt-3 break-all text-xs text-content-muted">Private Docker network · use service name <code>web</code> for a proxy on the same network.</p>
-                                        <p class="mt-2 text-sm leading-5 text-content-secondary">The IP may change. Use the web service name for a proxy on the same network. Your infrastructure administrator manages DNS, external ingress and public TLS.</p>
+                                    <div class="rounded-xl border border-outline-default p-4" data-setup-access>
+                                        <div class="flex items-center gap-3">{{ icon_surface('monitor') }}<h3 class="text-base font-semibold">Application Access</h3></div>
+                                        {% if w.application_url %}
+                                            <p class="mt-3 text-xs text-content-muted">Configured HTTPS address</p>
+                                            <a class="mt-1 block break-all text-sm font-semibold text-kaori-primary hover:underline" href="{{ w.application_url }}" target="_blank" rel="noopener noreferrer">{{ w.application_url }}</a>
+                                            <p class="mt-2 text-sm text-content-secondary">Verify DNS, HTTPS ingress and first login separately.</p>
+                                            <a class="{{ buttons.classes('primary') }} mt-3" href="{{ w.application_url }}" target="_blank" rel="noopener noreferrer">Open KAORI {{ icon('right') }}</a>
+                                        {% else %}
+                                            <p class="mt-3 text-sm font-semibold text-content-primary">Browser access not configured</p>
+                                            <p class="mt-1 text-sm leading-5 text-content-secondary">Configure an infrastructure-managed HTTPS reverse proxy and application hostname before signing in. Port 5000 is not published on the host.</p>
+                                        {% endif %}
+                                        <details class="mt-4 border-t border-outline-default pt-3" {% if not w.application_url %}open{% endif %}>
+                                            <summary class="cursor-pointer text-sm font-semibold text-content-primary">Private Application Upstream</summary>
+                                            <dl class="mt-3 grid gap-3 sm:grid-cols-2">
+                                                {{ summary_item('monitor', 'IP address', w.upstream.get('ip') or 'Unavailable') }}
+                                                {{ summary_item('terminal', 'Port', 5000) }}
+                                            </dl>
+                                            <p class="mt-2 text-xs text-content-muted">Reverse proxy destination only. Use <code>web:5000</code> on the same Docker network; container IP may change.</p>
+                                        </details>
                                     </div>
                                 {% else %}
                                     <a class="{{ buttons.classes('primary') }}" href="http://localhost:{{ w.port }}">Open KAORI {{ icon('right') }}</a>
@@ -374,7 +397,12 @@
                             {% elif not w.global_qualification and not w.verified and w.phase == 'Installation running' and w.verify_process is none %}
                                 <button class="{{ buttons.classes('primary') }}" name="action" value="verify">Verify readiness</button>
                             {% endif %}
-                            {% if w.step == 5 %}<a class="{{ buttons.classes() }}" href="/">{{ icon('refresh') }} Refresh status</a>{% endif %}
+                            {% if w.step == 5 and not w.finished %}
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <a class="{{ buttons.classes() }}" href="/">{{ icon('refresh') }} Refresh status</a>
+                                    {% if w.can_finish %}<button class="{{ buttons.classes('primary') }}" name="action" value="finish">Finish {{ icon('check') }}</button>{% endif %}
+                                </div>
+                            {% endif %}
                         </div>
                     </form>
                 </section>

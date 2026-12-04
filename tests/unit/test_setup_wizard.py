@@ -186,6 +186,29 @@ def browser(wizard):
         thread.join(timeout=5)
 
 
+def test_finish_requires_authorized_post_and_preserves_services(wizard, browser):
+    wizard.global_qualification = True
+    wizard.plan['hostname'] = 'kaori.company.net'
+    wizard.step = 5
+    wizard.phase = 'Application runtime verified'
+    wizard.verified = True
+    status, headers, _ = browser('GET', '/open/' + wizard.entry)
+    assert status == 303
+    auth = {'Cookie': headers['Set-Cookie'].split(';', 1)[0], 'Origin': wizard.origin}
+    form = {'csrf': wizard.csrf, 'action': 'finish'}
+    assert browser('POST', fields=form)[0] == 403
+    assert browser('POST', fields={**form, 'csrf': 'wrong'}, headers=auth)[0] == 403
+    wizard.install_process = Process()
+    assert browser('POST', fields=form, headers=auth)[0] == 400
+    assert not wizard.finished
+    wizard.install_process = None
+    status, headers, page = browser('POST', fields=form, headers=auth)
+    assert status == 200 and wizard.finished
+    assert 'Max-Age=0' in headers['Set-Cookie']
+    assert 'Setup closed' in page and 'href="https://kaori.company.net/"' in page
+    assert browser('GET', headers=auth)[0] == 403
+
+
 def test_loopback_access_csrf_and_all_five_stages(wizard, browser):
     assert browser('GET')[0] == 403
     assert browser('GET', '/open/' + wizard.entry, headers={'Host': 'example.test'})[0] == 403
@@ -360,7 +383,7 @@ def test_pinned_bundle_wizard_uses_reviewed_images(monkeypatch):
     assert args[args.index('--image') + 1] == image
 
 
-def test_global_wizard_default_first_rejects_hostname_and_env_fields(monkeypatch):
+def test_global_wizard_accepts_only_valid_hostname_and_rejects_env_fields(monkeypatch):
     monkeypatch.setattr(web_wizard, 'source_identity', lambda _root: 'a' * 40)
     w = web_wizard.Wizard(ROOT, global_qualification=True)
     image = 'registry.invalid/kaori@sha256:' + 'c' * 64
@@ -372,14 +395,18 @@ def test_global_wizard_default_first_rejects_hostname_and_env_fields(monkeypatch
     page = w.templates.get_template('setup/wizard.html').render(
         w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
     )
-    assert 'name="hostname"' not in page
+    assert 'name="hostname"' in page
     assert 'name="customer_env"' not in page
-    w.advance(first)
+    for hostname in ('http://kaori.test', '172.20.0.14', 'kaori.test:5000', 'kaori.test/path', 'foo.invalid'):
+        with pytest.raises(ValueError):
+            w.advance({**first, 'hostname': hostname})
+    w.advance({**first, 'hostname': 'kaori.company.net'})
     w.advance(dict(action='next', profile='bundled', database_input=image))
     w.advance(dict(action='next', redis_image=image, provider_image=image,
                    admin_email='admin@example.org', custody='yes'))
     args = w.command('install')
-    assert args[args.index('--hostname') + 1] == 'kaori-app-uat-example.invalid'
+    assert args[args.index('--hostname') + 1] == 'kaori.company.net'
+    assert w.application_url == 'https://kaori.company.net/'
     assert '--customer-env' not in args
 
 @pytest.mark.parametrize('step', range(1, 6))
@@ -508,3 +535,16 @@ def test_global_review_and_ready_preserve_private_upstream(monkeypatch, dark):
     page = render()
     assert 'Private Application Upstream' in page and '172.22.0.8' in page
     assert '5000' in page and 'https://' not in page
+    assert 'Browser access not configured' in page and 'Open KAORI' not in page
+    assert 'value="finish"' in page
+    w.plan['hostname'] = 'kaori.company.net'
+    page = render()
+    assert 'href="https://kaori.company.net/"' in page and 'Open KAORI' in page
+    assert 'target="_blank"' in page
+    w.install_process = Process()
+    assert 'value="finish"' not in render()
+    with pytest.raises(ValueError):
+        w.advance({'action': 'finish'})
+    w.install_process = None
+    w.advance({'action': 'finish'})
+    assert w.finished and 'value="finish"' not in render()

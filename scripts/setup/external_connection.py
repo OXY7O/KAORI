@@ -24,6 +24,16 @@ CA = '/openbao/config/tls/postgres-ca.pem'
 NAMES = ('app_database', 'runtime_user', 'migration_user', 'storage_database', 'storage_user')
 
 
+def valid_application_hostname(value: str) -> bool:
+    """An infrastructure-owned DNS name, never a URL, address or wildcard."""
+    return (0 < len(value) <= 253 and '.' in value
+            and not re.fullmatch(r'[0-9.]+', value)
+            and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', part)
+                    for part in value.split('.'))
+            and not any(item in value for item in ('example.com', 'change-me'))
+            and not value.endswith('.invalid'))
+
+
 def validate_connection(values: dict) -> dict:
     if not isinstance(values, dict) or set(values) != set(DEFAULTS) or not all(
         isinstance(v, str) for v in values.values()
@@ -108,7 +118,8 @@ def main() -> int:
         raise ValueError('Private administrator terminal required.')
     if not re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', args.target) or len(args.target) > 48:
         raise ValueError('Invalid isolated target.')
-    if args.hostname != args.target + '.invalid' or not re.fullmatch(r'[0-9a-f]{40}', args.source):
+    if ((args.hostname != args.target + '.invalid' and not valid_application_hostname(args.hostname))
+            or not re.fullmatch(r'[0-9a-f]{40}', args.source)):
         raise ValueError('Invalid installation identity.')
     if any(os.path.lexists(Path(parent) / args.target) for parent in
            ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets')):

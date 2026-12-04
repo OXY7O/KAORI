@@ -259,6 +259,11 @@ cli_status INFO 'Installing a separate application instance. Existing deployment
 if [[ "$prepare_fresh" = true ]]; then
   [[ "$(id -u)" = 0 ]] || abort 'Installation requires a local host administrator'
   expected_confirmation="INSTALL ${target#kaori-app-uat-}"
+  if [[ "${options[--hostname]}" = *.invalid ]]; then
+    cli_field Access 'HTTPS ingress not configured'
+  else
+    cli_field Access "https://${options[--hostname]}/"
+  fi
   if [[ -z "$install_confirmation" ]]; then
     cli_status INFO 'Authorize the reviewed installation, required immutable images, private configuration and recovery setup.'
     if [[ "$external_profile" = true ]]; then
@@ -300,7 +305,7 @@ if [[ "$prepare_fresh" = true ]]; then
   cli_field Instance "${target#kaori-app-uat-}"
   cli_field Release "$release"
   cli_status PASS 'Internal application health verified.'
-  if ! python3 -I "$root/scripts/setup/private_upstream.py" "$target"; then
+  if ! python3 -I "$root/scripts/setup/private_upstream.py" "$target" --hostname "${options[--hostname]}"; then
     cli_status ACTION 'Private upstream details unavailable. Inspect the application network.'
   fi
   exit 0

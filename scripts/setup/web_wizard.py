@@ -20,9 +20,9 @@ from urllib.parse import parse_qs
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 if __package__:
-    from .external_connection import DEFAULTS, validate_connection
+    from .external_connection import DEFAULTS, valid_application_hostname, validate_connection
 else:
-    from external_connection import DEFAULTS, validate_connection
+    from external_connection import DEFAULTS, valid_application_hostname, validate_connection
 
 ROOT = Path(__file__).resolve().parents[2]
 STEPS = ('Environment', 'Database & Storage', 'Security & Identity', 'Review & Install', 'Ready')
@@ -139,6 +139,7 @@ class Wizard:
         self.verified = False
         self.verification = 'Not run'
         self.upstream = {}
+        self.finished = False
         self.entry = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
         self.csrf = secrets.token_urlsafe(32)
@@ -211,7 +212,8 @@ class Wizard:
             raise ValueError('Invalid global qualification target.')
         plan = self.plan
         if (not all(DIGEST.fullmatch(plan[key]) for key in ('image', 'redis_image', 'provider_image'))
-                or not RELEASE.fullmatch(plan['release']) or plan['hostname'] != self.project + '.invalid'
+                or not RELEASE.fullmatch(plan['release'])
+                or (plan['hostname'] != self.project + '.invalid' and not valid_application_hostname(plan['hostname']))
                 or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
                 or plan['tls_dir'] != 'auto'):
             raise ValueError('Invalid global qualification plan.')
@@ -257,8 +259,10 @@ class Wizard:
             self.step -= 1
             self.custody = False
             return
+        if self.step == 1 and 'hostname' in values:
+            expected.add('hostname')
         if values['action'] != 'next' or set(values) != expected:
-            raise ValueError('Invalid global qualification fields.')
+            raise ValueError('Invalid installation fields.')
         if self.pinned and any(key in values and values[key] != self.pinned[key]
                                for key in ('image', 'release', 'redis_image', 'provider_image')):
             raise ValueError('Installer release identity cannot be changed.')
@@ -272,8 +276,11 @@ class Wizard:
                     or any(os.path.lexists(Path(parent) / name) for parent in
                            ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets'))):
                 raise ValueError('Invalid target or immutable artifact.')
+            hostname = values.get('hostname', '').strip()
+            if hostname and not valid_application_hostname(hostname):
+                raise ValueError('Enter a valid HTTPS DNS hostname or leave it blank.')
             self.project = name
-            self.plan['hostname'] = name + '.invalid'
+            self.plan['hostname'] = hostname or name + '.invalid'
         elif self.step == 2:
             if values['profile'] != self.profile:
                 raise ValueError('Select the database profile before continuing.')
@@ -299,6 +306,11 @@ class Wizard:
 
     def advance(self, values):
         action = values.get('action')
+        if action == 'finish' and set(values) == {'action'}:
+            if not self.can_finish:
+                raise ValueError('Wait until installation has stopped.')
+            self.finished = True
+            return
         if action == 'theme' and set(values) == {'action'}:
             self.dark = not self.dark
             return
@@ -348,6 +360,19 @@ class Wizard:
             raise ValueError('Invalid action for the current stage.')
 
     @property
+    def application_url(self):
+        hostname = self.plan['hostname']
+        if self.global_qualification and valid_application_hostname(hostname):
+            return 'https://' + hostname + '/'
+        return ''
+
+    @property
+    def can_finish(self):
+        return (self.global_qualification and self.step == 5 and not self.confirmation_pending
+                and not self.install_requested and self.install_process is None and self.verify_process is None
+                and not self.verify_requested)
+
+    @property
     def confirmation_text(self):
         name = self.project.removeprefix('kaori-app-uat-') if self.global_qualification else self.project
         return f'INSTALL {name}'
@@ -364,6 +389,7 @@ class Wizard:
                 print(f'\nApplication instance: {self.project.removeprefix("kaori-app-uat-")}')
                 print(f'Release: {self.plan["release"]}')
                 print(f'Database profile: {self.profile.title()}')
+                print(f'Application URL: {self.application_url or "HTTPS ingress not configured"}')
                 print('Authorize the reviewed plan, required images, private configuration and recovery setup.')
                 if self.profile == 'external':
                     print('Confirm DBA-approved private single-writer database routing and independent custody.')
@@ -401,7 +427,7 @@ class Wizard:
                 self.phase = 'Installation running'
             except OSError:
                 self.phase = 'Installation could not start; inspect the terminal.'
-                print(f'{self.phase} Refresh the Setup Wizard. Preserve any target state.', flush=True)
+                print(f'{self.phase} Refresh the Setup Wizard. Preserve any target state. Select Finish or type EXIT to close setup.', flush=True)
         if self.install_process is not None and self.install_process.poll() is not None:
             self.verified = self.global_qualification and self.install_process.returncode == 0
             self.phase = ('Application runtime verified' if self.verified else
@@ -418,7 +444,8 @@ class Wizard:
                     except (OSError, subprocess.SubprocessError, ValueError):
                         self.upstream = {}
             if self.global_qualification:
-                print('\nInstallation completed. Refresh the Setup Wizard for the result.' if self.verified else '\nInstallation stopped. Refresh the Setup Wizard for the result. Ctrl+C closes the Wizard; preserve the instance.', flush=True)
+                print('\nInstallation completed. Refresh the Setup Wizard for the result.' if self.verified else '\nInstallation stopped. Refresh the Setup Wizard for the result; preserve the instance.', flush=True)
+                print('Select Finish in the browser, or type EXIT and press Enter to close setup without stopping services.', flush=True)
             self.install_process = None
         if self.verify_requested:
             self.verify_requested = False
@@ -525,7 +552,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                 Set_Cookie=f'{COOKIE}={w.session}; Path=/; HttpOnly; SameSite=Strict',
             )
             return
-        if not self.authorized():
+        if w.finished or not self.authorized():
             self.reply(HTTPStatus.FORBIDDEN)
             return
         if self.path == '/':
@@ -550,7 +577,7 @@ class SetupHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         w = self.wizard
-        if (not self.host_ok() or not self.authorized() or self.path != '/'
+        if (w.finished or not self.host_ok() or not self.authorized() or self.path != '/'
                 or self.headers.get_all('Origin') != [w.origin]):
             self.reply(HTTPStatus.FORBIDDEN)
             return
@@ -571,6 +598,21 @@ class SetupHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             self.render('Invalid input or blocked prerequisite. Review this stage.', HTTPStatus.BAD_REQUEST)
             return
+        if w.finished:
+            # The temporary HTTP server will exit after this response. Do not
+            # depend on a second request, static assets or a session cookie.
+            body = w.templates.from_string(
+                '<!doctype html><html lang="en"><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<title>KAORI Setup Closed</title><main><h1>Setup closed</h1>'
+                '<p>The temporary setup session has ended. Application services were not stopped.</p>'
+                '{% if url %}<p><a href="{{ url }}" rel="noopener noreferrer">Open KAORI</a> '
+                '— configured HTTPS address; verify first login.</p>{% endif %}'
+                '<p>You may close this tab.</p></main></html>'
+            ).render(url=w.application_url if w.verified else '').encode('utf-8')
+            self.reply(HTTPStatus.OK, body, 'text/html; charset=utf-8',
+                       Set_Cookie=f'{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
+            return
         self.reply(HTTPStatus.SEE_OTHER, Location='/')
 
 
@@ -586,9 +628,19 @@ def main():
         print(f'Open once in your local browser: {wizard.origin}/open/{wizard.entry}')
         print('Do not share the URL or forward the wizard port. Ctrl+C stops the session.')
         try:
-            while True:
+            while not wizard.finished:
                 server.handle_request()
-                wizard.poll(terminal_ready=wizard.confirmation_pending and bool(select.select([sys.stdin], [], [], 0)[0]))
+                if wizard.finished:
+                    break
+                pending = wizard.confirmation_pending
+                ready = (pending or wizard.can_finish) and bool(select.select([sys.stdin], [], [], 0)[0])
+                if ready and not pending:
+                    if input().strip() == 'EXIT':
+                        wizard.finished = True
+                        break
+                    print('Type EXIT and press Enter, or select Finish in the browser.', flush=True)
+                wizard.poll(terminal_ready=pending and ready)
+            print('Setup closed. Installed application services remain unchanged.', flush=True)
         except (KeyboardInterrupt, EOFError):
             print('\nWizard closed. Preserve the target; do not automatically reset or retry.')
 
