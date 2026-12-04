@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import socket
@@ -31,6 +32,7 @@ DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
 RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
 COOKIE = 'kaori_setup'
 MAX_BODY = 8192
+AWAITING_CONFIRMATION = 'Awaiting private terminal confirmation'
 
 
 def run_ok(args, root):
@@ -335,7 +337,7 @@ class Wizard:
             if not all(ok for _, ok in self.checks()):
                 raise ValueError('Resolve the blocked prerequisites before installation.')
             self.step = 5
-            self.phase = 'Awaiting private terminal confirmation'
+            self.phase = AWAITING_CONFIRMATION
             self.install_requested = True
         elif self.step == 5 and action == 'verify' and set(values) == {'action'}:
             if (self.global_qualification or self.phase != 'Installation running' or self.verify_process is not None
@@ -345,27 +347,51 @@ class Wizard:
         else:
             raise ValueError('Invalid action for the current stage.')
 
-    def poll(self):
+    @property
+    def confirmation_text(self):
+        name = self.project.removeprefix('kaori-app-uat-') if self.global_qualification else self.project
+        return f'INSTALL {name}'
+
+    @property
+    def confirmation_pending(self):
+        return self.step == 5 and self.phase == AWAITING_CONFIRMATION
+
+    def poll(self, *, terminal_ready=True):
         if self.install_requested:
             self.install_requested = False
             # HTTP merely requests a handoff. Only the private host terminal authorizes it.
             if self.global_qualification:
-                print('\nReview the exact administrator command:')
+                print('\nAdministrator command (review only; do not copy or execute):')
                 print(shlex.join(self.command('install')))
             else:
                 print(f'\nReview isolated target: {self.project}; application port: {self.port}.')
-            print('Keep this terminal private; do not record recovery shares or passwords.')
-            answer = input(f'Type INSTALL {self.project} to continue: ')
-            if answer != f'INSTALL {self.project}' or not all(ok for _, ok in self.checks()):
+            print('\nKeep this terminal private; do not record recovery shares or passwords.')
+            print(f'Type exactly: {self.confirmation_text}')
+            print('Or type CANCEL to return to Review & Install.')
+            print('Confirmation: ', end='', flush=True)
+        if self.confirmation_pending and terminal_ready:
+            answer = input('')
+            if answer == 'CANCEL':
                 self.step = 4
-                self.phase = 'Installation not started; review and confirm again.'
-                print(self.phase, flush=True)
+                self.phase = 'Installation cancelled. Nothing was started.'
+                print(f'{self.phase} Refresh the Setup Wizard to review again. Ctrl+C closes the Wizard.', flush=True)
+                return
+            if answer != self.confirmation_text:
+                print(f'Invalid confirmation. Nothing was started. Type exactly: {self.confirmation_text}')
+                print('Or type CANCEL to return to Review & Install.')
+                print('Confirmation: ', end='', flush=True)
+                return
+            if not all(ok for _, ok in self.checks()):
+                self.step = 4
+                self.phase = 'Installation not started; host prerequisites changed.'
+                print(f'{self.phase} Refresh the Setup Wizard and resolve the blocked checks.', flush=True)
                 return
             try:
                 self.install_process = subprocess.Popen(self.command('install'), cwd=self.root)
                 self.phase = 'Installation running'
             except OSError:
                 self.phase = 'Installation could not start; inspect the terminal.'
+                print(f'{self.phase} Refresh the Setup Wizard. Preserve any target state.', flush=True)
         if self.install_process is not None and self.install_process.poll() is not None:
             self.verified = self.global_qualification and self.install_process.returncode == 0
             self.phase = ('Application runtime verified' if self.verified else
@@ -552,7 +578,7 @@ def main():
         try:
             while True:
                 server.handle_request()
-                wizard.poll()
+                wizard.poll(terminal_ready=wizard.confirmation_pending and bool(select.select([sys.stdin], [], [], 0)[0]))
         except (KeyboardInterrupt, EOFError):
             print('\nWizard closed. Preserve the target; do not automatically reset or retry.')
 

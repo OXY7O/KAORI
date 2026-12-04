@@ -69,12 +69,42 @@ def test_external_profile_cannot_activate(wizard):
 def test_terminal_confirmation_is_required(wizard, monkeypatch):
     complete_plan(wizard)
     wizard.advance({'action': 'install'})
-    monkeypatch.setattr('builtins.input', lambda _prompt: 'no')
+    monkeypatch.setattr('builtins.input', lambda _prompt: 'CANCEL')
     monkeypatch.setattr(web_wizard.subprocess, 'Popen',
                         lambda *_a, **_kw: pytest.fail('unexpected mutation'))
     wizard.poll()
     assert wizard.install_process is None and not wizard.verified
     assert wizard.step == 4 and not wizard.install_requested
+
+
+def test_confirmation_wait_retry_and_cancel(wizard, monkeypatch, capsys):
+    complete_plan(wizard)
+    wizard.advance({'action': 'install'})
+    answers = iter(['kaori-dev-fresh-example', 'CANCEL'])
+    monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen',
+                        lambda *_a, **_kw: pytest.fail('unexpected mutation'))
+    wizard.poll(terminal_ready=False)
+    assert wizard.confirmation_pending and wizard.install_process is None
+    assert 'Type exactly: INSTALL kaori-dev-fresh-example' in capsys.readouterr().out
+    wizard.poll()
+    assert wizard.confirmation_pending and wizard.step == 5
+    assert 'Invalid confirmation. Nothing was started.' in capsys.readouterr().out
+    wizard.poll()
+    assert wizard.step == 4 and not wizard.confirmation_pending
+    assert 'Refresh the Setup Wizard' in capsys.readouterr().out
+
+
+def test_confirmation_rechecks_prerequisites(wizard, monkeypatch, capsys):
+    complete_plan(wizard)
+    wizard.advance({'action': 'install'})
+    monkeypatch.setattr('builtins.input', lambda _prompt: wizard.confirmation_text)
+    monkeypatch.setattr(wizard, 'checks', lambda: [('Host changed', False)])
+    monkeypatch.setattr(web_wizard.subprocess, 'Popen',
+                        lambda *_a, **_kw: pytest.fail('unexpected mutation'))
+    wizard.poll()
+    assert wizard.step == 4 and wizard.install_process is None
+    assert 'host prerequisites changed' in capsys.readouterr().out
 
 
 class Process:
@@ -240,7 +270,14 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
         assert '--external-postgres-input-dir' not in args
     monkeypatch.setattr(w, 'checks', lambda: [('fixture', True)])
     w.advance({'action': 'install'})
-    monkeypatch.setattr('builtins.input', lambda _prompt: 'INSTALL kaori-app-uat-example')
+    assert w.confirmation_text == 'INSTALL example'
+    assert w.confirmation_pending
+    page = w.templates.get_template('setup/wizard.html').render(
+        w=w, steps=web_wizard.STEPS, checks=[], error='', can_install=False,
+    )
+    assert 'INSTALL example' in page and 'CANCEL' in page
+    answers = iter(['INSTALL kaori-app-uat-example', 'INSTALL example'])
+    monkeypatch.setattr('builtins.input', lambda _prompt: next(answers))
     class Completed:
         returncode = 0
 
@@ -255,6 +292,8 @@ def test_global_wizard_hands_off_to_same_cli(monkeypatch, profile, database_inpu
         return '{"ip":"172.22.0.8","port":5000,"network":"kaori-app-uat-example"}'
 
     monkeypatch.setattr(web_wizard.subprocess, 'check_output', observe)
+    w.poll()
+    assert w.confirmation_pending and w.install_process is None and not w.verified
     w.poll()
     assert w.verified
     assert w.verification == 'Install and doctor completed'

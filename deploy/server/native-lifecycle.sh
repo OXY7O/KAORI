@@ -97,8 +97,14 @@ if [[ "$fresh_install_uat" = true || "$external_runtime_uat" = true ]]; then
 fi
 confirm() {
   [[ -t 0 && -t 1 ]] || fail 'private interactive terminal required'
-  read -r -p "$1 [type $project]: " answer
-  [[ "$answer" = "$project" ]] || fail 'target confirmation rejected'
+  local expected="$project" answer
+  # Fresh qualification has already validated the dedicated prefix; its short
+  # instance name maps to exactly one internal target. Other lifecycle actions
+  # continue to require the full target identity.
+  if [[ "$fresh_install_uat" = true ]]; then expected="CONFIRM ${project#kaori-app-uat-}"; fi
+  printf '%s\nType exactly: %s\n' "$1" "$expected"
+  read -r -p 'Confirmation: ' answer || fail 'confirmation interrupted; preserve any target state'
+  [[ "$answer" = "$expected" ]] || fail 'target confirmation rejected; preserve any target state; no automatic replay'
 }
 # Bind non-secret config and candidate release inputs to this qualified source.
 profile="$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)"

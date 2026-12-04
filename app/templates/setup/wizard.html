@@ -253,6 +253,9 @@
                             </div>
                         {% elif w.step == 4 %}
                             <p class="text-sm leading-5 text-content-secondary">Review your configuration and host readiness before continuing to the terminal.</p>
+                            {% if w.phase != 'Not started' %}
+                                <p class="text-sm text-content-secondary" role="status">{{ w.phase }}</p>
+                            {% endif %}
                             {{ configuration_summary(w) }}
                             {% if w.global_qualification and w.profile == 'external' %}
                                 <div class="rounded-xl border border-outline-default p-4">
@@ -350,7 +353,13 @@
                                             {% if w.verify_process is not none %}<p class="mt-1 text-xs text-content-muted">Doctor verification running.</p>{% endif %}
                                         </div>
                                     </div>
-                                    <p class="mt-3 text-sm leading-5 text-content-secondary">{% if w.install_process is not none or w.install_requested %}Follow the private terminal instructions, then refresh status.{% else %}Inspect the terminal result. Preserve the instance; do not restart installation automatically.{% endif %}</p>
+                                    {% if w.confirmation_pending %}
+                                        <p class="mt-3 text-sm leading-5 text-content-secondary">In the private terminal, type exactly <code>{{ w.confirmation_text }}</code> and press Enter. Do not copy or execute the administrator command. Type <code>CANCEL</code> to return to Review &amp; Install. Refresh status after confirming or cancelling.</p>
+                                    {% elif w.install_process is not none %}
+                                        <p class="mt-3 text-sm leading-5 text-content-secondary">Follow the private terminal instructions, then refresh status.</p>
+                                    {% else %}
+                                        <p class="mt-3 text-sm leading-5 text-content-secondary">Inspect the terminal result. Preserve the instance; do not restart installation automatically.</p>
+                                    {% endif %}
                                 </div>
                             {% endif %}
                         {% endif %}
