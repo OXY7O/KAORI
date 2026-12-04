@@ -271,7 +271,15 @@ if [[ "$prepare_fresh" = true ]]; then
     --tls-dir "${options[--tls-dir]}" --hostname "${options[--hostname]}" --admin-email "${options[--admin-email]}" "${customer_args[@]}"
   bash "$root/deploy/server/native-preflight.sh" "${args[@]}" "${preflight_args[@]}"
   bash "$root/deploy/server/deploy.sh" "$install_action" "${args[@]}"
-  exec bash "$root/deploy/server/deploy.sh" "$doctor_action" "${args[@]}"
+  bash "$root/deploy/server/deploy.sh" "$doctor_action" "${args[@]}"
+  cli_banner 'Installation completed'
+  cli_field Instance "${target#kaori-app-uat-}"
+  cli_field Release "$release"
+  cli_status PASS 'Internal application health verified.'
+  if ! python3 -I "$root/scripts/setup/private_upstream.py" "$target"; then
+    cli_status ACTION 'Private upstream details unavailable. Inspect the application network.'
+  fi
+  exit 0
 fi
 if [[ "$global_fresh" = true ]]; then
   # Read only the adapter's root-owned canonical configuration; the lifecycle

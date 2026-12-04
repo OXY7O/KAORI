@@ -95,7 +95,16 @@ projects storage paths into the server container and retains fixed internal
 ports, service ownership, proxy topology, protected secrets and release identity.
 
 The guided CLI generates and validates the approved release defaults without
-an ENV selection prompt. Enter a short instance name; the isolated adapter
+an ENV selection prompt. After successful install and doctor, the CLI and
+global Setup Wizard show the observed private Web IP, port 5000 and target
+Docker network, not a configured public URL. The address is dynamic; prefer
+the Web service name on the same network for a customer-managed proxy.
+The intended hostname remains required for host validation and application
+URL generation, not DNS provisioning. The deployment owner manages external
+ingress, DNS, public certificates and renewal. Internal provider/database TLS
+remains within the native security boundary. Browser reachability and first
+login are separate acceptance evidence; a missing IP observation is not an
+installation failure. Enter a short instance name; the isolated adapter
 retains its internal target prefix. Interactive CLI progress uses descriptive
 completion messages; redirected evidence retains machine-readable markers.
 Set `KAORI_TECHNICAL_OUTPUT=1` for the original diagnostic labels in a private

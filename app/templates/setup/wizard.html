@@ -43,7 +43,7 @@
                         <input type="hidden" name="csrf" value="{{ w.csrf }}" />
                         {% if w.step == 1 %}
                             {% if w.global_qualification %}
-                            <p class="text-sm text-content-secondary">Set the application name and hostname. The installer uses a dedicated instance and verified release assets.</p>
+                            <p class="text-sm text-content-secondary">Set the instance name and intended hostname for application host validation. DNS, external ingress and public TLS are managed separately.</p>
                             <label class="block">
                                 {{ fields.label_row('Application instance name') }}
                                 <input class="{{ fields.input_classes() }}" name="project" value="{{ w.project.removeprefix('kaori-app-uat-') }}" required />
@@ -59,7 +59,7 @@
                                 <input class="{{ fields.input_classes() }}" name="release" value="{{ w.plan.release }}" required {% if w.pinned %}readonly{% endif %} />
                             </label>
                             <label class="block">
-                                {{ fields.label_row('Application hostname') }}
+                                {{ fields.label_row('Intended application hostname') }}
                                 <input class="{{ fields.input_classes() }}" name="hostname" value="{{ w.plan.hostname }}" required />
                             </label>
                             {% else %}
@@ -195,7 +195,12 @@
                                 {% if w.verified %}
                                     <p class="mt-2 text-sm">Application health checks completed. Complete first login and any outstanding independent recovery checks before acceptance.</p>
                                     {% if w.global_qualification %}
-                                        <p class="mt-2 text-sm">Verify customer-owned HTTPS routing and first login separately.</p>
+                                        <dl class="mt-3 space-y-2 text-sm">
+                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Private application IP</dt><dd class="font-semibold">{{ w.upstream.get('ip') or 'Unavailable' }}</dd></div>
+                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Port</dt><dd class="font-semibold">5000</dd></div>
+                                            <div class="flex flex-wrap justify-between gap-2"><dt class="text-content-muted">Docker network</dt><dd class="font-semibold">{{ w.project }}</dd></div>
+                                        </dl>
+                                        <p class="mt-2 text-sm">The private IP may change. Use the web service name for a proxy on the same network. Your infrastructure administrator manages DNS, external ingress and public TLS. Verify browser access and first login separately.</p>
                                     {% else %}
                                         <a class="{{ buttons.classes('primary') }} mt-4" href="http://localhost:{{ w.port }}">Open KAORI</a>
                                     {% endif %}
