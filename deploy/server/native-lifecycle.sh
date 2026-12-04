@@ -7,7 +7,9 @@ set -Eeuo pipefail
 umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 authorized_install_target=''
-if [[ $# -eq 5 && ( "$1" = --native-install-uat || "$1" = --native-external-install-uat ) && "$5" = --authorized-install-target=* ]]; then
+if [[ "${!#}" = --authorized-install-target=* ]]; then
+  [[ $# -eq 5 && ( "$1" = --native-install-uat || "$1" = --native-external-install-uat ) ]] ||
+    { printf '%s\n' 'ABORT: installation authorization is not valid for this action' >&2; exit 1; }
   authorized_install_target="${5#*=}"
   [[ -n "$authorized_install_target" && "$(id -u)" = 0 && -t 0 && -t 1 && -t 2 ]] ||
     { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
@@ -85,6 +87,8 @@ exec 8<>"$lock"
 flock -n 8 || fail 'another qualification lifecycle action is active'
 source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 [[ "$lock" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] || fail 'locked target changed during preflight'
+[[ "$fresh_install_authorized" != true || "$authorized_install_target" = "$project" ]] ||
+  fail 'Installation authorization target changed during preflight'
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
 # Never write or supersede the governed active receipt in candidate mode.
 for receipt in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image" "$KAORI_STATE_DIR/previous-image"; do

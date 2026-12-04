@@ -80,6 +80,45 @@ def test_build_shell_and_dirty_refusal(checkout, tmp_path):
         bundle.pack(checkout)
 
 
+@pytest.mark.parametrize(('options', 'prompts'), [
+    ([], 1),
+    (['--qualification'], 0),
+    (['--qualification', '--web'], 0),
+])
+def test_guided_bundle_launch_requires_no_redundant_staging_confirmation(monkeypatch, options, prompts):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    tty = Mock()
+    tty.isatty.return_value = True
+    fake_root = Path('/opt/kaori/installers') / ('a' * 40)
+    stage = Mock(return_value=fake_root)
+    install = Mock(return_value=fake_root)
+    prompt = Mock(return_value='QUALIFY')
+    handoff = Mock()
+    monkeypatch.setattr(bundle, 'EMBEDDED_PAYLOAD', 'eA==')
+    monkeypatch.setattr(bundle, 'sys', SimpleNamespace(argv=['installer', *options], stdin=tty, stdout=tty, stderr=tty, executable='python3'))
+    monkeypatch.setattr(bundle.os, 'fdopen', lambda fd: tty)
+    monkeypatch.setattr(bundle.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(bundle.os, 'umask', Mock())
+    monkeypatch.setattr(bundle, 'stage_for_handoff', stage)
+    monkeypatch.setattr(bundle, 'install', install)
+    monkeypatch.setattr(bundle, 'ensure_directory', Mock())
+    monkeypatch.setattr(bundle.subprocess, 'run', handoff)
+    monkeypatch.setattr('builtins.input', prompt)
+    bundle.main()
+    assert prompt.call_count == prompts
+    if options:
+        stage.assert_called_once_with(b'x')
+        install.assert_not_called()
+        handoff.assert_called_once()
+        assert ('--web' in handoff.call_args.args[0]) == ('--web' in options)
+    else:
+        install.assert_called_once_with(b'x')
+        stage.assert_not_called()
+        handoff.assert_not_called()
+
+
 def test_path_validation():
     assert not bundle.safe_name('../kaori')
     assert not bundle.safe_name('/kaori')

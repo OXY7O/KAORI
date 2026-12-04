@@ -71,16 +71,11 @@ def test_delegated_consent_is_limited_to_marked_install_intent(intent, authorize
 @pytest.mark.parametrize(('action', 'expected'), [
     ('--native-install-uat', 'private host administrator authorization required'),
     ('--native-external-install-uat', 'private host administrator authorization required'),
-    ('--native-stop', 'Usage:'),
-    ('--native-restore', 'Usage:'),
+    ('--native-stop', 'installation authorization is not valid for this action'),
+    ('--native-restore', 'installation authorization is not valid for this action'),
 ])
 def test_delegated_install_authority_rejects_noninteractive_or_unrelated_action(action, expected):
-    # Restore accepts a fifth argument, but that argument is a checkpoint;
-    # do not execute its preflight on a test host.
-    if action == '--native-restore':
-        args = [action, 'image', 'source', 'release', 'checkpoint', '--authorized-install-target=kaori-app-uat-example']
-    else:
-        args = [action, 'image', 'source', 'release', '--authorized-install-target=kaori-app-uat-example']
+    args = [action, 'image', 'source', 'release', '--authorized-install-target=kaori-app-uat-example']
     result = subprocess.run(
         ['bash', str(SERVER / 'native-lifecycle.sh'), *args],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=5,
