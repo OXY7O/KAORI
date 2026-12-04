@@ -37,6 +37,16 @@ def run(*args: str) -> str:
     return result.stdout.strip()
 
 
+def require_source(source: str, message: str) -> None:
+    if os.path.lexists(ROOT / 'deployment-bundle.json'):
+        require(run(sys.executable, '-I', str(ROOT / 'scripts/setup/deployment_bundle.py'),
+                    'verify', source) == source, message)
+    else:
+        require(run('git', '-C', str(ROOT), 'rev-parse', 'HEAD') == source and
+                not run('git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no'),
+                message)
+
+
 def local_docker() -> None:
     require(os.geteuid() == 0, 'Dedicated qualification host administrator required')
     require(not any(os.environ.get(k) for k in ('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS_VERIFY')),
@@ -281,9 +291,7 @@ def inspect_external_provider_binding(
     ca = _provider_public_file(tls / 'postgres-ca.pem', owner=uid, mode=0o644)
     require(ca == approved_ca, 'Provider PostgreSQL CA differs from approved trust')
     # Check exact checkout before using its configuration as authority.
-    require(run('git', '-C', str(ROOT), 'rev-parse', 'HEAD') == source and
-            not run('git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no'),
-            'Exact clean source required for provider binding')
+    require_source(source, 'Exact clean source required for provider binding')
     ids = run('docker', 'ps', '-q', '--no-trunc',
               '--filter', f'label=com.docker.compose.project={target}',
               '--filter', 'label=com.docker.compose.service=secret-store').splitlines()
@@ -2117,9 +2125,11 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
             'Exact source and release required')
     require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(), 'Private terminal required')
     local_docker()
-    require(run('git', '-C', str(ROOT), 'rev-parse', 'HEAD') == args.source and
-            not run('git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no'),
-            'Exact clean checkout required')
+    require_source(args.source, 'Exact clean checkout or verified deployment bundle required')
+    if os.path.lexists(ROOT / 'deployment-bundle.json'):
+        require(args.target.startswith('kaori-app-uat-') and not args.checkpoint
+                and not args.custody_dir and external_recovery is None,
+                'Deployment bundle permits fresh isolated qualification only')
     external_dir = getattr(args, 'external_postgres_input_dir', None)
     external = external_dir is not None
     require(not external or not (args.checkpoint or args.postgres_image)

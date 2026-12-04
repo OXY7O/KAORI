@@ -1,0 +1,88 @@
+"""Source-less deployment packaging and custody contracts; no Docker mutation."""
+import importlib.util
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('deployment_bundle', ROOT / 'scripts/setup/deployment_bundle.py')
+assert spec and spec.loader
+bundle = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bundle)
+
+
+def run(root, *args):
+    return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.DEVNULL).decode().strip()
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    run(root, 'init')
+    run(root, 'config', 'user.name', 'Fixture')
+    run(root, 'config', 'user.email', 'fixture@example.invalid')
+    for p in bundle.PATHS:
+        path = root / p
+        if p in ('deploy/env', 'deploy/server', 'scripts/setup'):
+            path /= 'fixture.txt'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(p)
+    (root / 'app' / 'private-code.py').write_text('not distributed')
+    run(root, 'add', '.')
+    run(root, 'commit', '-m', 'fixture')
+    return root
+
+
+def test_pack_and_install(checkout, monkeypatch):
+    if bundle.os.geteuid() != 0:
+        pytest.skip('root-only isolated custody test')
+    with tempfile.TemporaryDirectory(dir='/opt', prefix='kaori-test-') as raw:
+        base = Path(raw) / 'installers'
+        monkeypatch.setattr(bundle, 'INSTALL_ROOT', base)
+        payload = bundle.pack(checkout)
+        root = bundle.install(payload)
+        sha = run(checkout, 'rev-parse', 'HEAD')
+        assert bundle.verify(root, sha) == sha
+        assert not (root / '.git').exists()
+        assert not (root / 'app/private-code.py').exists()
+        with pytest.raises(ValueError, match='source mismatch'):
+            bundle.verify(root, '0' * 40)
+        with pytest.raises(FileExistsError):
+            bundle.install(payload)
+        target = root / 'VERSION'
+        content = target.read_bytes()
+        target.write_text('tampered')
+        with pytest.raises(ValueError, match='changed'):
+            bundle.verify(root, sha)
+        target.write_bytes(content)
+        (root / 'unexpected').mkdir()
+        with pytest.raises(ValueError, match='Unexpected deployment directory'):
+            bundle.verify(root, sha)
+        (root / 'unexpected').rmdir()
+        target.unlink()
+        target.symlink_to('/etc/passwd')
+        with pytest.raises(ValueError, match='Untrusted deployment file'):
+            bundle.verify(root, sha)
+
+
+def test_build_shell_and_dirty_refusal(checkout, tmp_path):
+    output = tmp_path / 'install.sh'
+    bundle.build(checkout, output)
+    subprocess.run(['bash', '-n', str(output)], check=True)
+    result = subprocess.run(['bash', str(output)], input='QUALIFY\n', text=True, capture_output=True)
+    assert result.returncode != 0
+    assert 'ABORT' in result.stderr
+    (checkout / 'VERSION').write_text('dirty')
+    with pytest.raises(ValueError, match='clean checkout'):
+        bundle.pack(checkout)
+
+
+def test_path_validation():
+    assert not bundle.safe_name('../kaori')
+    assert not bundle.safe_name('/kaori')
+    assert not bundle.safe_name('deploy/server/../../.env')
+    assert not bundle.safe_name('app/private-code.py')
+    assert bundle.safe_name('deploy/server/verify.sh')

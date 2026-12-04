@@ -15,6 +15,10 @@ version="$3"
    "$sha" =~ ^[0-9a-f]{40}$ &&
    "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
   fail 'immutable candidate identity required'
+if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
+  python3 -I "$ROOT_DIR/scripts/setup/deployment_bundle.py" verify "$sha" >/dev/null ||
+    fail 'exact deployment bundle required for qualification'
+fi
 deploy_env="${KAORI_DEPLOY_ENV_FILE:-}"
 [[ "$deploy_env" =~ ^/etc/kaori/targets/kaori-app-[a-z0-9]+(-[a-z0-9]+)*/deploy\.env$ &&
    -f "$deploy_env" && ! -L "$deploy_env" && -r "$deploy_env" &&

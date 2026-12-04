@@ -34,7 +34,8 @@ Restore/resume/rollback: --checkpoint ABSOLUTE_PATH
 Resume-install: late pre-Beat verifier-only repair; same next-identity flags as upgrade.
 Upgrade: --next-image IMAGE@sha256:DIGEST --to SHA --next-release VERSION
 Server actions require a separately prepared distinct target and private
-candidate-release.env, exact local image and clean checkout. Environment
+candidate-release.env, exact local image and clean checkout or verified
+deployment bundle (isolated qualification only). Environment
 selection expresses intent only; qualification never activates live releases.
 Development: ./kaori install --environment development [local options]
 Normal VS Code DevContainer: Reopen in Container (see docs/DEVELOPMENT.md).

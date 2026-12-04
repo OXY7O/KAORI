@@ -7,6 +7,18 @@ unset bootstrap_root init_json parsed material
 set -euo pipefail
 umask 077
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ -e "$root/deployment-bundle.json" || -L "$root/deployment-bundle.json" ]]; then
+  python3 -I "$root/scripts/setup/deployment_bundle.py" verify >/dev/null
+  case "${1:-}" in
+    setup)
+      if [[ $# -eq 2 && "$2" = --help ]]; then :
+      elif [[ $# -eq 3 && "$2" = --web && "$3" = --qualification ]]; then :
+      else printf '%s\n' 'ABORT: deployment bundle requires setup --web --qualification' >&2; exit 1; fi ;;
+    install|start|stop|restart|doctor|preflight)
+      [[ "${2:-}" = --qualification ]] || { echo 'ABORT: qualification required' >&2; exit 1; } ;;
+    *) echo 'ABORT: command not admitted for isolated deployment bundle' >&2; exit 1 ;;
+  esac
+fi
 source "$root/scripts/devcontainer/fresh-common.sh"
 source "$root/scripts/devcontainer/cli-presentation.sh"
 

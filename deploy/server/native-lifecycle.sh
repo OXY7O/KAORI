@@ -43,13 +43,25 @@ command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 an
    "$(stat -c %u "$KAORI_STATE_DIR")" = "$(id -u)" ]] ||
   fail 'qualification state must be private and operator owned'
 # Candidate scripts and exact immutable image must come from the same checkout.
-checkout_sha="$(git -C "$ROOT_DIR" rev-parse HEAD)"
-expected_checkout="$sha"
-if [[ "$action" = --native-resume-install ]]; then expected_checkout="${next_identity[1]}"; fi
-[[ "$checkout_sha" = "$expected_checkout" ]] &&
-  git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet &&
-  [[ -z "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard)" ]] ||
-  fail 'exact clean source required for qualification'
+if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
+  [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+    fail 'deployment bundle requires isolated qualification target'
+  case "$action" in
+    --native-install) [[ "$fresh_install_uat" = true ]] || fail 'isolated install required' ;;
+    --native-external-install-uat|--native-start|--native-stop|--native-doctor) ;;
+    *) fail 'lifecycle action not admitted for deployment bundle' ;;
+  esac
+  python3 -I "$ROOT_DIR/scripts/setup/deployment_bundle.py" verify "$sha" >/dev/null ||
+    fail 'exact deployment bundle required for qualification'
+else
+  checkout_sha="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+  expected_checkout="$sha"
+  if [[ "$action" = --native-resume-install ]]; then expected_checkout="${next_identity[1]}"; fi
+  [[ "$checkout_sha" = "$expected_checkout" ]] &&
+    git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet &&
+    [[ -z "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard)" ]] ||
+    fail 'exact clean source required for qualification'
+fi
 lock="$KAORI_STATE_DIR/native-lifecycle.lock"
 [[ ! -L "$lock" ]] || fail 'unsafe lifecycle lock'
 if [[ ! -e "$lock" ]]; then (set -o noclobber; : > "$lock") 2>/dev/null || true; fi

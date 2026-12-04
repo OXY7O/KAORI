@@ -55,9 +55,12 @@ def local_docker(root):
 
 
 def source_identity(root):
+    command = ['git', 'rev-parse', 'HEAD']
+    if os.path.lexists(root / 'deployment-bundle.json'):
+        command = [sys.executable, '-I', str(root / 'scripts/setup/deployment_bundle.py'), 'verify']
     try:
         return subprocess.check_output(
-            ['git', 'rev-parse', 'HEAD'], cwd=root, stdin=subprocess.DEVNULL,
+            command, cwd=root, stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, text=True, timeout=5,
         ).strip()
     except (OSError, subprocess.SubprocessError):
@@ -126,7 +129,10 @@ class Wizard:
                 ('Complete immutable installation plan', valid),
                 ('Independent custody acknowledged', self.custody),
                 ('Exact source unchanged', bool(self.source) and source_identity(self.root) == self.source),
-                ('Clean tracked source', run_ok(['git', 'diff', '--quiet'], self.root)
+                ('Verified deployment bundle or clean tracked source',
+                 bool(self.source) and source_identity(self.root) == self.source
+                 if os.path.lexists(self.root / 'deployment-bundle.json') else
+                 run_ok(['git', 'diff', '--quiet'], self.root)
                  and run_ok(['git', 'diff', '--cached', '--quiet'], self.root)),
                 ('Host administrator handoff available', bool(shutil.which('sudo'))),
                 ('OpenSSL available for internal PKI', bool(shutil.which('openssl'))),

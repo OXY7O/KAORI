@@ -11,9 +11,28 @@ The files and Docker volumes for these modes are intentionally separate. A root 
 
 The current holding candidate exposes the existing production-equivalent native lifecycle through one fresh, environment-neutral CLI entrypoint. Both Bundled and DBA-managed External PostgreSQL select the same web, ten workers, Beat, authenticated Redis and internal OpenBao architecture. This is isolated qualification, not a supported stable customer distribution.
 
-Run only on a dedicated local rootful Docker qualification host, with exact locally present immutable image digests, a clean exact-source checkout, OpenSSL and an unused `kaori-app-uat-*` target. Do not reuse an existing target or run on a live host. Use `./kaori setup --help` for the exact options. For Bundled supply `--postgres-image`; for External supply `--external-postgres-input-dir` instead, containing the DBA-prepared private inputs documented in [database preparation](../deploy/server/secret-store/DATABASE_PREPARATION.md). The command `./kaori install --qualification` delegates to the existing host preparation, preflight, independent recovery proof, native bootstrap, worker-before-Beat admission and doctor. Start, stop, restart and doctor use the same explicit qualification identity. Ordinary activation, restore, upgrade and official release remain fenced.
+Run only on a dedicated local rootful Docker qualification host, with exact locally present immutable image digests, a clean exact-source checkout or verified deployment-only bundle, OpenSSL and an unused `kaori-app-uat-*` target. Do not reuse an existing target or run on a live host. Use `./kaori setup --help` for the exact options. For Bundled supply `--postgres-image`; for External supply `--external-postgres-input-dir` instead, containing the DBA-prepared private inputs documented in [database preparation](../deploy/server/secret-store/DATABASE_PREPARATION.md). The command `./kaori install --qualification` delegates to the existing host preparation, preflight, independent recovery proof, native bootstrap, worker-before-Beat admission and doctor. Start, stop, restart and doctor use the same explicit qualification identity. Ordinary activation, restore, upgrade and official release remain fenced.
 
 The global candidate uses the existing protected terminal custody and network-only web contract. Fresh qualification generates a private CA and distinct short-lived service/client certificates by default (`--tls-dir auto`); the root-only CA remains outside service mounts. The isolated native contributor path reuses the same generator. External PostgreSQL retains its independently supplied DBA trust. Explicit approved TLS inputs remain available for engineering qualification; recovery does not automatically regenerate trust. These certificates expire after 14 days (CA: 30 days), and production certificate renewal is not yet qualified. Customer-facing single-file configuration delivery, stable distribution, secure browser custody, ordinary native-first Dev Container first-run and actual full-cycle verification remain outstanding; a successful source render is not runtime acceptance.
+
+### Source-less installation qualification
+
+This is an engineering qualification artifact, not a published stable installer. On a clean exact candidate checkout, a maintainer builds a self-contained deployment-only installer (no application Python source, Git metadata, developer environment, generated secrets or image build):
+
+```bash
+python3 -I scripts/setup/deployment_bundle.py build /tmp/kaori-install.sh
+```
+
+Transfer the installer and its SHA-256 through independently trusted channels. On a separate disposable supported Linux host with local rootful Docker/Compose, Python 3, OpenSSL and the required immutable images already present, compare the script's SHA-256 with the independently approved value **before execution**:
+
+```bash
+sha256sum kaori-install.sh
+sudo bash kaori-install.sh
+```
+
+Type `QUALIFY` in the private terminal to stage the bundle into `/opt/kaori/installers/<source-sha>`. Existing or partial bundles are never overwritten. The installer creates only the deployment assets and required target parent directories, not application services. From a private non-root terminal with the existing pinned Jinja2 dependency and permitted Docker inspection access, run the exact wizard command printed by the installer; CLI usage is available through the printed `kaori setup --help` command. Both modes reuse the native qualification engine. The root-owned manifest is verified against all installed payload files and source identity; image revision, immutable digest, target and independent recovery checks remain mandatory.
+
+This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed installer publication, automatic release image acquisition, the customer configuration contract and integrated Docker/first-login UAT remain outstanding.
 
 ## Setup Wizard — local review candidate
 
