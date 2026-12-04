@@ -793,18 +793,7 @@ print("CONFIG_WORKER_DRAIN=PASS 10/10")
     verify_registration
     verify_storage
     "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${task_workers[@]}"
-    "${compose[@]}" exec -T -u vscode workspace python -c '
-import time
-from celery_worker import celery_app
-for _ in range(12):
-    replies = celery_app.control.ping(timeout=5)
-    if len(replies) == 10 and all(len(r) == 1 and next(iter(r.values())).get("ok") == "pong" for r in replies) and len({next(iter(r)) for r in replies}) == 10:
-        print("WORKER_ADMISSION=PASS 10/10")
-        break
-    time.sleep(3)
-else:
-    raise SystemExit("ABORT: worker admission failed")
-'
+    verify_worker_replies
     "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
     "${config[@]}" verify-candidate --project "$project"
     [[ "$(infrastructure_ids)" = "$infra" ]] || abort 'infrastructure container identity changed'

@@ -416,6 +416,7 @@ services:
       - >-
         until [ -w /workspace/kaori/instance ]; do sleep 1; done
         && mkdir -p /workspace/kaori/instance/celery-beat
+        && python -m scripts.devcontainer.worker_readiness
         && exec celery --app celery_worker:celery_app beat
         --loglevel="$${CELERY_BEAT_LOG_LEVEL:-INFO}"
         --schedule=/workspace/kaori/instance/celery-beat/celerybeat-schedule

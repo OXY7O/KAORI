@@ -174,21 +174,8 @@ prepare_frontend() {
 
 # Observe worker replies before Beat is permitted to start.
 verify_worker_replies() {
-  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace python -c '
-import time
-from celery_worker import celery_app
-for attempt in range(12):
-    replies = celery_app.control.ping(timeout=5)
-    if len(replies) == 10 and all(
-        len(reply) == 1 and next(iter(reply.values())).get("ok") == "pong"
-        for reply in replies
-    ) and len({next(iter(reply)) for reply in replies}) == 10:
-        print("WORKER_ADMISSION=PASS 10/10")
-        break
-    time.sleep(3)
-else:
-    raise SystemExit("WORKER_ADMISSION=FAIL; inspect worker health")
-'
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
+    python -m scripts.devcontainer.worker_readiness
 }
 
 # Observe the complete running runtime without activation.

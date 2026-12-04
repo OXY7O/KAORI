@@ -183,3 +183,10 @@ def test_development_docs_define_one_canonical_compose_boundary() -> None:
     assert 'shutdownAction' in combined
     assert 'docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml' in combined
     assert 'Do not use plain `docker compose down`' in combined
+
+
+def test_devcontainer_beat_uses_shared_worker_readiness_before_starting() -> None:
+    beat = service_section(read(DEV_COMPOSE), 'beat')
+    assert beat.index('python -m scripts.devcontainer.worker_readiness') < beat.index('exec celery')
+    common = read(ROOT / 'scripts/devcontainer/fresh-common.sh')
+    assert 'python -m scripts.devcontainer.worker_readiness' in common
