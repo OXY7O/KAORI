@@ -1,6 +1,7 @@
 """Private native checkpoint Proxy: bounded exact-version startup comparison."""
 from __future__ import annotations
 
+import os
 from typing import Any
 from uuid import UUID
 
@@ -87,7 +88,10 @@ def compare_material(cluster_id: str, scopes: dict, versions: dict[str, int], ex
                      else _read_external_authority(cluster_id, external_source))
         allowed = _startup_read_scopes(server=True, external_authority=authority)
     else:
-        allowed = _startup_read_scopes(server='redis-clients' in scopes)
+        environment = os.getenv('APP_ENV')
+        if environment not in ('development', 'production'):
+            raise _deny()
+        allowed = _startup_read_scopes(server=environment == 'production')
     if (str(UUID(cluster_id)) != cluster_id or set(scopes) != set(allowed)
             or set(versions) != set(allowed) or set(expected) != set(allowed)):
         raise _deny()

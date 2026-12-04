@@ -33,6 +33,13 @@ x-runtime-env: &runtime-env
   DATABASE_OPENBAO_VERSION: ${DATABASE_OPENBAO_VERSION:?Supply admitted exact KV version}
   DATABASE_MATERIAL_FILE: /run/kaori/startup/postgresql-runtime.json
   DATABASE_URL: ""
+  REDIS_CONNECTION_SOURCE: protected-file
+  REDIS_OPENBAO_VERSION: ${REDIS_OPENBAO_VERSION:?Supply admitted exact KV version}
+  REDIS_MATERIAL_FILE: /run/kaori/startup/redis-clients.json
+  REDIS_URL: ""
+  CELERY_BROKER_URL: ""
+  CELERY_RESULT_BACKEND: ""
+  RATELIMIT_STORAGE_URI: ""
 
 x-flask-signing: &flask-signing
   type: bind
@@ -66,7 +73,29 @@ x-postgresql-runtime: &postgresql-runtime
   bind:
     create_host_path: false
 
+x-redis-clients: &redis-clients
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/redis-clients.json
+  target: /run/kaori/startup/redis-clients.json
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
+  redis:
+    env_file:
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../redis/redis.env
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--aclfile", "/run/kaori/redis/users.acl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../redis/users.acl
+        target: /run/kaori/redis/users.acl
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
+
   workspace:
     environment: *runtime-env
     volumes:
@@ -74,6 +103,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   inventory-worker:
     environment: *runtime-env
     volumes:
@@ -81,6 +111,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   registry-security-worker:
     environment: *runtime-env
     volumes:
@@ -88,6 +119,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   maintenance-worker:
     environment: *runtime-env
     volumes:
@@ -95,6 +127,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   runtime-worker:
     environment: *runtime-env
     volumes:
@@ -102,6 +135,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   validation-worker:
     environment: *runtime-env
     volumes:
@@ -109,6 +143,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   analytics-worker:
     environment: *runtime-env
     volumes:
@@ -116,6 +151,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   reports-worker:
     environment: *runtime-env
     volumes:
@@ -123,6 +159,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   forecasting-worker:
     environment: *runtime-env
     volumes:
@@ -130,6 +167,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   resolver-execution-worker:
     environment: *runtime-env
     volumes:
@@ -137,6 +175,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   resolver-maintenance-worker:
     environment: *runtime-env
     volumes:
@@ -144,6 +183,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   beat:
     environment: *runtime-env
     volumes:
@@ -151,6 +191,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   db-first-run:
     environment: *runtime-env
     volumes:
@@ -158,6 +199,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   db-bootstrap:
     environment: *runtime-env
     volumes:
@@ -165,6 +207,7 @@ services:
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
   native-startup-provision:
     profiles: [operator-bootstrap]
     build: &startup-build
@@ -187,6 +230,12 @@ services:
       - type: bind
         source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-runtime.input
         target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../redis/redis.env
+        target: /run/kaori/redis-auth.input
         read_only: true
         bind:
           create_host_path: false
@@ -311,16 +360,13 @@ services:
       KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
       INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
       INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/3
-      RATELIMIT_STORAGE_URI: redis://redis:6379/2
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - *flask-signing
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
+      - *redis-clients
       - ./app:/workspace/kaori/app:ro
       - ./run.py:/workspace/kaori/run.py:ro
       - kaori_instance_data:/workspace/kaori/instance

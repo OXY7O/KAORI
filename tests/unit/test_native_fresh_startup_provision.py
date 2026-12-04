@@ -11,11 +11,15 @@ def test_new_payloads_use_only_restricted_role_and_new_keys(tmp_path, monkeypatc
     source.write_text('KAORI_RUNTIME_PASSWORD=' + 'p' * 36 + '\n', encoding='utf-8')
     source.chmod(0o600)
     monkeypatch.setattr(native, 'DB_ROOT', source)
+    redis = tmp_path / 'redis-auth.input'
+    redis.write_text('REDIS_PASSWORD=' + 'r' * 36 + '\n', encoding='utf-8')
+    redis.chmod(0o600)
+    monkeypatch.setattr(native, 'REDIS_ROOT', redis)
     monkeypatch.setenv('SECRET_KEY', 'old-env-key-must-not-be-used')
     monkeypatch.setenv('DATABASE_URL', 'postgresql://wrong:wrong@other/other')
     first = native._fresh_payloads()
     second = native._fresh_payloads()
-    assert set(first) == {'flask-signing', 'integration-keyring', 'resolver-signing', 'postgresql-runtime'}
+    assert set(first) == {'flask-signing', 'integration-keyring', 'resolver-signing', 'postgresql-runtime', 'redis-clients'}
     for path, qualify, payload in first.values():
         assert path.startswith('kaori-config/data/')
         qualify(payload)
@@ -23,6 +27,7 @@ def test_new_payloads_use_only_restricted_role_and_new_keys(tmp_path, monkeypatc
         assert first[scope][2] != second[scope][2]
     assert first['integration-keyring'][2]['previous'] == []
     assert first['postgresql-runtime'][2]['DATABASE_URL'].endswith('@db:5432/kaori')
+    assert first['redis-clients'][2]['CELERY_BROKER_URL'] == 'redis://:' + 'r' * 36 + '@redis:6379/1'
     assert 'old-env-key-must-not-be-used' not in str(first)
 
 
@@ -89,7 +94,7 @@ def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monk
     initializer.main()
     values = initializer.env_values((workspace / '.env').read_text())
     assert values['KAORI_DEV_RUNTIME_MODE'] == 'openbao'
-    assert all(values[f'{scope}_OPENBAO_VERSION'] == '1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE'))
+    assert all(values[f'{scope}_OPENBAO_VERSION'] == '1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'))
     assert not {'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'DATABASE_URL', 'RESOLVER_TOKEN_SIGNING_KEY', 'ADMIN_PASSWORD'} & values.keys()
     assert (directory / 'postgres-bootstrap.env').is_file()
     assert (directory / 'postgres-migrate.env').is_file()
@@ -127,8 +132,9 @@ def test_recovery_version_references_fail_closed(references):
 def test_recovery_version_references_preserve_exact_scopes():
     assert native._recovery_versions([
         'FLASK_OPENBAO_VERSION=2', 'INTEGRATION_OPENBAO_VERSION=3',
-        'RESOLVER_OPENBAO_VERSION=4', 'DATABASE_OPENBAO_VERSION=5',
-    ]) == {'flask-signing': 2, 'integration-keyring': 3, 'resolver-signing': 4, 'postgresql-runtime': 5}
+        'RESOLVER_OPENBAO_VERSION=4', 'DATABASE_OPENBAO_VERSION=5', 'REDIS_OPENBAO_VERSION=6',
+    ]) == {'flask-signing': 2, 'integration-keyring': 3, 'resolver-signing': 4, 'postgresql-runtime': 5,
+           'redis-clients': 6}
 
 
 def test_recovery_material_does_not_republish_or_mount_bootstrap_input():

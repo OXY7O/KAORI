@@ -92,7 +92,7 @@ port=$(cat "$state/web-port")
 check_port "$port"
 expected[KAORI_DEV_RUNTIME_MODE]=openbao
 expected[KAORI_PUBLIC_BASE_URL]="http://localhost:$port"
-for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
   expected[${prefix}_OPENBAO_VERSION]=1
 done
 read_profile "$root/.env" actual
@@ -154,10 +154,12 @@ if [[ "$operation" = verify-baseline || "$operation" = verify-candidate || "$ope
   fi
   expected[$key]="$runtime_expected"
   expected[APP_ENV]=development
-  expected[REDIS_URL]=redis://redis:6379/0
-  expected[CELERY_BROKER_URL]=redis://redis:6379/1
-  expected[CELERY_RESULT_BACKEND]=redis://redis:6379/3
-  expected[RATELIMIT_STORAGE_URI]=redis://redis:6379/2
+  expected[REDIS_CONNECTION_SOURCE]=protected-file
+  expected[REDIS_MATERIAL_FILE]=/run/kaori/startup/redis-clients.json
+  expected[REDIS_URL]=''
+  expected[CELERY_BROKER_URL]=''
+  expected[CELERY_RESULT_BACKEND]=''
+  expected[RATELIMIT_STORAGE_URI]=''
   expected[KAORI_CONFIG_ENV_MODE]=process
   expected[FLASK_SKIP_DOTENV]=1
   expected[POSTGRES_HOST]=db

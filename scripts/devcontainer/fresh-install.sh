@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+set +x
+set +a
 set -euo pipefail
 umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
@@ -35,7 +37,9 @@ printf '%s\n' "$source_sha" > "$state/prepared-source"
 trap 'echo "Fresh target retained for diagnosis; no automatic cleanup or reset." >&2' ERR
 
 # Canonical initializer retains independent app/bootstrap/migrator roots.
-mkdir -m 0700 "$state/startup"
+mkdir -m 0700 "$state/startup" "$state/redis"
+: > "$state/redis/redis.env"
+if [[ "$mode" = native ]]; then prepare_local_redis fresh; fi
 volume="${project}_kaori_postgres_data"
 docker_local volume create --label "com.docker.compose.project=$project" "$volume" >/dev/null
 docker_local run --rm --user 1000:1000 \
@@ -126,7 +130,12 @@ docker_local run --rm --user 0 --entrypoint sh \
   -ec 'chown -R "$(id -u openbao):$(id -g openbao)" /material/registration /material/checkpoint'
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
 "${compose[@]}" config --quiet
-"${compose[@]}" up -d --wait db redis
+if [[ "$mode" = native ]]; then
+  "${compose[@]}" up -d --wait db redis
+  verify_local_redis
+else
+  "${compose[@]}" up -d --wait db
+fi
 
 # Require the final TCP/TLS server, not merely temporary initdb health.
 verified=false

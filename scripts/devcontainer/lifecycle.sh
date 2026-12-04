@@ -49,8 +49,8 @@ validate_native_backup() {
   [[ "$(cat "$backup/web-port")" != "$recovery_port" ]] ||
     abort 'native recovery requires a separate loopback port'
   native_versions=$(cat "$backup/startup-versions")
-  [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'invalid native version references'
-  for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+  [[ $(wc -l <<< "$native_versions") = 5 ]] || abort 'invalid native version references'
+  for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
     [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]{0,9}$" <<< "$native_versions") = 1 ]] ||
       abort 'invalid native version references'
     version=$(sed -n "s/^${prefix}_OPENBAO_VERSION=//p" <<< "$native_versions")
@@ -434,12 +434,13 @@ from app.security.protected_startup_material import parse_version, read_protecte
 from app.security.flask_signing_key import qualify_signing_payload as flask_key
 from app.security.integration_keyring_material import qualify_keyring_payload
 from app.security.resolver_signing_key import qualify_signing_payload as resolver_key
-from app.security.runtime_connection_material import qualify_database_payload
+from app.security.runtime_connection_material import qualify_database_payload, qualify_redis_payload
 scopes = (
     ("FLASK", "FLASK_SIGNING_KEY_FILE", flask_key),
     ("INTEGRATION", "INTEGRATION_KEYRING_FILE", qualify_keyring_payload),
     ("RESOLVER", "RESOLVER_SIGNING_KEY_FILE", resolver_key),
     ("DATABASE", "DATABASE_MATERIAL_FILE", qualify_database_payload),
+    ("REDIS", "REDIS_MATERIAL_FILE", qualify_redis_payload),
 )
 try:
     for prefix, path_key, qualify in scopes:
@@ -450,8 +451,8 @@ except Exception:
     raise SystemExit("ABORT: native startup delivery is unqualified") from None
 ')
     # Require exactly one reference for each scope, no extra output.
-    [[ $(wc -l <<< "$native_versions") = 4 ]] || abort 'unexpected native version reference output'
-    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+    [[ $(wc -l <<< "$native_versions") = 5 ]] || abort 'unexpected native version reference output'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
       [[ $(grep -Ec "^$prefix"_OPENBAO_VERSION'=[1-9][0-9]*$' <<< "$native_versions") = 1 ]] ||
         abort 'unexpected native version reference output'
     done
@@ -494,6 +495,7 @@ case "$action" in
     require_native_registration_admission
     printf 'SECRET_STORE_STATUS=PASS\n'
     printf 'REGISTRATION_AUTHENTICATION=PASS; lifetime admission remains separate\n'
+    verify_local_redis
     verify_workers
     curl --noproxy "*" --fail --silent --show-error --max-time 10 --output /dev/null "http://127.0.0.1:$port/health/ready"
     printf 'HTTP_READINESS=PASS\n'
@@ -607,6 +609,7 @@ except Exception:
     verify_peer_inactive
     # Start existing DB/provider/workspace only; never run init or migrations.
     "${compose[@]}" up -d --no-recreate --wait db redis
+    verify_local_redis
     verify_storage
     "${compose[@]}" up -d --no-deps --no-recreate workspace secret-store
     prepare_frontend
@@ -625,16 +628,24 @@ except Exception:
     verify_peer_inactive
     verify_native_ready
     verify_storage
+    verify_local_redis
     verify_app
     verify_registration
     require_native_registration_admission
     prepare_frontend
     confirm 'Confirm external configuration, job state, source identity and intended worker activation'
+    # Beat remains stopped until all ten worker replies have been verified.
+    "${compose[@]}" stop beat
+    queue_workers=("${workers[@]:0:${#workers[@]}-1}")
     if [[ -f "$state/worker-recreate-pending" ]]; then
-      "${compose[@]}" up -d --no-deps --build --force-recreate "${workers[@]}"
+      "${compose[@]}" up -d --no-deps --build --force-recreate "${queue_workers[@]}"
+      verify_worker_replies
+      "${compose[@]}" up -d --no-deps --build --force-recreate beat
       rm -f -- "$state/worker-recreate-pending"
     else
-      "${compose[@]}" up -d --no-deps --no-recreate "${workers[@]}"
+      "${compose[@]}" up -d --no-deps --no-recreate "${queue_workers[@]}"
+      verify_worker_replies
+      "${compose[@]}" up -d --no-deps --no-recreate beat
     fi
     echo 'WORKERS_STARTED: actual UI, queue and provider UAT still required.'
     ;;
@@ -644,6 +655,7 @@ except Exception:
     verify_registration
     require_native_registration_admission
     verify_storage
+    verify_local_redis
     verify_app
     for worker in "${workers[@]}"; do
       [[ -n "$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
@@ -986,8 +998,8 @@ print("NATIVE_MIGRATION_GRAPH=PASS")
        -f "$state/recovery-startup-versions" && ! -L "$state/recovery-startup-versions" ]] ||
       abort 'private native selectors unavailable'
     mapfile -t versions < "$state/recovery-startup-versions"
-    [[ "${#versions[@]}" = 4 ]] || abort 'native recovery version count mismatch'
-    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+    [[ "${#versions[@]}" = 5 ]] || abort 'native recovery version count mismatch'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
       [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$state/recovery-startup-versions") = 1 &&
          $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$root/.env") = 1 ]] ||
         abort 'invalid native version selectors'
@@ -1005,6 +1017,7 @@ print("NATIVE_MIGRATION_GRAPH=PASS")
     chmod 0600 "$selector_tmp"
     mv -T -- "$selector_tmp" "$root/.env"
     "${compose[@]}" config --quiet
+    verify_local_redis
     "${compose[@]}" up -d --no-deps workspace
     prepare_frontend
     verify_app
@@ -1049,8 +1062,8 @@ print("NATIVE_MIGRATION_GRAPH=PASS")
     [[ -f "$state/recovery-startup-versions" && ! -L "$state/recovery-startup-versions" ]] ||
       abort 'native recovery version receipt unavailable'
     mapfile -t versions < "$state/recovery-startup-versions"
-    [[ "${#versions[@]}" = 4 ]] || abort 'native recovery version count mismatch'
-    for prefix in FLASK INTEGRATION RESOLVER DATABASE; do
+    [[ "${#versions[@]}" = 5 ]] || abort 'native recovery version count mismatch'
+    for prefix in FLASK INTEGRATION RESOLVER DATABASE REDIS; do
       [[ $(grep -Ec "^${prefix}_OPENBAO_VERSION=[1-9][0-9]*$" "$state/recovery-startup-versions") = 1 ]] ||
         abort 'invalid native recovery version reference'
     done
@@ -1061,6 +1074,13 @@ print("NATIVE_MIGRATION_GRAPH=PASS")
     verify_peer_inactive
     : > "$state/native-material-attempted"
     "${compose[@]}" run --rm --no-deps native-startup-recover --recover "$cluster_id" "${versions[@]}"
+    redis_containers=$(docker_local ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=redis") ||
+      abort 'cannot verify recovery Redis isolation'
+    [[ -z "$redis_containers" ]] || abort 'recovery Redis container must not exist before native material delivery'
+    redis_version=$(sed -n 's/^REDIS_OPENBAO_VERSION=//p' "$state/recovery-startup-versions")
+    prepare_local_redis "$redis_version"
+    "${compose[@]}" up -d --wait redis
+    verify_local_redis
     printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-material-ready.tmp"
     mv -- "$state/native-material-ready.tmp" "$state/native-material-ready"
     echo 'NATIVE_RECOVERY_MATERIAL=PASS; role reconciliation and application admission still pending.'

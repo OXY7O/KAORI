@@ -97,17 +97,25 @@ def _server_database(payload: object) -> str:
     return raw
 
 
-def _server_redis(payload: object) -> dict[str, str | None]:
+def _bundled_redis(payload: object, *, expected: str | None = None) -> dict[str, str | None]:
+    """Shared bundled Redis identity; no endpoint or unauthenticated fallback."""
     values = qualify_redis_payload(payload)
-    expected = _server_redis_password()
+    password = expected
     for key, index in SERVER_REDIS_INDICES.items():
         value = values[key]
         _require(isinstance(value, str))
         url = urlsplit(value or '')
+        candidate = unquote(url.password or '')
         _require(url.scheme == 'redis' and url.hostname == 'redis'
                  and url.port == 6379 and url.path == f'/{index}'
-                 and url.username == '' and unquote(url.password or '') == expected)
+                 and url.username == '' and bool(re.fullmatch(r'[A-Za-z0-9_-]{32,256}', candidate))
+                 and (password is None or candidate == password))
+        password = candidate
     return values
+
+
+def _server_redis(payload: object) -> dict[str, str | None]:
+    return _bundled_redis(payload, expected=_server_redis_password())
 
 
 def _fresh_payloads(
@@ -149,16 +157,15 @@ def _fresh_payloads(
         qualify(external_payload)
         password = parse_external_database_url(external_payload['DATABASE_URL'], runtime=True)['password']
         payloads['postgresql-runtime'] = (DATABASE_DATA_PATH, qualify, external_payload)
-    if server:
-        redis_password = _server_redis_password()
-        _require(redis_password != password)
-        payloads['redis-clients'] = (
-            REDIS_DATA_PATH, _server_redis,
-            {'schema': REDIS_SCHEMA, **{
-                key: f'redis://:{quote(redis_password, safe="")}@redis:6379/{index}'
-                for key, index in SERVER_REDIS_INDICES.items()
-            }},
-        )
+    redis_password = _server_redis_password()
+    _require(redis_password != password)
+    payloads['redis-clients'] = (
+        REDIS_DATA_PATH, _server_redis,
+        {'schema': REDIS_SCHEMA, **{
+            key: f'redis://:{quote(redis_password, safe="")}@redis:6379/{index}'
+            for key, index in SERVER_REDIS_INDICES.items()
+        }},
+    )
     return payloads
 
 
@@ -203,6 +210,7 @@ def _startup_read_scopes(
         'integration-keyring': (integration_keyring_material.DATA_PATH, integration_keyring_material.qualify_keyring_payload),
         'resolver-signing': (resolver_signing_key.DATA_PATH, resolver_signing_key.qualify_signing_payload),
         'postgresql-runtime': (DATABASE_DATA_PATH, qualify_database_payload),
+        'redis-clients': (REDIS_DATA_PATH, _bundled_redis),
     }
     if server:
         scopes['postgresql-runtime'] = (DATABASE_DATA_PATH, _server_database)
@@ -430,15 +438,14 @@ def provision(cluster_id: str, root: str, *, server: bool = False, native_worklo
     # Server provisioning is create-only on a virgin provider. Preflight
     # independent input and all owned policy names before any provider write.
     pending = bootstrap._plan(transport, root)
-    payloads = {}
+    if external_authority is None:
+        payloads = _fresh_payloads(server=server)
+    else:
+        external_database = _external_publication_scope(cluster_id, external_authority)
+        payloads = _fresh_payloads(server=True, external_database=external_database)
+    for _, qualify, payload in payloads.values():
+        qualify(payload)
     if server:
-        if external_authority is None:
-            payloads = _fresh_payloads(server=True)
-        else:
-            external_database = _external_publication_scope(cluster_id, external_authority)
-            payloads = _fresh_payloads(server=True, external_database=external_database)
-        for _, qualify, payload in payloads.values():
-            qualify(payload)
         _require(len(pending) == len(bootstrap.KV_MOUNTS) + len(bootstrap.AUTH_MOUNTS)
                  + len(bootstrap.POLICIES) + len(bootstrap.ROLES))
         for scope in payloads:
@@ -450,8 +457,6 @@ def provision(cluster_id: str, root: str, *, server: bool = False, native_worklo
         _require_current_cluster(transport, cluster_id=cluster_id)
         bootstrap._write(transport, root, path, payload)
     _require(not bootstrap._plan(transport, root))
-    if not server:
-        payloads = _fresh_payloads()
     if native_workload:
         key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
         signer = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
@@ -513,9 +518,8 @@ def _recovery_versions(references: list[str], *, server: bool = False) -> dict[s
         'INTEGRATION_OPENBAO_VERSION': 'integration-keyring',
         'RESOLVER_OPENBAO_VERSION': 'resolver-signing',
         'DATABASE_OPENBAO_VERSION': 'postgresql-runtime',
+        'REDIS_OPENBAO_VERSION': 'redis-clients',
     }
-    if server:
-        expected['REDIS_OPENBAO_VERSION'] = 'redis-clients'
     versions: dict[str, int] = {}
     _require(len(references) == len(expected))
     for reference in references:
@@ -813,14 +817,14 @@ def main() -> None:
             return
         if len(sys.argv) >= 2 and sys.argv[1] in ('--proxy-compare', '--server-proxy-compare'):
             server = sys.argv[1] == '--server-proxy-compare'
-            _require(len(sys.argv) == (8 if server else 7))
+            _require(len(sys.argv) == 8)
             compare_proxy(sys.argv[2], sys.argv[3:], server=server)
             return
         if sys.argv[-1] == '--installer-stdin':
             raise ValueError('Fresh custom JWT checkpoint enrollment is retired.')
         if len(sys.argv) >= 2 and sys.argv[1] in ('--compare', '--server-compare'):
             server = sys.argv[1] == '--server-compare'
-            _require(len(sys.argv) == (8 if server else 7))
+            _require(len(sys.argv) == 8)
             compare_native(sys.argv[2], sys.argv[3:], server=server)
             return
         _require(sys.stdin.isatty())
@@ -838,7 +842,7 @@ def main() -> None:
             else:
                 recover(cluster_id, root, sys.argv[3:], compare_only=action == '--server-legacy-compare', server=True)
             return
-        if len(sys.argv) == 7 and sys.argv[1] in ('--recover', '--legacy-compare'):
+        if len(sys.argv) == 8 and sys.argv[1] in ('--recover', '--legacy-compare'):
             recover(sys.argv[2], getpass('Transient native operator root token: '), sys.argv[3:],
                     compare_only=sys.argv[1] == '--legacy-compare')
         else:

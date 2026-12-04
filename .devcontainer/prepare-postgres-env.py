@@ -217,10 +217,11 @@ def main() -> None:
     if fresh_native:
         # Isolated lifecycle provides its own native startup-only overlay.
         # No application credentials are generated into shared ENV.
-        for key in RETIRED_NATIVE_KEYS:
+        for key in (*RETIRED_NATIVE_KEYS, 'REDIS_URL', 'CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND',
+                    'RATELIMIT_STORAGE_URI', 'REDIS_PASSWORD'):
             source = drop_value(source, key)
         source = set_value(source, 'KAORI_DEV_RUNTIME_MODE', 'openbao')
-        for key in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE'):
+        for key in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'):
             source = set_value(source, f'{key}_OPENBAO_VERSION', '1')
         mode = 'openbao'
         overlay = 'services: {}\n'

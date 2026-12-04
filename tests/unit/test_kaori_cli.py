@@ -1,4 +1,6 @@
 """Host CLI argument and fail-closed boundary contracts without Docker."""
+import hashlib
+import json
 from pathlib import Path
 import subprocess
 
@@ -77,12 +79,12 @@ def test_existing_lifecycle_never_initializes_provider():
     assert 'existing lifecycle cannot initialize a provider' in init
     assert '! -e "$state/cluster-id"' in init
     assert '! -e "$state/native-schema-ready"' in init
-    assert init.index('existing lifecycle cannot initialize a provider') < init.index('native operator init')
+    assert init.index('existing lifecycle cannot initialize a provider') < init.index('initialize_native_provider')
 
 
 def test_provider_status_retry_is_read_only_and_bounded():
     source = (ROOT / 'kaori').read_text()
-    observe = source.split('observe_native() {', 1)[1].split('verify_workers() {', 1)[0]
+    observe = source.split('observe_native() {', 1)[1].split('# Retired commands fail', 1)[0]
     assert 'attempt<=15' in observe
     assert 'bao status -format=json' in observe
     assert 'native operator' not in observe
@@ -246,7 +248,7 @@ def config_profile(tmp_path, monkeypatch):
         'KAORI_PUBLIC_BASE_URL=http://localhost:5500\nREPORT_STORAGE_STATUS_CACHE_SECONDS=30\n'
         'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\n'
         'FLASK_OPENBAO_VERSION=1\nINTEGRATION_OPENBAO_VERSION=1\n'
-        'RESOLVER_OPENBAO_VERSION=1\nDATABASE_OPENBAO_VERSION=1\n'
+        'RESOLVER_OPENBAO_VERSION=1\nDATABASE_OPENBAO_VERSION=1\nREDIS_OPENBAO_VERSION=1\n'
     )
     env.chmod(0o600)
     override = root / 'secrets/devcontainer/compose.host-overrides.yml'
@@ -367,3 +369,53 @@ def test_primary_migrate_help_is_available_without_docker():
 def test_primary_migrate_rejects_isolated_project_selector():
     result = cli('migrate', '--project', 'kaori-dev-fresh-example')
     assert result.returncode != 0
+
+
+
+@pytest.mark.parametrize('case', ['fresh', 'recovery', 'wrong-version', 'mixed-password', 'missing-auth', 'replay'])
+def test_local_redis_service_material_delivery(tmp_path, case):
+    state = tmp_path / 'target'
+    state.mkdir(mode=0o700)
+    directory = state / 'redis'
+    directory.mkdir(mode=0o700)
+    startup = state / 'startup'
+    startup.mkdir(mode=0o700)
+    env = directory / 'redis.env'
+    env.touch(mode=0o600)
+    password = 'r' * 64
+    selector = 'fresh' if case in ('fresh', 'replay') else '3'
+    if selector != 'fresh':
+        material = {'schema': 'kaori.secrets.kv2.redis_client_connections.v1'}
+        for key, index in {'REDIS_URL': 0, 'CELERY_BROKER_URL': 1,
+                           'RATELIMIT_STORAGE_URI': 2, 'CELERY_RESULT_BACKEND': 3}.items():
+            material[key] = f'redis://:{password}@redis:6379/{index}'
+        if case == 'mixed-password':
+            material['CELERY_BROKER_URL'] = 'redis://:' + 's' * 64 + '@redis:6379/1'
+        if case == 'missing-auth':
+            material['REDIS_URL'] = 'redis://redis:6379/0'
+        envelope = startup / 'redis-clients.json'
+        envelope.write_text(json.dumps({'version': 2 if case == 'wrong-version' else 3, 'material': material}))
+        envelope.chmod(0o600)
+    if case == 'replay':
+        env.write_text('already-delivered')
+
+    result = subprocess.run([
+        'bash', '-c', 'set -euo pipefail; source "$1"; state="$2"; docker_local() { :; }; prepare_local_redis "$3"',
+        'test', str(ROOT / 'scripts/devcontainer/fresh-common.sh'), str(state), selector,
+    ], capture_output=True, text=True, check=False)
+    if case not in ('fresh', 'recovery'):
+        assert result.returncode != 0
+        assert not (directory / 'users.acl').exists()
+        assert password not in result.stdout + result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    delivered = env.read_text().removeprefix('REDIS_PASSWORD=').strip()
+    assert len(delivered) == 64
+    if case == 'recovery':
+        assert delivered == password
+    assert (directory / 'users.acl').read_text() == (
+        'user default on #' + hashlib.sha256(delivered.encode()).hexdigest() + ' ~* &* +@all\n'
+    )
+    assert env.stat().st_mode & 0o777 == 0o600
+    assert (directory / 'users.acl').stat().st_mode & 0o777 == 0o600
+    assert delivered not in result.stdout + result.stderr

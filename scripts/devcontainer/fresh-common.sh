@@ -61,6 +61,96 @@ docker_local() {
 }
 
 
+# The local native target uses the same independently generated Redis
+# service authority as the server. A recovery re-delivers the exact
+# protected scope before Redis starts; partial delivery is not replayable.
+prepare_local_redis() {
+  local selector="$1"
+  python3 -I - "$state" "$selector" <<'PY' || abort 'Redis service material delivery failed'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+from urllib.parse import unquote, urlsplit
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def private(info, *, empty=False):
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+    require(info.st_size == 0 if empty else 0 < info.st_size <= 8192)
+
+
+try:
+    target = Path(sys.argv[1])
+    directory = target / 'redis'
+    env_file = directory / 'redis.env'
+    acl = directory / 'users.acl'
+    info = directory.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700 and not os.path.lexists(acl))
+    fd = os.open(env_file, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'w', encoding='ascii') as stream:
+        private(os.fstat(stream.fileno()), empty=True)
+        selector = sys.argv[2]
+        if selector == 'fresh':
+            password = secrets.token_hex(32)
+        else:
+            fd = os.open(target / 'startup/redis-clients.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'r', encoding='utf-8') as source:
+                private(os.fstat(source.fileno()))
+                envelope = json.load(source)
+            require(set(envelope) == {'version', 'material'} and type(envelope['version']) is int)
+            require(str(envelope['version']) == selector and 1 <= envelope['version'] <= 2147483647)
+            material = envelope['material']
+            indices = {'REDIS_URL': 0, 'CELERY_BROKER_URL': 1, 'RATELIMIT_STORAGE_URI': 2, 'CELERY_RESULT_BACKEND': 3}
+            require(set(material) == {'schema', *indices}
+                    and material['schema'] == 'kaori.secrets.kv2.redis_client_connections.v1')
+            password = None
+            for name, index in indices.items():
+                url = urlsplit(material[name])
+                candidate = unquote(url.password or '')
+                require(url.scheme == 'redis' and url.hostname == 'redis' and url.port == 6379
+                        and url.path == f'/{index}' and url.username == '' and not url.query and not url.fragment)
+                require(password is None or candidate == password)
+                password = candidate
+        require(isinstance(password, str) and re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password))
+        stream.write('REDIS_PASSWORD=' + password + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    fd = os.open(acl, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='ascii') as stream:
+        stream.write('user default on #' + hashlib.sha256(password.encode()).hexdigest() + ' ~* &* +@all\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+except Exception:
+    raise SystemExit('ABORT: private Redis service material not delivered; preserve target.') from None
+PY
+  docker_local run --rm --network none --user 0 --entrypoint sh \
+    --mount "type=bind,source=$state/redis,target=/material" redis:7-alpine \
+    -ec 'chown "$(id -u redis):$(id -g redis)" /material/users.acl'
+}
+
+verify_local_redis() {
+  "${compose[@]}" exec -T redis sh -ec '
+    test -n "$REDIS_PASSWORD"
+    test "$(REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw ping)" = PONG
+    unauth=$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null || true)
+    case "$unauth" in NOAUTH*) ;; *) exit 1 ;; esac
+    wrong=$(REDISCLI_AUTH=invalid-local-probe redis-cli --raw ping 2>/dev/null || true)
+    case "$wrong" in NOAUTH*|WRONGPASS*) ;; *) exit 1 ;; esac
+  ' || abort 'authenticated Redis positive/negative checks failed'
+  echo 'NATIVE_REDIS_AUTHENTICATION=PASS'
+}
+
 prepare_frontend() {
   # The existing workspace initialization owns the shared dependency volume.
   # Wait for its ownership handoff before running the non-root builder.
@@ -82,9 +172,8 @@ prepare_frontend() {
   echo 'FRONTEND_ASSETS=PASS'
 }
 
-# Observe actual worker replies and scheduler container state without activation.
-verify_workers() {
-  local running_beat
+# Observe worker replies before Beat is permitted to start.
+verify_worker_replies() {
   bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace python -c '
 import time
 from celery_worker import celery_app
@@ -100,6 +189,12 @@ for attempt in range(12):
 else:
     raise SystemExit("WORKER_ADMISSION=FAIL; inspect worker health")
 '
+}
+
+# Observe the complete running runtime without activation.
+verify_workers() {
+  local running_beat
+  verify_worker_replies
   running_beat=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps --status running --services beat)
   [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
   printf 'BEAT_CONTAINER=PASS\n'

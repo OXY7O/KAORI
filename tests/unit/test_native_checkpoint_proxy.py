@@ -10,6 +10,7 @@ from scripts.devcontainer.provision_native_startup import _startup_read_scopes
 def test_checkpoint_cannot_accept_arbitrary_scope(monkeypatch):
     session = Mock()
     monkeypatch.setattr(checkpoint.requests, 'Session', session)
+    monkeypatch.setenv('APP_ENV', 'development')
     scopes = _startup_read_scopes(server=False)
     scopes['flask-signing'] = ('sys/policies/acl/root', lambda x: x)
     with pytest.raises(ValueError):
