@@ -53,10 +53,10 @@ from app.reports.schedules.read_models import (
 from app.reports.schedules.readiness import get_automation_posture
 from app.reports.schedules.registry import filter_schedule_statement as _filter_schedule_statement
 from app.reports.schedules.registry import get_selected_filters as _get_selected_filters
-from app.reports.schedules.support import calculate_next_run_at as calculate_next_run_at
 from app.reports.schedules.support import build_run_filter_options as _build_run_filter_options
 from app.reports.schedules.support import build_schedule_asset_filter_options as _build_schedule_asset_filter_options
 from app.reports.schedules.support import build_schedule_evidence_snapshot as _build_schedule_evidence_snapshot
+from app.reports.schedules.support import calculate_next_run_at as calculate_next_run_at
 from app.reports.schedules.support import ensure_utc as _ensure_utc
 from app.reports.schedules.support import get_cluster_options as _get_cluster_options
 from app.reports.schedules.support import get_default_sections as _get_default_sections

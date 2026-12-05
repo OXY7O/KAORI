@@ -34,12 +34,6 @@ from app.reports.generated.presentation_formatters import (
     REPORT_TYPE_LABELS as REPORT_TYPE_LABELS,
 )
 from app.reports.generated.presentation_formatters import (
-    _get_known_section_options as _get_known_section_options,
-)
-from app.reports.generated.presentation_formatters import (
-    format_report_type as format_report_type,
-)
-from app.reports.generated.presentation_formatters import (
     _format_datetime,
     _format_file_size,
     _format_period,
@@ -49,6 +43,12 @@ from app.reports.generated.presentation_formatters import (
     _format_source_kind,
     _get_report_visual_icon,
     _safe_int,
+)
+from app.reports.generated.presentation_formatters import (
+    _get_known_section_options as _get_known_section_options,
+)
+from app.reports.generated.presentation_formatters import (
+    format_report_type as format_report_type,
 )
 from app.reports.revisions import revision_history
 from app.reports.scope import (
