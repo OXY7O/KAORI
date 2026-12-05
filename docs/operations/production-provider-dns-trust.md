@@ -1,6 +1,6 @@
 # Production internal DNS and provider CA trust — KAORI
 
-> Fresh-only trust design (#5944/#5947): LDAP TLS trust is managed in Access > Identity Providers using System CA Trust or a public PEM upload. Do not provision a host LDAP CA file or LDAP CA environment variable for the new installation. The Vault host trust procedure below remains the current implementation until the UI trust successor (#5948) is qualified. Historical LDAP instructions below are evidence, not the fresh installation procedure.
+> Fresh-only trust authority (#5944/#5947/#5948/#5965): LDAP TLS trust is managed in Access > Identity Providers using System CA Trust or a public PEM upload. Ordinary external Vault connections use committed Origin Approval and per-instance System/Custom CA in the provider workspace. Do not add shared provider origin/CA inputs, LDAP credentials, or host CA paths to the normal fresh application environment. The legacy host trust procedure below is historical adapter evidence, not a fresh installation procedure. Retained scoped issuer/bootstrap readers and read-only mounts have independent authority; do not remove them or activate a new provider path without the owning qualification. #5948 runtime/worker parity and human UAT remain required; this documentation does not authorize a live rollout.
 
 Status: **implementation guidance and admission contract**, not executed change evidence.
 Authority: deployment configuration in `docs/deployment/ENVIRONMENT_CONFIGURATION.md`,
@@ -55,6 +55,8 @@ and bounded implementation issue #4786. Local lab override #4782 is **not** a pr
    ```
 
 ## 2. Governed Docker Compose production — existing KAORI adapter
+
+**Historical host trust delivery:** sections 2.1–2.4 describe the earlier host-managed provider configuration. Do not apply their LDAP/Vault ENV or CA installation commands to the fresh product candidate or to ordinary provider registration. Follow [Environment configuration](environment-configuration.md) and the owning provider UI trust authority. The existing governed adapter's split environment and scoped read-only mount remain independently checked; their presence does not restore the historical shared provider inputs.
 
 The approved server stack uses two Compose authorities:
 

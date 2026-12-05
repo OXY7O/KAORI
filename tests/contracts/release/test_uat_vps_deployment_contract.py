@@ -157,8 +157,14 @@ def test_server_provider_ca_trust_is_scoped_read_only_and_host_managed() -> None
     assert server.count('source: ${KAORI_TRUST_DIR:-/etc/kaori/trust}') == len(next_services)
     assert 'kaori_production_instance:/app/instance' in base
     assert 'install -d -m 0755 /etc/kaori/trust' in bootstrap
-    assert 'INTEGRATION_VAULT_ALLOWED_ORIGINS=' in app_env
-    assert 'INTEGRATION_VAULT_CA_BUNDLE=' in app_env
+    # Ordinary provider connections are UI-owned; retained adapter mounts
+    # do not authorize shared Vault origin/CA settings in normal ENV.
+    assert 'INTEGRATION_VAULT_ALLOWED_ORIGINS=' not in app_env
+    assert 'INTEGRATION_VAULT_CA_BUNDLE=' not in app_env
+    assert 'INTEGRATION_VAULT_ALLOWED_ORIGINS=' not in secrets_env
+    assert 'INTEGRATION_VAULT_CA_BUNDLE=' not in secrets_env
+    assert 'Integrations > Origin Approval' in app_env
+    assert 'per-instance System/Custom CA' in app_env
     assert 'KAORI_LDAP_CA_BUNDLE=' not in app_env
     assert 'KAORI_LDAP_BIND_PASSWORD=' not in app_env
     assert 'KAORI_LDAP_BIND_PASSWORD=' not in secrets_env
