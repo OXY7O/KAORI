@@ -97,7 +97,8 @@ def test_direct_engine_refuses_disabled_persisted_policy(archive_runtime_context
         ('cli', False, 'archive_and_cleanup'),
     ],
 )
-def test_delivery_manual_archive_only_gate_precedes_archive_lock(archive_runtime_context, 
+def test_delivery_manual_archive_only_gate_precedes_archive_lock(
+    archive_runtime_context,
     trigger: str,
     scheduled: bool,
     operation_mode: str,
