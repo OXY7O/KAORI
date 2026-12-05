@@ -22,7 +22,7 @@ def test_routing_mode_ui_is_permission_gated_and_revision_bound():
     assert "current_user.has_permission('integrations.manage')" in template
     assert 'name="csrf_token"' in template
     assert 'name="revision" value="{{ mode.revision }}"' in template
-    assert 'type="radio" name="mode"' in template
+    assert 'type="radio" name="mode"' in ' '.join(template.split())
     assert 'All Recommendation Domains' in template
     assert 'Vault provider-origin delivery has separate qualification.' in template
     assert '_alert_delivery_mode.html' in routing
