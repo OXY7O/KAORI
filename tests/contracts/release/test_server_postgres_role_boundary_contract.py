@@ -76,9 +76,11 @@ def test_first_run_only_when_verifiably_empty() -> None:
     assert 'python -m scripts.server_database_boundary migrator' in migration
     assert 'DATABASE_URL="$KAORI_DB_MIGRATION_URL" flask --app run:app db upgrade' in migration
     assert 'python -m scripts.server_native_migrate' in migration
-    assert migration.index('python -m scripts.server_database_boundary migrator') < migration.index(
-        'python -m scripts.server_native_migrate'
-    ) < migration.index('python -m scripts.server_database_boundary grant')
+    assert (
+        migration.index('python -m scripts.server_database_boundary migrator')
+        < migration.index('python -m scripts.server_native_migrate')
+        < migration.index('python -m scripts.server_database_boundary grant')
+    )
     assert 'python -m scripts.server_database_boundary grant' in migration
 
 
