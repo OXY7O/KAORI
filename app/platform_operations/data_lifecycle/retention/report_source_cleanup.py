@@ -234,7 +234,10 @@ def _receipt(artifact: ArchiveArtifact, report: Report, item: dict[str, Any]) ->
 def _verified_archive_snapshot(
     artifact: ArchiveArtifact, root: Path
 ) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
-    from app.platform_operations.data_lifecycle.retention.archive_reader import _open_archive_reader, _verify_stored_file
+    from app.platform_operations.data_lifecycle.retention.archive_reader import (
+        _open_archive_reader,
+        _verify_stored_file,
+    )
 
     archive_id = artifact.id
     data_key = artifact.data_object_key
