@@ -23,6 +23,7 @@ from app.artifact_storage.runtime_lock import (
     runtime_status_selection,
     storage_runtime_lock,
 )
+from app.artifact_storage.runtime_state import RuntimeSelection
 from app.artifact_storage.transition_coordinator import _stage_prepared_selection
 from app.artifact_storage.transition_intent import stage_transition_intent
 from app.artifact_storage.transition_readiness import stage_requested_target_readiness
@@ -126,6 +127,100 @@ def require_recovery_job(job_id: int | None, task_id: str, *, lock: bool = False
     return job
 
 
+def _verify_recovery_candidate(revision: str, candidate: Any) -> None:
+    from app.reports.storage.service import verify_report_storage_backend
+
+    require_candidate_target(revision)
+    digest = candidate_digest('report', revision)
+    with TemporaryDirectory(prefix='kaori-report-candidate-ca-') as directory:
+        storage = build_candidate_backend(revision, ca_directory=Path(directory))
+        try:
+            result = verify_report_storage_backend(storage, 's3', require_readback=True)
+        finally:
+            storage.client.close()
+    if not all(
+        result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')
+    ):
+        raise ValueError('S3 verification failed.')
+    require_candidate_target(revision)
+    if candidate_digest('report', revision) != digest:
+        raise ValueError('S3 configuration changed.')
+    candidate.verified_target_digest = digest
+    db.session.flush()
+
+
+def _stage_recovery_history(
+    selection: RuntimeSelection,
+    payload: dict[str, Any],
+    decision: dict[str, Any],
+    backend: str,
+    revision: str,
+    actor_id: int,
+) -> tuple[int, list[dict[str, Any]], str | None, bool]:
+    from app.reports.storage.historical_handling import stage_historical_disconnect
+
+    source = selection.source
+    retained_revision = None
+    retained_read_only = False
+    original_reader_revision = payload.get('retained_reader_revision')
+    if original_reader_revision is not None and (
+        source != 'legacy' or backend != 's3' or not isinstance(original_reader_revision, str)
+    ):
+        raise RetainedReportQualificationRequired('Original Report reader request is unqualified.')
+    local = []
+    if backend == 's3' or source == 'legacy':
+        candidate = latest_candidate(ReportStorageCandidate, lock=True)
+        if backend == 's3' and (candidate is None or candidate.revision != revision):
+            raise ValueError('Storage candidate changed.')
+        if backend == 's3' and payload.get('verify_candidate') is True:
+            _verify_recovery_candidate(revision, candidate)
+        try:
+            disconnected_count = stage_historical_disconnect(
+                selection,
+                decision,
+                target_backend=backend,
+                target_revision=revision if backend == 's3' else None,
+                actor_id=actor_id,
+            )
+        except ValueError as exc:
+            raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
+        if source == 'legacy':
+            local = _report_inventory('', 'local')
+            if _report_inventory(''):
+                if original_reader_revision is not None:
+                    from app.reports.storage.legacy_reader import verify_original_reader
+
+                    try:
+                        verify_original_reader(original_reader_revision)
+                    except Exception as exc:
+                        raise RetainedReportQualificationRequired(
+                            'Original Report reader could not qualify all retained objects.',
+                        ) from exc
+                    retained_revision = original_reader_revision
+                    retained_read_only = True
+                else:
+                    if candidate is None or not matches_legacy_report_destination(candidate):
+                        raise RetainedReportQualificationRequired(
+                            'Qualify the original retained S3 reports before activating a new destination.',
+                        )
+                    retained_revision = candidate.revision
+                    _references(retained_revision)
+            elif original_reader_revision is not None:
+                raise RetainedReportQualificationRequired('Original Report estate changed before activation.')
+    else:
+        try:
+            disconnected_count = stage_historical_disconnect(
+                selection,
+                decision,
+                target_backend=backend,
+                target_revision=None,
+                actor_id=actor_id,
+            )
+        except ValueError as exc:
+            raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
+    return disconnected_count, local, retained_revision, retained_read_only
+
+
 def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
     """Commit the verified S3 revision and retained bindings in one transaction."""
     # Normal operator configuration is shared with Archive and is not a
@@ -175,8 +270,7 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             source = authority.active_source
             if source not in {'legacy', 'committed'} or authority.phase != 'idle':
                 raise ValueError('Storage authority changed.')
-            from app.artifact_storage.runtime_state import RuntimeSelection, require_committed_selection
-            from app.reports.storage.historical_handling import stage_historical_disconnect
+            from app.artifact_storage.runtime_state import require_committed_selection
 
             selection = (
                 require_committed_selection(
@@ -208,82 +302,9 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                     }
                     db.session.commit()
                     return receipt
-            retained_revision = None
-            retained_read_only = False
-            original_reader_revision = payload.get('retained_reader_revision')
-            if original_reader_revision is not None and (
-                source != 'legacy' or backend != 's3' or not isinstance(original_reader_revision, str)
-            ):
-                raise RetainedReportQualificationRequired('Original Report reader request is unqualified.')
-            local = []
-            if backend == 's3' or source == 'legacy':
-                candidate = latest_candidate(ReportStorageCandidate, lock=True)
-                if backend == 's3' and (candidate is None or candidate.revision != revision):
-                    raise ValueError('Storage candidate changed.')
-                if backend == 's3' and payload.get('verify_candidate') is True:
-                    from app.reports.storage.service import verify_report_storage_backend
-
-                    require_candidate_target(revision)
-                    digest = candidate_digest('report', revision)
-                    with TemporaryDirectory(prefix='kaori-report-candidate-ca-') as directory:
-                        storage = build_candidate_backend(revision, ca_directory=Path(directory))
-                        try:
-                            result = verify_report_storage_backend(storage, 's3', require_readback=True)
-                        finally:
-                            storage.client.close()
-                    if not all(
-                        result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')
-                    ):
-                        raise ValueError('S3 verification failed.')
-                    require_candidate_target(revision)
-                    if candidate_digest('report', revision) != digest:
-                        raise ValueError('S3 configuration changed.')
-                    candidate.verified_target_digest = digest
-                    db.session.flush()
-                try:
-                    disconnected_count = stage_historical_disconnect(
-                        selection,
-                        decision,
-                        target_backend=backend,
-                        target_revision=revision if backend == 's3' else None,
-                        actor_id=actor.id,
-                    )
-                except ValueError as exc:
-                    raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
-                if source == 'legacy':
-                    local = _report_inventory('', 'local')
-                    if _report_inventory(''):
-                        if original_reader_revision is not None:
-                            from app.reports.storage.legacy_reader import verify_original_reader
-
-                            try:
-                                verify_original_reader(original_reader_revision)
-                            except Exception as exc:
-                                raise RetainedReportQualificationRequired(
-                                    'Original Report reader could not qualify all retained objects.',
-                                ) from exc
-                            retained_revision = original_reader_revision
-                            retained_read_only = True
-                        else:
-                            if candidate is None or not matches_legacy_report_destination(candidate):
-                                raise RetainedReportQualificationRequired(
-                                    'Qualify the original retained S3 reports before activating a new destination.',
-                                )
-                            retained_revision = candidate.revision
-                            _references(retained_revision)
-                    elif original_reader_revision is not None:
-                        raise RetainedReportQualificationRequired('Original Report estate changed before activation.')
-            else:
-                try:
-                    disconnected_count = stage_historical_disconnect(
-                        selection,
-                        decision,
-                        target_backend=backend,
-                        target_revision=None,
-                        actor_id=actor.id,
-                    )
-                except ValueError as exc:
-                    raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
+            disconnected_count, local, retained_revision, retained_read_only = _stage_recovery_history(
+                selection, payload, decision, backend, revision, actor.id
+            )
             token, _ = stage_transition_intent(
                 'report',
                 backend=backend,

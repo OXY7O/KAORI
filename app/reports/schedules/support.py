@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from calendar import monthrange
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -246,3 +247,43 @@ def get_run_delivery_channel_ids(run: ReportScheduleRun, schedule: ReportSchedul
     if isinstance(stored, list):
         return list(dict.fromkeys(int(item) for item in stored if str(item).isdigit() and int(item) > 0))
     return schedule.notification_channel_ids_as_list() if schedule is not None else []
+
+
+def calculate_next_run_at(
+    schedule: ReportSchedule,
+    *,
+    base: datetime | None = None,
+) -> datetime:
+    base_utc = ensure_utc(base or datetime.now(UTC))
+    tz = get_timezone(schedule.timezone)
+    local_base = base_utc.astimezone(tz)
+    run_hour, run_minute = parse_run_time(schedule.run_time)
+    target_time = time(hour=run_hour, minute=run_minute)
+
+    if schedule.cadence == 'daily':
+        candidate = datetime.combine(local_base.date(), target_time, tzinfo=tz)
+        if candidate <= local_base:
+            candidate += timedelta(days=1)
+        return candidate.astimezone(UTC)
+
+    if schedule.cadence == 'weekly':
+        target_weekday = schedule.day_of_week if schedule.day_of_week is not None else 0
+        days_ahead = (target_weekday - local_base.weekday()) % 7
+        candidate = datetime.combine(local_base.date(), target_time, tzinfo=tz) + timedelta(days=days_ahead)
+        if candidate <= local_base:
+            candidate += timedelta(days=7)
+        return candidate.astimezone(UTC)
+
+    target_day = schedule.day_of_month or 1
+    year = local_base.year
+    month = local_base.month
+    day = min(target_day, monthrange(year, month)[1])
+    candidate = datetime.combine(local_base.replace(day=day).date(), target_time, tzinfo=tz)
+    if candidate <= local_base:
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+        day = min(target_day, monthrange(year, month)[1])
+        candidate = datetime(year, month, day, run_hour, run_minute, tzinfo=tz)
+    return candidate.astimezone(UTC)
