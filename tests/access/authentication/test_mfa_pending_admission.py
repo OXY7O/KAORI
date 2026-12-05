@@ -59,8 +59,10 @@ def test_pending_proof_and_generation_share_commit(
             user,
             '123456',
             source='database',
-            expected_generation=7,
-            expires_at=(now + timedelta(seconds=-1 if failure == 'expired' else 60)).timestamp(),
+            window=service.PendingMfaWindow(
+                expected_generation=7,
+                expires_at=(now + timedelta(seconds=-1 if failure == 'expired' else 60)).timestamp(),
+            ),
             enrollment=enrollment,
             remember_requested=True,
             client_ip=None,

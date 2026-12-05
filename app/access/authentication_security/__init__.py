@@ -23,7 +23,7 @@ from app.access.authentication.bot_protection.turnstile import (
 from app.access.authentication.lockout_governance import GovernanceEvidence, stage_policy_change
 from app.access.authentication.lockout_policy import LockoutMode
 from app.access.authentication.login_protection import LoginProtectionUnavailable
-from app.access.authentication.mfa.audit import stage_authentication_security_event
+from app.access.authentication.mfa.audit import SecurityPolicyTransition, stage_authentication_security_event
 from app.access.authentication.mfa.policy import MfaPolicyMode
 from app.access.authentication.mfa.service import mfa_enrolled, mfa_policy_mode
 from app.access.authentication.session import clear_authenticated_session, parse_authenticated_user_identifier
@@ -176,8 +176,7 @@ def save_session_policy():
                 action='session_policy_changed' if changed else 'session_policy_unchanged',
                 authenticated=True,
                 success=True,
-                previous_policy=asdict(previous),
-                next_policy=asdict(requested),
+                transition=SecurityPolicyTransition(previous_policy=asdict(previous), next_policy=asdict(requested)),
             )
         )
         db.session.commit()
@@ -253,8 +252,7 @@ def save_mfa_policy():
                 action='mfa_policy_changed' if changed else 'mfa_policy_unchanged',
                 authenticated=True,
                 success=True,
-                previous_mode=previous,
-                next_mode=requested.value,
+                transition=SecurityPolicyTransition(previous_mode=previous, next_mode=requested.value),
             )
         )
         db.session.commit()
@@ -401,8 +399,7 @@ def save_bot_policy():
                 action='bot_policy_changed',
                 authenticated=True,
                 success=True,
-                previous_mode=old_mode,
-                next_mode=mode.value,
+                transition=SecurityPolicyTransition(previous_mode=old_mode, next_mode=mode.value),
             )
         )
         db.session.commit()

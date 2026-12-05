@@ -383,13 +383,20 @@ def _pending_deadline_valid(expires_at: float) -> bool:
     return type(expires_at) in (int, float) and isfinite(expires_at) and datetime.now(UTC).timestamp() < expires_at
 
 
+@dataclass(frozen=True, slots=True)
+class PendingMfaWindow:
+    """The generation and expiry of the same pending primary authentication."""
+
+    expected_generation: int
+    expires_at: float
+
+
 def complete_pending_mfa_login(
     user: User,
     submitted: str,
     *,
     source: str,
-    expected_generation: int,
-    expires_at: float,
+    window: PendingMfaWindow,
     enrollment: bool,
     remember_requested: bool,
     client_ip: str | None,
@@ -400,6 +407,8 @@ def complete_pending_mfa_login(
     The route may establish a browser session only after this returns. The
     transaction records server admission, not delivery of an HTTP cookie.
     """
+    expected_generation = window.expected_generation
+    expires_at = window.expires_at
     try:
         if not _pending_deadline_valid(expires_at):
             raise MfaVerificationError('Pending authentication expired.')

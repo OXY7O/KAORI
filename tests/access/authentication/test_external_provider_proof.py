@@ -93,8 +93,9 @@ def test_stale_provider_proof_prevents_pending_admission_before_user_lock(monkey
             user,
             '123456',
             source='ldap',
-            expected_generation=7,
-            expires_at=(datetime.now(UTC) + timedelta(seconds=60)).timestamp(),
+            window=service.PendingMfaWindow(
+                expected_generation=7, expires_at=(datetime.now(UTC) + timedelta(seconds=60)).timestamp()
+            ),
             enrollment=False,
             remember_requested=False,
             client_ip=None,

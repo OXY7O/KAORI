@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -36,16 +37,23 @@ MfaSecurityAction = Literal[
 ]
 
 
+@dataclass(frozen=True, slots=True)
+class SecurityPolicyTransition:
+    """Before and after evidence for a security policy mutation."""
+
+    previous_mode: str | None = None
+    next_mode: str | None = None
+    previous_policy: dict[str, int | bool] | None = None
+    next_policy: dict[str, int | bool] | None = None
+
+
 def stage_authentication_security_event(
     user: User,
     *,
     action: MfaSecurityAction,
     authenticated: bool,
     success: bool,
-    previous_mode: str | None = None,
-    next_mode: str | None = None,
-    previous_policy: dict[str, int | bool] | None = None,
-    next_policy: dict[str, int | bool] | None = None,
+    transition: SecurityPolicyTransition | None = None,
     primary_assurance: Literal['local_current_password', 'ldap_linked_user_bind'] | None = None,
     external_proof: ExternalCredentialProof | None = None,
 ) -> Notification:
@@ -54,6 +62,11 @@ def stage_authentication_security_event(
     The event includes no OTP, recovery code, encrypted seed, CAPTCHA token or
     provider secret. Primary-only pending login never claims a verified actor.
     """
+    policy_transition = transition if transition is not None else SecurityPolicyTransition()
+    previous_mode = policy_transition.previous_mode
+    next_mode = policy_transition.next_mode
+    previous_policy = policy_transition.previous_policy
+    next_policy = policy_transition.next_policy
     actor = actor_snapshot_for_user(user) if authenticated else unauthenticated_actor_snapshot()
     now = datetime.now(UTC)
     event = Notification()

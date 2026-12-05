@@ -36,6 +36,7 @@ from app.access.authentication.mfa.policy import MfaGate, MfaPolicyError
 from app.access.authentication.mfa.service import (
     MFA_CHALLENGE_TTL_SECONDS,
     MfaVerificationError,
+    PendingMfaWindow,
     complete_pending_mfa_login,
     mfa_decision,
 )
@@ -630,8 +631,7 @@ def mfa_challenge():
                 user,
                 str(form.verification_code.data or ''),
                 source=str(pending['source']),
-                expected_generation=pending['version'],
-                expires_at=pending['expires_at'],
+                window=PendingMfaWindow(expected_generation=pending['version'], expires_at=pending['expires_at']),
                 enrollment=False,
                 remember_requested=bool(pending.get('remember')),
                 client_ip=_client_ip(),

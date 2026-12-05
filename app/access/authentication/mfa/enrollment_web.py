@@ -10,6 +10,7 @@ from app.access.authentication.mfa.policy import MfaPolicyError
 from app.access.authentication.mfa.service import (
     MfaVerificationError,
     PendingMfaAdmission,
+    PendingMfaWindow,
     begin_mfa_enrollment,
     cancel_mfa_enrollment,
     complete_pending_mfa_login,
@@ -76,8 +77,9 @@ def pending_enrollment_response(
                     user,
                     str(form.verification_code.data or ''),
                     source=str(pending['source']),
-                    expected_generation=pending['version'],
-                    expires_at=pending['expires_at'],
+                    window=PendingMfaWindow(
+                        expected_generation=pending['version'], expires_at=pending['expires_at']
+                    ),
                     enrollment=True,
                     remember_requested=bool(pending.get('remember')),
                     client_ip=request.remote_addr,

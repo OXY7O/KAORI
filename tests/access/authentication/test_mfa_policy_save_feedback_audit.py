@@ -128,8 +128,7 @@ def test_changed_policy_audit_commits_before_session_clear_and_toast_survives(
             'action': 'mfa_policy_changed',
             'authenticated': True,
             'success': True,
-            'previous_mode': 'disabled',
-            'next_mode': 'optional',
+            'transition': security_routes.SecurityPolicyTransition(previous_mode='disabled', next_mode='optional'),
         }
     ]
 
@@ -155,7 +154,9 @@ def test_unchanged_policy_is_audited_without_fake_transition_or_logout(
     assert store.commits == 1 and not store.executions
     assert len(store.committed) == 1
     assert audit[0]['action'] == 'mfa_policy_unchanged'
-    assert audit[0]['previous_mode'] == audit[0]['next_mode'] == 'disabled'
+    assert audit[0]['transition'] == security_routes.SecurityPolicyTransition(
+        previous_mode='disabled', next_mode='disabled'
+    )
 
 
 def test_failed_commit_rolls_back_and_never_emits_success(
@@ -235,8 +236,7 @@ def test_committed_mfa_event_keeps_actor_policy_delta_and_session_reference(
             action='mfa_policy_changed',
             authenticated=True,
             success=True,
-            previous_mode='disabled',
-            next_mode='optional',
+            transition=mfa_audit.SecurityPolicyTransition(previous_mode='disabled', next_mode='optional'),
         )
         assert event.title == 'MFA Policy Changed'
         assert event.event_type == 'authentication'
