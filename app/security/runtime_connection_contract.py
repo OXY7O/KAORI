@@ -83,9 +83,7 @@ def qualify_postgres_system_identifier(value: object) -> str:
     return value
 
 
-def _require_external_dsn_values(
-    values: dict[str, str], uri: SplitResult, allowed: set[str], *, runtime: bool
-) -> None:
+def _require_external_dsn_values(values: dict[str, str], uri: SplitResult, allowed: set[str], *, runtime: bool) -> None:
     if uri.hostname is None or uri.username is None or uri.password is None:
         raise _deny()
     required = {'host', 'dbname', 'user', 'password', *allowed}
