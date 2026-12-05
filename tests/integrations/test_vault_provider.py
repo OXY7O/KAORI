@@ -359,6 +359,13 @@ def test_registration_proof_bound_to_exact_secret_and_user():
         assert verified_secret(proof, replace(values, secret_id='rotated'), 42) is None
         assert verified_secret(proof, replace(values, endpoint='https://elsewhere'), 42) is None
         assert verified_secret(proof, replace(values, auth_mount='other-approle'), 42) is None
+        # Synthetic trust values exercise proof binding only, not PEM validation.
+        custom = replace(values, tls_ca_pem='qualified-test-ca')
+        assert verified_secret(proof, custom, 42) is None
+        custom_proof = issue_proof(custom, 42)
+        assert verified_secret(custom_proof, custom, 42) == 'never-store-in-proof'
+        assert verified_secret(custom_proof, values, 42) is None
+        assert verified_secret(custom_proof, replace(custom, tls_ca_pem='different-test-ca'), 42) is None
 
 
 def test_vault_committed_origin_approval_is_exact(approved):
