@@ -302,9 +302,7 @@ def main() -> int:
         )
 
     intelligence_filters = ''.join(
-        read(relative)
-        for relative in STANDARD_CONSUMERS
-        if relative.startswith('app/templates/intelligence/')
+        read(relative) for relative in STANDARD_CONSUMERS if relative.startswith('app/templates/intelligence/')
     )
     require(
         'lg:col-span-' not in intelligence_filters,
