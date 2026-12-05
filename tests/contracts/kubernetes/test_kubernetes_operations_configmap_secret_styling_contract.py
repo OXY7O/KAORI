@@ -207,6 +207,13 @@ def test_secret_operation_surface_debt_uses_shared_style_authorities() -> None:
             assert 'components/table_registry.html' in source
             assert 'table_ui.block_classes(allow_overflow=true)' in source
             assert 'table_registry.footer(' in source
+        elif relative.endswith('/create.html'):
+            assert 'components/choice_card_group.html' in source
+            assert 'choice_cards.option(' in source
+            assert 'components/information_guide_card.html' in source
+            assert "information_guide_card.render('Secret Data Safety Contract'" in source
+            assert 'data-validation-apply' in source
+            assert 'secret_ui.action_bar(' in source
         elif relative.endswith('tls_rotation.html'):
             assert 'components/kubernetes_operation_ui.html' in source
             assert 'secret_ui.surface_shell_classes' in source
