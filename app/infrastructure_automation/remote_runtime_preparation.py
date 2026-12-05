@@ -13,6 +13,7 @@ from typing import TypedDict
 
 from sqlalchemy import text
 
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.remote_activation_request import (
     _selector,
@@ -26,7 +27,6 @@ from app.infrastructure_automation.remote_runtime_measurement import (
     RuntimeMeasurementEvidence,
     resolve_remote_runtime_measurement,
 )
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 
 
 class _AcknowledgementScope(TypedDict):

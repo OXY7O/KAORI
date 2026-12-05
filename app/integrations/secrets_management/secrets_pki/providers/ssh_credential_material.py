@@ -15,7 +15,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
+from app.common.credential_version_proof import (
     ProviderCredentialVersionSelector,
     provider_credential_version_statement,
 )

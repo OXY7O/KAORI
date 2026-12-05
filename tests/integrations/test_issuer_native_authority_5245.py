@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.access.scope_policy import CredentialIssuerScope
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
+from app.common.credential_version_proof import (
     CredentialVersionSelector,
     ProviderCredentialVersionSelector,
     canonical_statement,

@@ -29,8 +29,8 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.access import scoped_grants
 from app.access.scope_policy import CredentialIssuerScope
 from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
     TransitIssuerBinding,
     TransitIssuerObservation,

@@ -12,6 +12,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select, text
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation import remote_credential_admission as admission
 from app.infrastructure_automation import remote_credential_rehearsal as service
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
@@ -21,7 +22,6 @@ from app.infrastructure_automation.remote_credential_transition import (
 )
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.audit import AuditEvent
 from app.models.notification import Notification
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision

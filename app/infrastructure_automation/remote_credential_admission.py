@@ -18,6 +18,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import select, text
 
 from app.access.scope_policy import lock_explicit_permissions
+from app.common.credential_version_proof import (
+    canonical_statement,
+    verify_statement,
+)
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_activation_request import (
@@ -41,10 +45,6 @@ from app.infrastructure_automation.remote_runtime_measurement import (
     _selector as _measurement_selector,
 )
 from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
-    canonical_statement,
-    verify_statement,
-)
 from app.models.audit import AuditEvent
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.security.authority_files import read_authority_file

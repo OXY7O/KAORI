@@ -13,16 +13,16 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.access.scope_policy import lock_explicit_permissions
+from app.common.credential_version_proof import (
+    canonical_statement,
+    verify_statement,
+)
 from app.infrastructure_automation.kubernetes.run_recovery import (
     _lock_adopted_run,
     _uuid,
     review_current_recovery_hold,
 )
 from app.infrastructure_automation.security_review import local_security_review_enabled
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
-    canonical_statement,
-    verify_statement,
-)
 from app.models.job import JobExecution
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.security.authority_files import read_authority_file

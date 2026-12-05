@@ -91,7 +91,7 @@ apply. Exact mount and component policy names remain subject to #5206/#5203/
 
 ## Provider-qualified credential evidence (#5204)
 
-The shared offline `providers/credential_version_proof.py` defines a new
+The shared offline `app/common/credential_version_proof.py` defines a new
 versioned signed SSH credential claim binding provider key, deployment
 reference, exact issuer revision, canonical SecretIdentity UUID and
 representation ID, plus existing instance/namespace/mount/path digest,

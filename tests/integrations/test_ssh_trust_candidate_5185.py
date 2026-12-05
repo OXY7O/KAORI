@@ -8,10 +8,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation import ssh_trust_authority, ssh_trust_lifecycle
 from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.ssh_trust_candidate import trust_revision_candidate_matches
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.automation import (
     AutomationHostAccessBinding,
     AutomationHostAsset,

@@ -17,11 +17,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
+from app.common.credential_version_proof import (
     canonical_statement,
     verify_statement,
 )
+from app.extensions.db import db
 from app.models.integration import IntegrationInstance
 from app.models.secrets_pki import SecretCredentialIssuerRevision
 

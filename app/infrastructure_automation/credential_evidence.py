@@ -12,14 +12,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
 from app.access.scope_policy import CredentialIssuerScope
+from app.common.credential_version_proof import (
+    CredentialVersionSelector,
+    ProviderCredentialVersionSelector,
+)
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import (
     exact_credential_target_current,
     exact_remote_credential_draft_current,
-)
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
-    CredentialVersionSelector,
-    ProviderCredentialVersionSelector,
 )
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy

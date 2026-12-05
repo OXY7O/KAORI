@@ -17,7 +17,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
+from app.common.credential_version_proof import (
     canonical_statement,
     verify_statement,
 )

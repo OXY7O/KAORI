@@ -156,6 +156,9 @@ identifier, issue time and exclusive expiry. The verifier reconstructs
 bytes from independently expected context, checks the raw public-key
 SHA-256 digest and verifies the signature using existing offline primitives.
 Credential version statement bytes and legacy Vault behavior are unchanged.
+The shared offline selector, canonical statement and signature-verification primitives are owned by
+`app/common/credential_version_proof.py` (#6031); provider transport, issuer authority,
+credential grants and the legacy Vault wire contract retain their existing ownership.
 The existing proposed 24-hour shape ceiling is reused; it is not approval
 of an operational challenge lifetime.
 

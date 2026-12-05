@@ -18,8 +18,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
 from app.access.scope_policy import CredentialIssuerScope, ScopeAdmission, evaluate_exact_issuer_scope
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
     TransitIssuerObservation,
     decode_transit_signature,

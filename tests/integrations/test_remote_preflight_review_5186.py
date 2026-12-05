@@ -10,12 +10,12 @@ from hashlib import sha256
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation import remote_preflight_source, remote_worker_review
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, normalize_remote_facts
 from app.infrastructure_automation.remote_preflight_target import RemoteTargetReview
 from app.infrastructure_automation.source import AutomationPilotDenied
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 
 _NOW = datetime(2026, 11, 28, 1, tzinfo=UTC)
 _TARGETS = tuple(

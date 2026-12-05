@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation import remote_runtime_measurement as service
 from app.infrastructure_automation.kubernetes.source_policy import SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 
 _NOW = datetime(2026, 11, 29, 1, tzinfo=UTC)
 _FLAGS = {

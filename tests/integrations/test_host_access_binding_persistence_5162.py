@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.access import scoped_grants
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation import (
     credential_grants,
@@ -46,7 +47,6 @@ from app.infrastructure_automation.kubernetes.source_policy import (
 )
 from app.infrastructure_automation.remote_access_evidence import RemoteAccessEvidence, review_remote_access_evidence
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.automation import (
     AutomationHostAccessBinding,
     AutomationHostAsset,

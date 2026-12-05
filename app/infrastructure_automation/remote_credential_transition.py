@@ -14,6 +14,7 @@ from hashlib import sha256
 from sqlalchemy import select
 
 from app.access.scope_policy import lock_explicit_permissions
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     _latest_revision,
@@ -29,7 +30,6 @@ from app.infrastructure_automation.remote_access_evidence import review_remote_a
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 
 

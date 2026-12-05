@@ -17,12 +17,12 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from app.infrastructure_automation.host_enrollment import host_revision
-from app.infrastructure_automation.ssh_host_key import qualify_ed25519_host_key
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
+from app.common.credential_version_proof import (
     canonical_statement,
     verify_statement,
 )
+from app.infrastructure_automation.host_enrollment import host_revision
+from app.infrastructure_automation.ssh_host_key import qualify_ed25519_host_key
 from app.models.automation import AutomationHostAccessBinding, AutomationInventoryAssignment
 from app.security.authority_files import read_authority_file
 

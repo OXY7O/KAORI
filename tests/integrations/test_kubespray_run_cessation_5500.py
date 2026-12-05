@@ -8,8 +8,8 @@ from uuid import uuid4
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.kubernetes import run_cessation as service
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 
 
 @pytest.fixture

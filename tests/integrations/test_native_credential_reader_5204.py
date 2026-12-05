@@ -10,13 +10,13 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.access.scope_policy import CredentialIssuerScope
-from app.infrastructure_automation import ephemeral_ssh
-from app.infrastructure_automation import native_credential_reader as service
-from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, normalize_remote_facts
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
+from app.common.credential_version_proof import (
     CredentialVersionSelector,
     ProviderCredentialVersionSelector,
 )
+from app.infrastructure_automation import ephemeral_ssh
+from app.infrastructure_automation import native_credential_reader as service
+from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, normalize_remote_facts
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import TransitIssuerBinding
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA

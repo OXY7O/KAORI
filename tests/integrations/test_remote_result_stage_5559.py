@@ -16,12 +16,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from flask import current_app
 from sqlalchemy import select, text
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation import remote_result_key
 from app.infrastructure_automation import remote_result_stage as service
 from app.infrastructure_automation.remote_result_attempt import RemoteResultAttempt
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.job import JobExecution
 from app.models.notification import Notification
 from app.platform_operations.jobs.fingerprint import payload_fingerprint

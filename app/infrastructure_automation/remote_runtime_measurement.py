@@ -17,6 +17,10 @@ from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from app.common.credential_version_proof import (
+    canonical_statement,
+    verify_statement,
+)
 from app.infrastructure_automation.kubernetes.source_policy import (
     ANSIBLE_CORE_VERSION,
     ANSIBLE_RUNNER_VERSION,
@@ -27,10 +31,6 @@ from app.infrastructure_automation.remote_activation_request import (
     review_current_activation_request,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_OPERATION
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
-    canonical_statement,
-    verify_statement,
-)
 from app.security.authority_files import read_authority_file
 
 _AUTHORITY_DIR = Path('/run/kaori/automation-worker-authority')

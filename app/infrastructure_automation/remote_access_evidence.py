@@ -10,13 +10,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     review_current_credential_grant,
     review_remote_credential_draft,
 )
 from app.infrastructure_automation.ssh_trust_lifecycle import review_current_console_trust
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 
 

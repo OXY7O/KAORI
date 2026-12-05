@@ -16,6 +16,10 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from app.common.credential_version_proof import (
+    canonical_statement,
+    verify_statement,
+)
 from app.infrastructure_automation.kubernetes.kubespray_preflight import supports_pilot_os_package_manager
 from app.infrastructure_automation.remote_preflight_facts import (
     RemoteFactsReview,
@@ -26,10 +30,6 @@ from app.infrastructure_automation.remote_preflight_facts import (
     _text,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
-    canonical_statement,
-    verify_statement,
-)
 
 _SCHEMA = 'kaori.automation.remote_facts_handoff.v1'
 _HEX = re.compile(r'[a-f0-9]{64}')

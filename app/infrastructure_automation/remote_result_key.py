@@ -10,6 +10,10 @@ from hashlib import sha256
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from app.common.credential_version_proof import (
+    canonical_statement,
+    verify_statement,
+)
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.remote_result_handoff import (
     RemoteResultBinding,
@@ -20,10 +24,6 @@ from app.infrastructure_automation.remote_result_handoff import (
 )
 from app.infrastructure_automation.remote_runtime_measurement import _AUTHORITY_DIR, RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
-    canonical_statement,
-    verify_statement,
-)
 from app.security.authority_files import read_authority_file
 
 _SCHEMA = 'kaori.automation.remote_result_key.v1'

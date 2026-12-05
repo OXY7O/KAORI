@@ -9,10 +9,10 @@ from hashlib import sha256
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation import remote_result_key as service
 from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
 from app.infrastructure_automation.source import AutomationPilotDenied
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 from tests.integrations.test_remote_result_handoff_5555 import _BINDING, _NOW, _TARGETS, _payload, _wire
 
 

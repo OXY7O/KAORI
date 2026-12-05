@@ -8,13 +8,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsReview, RemoteFactsTarget, RemoteLinuxFacts
 from app.infrastructure_automation.remote_result_handoff import (
     RemoteResultBinding,
     verify_remote_result_handoff,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import canonical_statement
 
 _NOW = datetime(2026, 11, 29, tzinfo=UTC)
 _TARGETS = tuple(
