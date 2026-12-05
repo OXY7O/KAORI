@@ -79,7 +79,8 @@ def publish_first_report_material(
             qualify = qualify_archive_s3_credential_payload
         elif identity_scope is not None and identity_scope.adapter_key == 'ldap' and scope == f'ldap-{identity_scope.provider_id}':
             allowed = (publisher_policy(scope),)
-            qualify = lambda value: qualify_identity_service_credential(value, scope=identity_scope)
+            def qualify(value):
+                return qualify_identity_service_credential(value, scope=identity_scope)
         else:
             raise ValueError('Invalid publication scope')
         if str(UUID(cluster_id)) != cluster_id or transport.namespace or not token or policy not in allowed:
