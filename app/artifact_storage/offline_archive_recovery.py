@@ -112,40 +112,7 @@ def _select(catalog: dict[str, Any], archive_id: str) -> dict[str, Any]:
     return matches[0]
 
 
-def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any], list[tuple[str, int, str]]]:
-    if row.get('backend') != 's3' or not isinstance(row.get('locator'), dict):
-        raise ValueError('Offline S3 recovery requires an exact S3 Archive locator.')
-    locator = row['locator']
-    fields = {
-        'endpoint_url': 's3_endpoint_url',
-        'bucket': 's3_bucket',
-        'region': 's3_region',
-        'prefix': 's3_prefix',
-        'force_path_style': 's3_force_path_style',
-    }
-    if locator.get('profile_name') != 'archive' or locator.get('backend') != 's3':
-        raise ValueError('Archive-specific destination is required.')
-    target = {name: locator.get(key) for name, key in fields.items()}
-    if (
-        set(reader) != {*fields, 'schema_version', 'domain', 'access_key_id', 'secret_access_key', 'ca_sha256'}
-        or type(reader.get('schema_version')) is not int
-        or reader['schema_version'] != 1
-        or reader.get('domain') != 'archive'
-        or any(type(reader[name]) is not type(value) or reader[name] != value for name, value in target.items())
-        or any(not isinstance(target[name], str) for name in ('endpoint_url', 'bucket', 'region', 'prefix'))
-        or type(target['force_path_style']) is not bool
-        or any(
-            not isinstance(reader[key], str)
-            or not re.fullmatch(r'[!-~]{1,4096}', reader[key])
-            or reader[key].startswith('enc:v1:')
-            for key in ('access_key_id', 'secret_access_key')
-        )
-    ):
-        raise ValueError('Independent Archive recovery reader does not match the catalog.')
-    https_origin(target['endpoint_url'], endpoint=True)
-    prefix = target['prefix']
-    if prefix and _key(prefix, '') != prefix:
-        raise ValueError('Recovery prefix is unqualified.')
+def _recovery_objects(row: dict[str, Any], prefix: str) -> list[tuple[str, int, str]]:
     if row.get('data_uri') != f's3:{row.get("data_key")}' or row.get('manifest_uri') != f's3:{row.get("manifest_key")}':
         raise ValueError('Recovery object URI differs from catalog.')
     objects = [
@@ -166,6 +133,12 @@ def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any
     keys = {item[0] for item in objects}
     if len(keys) != len(objects):
         raise ValueError('Recovery object keys overlap.')
+    return objects
+
+
+def _require_recovery_binding(
+    row: dict[str, Any], reader: dict[str, Any], target: dict[str, Any], keys: set[str]
+) -> None:
     binding = row.get('binding')
     if binding is not None and (
         not isinstance(binding, dict)
@@ -202,6 +175,44 @@ def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any
         ).hexdigest()
         if digest != binding['target_digest']:
             raise ValueError('Recovery target differs from committed binding.')
+
+
+def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any], list[tuple[str, int, str]]]:
+    if row.get('backend') != 's3' or not isinstance(row.get('locator'), dict):
+        raise ValueError('Offline S3 recovery requires an exact S3 Archive locator.')
+    locator = row['locator']
+    fields = {
+        'endpoint_url': 's3_endpoint_url',
+        'bucket': 's3_bucket',
+        'region': 's3_region',
+        'prefix': 's3_prefix',
+        'force_path_style': 's3_force_path_style',
+    }
+    if locator.get('profile_name') != 'archive' or locator.get('backend') != 's3':
+        raise ValueError('Archive-specific destination is required.')
+    target = {name: locator.get(key) for name, key in fields.items()}
+    if (
+        set(reader) != {*fields, 'schema_version', 'domain', 'access_key_id', 'secret_access_key', 'ca_sha256'}
+        or type(reader.get('schema_version')) is not int
+        or reader['schema_version'] != 1
+        or reader.get('domain') != 'archive'
+        or any(type(reader[name]) is not type(value) or reader[name] != value for name, value in target.items())
+        or any(not isinstance(target[name], str) for name in ('endpoint_url', 'bucket', 'region', 'prefix'))
+        or type(target['force_path_style']) is not bool
+        or any(
+            not isinstance(reader[key], str)
+            or not re.fullmatch(r'[!-~]{1,4096}', reader[key])
+            or reader[key].startswith('enc:v1:')
+            for key in ('access_key_id', 'secret_access_key')
+        )
+    ):
+        raise ValueError('Independent Archive recovery reader does not match the catalog.')
+    https_origin(target['endpoint_url'], endpoint=True)
+    prefix = target['prefix']
+    if prefix and _key(prefix, '') != prefix:
+        raise ValueError('Recovery prefix is unqualified.')
+    objects = _recovery_objects(row, prefix)
+    _require_recovery_binding(row, reader, target, {item[0] for item in objects})
     return target, objects
 
 

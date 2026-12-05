@@ -88,6 +88,67 @@ _ACTIVE_AUTHORITY = Path('/run/kaori/archive-active')
 _ACTIVE_CONSUMERS = ('web', 'maintenance-worker')
 
 
+def _require_active_settings(settings: dict[str, str]) -> None:
+    selector_keys = ('ARCHIVE_OPENBAO_PROVIDER_ID', 'ARCHIVE_OPENBAO_VERSION', 'ARCHIVE_OPENBAO_ROLE_ID')
+    destination_keys = (
+        'ARCHIVE_S3_BUCKET',
+        'ARCHIVE_S3_REGION',
+        'ARCHIVE_S3_ENDPOINT_URL',
+        'ARCHIVE_S3_PREFIX',
+        'ARCHIVE_S3_FORCE_PATH_STYLE',
+    )
+    if set(settings) != {*selector_keys, *destination_keys, 'ARCHIVE_S3_CA_MODE'}:
+        raise _deny()
+    if any(settings[key] != os.getenv(key) for key in selector_keys):
+        raise _deny()
+    for key in destination_keys:
+        value = current_app.config.get(key)
+        actual = str(value or '') if key != 'ARCHIVE_S3_FORCE_PATH_STYLE' else str(value).lower()
+        if settings[key] != actual:
+            raise _deny()
+
+
+def _require_active_peer(row: OpenBaoInstance, settings: dict[str, str], readers: dict[str, str]) -> None:
+    if current_app.config.get('REPORT_STORAGE_BACKEND') == 's3':
+        if (
+            os.getenv('KAORI_REPORT_NATIVE_ACTIVE') != 'true'
+            or os.getenv('KAORI_REPORT_NATIVE_CLUSTER_ID') != row.cluster_id
+            or current_app.config.get('REPORT_S3_BUCKET') == settings['ARCHIVE_S3_BUCKET']
+            or set(readers.values())
+            & {
+                os.getenv('KAORI_REPORT_NATIVE_' + name + '_PUBLIC_SHA256')
+                for name in ('WEB', 'MAINTENANCE_WORKER', 'REPORTS_WORKER')
+            }
+        ):
+            raise _deny()
+    elif current_app.config.get('REPORT_STORAGE_BACKEND') != 'local':
+        raise _deny()
+
+
+def _require_active_trust(settings: dict[str, str], trust: str) -> None:
+    if (
+        os.getenv('ARCHIVE_OPENBAO_ROLE_ID') != reader_role('archive')
+        or current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 's3'
+        or os.getenv('ARCHIVE_OPENBAO_SECRET_ID_FILE') != '/run/kaori/archive-openbao/secret-id'
+        or os.getenv('AWS_CA_BUNDLE')
+        or current_app.config.get('ARCHIVE_S3_ACCESS_KEY_ID')
+        or current_app.config.get('ARCHIVE_S3_SECRET_ACCESS_KEY')
+    ):
+        raise _deny()
+    ca = str(current_app.config.get('ARCHIVE_S3_CA_BUNDLE') or '')
+    if settings['ARCHIVE_S3_CA_MODE'] == 'system':
+        if trust != 'system' or ca:
+            raise _deny()
+    elif settings['ARCHIVE_S3_CA_MODE'] == 'private-ca':
+        if ca != str(_ACTIVE_AUTHORITY / 's3-ca.crt'):
+            raise _deny()
+        bundle = read_authority_file(_ACTIVE_AUTHORITY, 's3-ca.crt', max_bytes=16384)
+        if bundle is None or trust != 'private-ca:' + hashlib.sha256(bundle).hexdigest():
+            raise _deny()
+    else:
+        raise _deny()
+
+
 def active_reader_fingerprint(row: OpenBaoInstance) -> str:
     raw = read_authority_file(_ACTIVE_AUTHORITY, 'intent.json')
     if raw is None or os.getenv('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true':
@@ -115,58 +176,9 @@ def active_reader_fingerprint(row: OpenBaoInstance) -> str:
         or not isinstance(settings, dict)
     ):
         raise _deny()
-    selector_keys = ('ARCHIVE_OPENBAO_PROVIDER_ID', 'ARCHIVE_OPENBAO_VERSION', 'ARCHIVE_OPENBAO_ROLE_ID')
-    destination_keys = (
-        'ARCHIVE_S3_BUCKET',
-        'ARCHIVE_S3_REGION',
-        'ARCHIVE_S3_ENDPOINT_URL',
-        'ARCHIVE_S3_PREFIX',
-        'ARCHIVE_S3_FORCE_PATH_STYLE',
-    )
-    if set(settings) != {*selector_keys, *destination_keys, 'ARCHIVE_S3_CA_MODE'}:
-        raise _deny()
-    if any(settings[key] != os.getenv(key) for key in selector_keys):
-        raise _deny()
-    for key in destination_keys:
-        value = current_app.config.get(key)
-        actual = str(value or '') if key != 'ARCHIVE_S3_FORCE_PATH_STYLE' else str(value).lower()
-        if settings[key] != actual:
-            raise _deny()
-    if current_app.config.get('REPORT_STORAGE_BACKEND') == 's3':
-        if (
-            os.getenv('KAORI_REPORT_NATIVE_ACTIVE') != 'true'
-            or os.getenv('KAORI_REPORT_NATIVE_CLUSTER_ID') != row.cluster_id
-            or current_app.config.get('REPORT_S3_BUCKET') == settings['ARCHIVE_S3_BUCKET']
-            or set(readers.values())
-            & {
-                os.getenv('KAORI_REPORT_NATIVE_' + name + '_PUBLIC_SHA256')
-                for name in ('WEB', 'MAINTENANCE_WORKER', 'REPORTS_WORKER')
-            }
-        ):
-            raise _deny()
-    elif current_app.config.get('REPORT_STORAGE_BACKEND') != 'local':
-        raise _deny()
-    if (
-        os.getenv('ARCHIVE_OPENBAO_ROLE_ID') != reader_role('archive')
-        or current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 's3'
-        or os.getenv('ARCHIVE_OPENBAO_SECRET_ID_FILE') != '/run/kaori/archive-openbao/secret-id'
-        or os.getenv('AWS_CA_BUNDLE')
-        or current_app.config.get('ARCHIVE_S3_ACCESS_KEY_ID')
-        or current_app.config.get('ARCHIVE_S3_SECRET_ACCESS_KEY')
-    ):
-        raise _deny()
-    ca = str(current_app.config.get('ARCHIVE_S3_CA_BUNDLE') or '')
-    if settings['ARCHIVE_S3_CA_MODE'] == 'system':
-        if data['trust'] != 'system' or ca:
-            raise _deny()
-    elif settings['ARCHIVE_S3_CA_MODE'] == 'private-ca':
-        if ca != str(_ACTIVE_AUTHORITY / 's3-ca.crt'):
-            raise _deny()
-        bundle = read_authority_file(_ACTIVE_AUTHORITY, 's3-ca.crt', max_bytes=16384)
-        if bundle is None or data['trust'] != 'private-ca:' + hashlib.sha256(bundle).hexdigest():
-            raise _deny()
-    else:
-        raise _deny()
+    _require_active_settings(settings)
+    _require_active_peer(row, settings, readers)
+    _require_active_trust(settings, data['trust'])
     return readers[consumer]
 
 

@@ -61,6 +61,19 @@ def _require_no_pending_cleanup(domain: str, rows: list[Any]) -> None:
             raise ValueError('Incomplete Generated Report cleanup must be reconciled before credential repin.')
 
 
+def _repin_objects(domain: str, old: Any, row: Any) -> list[tuple[str, int, str | None]]:
+    if domain == 'report':
+        items = retained._report_inventory(old.prefix, 's3', rows=[row])
+        if len(items) != 1:
+            raise ValueError('Retained Report URI differs.')
+        return [(items[0]['key'], items[0]['size'], None)]
+    else:
+        items = retained._archive_inventory(retained._locator(old, domain), old.prefix, rows=[row])
+        if len(items) != 1:
+            raise ValueError('Retained Archive locator differs.')
+        return items[0]['objects']
+
+
 def stage_historical_credential_repin(
     domain: str,
     *,
@@ -121,16 +134,7 @@ def stage_historical_credential_repin(
                     raise ValueError('Retained artifact binding is missing.')
                 if binding.get('backend') != 's3' or binding.get('revision') != from_revision:
                     continue
-                if domain == 'report':
-                    items = retained._report_inventory(old.prefix, 's3', rows=[row])
-                    if len(items) != 1:
-                        raise ValueError('Retained Report URI differs.')
-                    objects = [(items[0]['key'], items[0]['size'], None)]
-                else:
-                    items = retained._archive_inventory(retained._locator(old, domain), old.prefix, rows=[row])
-                    if len(items) != 1:
-                        raise ValueError('Retained Archive locator differs.')
-                    objects = items[0]['objects']
+                objects = _repin_objects(domain, old, row)
                 keys = [key for key, _, _ in objects]
                 if binding != build_artifact_binding(domain, 's3', revision=from_revision, object_keys=keys):
                     raise ValueError('Old retained binding differs.')

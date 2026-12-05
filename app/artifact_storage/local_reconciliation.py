@@ -116,35 +116,9 @@ def _copy_verified_object(
     return digest
 
 
-def _stage_pair(
-    tokens: dict[str, str],
-    epochs: dict[str, int],
-    retained_revisions: dict[str, str | None],
-    *,
-    actor_id: int,
-) -> dict[str, Any]:
-    for domain in _DOMAINS:
-        require_exclusive_runtime_lock(domain)
-        state = _locked_authority(domain, tokens[domain], epochs[domain])
-        if (
-            state.active_source != 'legacy'
-            or state.requested_backend != 'local'
-            or state.active_receipt is not None
-            or state.target_readiness is not None
-            or db.session.get(StorageLocalProfile, domain, populate_existing=True) is not None
-        ):
-            raise ValueError('Paired Local reconciliation requires unprepared legacy drains.')
-    legacy_roots = {
-        domain: resolve_app_path(
-            current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
-            Path(current_app.instance_path),
-        )
-        for domain in _DOMAINS
-    }
-    if not _roots_overlap(legacy_roots['archive'], legacy_roots['report']):
-        raise ValueError('Paired reconciliation requires overlapping legacy roots.')
-    roots = _managed_roots()
-    rows = {domain: _registry_rows(domain) for domain in _DOMAINS}
+def _copy_pair_estate(
+    rows: dict[str, list[Any]], legacy_roots: dict[str, Path], roots: dict[str, Path]
+) -> int:
     inventory: dict[str, list[dict[str, Any]]] = {}
     objects: list[tuple[str, str, int, str | None]] = []
     for domain in _DOMAINS:
@@ -184,6 +158,39 @@ def _stage_pair(
             raise ValueError('Multiple Local references alias a single source object.')
         source_identities.add(identity)
         _copy_verified_object(source, CommittedLocalStorage(roots[domain]), key, size, checksum)
+    return len(objects)
+
+
+def _stage_pair(
+    tokens: dict[str, str],
+    epochs: dict[str, int],
+    retained_revisions: dict[str, str | None],
+    *,
+    actor_id: int,
+) -> dict[str, Any]:
+    for domain in _DOMAINS:
+        require_exclusive_runtime_lock(domain)
+        state = _locked_authority(domain, tokens[domain], epochs[domain])
+        if (
+            state.active_source != 'legacy'
+            or state.requested_backend != 'local'
+            or state.active_receipt is not None
+            or state.target_readiness is not None
+            or db.session.get(StorageLocalProfile, domain, populate_existing=True) is not None
+        ):
+            raise ValueError('Paired Local reconciliation requires unprepared legacy drains.')
+    legacy_roots = {
+        domain: resolve_app_path(
+            current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
+            Path(current_app.instance_path),
+        )
+        for domain in _DOMAINS
+    }
+    if not _roots_overlap(legacy_roots['archive'], legacy_roots['report']):
+        raise ValueError('Paired reconciliation requires overlapping legacy roots.')
+    roots = _managed_roots()
+    rows = {domain: _registry_rows(domain) for domain in _DOMAINS}
+    object_count = _copy_pair_estate(rows, legacy_roots, roots)
 
     for domain in _DOMAINS:
         root = roots[domain]
@@ -235,7 +242,7 @@ def _stage_pair(
         status='success',
         title='Independent Local Copies Qualified',
         message='Both managed roots and all retained references verified. Original files remain untouched.',
-        metadata={'transition_ids': tokens, 'epochs': epochs, 'verified_objects': len(objects)},
+        metadata={'transition_ids': tokens, 'epochs': epochs, 'verified_objects': object_count},
     )
     return {'outcome': 'prepared_not_activated', 'transition_ids': tokens, 'epochs': epochs, 'bindings': receipts}
 

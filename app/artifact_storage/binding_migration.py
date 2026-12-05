@@ -171,28 +171,16 @@ def _snapshot(domain: str, rows: list[Any], targets: dict[str, Any]) -> dict[str
     return result
 
 
-def stage_initial_artifact_bindings(
+def _qualify_binding_targets(
     domain: str,
-    *,
-    transition_id: str,
-    expected_epoch: int,
+    authority: StorageRuntimeAuthority,
+    rows: list[Any],
     retained_s3_revision: str | None,
-    actor_id: int,
-    relocation_source: Path | None = None,
-    development_same_target: bool = False,
-    development_retained_reader: bool = False,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Stage exact bindings and audit, with no provider writes or implicit commit.
-
-    Only an initial legacy transition is supported. Existing different bindings
-    are never repinned. Caller must rollback on error and commit while holding
-    the exclusive lock. Old processes and external writers must already be drained.
-    """
-    authority = _locked_authority(domain, transition_id, expected_epoch)
-    if authority.active_source != 'legacy':
-        raise ValueError('Initial artifact binding requires legacy authority.')
+    *,
+    development_same_target: bool,
+    development_retained_reader: bool,
+) -> tuple[dict[str, Any], str]:
     requested = (authority.requested_backend, authority.requested_revision)
-    rows = _registry_rows(domain)
     backends = {(row.file_path or '').partition(':')[0] if domain == 'report' else row.storage_backend for row in rows}
     if not backends <= {'local', 's3'}:
         raise ValueError('Historical storage backend is unqualified.')
@@ -233,6 +221,63 @@ def stage_initial_artifact_bindings(
         or (requested[0] == 's3' and requested[1] != retained_s3_revision)
     ):
         raise ValueError('Same-target Report migration is unqualified.')
+    return targets, requested_digest
+
+
+def _recheck_binding_targets(
+    domain: str,
+    identities: dict[str, tuple[Any, Any]],
+    requested: tuple[str | None, str | None],
+    requested_digest: str,
+    development_retained_reader: bool,
+) -> None:
+    for backend, (revision, digest) in identities.items():
+        if backend == 'local':
+            fresh = require_local_profile(domain)
+            identity = (fresh.revision, fresh.verified_digest)
+        else:
+            if development_retained_reader:
+                fresh = require_custodied_generation(domain, revision, retained_reader=True)
+            else:
+                fresh = require_verified_committed_generation(domain, revision)
+                require_custodied_generation(domain, revision)
+            identity = (fresh.revision, fresh.approved_target_digest)
+        if identity != (revision, digest):
+            raise ValueError('Qualified storage identity changed.')
+    if requested[0] == 's3' and (
+        requested[1] is None
+        or require_custodied_generation(domain, requested[1]).approved_target_digest != requested_digest
+    ):
+        raise ValueError('Requested S3 generation changed.')
+
+
+def stage_initial_artifact_bindings(
+    domain: str,
+    *,
+    transition_id: str,
+    expected_epoch: int,
+    retained_s3_revision: str | None,
+    actor_id: int,
+    relocation_source: Path | None = None,
+    development_same_target: bool = False,
+    development_retained_reader: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Stage exact bindings and audit, with no provider writes or implicit commit.
+
+    Only an initial legacy transition is supported. Existing different bindings
+    are never repinned. Caller must rollback on error and commit while holding
+    the exclusive lock. Old processes and external writers must already be drained.
+    """
+    authority = _locked_authority(domain, transition_id, expected_epoch)
+    if authority.active_source != 'legacy':
+        raise ValueError('Initial artifact binding requires legacy authority.')
+    requested = (authority.requested_backend, authority.requested_revision)
+    rows = _registry_rows(domain)
+    targets, requested_digest = _qualify_binding_targets(
+        domain, authority, rows, retained_s3_revision,
+        development_same_target=development_same_target,
+        development_retained_reader=development_retained_reader,
+    )
     before = deepcopy(_snapshot(domain, rows, targets))
     original_bindings = {row.id: deepcopy(row.storage_binding) for row in rows}
     identities = {
@@ -274,24 +319,7 @@ def stage_initial_artifact_bindings(
     latest_authority = _locked_authority(domain, transition_id, expected_epoch)
     if (latest_authority.requested_backend, latest_authority.requested_revision) != requested:
         raise ValueError('Requested backend changed during qualification.')
-    for backend, (revision, digest) in identities.items():
-        if backend == 'local':
-            fresh = require_local_profile(domain)
-            identity = (fresh.revision, fresh.verified_digest)
-        else:
-            if development_retained_reader:
-                fresh = require_custodied_generation(domain, revision, retained_reader=True)
-            else:
-                fresh = require_verified_committed_generation(domain, revision)
-                require_custodied_generation(domain, revision)
-            identity = (fresh.revision, fresh.approved_target_digest)
-        if identity != (revision, digest):
-            raise ValueError('Qualified storage identity changed.')
-    if requested[0] == 's3' and (
-        requested[1] is None
-        or require_custodied_generation(domain, requested[1]).approved_target_digest != requested_digest
-    ):
-        raise ValueError('Requested S3 generation changed.')
+    _recheck_binding_targets(domain, identities, requested, requested_digest, development_retained_reader)
     for row in refreshed:
         row.storage_binding = proposed[row.id]
     receipt = {

@@ -184,6 +184,30 @@ def _verify_s3(domain: str, revision: str) -> str:
     return digest
 
 
+def _configuration_prior(authority: StorageRuntimeAuthority, domain: str, epoch: int) -> dict[str, Any]:
+    if authority.phase != 'idle':
+        raise ValueError('Storage authority changed.')
+    if authority.active_source == 'committed':
+        previous = require_committed_selection(
+            domain,
+            authority.active_backend,
+            authority.active_revision,
+            epoch,
+            authority.active_receipt,
+        )
+        prior = {
+            'source': previous.source,
+            'backend': previous.backend,
+            'revision': previous.revision,
+            'target_digest': previous.target_digest,
+        }
+    elif authority.active_source == 'legacy' and authority.active_receipt is None:
+        prior = {'source': 'legacy', 'backend': None, 'revision': None, 'target_digest': None}
+    else:
+        raise ValueError('Storage authority is unqualified.')
+    return prior
+
+
 def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any]:
     """Verify then stage one atomic selector under the existing paired runtime locks.
 
@@ -223,26 +247,7 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
         raise ValueError('Storage configuration actor or input is unqualified.')
     require_configuration_quiescence(current_job_id=job.id)
     authority = _locked_state(domain, epoch)
-    if authority.phase != 'idle':
-        raise ValueError('Storage authority changed.')
-    if authority.active_source == 'committed':
-        previous = require_committed_selection(
-            domain,
-            authority.active_backend,
-            authority.active_revision,
-            epoch,
-            authority.active_receipt,
-        )
-        prior = {
-            'source': previous.source,
-            'backend': previous.backend,
-            'revision': previous.revision,
-            'target_digest': previous.target_digest,
-        }
-    elif authority.active_source == 'legacy' and authority.active_receipt is None:
-        prior = {'source': 'legacy', 'backend': None, 'revision': None, 'target_digest': None}
-    else:
-        raise ValueError('Storage authority is unqualified.')
+    prior = _configuration_prior(authority, domain, epoch)
     if backend == 'local':
         if not isinstance(local_path, str):
             raise ValueError('Local storage path is required.')
