@@ -87,6 +87,15 @@ class KubesprayPlanReview:
         }
 
 
+def _plan_connection_admitted(connection: IntegrationInstance) -> bool:
+    return not (
+        connection.integration_type != 'configuration_automation'
+        or connection.provider_key != 'ansible'
+        or not connection.enabled
+        or connection.lifecycle_status != 'active'
+    )
+
+
 def build_kubespray_plan_review(
     connection: IntegrationInstance,
     host_preflight_job: JobExecution,
@@ -97,12 +106,7 @@ def build_kubespray_plan_review(
     timestamp = now or datetime.now(UTC)
     if timestamp.tzinfo is None:
         return KubesprayPlanReview('blocked', 'CLOCK_UNQUALIFIED')
-    if (
-        connection.integration_type != 'configuration_automation'
-        or connection.provider_key != 'ansible'
-        or not connection.enabled
-        or connection.lifecycle_status != 'active'
-    ):
+    if not _plan_connection_admitted(connection):
         return KubesprayPlanReview('blocked', 'CONNECTION_NOT_ADMITTED')
     metadata = connection.metadata_json if isinstance(connection.metadata_json, dict) else {}
     source_sha = metadata.get('source_sha')

@@ -98,6 +98,44 @@ def _latest_ack(connection_id: int) -> AuditEvent | None:
     )
 
 
+def _lock_admitted_plan_connection(connection_id: int) -> IntegrationInstance:
+    connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
+    if (
+        connection is None
+        or connection.integration_type != 'configuration_automation'
+        or connection.provider_key != 'ansible'
+        or not connection.enabled
+        or connection.lifecycle_status != 'active'
+        or connection.environment not in ('development', 'testing', 'laboratory', 'sandbox')
+    ):
+        raise _deny()
+    return connection
+
+
+def _require_current_plan_summary(
+    summary: dict[str, Any], connection_id: int, expected_fingerprint: str, registry_fingerprint: str | None, expiry: datetime
+) -> None:
+    if (
+        type(summary.get('connection_id')) is not int
+        or summary['connection_id'] != connection_id
+        or summary.get('plan_fingerprint') != expected_fingerprint
+        or summary.get('host_registry_fingerprint') != registry_fingerprint
+        or summary.get('mutation_authorized') is not False
+        or summary.get('execution_status') != 'blocked'
+        or summary.get('approval_status') != 'not_requested'
+        or summary.get('expires_at') != expiry.isoformat()
+        or not isinstance(summary.get('source_sha'), str)
+        or re.fullmatch(r'[a-f0-9]{40}', summary['source_sha']) is None
+        or not isinstance(summary.get('execution_environment_digest'), str)
+        or re.fullmatch(r'sha256:[a-f0-9]{64}', summary['execution_environment_digest']) is None
+        or any(
+            not isinstance(summary.get(field), str) or _HEX.fullmatch(summary[field]) is None
+            for field in ('inventory_fingerprint', 'host_access_fingerprint', 'inventory_store_binding')
+        )
+    ):
+        raise _deny()
+
+
 def _current_plan(
     connection_id: int, *, expected_fingerprint: str, now: datetime
 ) -> tuple[JobExecution, dict[str, Any], datetime]:
@@ -110,16 +148,7 @@ def _current_plan(
         raise _deny()
     if not isinstance(expected_fingerprint, str) or _HEX.fullmatch(expected_fingerprint) is None:
         raise _deny()
-    connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
-    if (
-        connection is None
-        or connection.integration_type != 'configuration_automation'
-        or connection.provider_key != 'ansible'
-        or not connection.enabled
-        or connection.lifecycle_status != 'active'
-        or connection.environment not in ('development', 'testing', 'laboratory', 'sandbox')
-    ):
-        raise _deny()
+    connection = _lock_admitted_plan_connection(connection_id)
     assignments = list(
         db.session.execute(
             select(AutomationInventoryAssignment)
@@ -180,25 +209,7 @@ def _current_plan(
     ):
         raise _deny()
     summary = job.result_summary_json
-    if (
-        type(summary.get('connection_id')) is not int
-        or summary['connection_id'] != connection_id
-        or summary.get('plan_fingerprint') != expected_fingerprint
-        or summary.get('host_registry_fingerprint') != registry.inventory_fingerprint
-        or summary.get('mutation_authorized') is not False
-        or summary.get('execution_status') != 'blocked'
-        or summary.get('approval_status') != 'not_requested'
-        or summary.get('expires_at') != expiry.isoformat()
-        or not isinstance(summary.get('source_sha'), str)
-        or re.fullmatch(r'[a-f0-9]{40}', summary['source_sha']) is None
-        or not isinstance(summary.get('execution_environment_digest'), str)
-        or re.fullmatch(r'sha256:[a-f0-9]{64}', summary['execution_environment_digest']) is None
-        or any(
-            not isinstance(summary.get(field), str) or _HEX.fullmatch(summary[field]) is None
-            for field in ('inventory_fingerprint', 'host_access_fingerprint', 'inventory_store_binding')
-        )
-    ):
-        raise _deny()
+    _require_current_plan_summary(summary, connection_id, expected_fingerprint, registry.inventory_fingerprint, expiry)
     return job, summary, expiry
 
 

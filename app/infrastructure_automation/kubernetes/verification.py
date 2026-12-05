@@ -372,9 +372,7 @@ def _dns_target_pod(core: Any, *, name: str, uid: str, node_name: str, address: 
         raise _deny()
 
 
-def _dns_slice_endpoints(
-    core: Any, item: Any, service_uid: str, expected: dict[str, ExpectedPilotNode], pod_network: IPv4Network
-) -> list[dict[str, str]]:
+def _require_dns_slice_owner(item: Any, service_uid: str) -> None:
     meta = item.metadata
     if (
         meta.namespace != 'kube-system'
@@ -393,6 +391,12 @@ def _dns_slice_endpoints(
     owner = meta.owner_references[0]
     if owner.kind != 'Service' or owner.name != 'kube-dns' or owner.uid != service_uid:
         raise _deny()
+
+
+def _dns_slice_endpoints(
+    core: Any, item: Any, service_uid: str, expected: dict[str, ExpectedPilotNode], pod_network: IPv4Network
+) -> list[dict[str, str]]:
+    _require_dns_slice_owner(item, service_uid)
     records = []
     for endpoint in item.endpoints:
         conditions, target = endpoint.conditions, endpoint.target_ref
@@ -479,6 +483,22 @@ def _dns_endpoint_identity(
     )
 
 
+def _require_current_pilot_connection(
+    connection: KubernetesConnection, cluster_id: str, target: tuple[int, int, int], origin: str, apis: tuple[Any, ...]
+) -> None:
+    if (
+        canonical_pilot_target(connection, cluster_id=cluster_id) != target
+        or connection.server != origin
+        or connection.verify_ssl is not True
+        or connection.allow_weak_tls is not False
+        or any(
+            api.api_client.configuration.host != origin or api.api_client.configuration.verify_ssl is not True
+            for api in apis
+        )
+    ):
+        raise _deny()
+
+
 def observe_independent_pilot_api(
     connection: KubernetesConnection,
     intent: PilotVerificationIntent,
@@ -550,17 +570,7 @@ def observe_independent_pilot_api(
             raise _deny()
         _require_ready_endpoint(core.api_client, '/readyz')
         _require_ready_endpoint(core.api_client, '/readyz/etcd')
-        if (
-            canonical_pilot_target(connection, cluster_id=intent.cluster_id) != target
-            or connection.server != origin
-            or connection.verify_ssl is not True
-            or connection.allow_weak_tls is not False
-            or any(
-                api.api_client.configuration.host != origin or api.api_client.configuration.verify_ssl is not True
-                for api in (core, apps, version, discovery)
-            )
-        ):
-            raise _deny()
+        _require_current_pilot_connection(connection, intent.cluster_id, target, origin, (core, apps, version, discovery))
         cluster_fingerprint = digest(
             {
                 'schema': 'kaori.kubespray.native_cluster_identity.v2',

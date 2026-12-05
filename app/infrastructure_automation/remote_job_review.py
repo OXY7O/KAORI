@@ -67,6 +67,19 @@ def _job(job_id: int) -> JobExecution | None:
     ).scalar_one_or_none()
 
 
+def _review_job_lifetime_current(job: JobExecution, *, now: datetime, running: bool) -> bool:
+    return (
+        job.max_attempts == 1
+        and job.status == ('running' if running else 'queued')
+        and job.attempt_count == (1 if running else 0)
+        and job.cancel_requested_at is None
+        and job.completed_at is None
+        and job.queued_at.utcoffset() is not None
+        and job.queued_at <= now < job.queued_at + _FRESHNESS
+        and (job.expires_at is None or (job.expires_at.utcoffset() is not None and now < job.expires_at))
+    )
+
+
 def matches_review_job(
     job: JobExecution | None, *, task_id: str, connection_id: int, now: datetime, running: bool
 ) -> bool:
@@ -89,14 +102,7 @@ def matches_review_job(
         and job.resource_group == f'kubespray:remote-preflight-review:{connection_id}'
         and type(job.requested_by_user_id) is int
         and job.requested_by_user_id > 0
-        and job.max_attempts == 1
-        and job.status == ('running' if running else 'queued')
-        and job.attempt_count == (1 if running else 0)
-        and job.cancel_requested_at is None
-        and job.completed_at is None
-        and job.queued_at.utcoffset() is not None
-        and job.queued_at <= now < job.queued_at + _FRESHNESS
-        and (job.expires_at is None or (job.expires_at.utcoffset() is not None and now < job.expires_at))
+        and _review_job_lifetime_current(job, now=now, running=running)
     )
 
 
