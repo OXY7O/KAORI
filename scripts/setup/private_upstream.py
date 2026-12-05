@@ -1,15 +1,15 @@
 """Read-only private Web upstream handoff, not public reachability evidence."""
-from hashlib import sha256
-from http.client import HTTPSConnection, HTTPException
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
 import ssl
 import stat
 import subprocess
 import sys
+from hashlib import sha256
+from http.client import HTTPException, HTTPSConnection
+from pathlib import Path
 
 PORT = 5000
 

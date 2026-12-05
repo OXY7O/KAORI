@@ -1,12 +1,6 @@
 """Temporary loopback Setup Wizard for the existing isolated native CLI (#5976)."""
 
-from hashlib import sha256
-from http import HTTPStatus
-from http.client import HTTPConnection, HTTPException
-from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
-from pathlib import Path
 import os
 import re
 import secrets
@@ -17,6 +11,12 @@ import socket
 import ssl
 import subprocess
 import sys
+from hashlib import sha256
+from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape

@@ -24,8 +24,8 @@ from app.access.authentication.identity_provider.browser import (
     state_fingerprint,
 )
 from app.access.authentication.identity_provider.catalog import provider_definition
-from app.access.authentication.identity_provider.registry import get_browser_sso_adapter
 from app.access.authentication.identity_provider.proof import parse_external_credential_proof
+from app.access.authentication.identity_provider.registry import get_browser_sso_adapter
 from app.access.authentication.login_protection import LoginProtectionUnavailable, check_login_request
 from app.access.authentication.mfa.policy import MfaGate, MfaPolicyError
 from app.access.authentication.mfa.service import (

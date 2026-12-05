@@ -12,7 +12,11 @@ from app.access.authentication.user_agent import parse_user_agent
 from app.extensions.db import db
 from app.models.notification import Notification
 from app.models.user import User
-from app.platform_operations.notifications.actors import actor_snapshot_for_user, system_actor_snapshot, unauthenticated_actor_snapshot
+from app.platform_operations.notifications.actors import (
+    actor_snapshot_for_user,
+    system_actor_snapshot,
+    unauthenticated_actor_snapshot,
+)
 from app.platform_operations.notifications.event_catalog import event_category_key
 from app.platform_operations.notifications.metadata import redact_operational_metadata, redact_operational_text
 

@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 import argparse
-from getpass import GetPassWarning, getpass
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
 import sys
 import tempfile
-from urllib.parse import quote, urlencode
 import warnings
+from getpass import GetPassWarning, getpass
+from pathlib import Path
+from urllib.parse import quote, urlencode
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULTS = dict(db_host='', db_port='5432', app_database='kaori',

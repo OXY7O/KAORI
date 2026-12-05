@@ -18,16 +18,17 @@ from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
-from app.integrations.secrets_management.secrets_pki.providers.openbao.service import REGISTRATION_JWT_MOUNT
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    acquire_reader_token, reader_role,
-)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
     protected_secret_id,
     read_exact_material,
     registered_target,
     runtime_token,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    acquire_reader_token,
+    reader_role,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import REGISTRATION_JWT_MOUNT
 from app.models import IdentityProvider
 
 AUTH_MOUNT = 'kaori-identity-approle'

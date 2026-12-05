@@ -126,9 +126,7 @@ def _rehearse(
                 worker_identity=worker_identity,
                 runtime_identity=runtime_identity,
             )
-            if measurement is None or not _transition_unconsumed(
-                measurement, request_fingerprint=request_fingerprint
-            ):
+            if measurement is None or not _transition_unconsumed(measurement, request_fingerprint=request_fingerprint):
                 raise _deny()
         now = datetime.now(UTC)
         if now >= review.expires_at:
@@ -236,7 +234,8 @@ def _rehearse(
                 consumption is None
                 or not _transition_measurement_current(measurement)
                 or read_admission() != admission
-                or datetime.now(UTC) >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
+                or datetime.now(UTC)
+                >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
             ):
                 raise _deny()
         return result.fingerprint
