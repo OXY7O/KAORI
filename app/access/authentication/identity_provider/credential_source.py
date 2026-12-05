@@ -5,12 +5,12 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from app.access.authentication.identity_provider.credential_errors import (
+    IdentityCredentialUnavailable as IdentityCredentialUnavailable,
+)
+
 if TYPE_CHECKING:
     from app.models import IdentityProvider
-
-
-class IdentityCredentialUnavailable(RuntimeError):
-    """Sanitized service credential failure."""
 
 
 def credential_source(provider: IdentityProvider) -> str:

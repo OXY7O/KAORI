@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from flask import Flask
 
-from app.platform_operations.data_lifecycle.retention import service as archive_storage
+from app.platform_operations.data_lifecycle.retention import archive_reader as archive_storage
 from app.reports.storage import service as report_storage
 
 

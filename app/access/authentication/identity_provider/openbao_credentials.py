@@ -16,7 +16,7 @@ from app.access.authentication.identity_provider.credential_material import (
     IdentityCredentialScope,
     IdentityServiceCredential,
 )
-from app.access.authentication.identity_provider.credential_source import IdentityCredentialUnavailable
+from app.access.authentication.identity_provider.credential_errors import IdentityCredentialUnavailable
 from app.extensions.db import db
 from app.models import IdentityProvider
 

@@ -681,3 +681,5 @@ until an independently admitted revision transition/rollback procedure,
 operator publication, protected delivery, reference presentation and
 native readiness evidence exist. Legacy reference fields remain for
 compatibility; do not remove ENV custody until all consumers qualify.
+
+The sanitized `IdentityCredentialUnavailable` type is defined in the dependency-neutral `credential_errors` module and re-exported by `credential_source` for existing consumers. Credential material qualification and native resolution share this same type without depending on the source-selection dispatcher (#6025).

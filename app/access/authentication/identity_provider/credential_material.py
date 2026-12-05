@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app.access.authentication.identity_provider.credential_source import IdentityCredentialUnavailable
+from app.access.authentication.identity_provider.credential_errors import IdentityCredentialUnavailable
 
 _ADAPTER_SCHEMAS = {
     'ldap': 'kaori.secrets.kv2.ldap_bind_password.v1',

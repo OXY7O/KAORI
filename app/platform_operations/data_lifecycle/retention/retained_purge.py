@@ -242,7 +242,7 @@ def _verify_remaining(
     allow_missing: bool,
 ) -> None:
     # Validate every remaining object before deleting any of them.
-    from app.platform_operations.data_lifecycle.retention.service import _verify_stored_file
+    from app.platform_operations.data_lifecycle.retention.archive_reader import _verify_stored_file
 
     for key, size, checksum in objects:
         if not backend.exists(key):

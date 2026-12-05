@@ -189,7 +189,7 @@ def verify_candidate(revision: str) -> str:
 
 def verify_archive_synthetic_backend(backend: S3ArtifactStorage, root: Path) -> None:
     """Reuse the canonical Archive data/manifest checksum and cleanup probe."""
-    from app.platform_operations.data_lifecycle.retention.service import _verify_stored_file
+    from app.platform_operations.data_lifecycle.retention.archive_reader import _verify_stored_file
 
     data = root / 'data.jsonl.gz'
     data.write_bytes(gzip.compress(b'{"synthetic":true}\n', mtime=0))

@@ -9,6 +9,7 @@ from flask import current_app
 
 from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.local import LocalArtifactStorage
+from app.artifact_storage.paths import resolve_app_path as resolve_app_path
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.config.storage_helpers import select_storage_credential_source
 
@@ -36,13 +37,6 @@ def parse_bool_config(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return str(value or '').strip().lower() in {'1', 'true', 'yes', 'y', 'on'}
-
-
-def resolve_app_path(value: str | Path | None, default: Path) -> Path:
-    path = Path(value) if value else default
-    if not path.is_absolute():
-        path = Path(current_app.root_path).parent / path
-    return path.resolve()
 
 
 def storage_credential_source(profile_name: str) -> str:

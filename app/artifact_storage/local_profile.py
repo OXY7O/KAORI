@@ -20,8 +20,8 @@ from sqlalchemy import select
 
 from app.artifact_storage.committed_adapter import require_scoped_key
 from app.artifact_storage.local import LocalArtifactStorage
+from app.artifact_storage.paths import resolve_app_path
 from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
-from app.artifact_storage.service import resolve_app_path
 from app.extensions.db import db
 from app.models.storage_runtime import StorageLocalProfile, StorageRuntimeAuthority
 from app.platform_operations.notifications.service import stage_operational_activity
