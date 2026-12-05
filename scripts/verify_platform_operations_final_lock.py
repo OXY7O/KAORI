@@ -290,10 +290,22 @@ def main() -> int:
 
     data_lifecycle_index = read('app/templates/platform_operations/data_lifecycle/index.html')
     if (
-        'components/framed_workspace_tabs.html' not in data_lifecycle_index
-        or 'framed_workspace_tabs.render_navigation(' not in data_lifecycle_index
+        'components/workspace_tabs.html' not in data_lifecycle_index
+        or 'workspace_tabs.header_band_classes()' not in data_lifecycle_index
+        or data_lifecycle_index.count('workspace_tabs.render_navigation(') != 1
+        or not (
+            0
+            <= data_lifecycle_index.find('workspace_tabs.render_navigation(')
+            < data_lifecycle_index.find('page_hero.shell_classes()')
+        )
+        or 'data-kaori-page-navigation-header' not in data_lifecycle_index
+        or 'lifecycle.active_tab' not in data_lifecycle_index
+        or "hx_target='#data-lifecycle-page'" not in data_lifecycle_index
+        or "hx_select='#data-lifecycle-page'" not in data_lifecycle_index
+        or 'header=true' not in data_lifecycle_index
+        or 'framed_workspace_tabs' in data_lifecycle_index
     ):
-        errors.append('Data Lifecycle must use shared Framed Workspace Tabs')
+        errors.append('Data Lifecycle must use shared above-Hero Minimal Focus navigation (#5818)')
     if 'Planned Domains' in data_lifecycle_index:
         errors.append('Data Lifecycle must expose only registered archive adapters, not Planned Domains placeholders')
     if "url_for('jobs.executions')" not in data_lifecycle_index:
