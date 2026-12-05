@@ -53,6 +53,23 @@ def test_shared_runtime_requires_exact_atomic_receipt():
             runtime_state.require_runtime_open(connection, 'report')
 
 
+@pytest.mark.parametrize(
+    ('schema_version', 'estate_fingerprint'),
+    [
+        (1, None),
+        (1, 'not-a-digest'),
+        (1, 'A' * 64),
+        (2, 'd' * 64),
+        (3, None),
+        (True, 'd' * 64),
+    ],
+)
+def test_committed_receipt_rejects_invalid_estate_evidence(schema_version, estate_fingerprint):
+    receipt = {**_receipt(), 'schema_version': schema_version, 'estate_fingerprint': estate_fingerprint}
+    with pytest.raises(runtime_state.StorageRuntimeFenced, match='activation receipt is unqualified'):
+        runtime_state.require_committed_selection('report', 's3', 'a' * 32, 2, receipt)
+
+
 def test_atomic_selection_stages_selector_receipt_and_audit(monkeypatch):
     row = SimpleNamespace(
         active_source='legacy',

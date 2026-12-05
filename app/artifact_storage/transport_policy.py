@@ -39,6 +39,11 @@ def https_origin(value: str, *, endpoint: bool = False) -> tuple[str, int]:
         or port == 0
     ):
         raise ValueError('Storage HTTPS origin is unqualified.')
+    _require_qualified_hostname(hostname)
+    return hostname.lower(), port or 443
+
+
+def _require_qualified_hostname(hostname: str) -> None:
     try:
         address = ipaddress.ip_address(hostname)
     except ValueError:
@@ -52,7 +57,6 @@ def https_origin(value: str, *, endpoint: bool = False) -> tuple[str, int]:
             raise ValueError('Storage HTTPS address is unqualified.')
         if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
             raise ValueError('Storage HTTPS address is unqualified.')
-    return hostname.lower(), port or 443
 
 
 class ExactS3Origin:

@@ -41,6 +41,24 @@ def test_private_ip_is_not_implicitly_rejected():
     assert https_origin('https://10.1.2.3:9000', endpoint=True) == ('10.1.2.3', 9000)
 
 
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://localhost',
+        'https://bad_name.example.invalid',
+        'https://0x7f000001',
+        'https://[::ffff:127.0.0.1]',
+        'https://[::]',
+        'https://224.0.0.1',
+        'https://objects.example.invalid:0',
+        'https://objects.example.invalid?query=1',
+    ],
+)
+def test_endpoint_qualification_rejects_unsafe_or_noncanonical_origin(url):
+    with pytest.raises(ValueError):
+        https_origin(url, endpoint=True)
+
+
 def test_real_sdk_event_blocks_before_http_send(monkeypatch):
     guard = ExactS3Origin('https://approved.example.invalid', 'report-bucket', path_style=True)
     client = boto3.client(

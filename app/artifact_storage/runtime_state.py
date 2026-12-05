@@ -82,6 +82,12 @@ def _valid_previous(value: object) -> bool:
     )
 
 
+def _valid_estate_fingerprint(schema_version: int, value: object) -> bool:
+    if schema_version == 1:
+        return isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value) is not None
+    return schema_version == 2 and value is None
+
+
 def require_committed_selection(
     domain: str,
     backend: str | None,
@@ -124,14 +130,7 @@ def require_committed_selection(
             not isinstance(receipt[key], str) or re.fullmatch(r'[a-f0-9]{64}', receipt[key]) is None
             for key in ('target_digest', 'prepared_fingerprint')
         )
-        or (
-            receipt['schema_version'] == 1
-            and (
-                not isinstance(receipt['estate_fingerprint'], str)
-                or re.fullmatch(r'[a-f0-9]{64}', receipt['estate_fingerprint']) is None
-            )
-        )
-        or (receipt['schema_version'] == 2 and receipt['estate_fingerprint'] is not None)
+        or not _valid_estate_fingerprint(receipt['schema_version'], receipt['estate_fingerprint'])
         or not _valid_previous(receipt['previous'])
         or not (
             (backend == 'local' and revision is None) or (backend == 's3' and revision == receipt['target_revision'])
