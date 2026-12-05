@@ -160,3 +160,7 @@ python scripts/verify_dark_mode_standard.py
 python scripts/verify_python_syntax.py
 python scripts/verify_migration_graph.py
 ```
+
+## Storage worker composition boundary (#6025)
+
+Archive candidate verification, synthetic checksum/read-back/cleanup proof and configuration apply remain owned by the existing Data Lifecycle services. The application factory composes these exact operations into the storage consumer port before Celery initialization. Artifact Storage and Retention consume this port rather than importing Platform Operations orchestration modules. Missing or invalid registration denies the operation. The canonical worker, paired runtime locks, committed target identity, transaction and audit boundaries remain unchanged. No new operation or provider authority is introduced.

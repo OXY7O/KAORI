@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from app.artifact_storage.archive_operations import require_archive_operations
 from app.artifact_storage.binding_migration import _locked_authority
 from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.database_cutover import require_custodied_generation
@@ -78,9 +79,7 @@ def _probe(domain: str, target: tuple[str, str, str]) -> None:
                 if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
                     raise RuntimeError('Requested Report target proof is incomplete.')
             else:
-                from app.platform_operations.data_lifecycle.storage_candidate import verify_archive_synthetic_backend
-
-                verify_archive_synthetic_backend(storage, root)
+                require_archive_operations().verify_synthetic_backend(storage, root)
 
 
 def stage_requested_target_readiness(

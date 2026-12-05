@@ -6,6 +6,7 @@ from typing import Any
 from celery import shared_task
 from flask import current_app
 
+from app.artifact_storage.archive_operations import require_archive_operations
 from app.artifact_storage.runtime_lock import StorageJobDispatchDeferred
 from app.extensions.db import db
 from app.models.user import User
@@ -417,7 +418,6 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
     """Verify synthetic data and manifest only; never execute retention or restore."""
     from app.artifact_storage.database_cutover import commit_verified_generation
     from app.models.job import JobExecution
-    from app.platform_operations.data_lifecycle.storage_candidate import verify_candidate
 
     job = db.session.get(JobExecution, job_execution_id)
     if (
@@ -433,7 +433,7 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
     execution = JobExecutionContext(str(self.request.id), job_execution_id)
     execution.start(message='Verifying independent Archive S3 candidate.', total=1, percent=10)
     try:
-        digest = verify_candidate(revision)
+        digest = require_archive_operations().verify_candidate(revision)
         return commit_verified_generation(
             'archive',
             revision,
@@ -457,14 +457,13 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
 def apply_archive_storage_task(self, *, job_execution_id: int) -> dict[str, Any]:
     """Verify and save Archive storage through the canonical maintenance queue."""
     from app.artifact_storage.configuration import configuration_failure_code, configuration_failure_message
-    from app.platform_operations.data_lifecycle.storage_apply import apply_storage_configuration, require_apply_job
-
     task_id = str(self.request.id)
-    require_apply_job(job_execution_id, task_id)
+    operations = require_archive_operations()
+    operations.require_apply_job(job_execution_id, task_id)
     execution = JobExecutionContext(task_id, job_execution_id)
     execution.start(message='Verifying and saving Archive storage.', total=1, percent=10)
     try:
-        return apply_storage_configuration(job_execution_id, task_id)
+        return operations.apply_storage_configuration(job_execution_id, task_id)
     except Exception as exc:
         db.session.rollback()
         from traceback import extract_tb

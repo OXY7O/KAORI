@@ -25,6 +25,7 @@ def _apply_proxy_fix(app: Flask) -> None:
 def _initialize_extensions(app: Flask) -> None:
     from app.access.authentication.identity_provider.openbao_credentials import IDENTITY_CREDENTIAL_RESOLVER_EXTENSION
     from app.artifact_storage.runtime_lock import storage_job_dispatch_guard
+    from app.bootstrap.storage_operations import register_storage_operations
     from app.integrations.delivery.notification_channels.contracts import RECOMMENDATION_ADMISSION_EXTENSION
     from app.integrations.resolver_bootstrap import init_resolver_registry
     from app.integrations.secrets_management.secrets_pki.providers.openbao.identity_runtime_credentials import (
@@ -46,6 +47,7 @@ def _initialize_extensions(app: Flask) -> None:
     app.extensions[STORAGE_DISPATCH_GUARD_EXTENSION] = storage_job_dispatch_guard
     app.extensions[RECOMMENDATION_ADMISSION_EXTENSION] = recommendation_event_allowed
     app.extensions[IDENTITY_CREDENTIAL_RESOLVER_EXTENSION] = read_identity_service_credential
+    register_storage_operations(app)
     init_celery(app)
 
 
