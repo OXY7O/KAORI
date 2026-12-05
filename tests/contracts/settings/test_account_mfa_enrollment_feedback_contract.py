@@ -63,21 +63,28 @@ def test_required_mfa_enrollment_and_recovery_responses_are_sensitive() -> None:
     routes = (Path(__file__).resolve().parents[3] / 'app/access/authentication/routes.py').read_text(encoding='utf-8')
     challenge = routes.split('def mfa_challenge():', 1)[1].split('def _session_lifecycle_payload', 1)[0]
     assert "expected_generation=pending['version']" in challenge
-    assert "'access/authentication/mfa_enrollment.html'" in challenge
-    assert "'access/authentication/mfa_recovery_codes.html'" in challenge
+    enrollment = (Path(__file__).resolve().parents[3] / 'app/access/authentication/mfa/enrollment_web.py').read_text(
+        encoding='utf-8'
+    )
+    assert 'return pending_enrollment_response(user, pending, form, external_proof)' in challenge
+    assert "if decision.gate == MfaGate.ENROLLMENT_REQUIRED:" in challenge
+    assert "'access/authentication/mfa_enrollment.html'" in enrollment
+    assert "'access/authentication/mfa_recovery_codes.html'" in enrollment
     for header in (
         "response.headers['Cache-Control'] = 'no-store'",
         "response.headers['Pragma'] = 'no-cache'",
         "response.headers['Referrer-Policy'] = 'no-referrer'",
     ):
-        assert challenge.count(header) == 2
+        assert enrollment.count(header) == 2
 
 
 def test_required_enrollment_cancellation_does_not_admit_primary_only_login() -> None:
     root = Path(__file__).resolve().parents[3]
     routes = (root / 'app/access/authentication/routes.py').read_text(encoding='utf-8')
     template = (root / 'app/templates/access/authentication/mfa_enrollment.html').read_text(encoding='utf-8')
-    branch = routes.split("elif action == 'cancel':", 1)[1].split("elif action == 'confirm'", 1)[0]
+    enrollment = (root / 'app/access/authentication/mfa/enrollment_web.py').read_text(encoding='utf-8')
+    assert 'return pending_enrollment_response(user, pending, form, external_proof)' in routes
+    branch = enrollment.split("elif action == 'cancel':", 1)[1].split("elif action == 'confirm'", 1)[0]
     assert "expected_generation=pending['version']" in branch
     assert 'authenticated=False' in branch
     assert 'external_credential_proof=external_proof' in branch

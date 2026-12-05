@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -158,7 +159,7 @@ def test_password_interaction_is_shared_and_does_not_change_authority() -> None:
     assert local.count("autocomplete='new-password'") == 2
     assert 'hx-history="false"' in local
     assert 'data-password-confirmation-feedback' in local
-    assert 'role="status" aria-live="polite"' in local
+    assert re.search(r'<p\b[^>]*\brole="status"\s+aria-live="polite"\s+data-password-confirmation-feedback\b', local)
     assert "password_form.confirm_password.id ~ '-feedback'" in local
     assert 'data-password-toggle' not in legacy
     assert "document.addEventListener('htmx:afterSwap', initialize)" in script
