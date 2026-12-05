@@ -7,7 +7,6 @@ retrieval. An independently admitted worker must own the response and selector.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -19,6 +18,7 @@ from app.common.credential_version_proof import (
     ProviderCredentialVersionSelector,
     provider_credential_version_statement,
 )
+from app.common.secret_provider_contracts import SSHCredentialMaterial as SSHCredentialMaterial
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import (
     KV2SecretEvidence,
@@ -29,14 +29,6 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata impo
 SCHEMA = 'kaori.secrets.kv2.ssh_private_key.v1'
 _USERNAME = re.compile(r'[a-z_][a-z0-9_-]{0,30}')
 _MAX_KEY_BYTES = 16384
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class SSHCredentialMaterial:
-    """Worker-memory-only value. Never serialize, log or persist this object."""
-
-    username: str
-    private_key: Ed25519PrivateKey = field(repr=False)
 
 
 def _deny() -> SecretProviderError:

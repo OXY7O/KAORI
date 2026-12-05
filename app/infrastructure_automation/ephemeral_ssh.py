@@ -20,9 +20,9 @@ from tempfile import TemporaryDirectory
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app.common.secret_provider_contracts import SSHCredentialMaterial
 from app.infrastructure_automation.remote_preflight_source import REMOTE_GROUP
 from app.infrastructure_automation.ssh_host_key import qualify_ed25519_host_key
-from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SSHCredentialMaterial
 
 _ALIAS = re.compile(r'kaori-[1-9][0-9]{0,18}')
 _USERNAME = re.compile(r'[a-z_][a-z0-9_-]{0,30}')

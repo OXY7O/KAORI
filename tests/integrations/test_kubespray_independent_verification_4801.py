@@ -141,7 +141,7 @@ def provider(monkeypatch):
     client = Obj(
         core_api=lambda: core, apps_api=lambda: apps, version_api=lambda: version, discovery_api=lambda: discovery
     )
-    monkeypatch.setattr(service, 'get_integration', lambda key: Obj(execute=lambda *args: client))
+    monkeypatch.setattr(service, 'build_kubernetes_client', lambda connection: client)
     binding = Obj(
         id=43,
         integration_instance_id=42,
@@ -444,7 +444,7 @@ def test_disabled_primary_binding_denies_before_client_construction(provider, mo
     connection, *_ = provider
     connection.integration_instance.bindings[0].enabled = False
     calls = []
-    monkeypatch.setattr(service, 'get_integration', lambda key: calls.append(key))
+    monkeypatch.setattr(service, 'build_kubernetes_client', lambda connection: calls.append(connection))
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, _INTENT)
     assert calls == []
@@ -514,6 +514,6 @@ def test_exact_network_and_origin_readback_denies(provider, change):
 )
 def test_unqualified_network_intent_denies_before_provider(provider, monkeypatch, pod, service_cidr):
     connection, *_ = provider
-    monkeypatch.setattr(service, 'get_integration', lambda *_: pytest.fail('Provider must not be called'))
+    monkeypatch.setattr(service, 'build_kubernetes_client', lambda *_: pytest.fail('Provider must not be called'))
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, replace(_INTENT, pod_cidr=pod, service_cidr=service_cidr))

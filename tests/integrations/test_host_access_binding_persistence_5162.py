@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.access import scoped_grants
+from app.bootstrap.automation_operations import register_automation_provider_operations
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation import (
@@ -196,6 +197,7 @@ def _binding_fixture(database_url='sqlite://', engine_options=None):
         INTEGRATION_CREDENTIAL_KEY=Fernet.generate_key().decode('ascii'),
     )
     db.init_app(app)
+    register_automation_provider_operations(app)
     tables = [
         Role.__table__,
         Permission.__table__,

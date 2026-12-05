@@ -15,8 +15,8 @@ from app.common.credential_version_proof import (
     ProviderCredentialVersionSelector,
 )
 from app.infrastructure_automation import ephemeral_ssh
-from app.infrastructure_automation import native_credential_reader as service
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, normalize_remote_facts
+from app.integrations.secrets_management.secrets_pki.providers import native_credential_reader as service
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import TransitIssuerBinding
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA

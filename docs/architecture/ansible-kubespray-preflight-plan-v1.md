@@ -313,3 +313,15 @@ reservation adoption and independent authority in one transaction.
 No generic attach, worker inspection or broker side effect is permitted
 for this operation. Transaction persistence tests use a disposable
 in-memory SQLite schema, not the configured testing database.
+
+## Provider operation composition (#6035)
+
+Infrastructure Automation owns the canonical inventory document, source/host intent,
+parser checks, historical receipt and independent readback policy. Exact local provider
+selection, HTTPS/CA, cluster and inspection-token checks, and immutable KV v2 CAS/readback
+remain in the Secrets & PKI provider adapter. The application composes only the bounded
+inventory operation, metadata-only deployment resolver and Kubernetes client builder
+before worker initialization. Missing composition fails closed. A Plan resolves an
+exact provider without native I/O; the observed document is requalified before committing
+its receipt. No raw transport, execution authority, or provider fallback is exposed by the
+inventory operation handle.

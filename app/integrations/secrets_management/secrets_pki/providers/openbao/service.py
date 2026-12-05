@@ -13,6 +13,7 @@ from flask import current_app, has_app_context
 from sqlalchemy.orm import defer
 
 from app.common.pagination import paginate_query
+from app.config.local_provider_policy import local_provider_enabled as local_provider_enabled
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import (
@@ -38,14 +39,6 @@ from app.platform_operations.notifications.service import stage_operational_acti
 _INTERNAL = 'https://secret-store:8200'
 REGISTRATION_JWT_MOUNT = 'kaori-runtime-registration-reader-jwt'
 REGISTRATION_JWT_ROLE = 'runtime'
-
-
-def local_provider_enabled() -> bool:
-    return (
-        has_app_context()
-        and os.getenv('APP_ENV') == 'development'
-        and current_app.config.get('APP_ENV') == 'development'
-    )
 
 
 def internal_provider_enabled() -> bool:

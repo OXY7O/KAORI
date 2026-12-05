@@ -17,7 +17,7 @@ from uuid import UUID
 from app.infrastructure_automation.kubernetes.inventory_document import digest, pilot_networks
 from app.infrastructure_automation.kubernetes.kubespray_preflight import KUBESPRAY_KUBERNETES_MINOR
 from app.infrastructure_automation.kubernetes.verification_target import canonical_pilot_target
-from app.integrations.kernel.registry import get_integration
+from app.infrastructure_automation.provider_operations import build_kubernetes_client
 from app.models.kubernetes import KubernetesConnection
 
 _TIMEOUT = (5, 10)
@@ -504,7 +504,7 @@ def observe_independent_pilot_api(
         ):
             raise _deny()
         origin = connection.server
-        client = get_integration('container_orchestrator').execute('client.build', connection)
+        client = build_kubernetes_client(connection)
         core = client.core_api()
         clients.append(core.api_client)
         apps = client.apps_api()

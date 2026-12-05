@@ -15,11 +15,11 @@ from uuid import UUID
 
 from sqlalchemy.orm import defer, joinedload
 
+from app.config.local_provider_policy import local_provider_enabled
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
-from app.integrations.secrets_management.secrets_pki.providers.openbao.service import local_provider_enabled
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance

@@ -7,11 +7,7 @@ import pytest
 
 from app.infrastructure_automation.kubernetes import inventory_store
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
-from app.infrastructure_automation.kubernetes.inventory_kv import (
-    InventoryStoreReference,
-    stored_document,
-    verify_or_publish,
-)
+from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
 from app.infrastructure_automation.kubernetes.source_policy import (
     ANSIBLE_CORE_VERSION,
     ANSIBLE_RUNNER_VERSION,
@@ -20,6 +16,8 @@ from app.infrastructure_automation.kubernetes.source_policy import (
     REPOSITORY,
     SOURCE_CANDIDATE_SHA,
 )
+from app.infrastructure_automation.provider_operations import InventoryProviderHandle
+from app.integrations.secrets_management.secrets_pki.providers.automation_inventory_store import verify_or_publish
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 
 
@@ -182,13 +180,14 @@ def test_inventory_plan_derives_exact_path_without_provider_io_or_receipt(monkey
         '10.244.0.0/16',
         '10.96.0.0/16',
     )
-    transport = Mock()
+    observe = Mock()
     session = Mock()
     monkeypatch.setattr(inventory_store, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(inventory_store, '_require_scope', Mock())
     monkeypatch.setattr(inventory_store, '_source', Mock(return_value=(None, inventory)))
-    monkeypatch.setattr(inventory_store, '_provider', Mock(return_value=('openbao', transport)))
+    provider = InventoryProviderHandle('openbao', 'https://fixture.invalid', observe)
+    monkeypatch.setattr(inventory_store, '_provider', Mock(return_value=provider))
     assert inventory_store.plan_inventory_store(intent) == reference
-    transport._request.assert_not_called()
+    observe.assert_not_called()
     session.rollback.assert_called_once_with()
     session.commit.assert_not_called()

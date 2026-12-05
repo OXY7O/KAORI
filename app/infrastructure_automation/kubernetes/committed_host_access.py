@@ -10,9 +10,7 @@ from sqlalchemy.orm import joinedload, load_only
 
 from app.extensions.db import db
 from app.infrastructure_automation.host_access_reference import assess_bound_host_access_references
-from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
-    local_inventory_deployment_ref,
-)
+from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
 from app.models.automation import AutomationHostAccessBinding, AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.models.secrets_pki import (

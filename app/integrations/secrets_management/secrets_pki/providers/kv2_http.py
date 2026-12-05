@@ -8,15 +8,12 @@ from typing import Any
 
 import requests
 
+from app.common.secret_provider_contracts import SecretProviderError as SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import (
     validate_auth_mount,
     validate_secret_endpoint,
 )
 from app.security.public_ca import scoped_public_ca, validate_public_ca
-
-
-class SecretProviderError(ValueError):
-    """Sanitized provider failure; never holds raw response or credentials."""
 
 
 _HEALTH_STATUS = {

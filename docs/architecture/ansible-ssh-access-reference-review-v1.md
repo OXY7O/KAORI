@@ -477,3 +477,14 @@ This changes only the coarse capability prerequisite, not the separately approve
 host/credential scope, typed version, maker/checker, worker admission or runtime execution
 requirements. Issuer request/approve/revoke permissions remain excluded from default roles.
 The explicit active-role check is unchanged; no super-admin shortcut is introduced.
+
+## Automation provider dependency boundary (#6035)
+
+The shared worker-memory-only SSH material type, sanitized provider error and safe mount
+contract live in `app/common/secret_provider_contracts.py`. Existing provider APIs consume
+these same definitions. The exact local development predicate lives in
+`app/config/local_provider_policy.py`; no environment or scope policy changes. The unwired
+native exact-version reader belongs to the Secrets & PKI provider adapter at
+`app/integrations/secrets_management/secrets_pki/providers/native_credential_reader.py`.
+It remains unregistered and cannot independently authorize credential use. The composed
+metadata-only deployment resolver does not acquire material or grant execution permission.

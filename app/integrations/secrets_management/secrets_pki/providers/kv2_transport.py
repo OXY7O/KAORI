@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 from urllib.parse import urlsplit
 
+from app.common.secret_provider_contracts import validate_auth_mount as validate_auth_mount
+
 
 def validate_secret_endpoint(
     value: str,
@@ -61,11 +63,3 @@ def validate_secret_endpoint(
     if origin not in allowed:
         raise ValueError(f'{provider_label} HTTPS origin is not approved by {allowed_origins_env}.')
     return origin
-
-
-def validate_auth_mount(value: str) -> str:
-    """Only an approved single mount segment; never arbitrary API paths."""
-    mount = str(value or '').strip('/')
-    if not mount or len(mount) > 160 or not all(c.isascii() and (c.isalnum() or c in '-_') for c in mount):
-        raise ValueError('AppRole auth mount must be one safe path segment.')
-    return mount
